@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 type Files = BTreeMap<String, String>;
 type Layout = BTreeMap<String, u32>;
+const MAX_TASK_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TASK_SNAPSHOT_BYTES: usize = 3 * 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct DeferredFile {
     pub bytes: u64,
@@ -261,11 +263,19 @@ fn validate(files: &Files) -> AppResult<()> {
         path_scope(path)?;
         let size = decode(data)?.len();
         bytes += size;
-        if size > 256 * 1024
-            || bytes > 1024 * 1024
-            || files.len() > 128
-            || !names.insert(path.to_lowercase())
-        {
+        if size > MAX_TASK_FILE_BYTES {
+            return Err(AppErrorDto::new(
+                "ai.task_file_too_large",
+                "单个任务文件超过 2 MiB，请按职责拆分文件或缩小产物",
+            ));
+        }
+        if bytes > MAX_TASK_SNAPSHOT_BYTES {
+            return Err(AppErrorDto::new(
+                "ai.task_snapshot_too_large",
+                "任务副本超过 3 MiB，请减少本轮需要读写的文件",
+            ));
+        }
+        if files.len() > 128 || !names.insert(path.to_lowercase()) {
             return Err(invalid());
         }
     }
@@ -506,15 +516,29 @@ impl Sandbox {
             self.layout = layout.clone();
         }
     }
+    // Restore before dispatch so the very first Git, Windows or Skill action
+    // sees staged edits too. A task with no prior snapshot stays lazy.
+    pub(super) async fn restore_saved(&mut self, store: &AgentJournal) -> AppResult<()> {
+        let mut saved = store.sandbox_receipts(true).await?.into_iter();
+        let Some((name, data)) = saved.next() else {
+            return Ok(());
+        };
+        if name != "sandbox.origin" {
+            return Err(invalid());
+        }
+        self.load_origin(serde_json::from_str(&data).map_err(|_| invalid())?)?;
+        for (name, data) in saved {
+            self.replay_receipt(&name, &data)?;
+        }
+        self.loaded = true;
+        Ok(())
+    }
+
     async fn initialize(&mut self, scope: &Scope<'_>) -> AppResult<()> {
         if self.loaded {
             return Ok(());
         }
-        let snapshot: Snapshot = if let Some((s, false)) = scope
-            .store
-            .begin_operation("sandbox-origin", "sandbox.origin", &json!({}))
-            .await?
-        {
+        let snapshot: Snapshot = if let Some((s, false)) = scope.store.sandbox_origin().await? {
             serde_json::from_str(&s).map_err(|_| invalid())?
         } else {
             let snapshot = if let Some(project) = scope.project {
@@ -528,10 +552,13 @@ impl Sandbox {
                 .store
                 .finish_operation("sandbox-origin", &data, false)
                 .await?;
-            snapshot
+            let (data, false) = scope.store.sandbox_origin().await?.ok_or_else(invalid)? else {
+                return Err(invalid());
+            };
+            serde_json::from_str(&data).map_err(|_| invalid())?
         };
         self.load_origin(snapshot)?;
-        for (name, data) in scope.store.sandbox_receipts().await? {
+        for (name, data) in scope.store.sandbox_receipts(false).await? {
             self.replay_receipt(&name, &data)?;
         }
         self.loaded = true;
@@ -670,14 +697,14 @@ impl Sandbox {
         if self
             .catalog
             .get(path)
-            .is_some_and(|file| file.bytes > 256 * 1024)
+            .is_some_and(|file| file.bytes > MAX_TASK_FILE_BYTES as u64)
         {
             return Ok(());
         }
         let name = name.to_owned();
         let mount = mount.to_owned();
         if let Some(data) = projects::blocking(scope.slots.clone(), move || {
-            project.target_bytes(&mount, &name, 256 * 1024)
+            project.target_bytes(&mount, &name, MAX_TASK_FILE_BYTES as u64)
         })
         .await?
         {
@@ -1258,7 +1285,10 @@ impl Sandbox {
                 Self::check_entries(scope, before, budget.clone()).await?;
                 let mut changes = record.effects.clone();
                 for change in &mut changes {
-                    if let Some(Entry::File(hash)) = &change.after {
+                    if let Some(Entry::File(hash)) = &change.after
+                        && change.moved_from.is_none()
+                        && change.copied_from.is_none()
+                    {
                         let data = record
                             .delta
                             .get(&change.path)
@@ -1491,7 +1521,7 @@ impl Sandbox {
                         if self
                             .catalog
                             .get(&path)
-                            .is_some_and(|entry| entry.bytes > 256 * 1024)
+                            .is_some_and(|entry| entry.bytes > MAX_TASK_FILE_BYTES as u64)
                         {
                             return Err(AppErrorDto::new(
                                 "ai.task_file_too_large",
@@ -1996,6 +2026,29 @@ mod diff_tests {
     }
 
     #[test]
+    fn task_snapshot_accepts_two_mib_file_and_enforces_individual_and_total_limits() {
+        let full_file = vec![b'a'; 2 * 1024 * 1024];
+        let companion = vec![b'b'; 1024 * 1024];
+        let mut snapshot = files(&[
+            ("/project/main.ts", &full_file),
+            ("/project/support.ts", &companion),
+        ]);
+        validate(&snapshot).unwrap();
+        snapshot.insert("/work/extra".into(), STANDARD.encode(b"x"));
+        assert_eq!(
+            validate(&snapshot).unwrap_err().code,
+            "ai.task_snapshot_too_large"
+        );
+        let too_large = vec![b'a'; full_file.len() + 1];
+        assert_eq!(
+            validate(&files(&[("/project/main.ts", &too_large)]))
+                .unwrap_err()
+                .code,
+            "ai.task_file_too_large"
+        );
+    }
+
+    #[test]
     fn net_line_counts_include_edits_creates_deletes_and_binary() {
         let old = files(&[
             ("a", b"keep\nold\nend\n"),
@@ -2047,6 +2100,7 @@ mod diff_tests {
             ..Snapshot::default()
         };
         let first = Record {
+            staging: Some(true),
             delta: [
                 ("/project/a.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
                 ("/project/b.ts".to_owned(), Some(STANDARD.encode(b"new\n"))),
@@ -2081,6 +2135,22 @@ mod diff_tests {
                 .await
                 .unwrap();
         }
+        let mut recovered = Sandbox::default();
+        recovered.restore_saved(&journal).await.unwrap();
+        assert!(recovered.is_staging());
+        assert!(recovered.loaded);
+        assert_eq!(recovered.files["/project/b.ts"], STANDARD.encode(b"new\n"));
+        assert_eq!(
+            recovered.files["/project/a.ts"],
+            STANDARD.encode(b"original\n")
+        );
+        assert!(!recovered.files.contains_key("/project/g.ts"));
+        assert!(
+            Sandbox::default()
+                .restore_saved(&AgentJournal::new(&pool, "other", "run"))
+                .await
+                .is_err()
+        );
         let load = |conversation: &str, message: &str, call: &str| {
             Sandbox::diff_snapshot(&pool, conversation.into(), message.into(), call.into())
         };

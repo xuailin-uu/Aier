@@ -29,10 +29,12 @@ describe("AI 文本生成失败 Toast", () => {
     expect(messageFailureReason("ai.insufficient_quota", "第 6 次模型调用失败：额度不足（HTTP 429）"))
       .toBe("第 6 次模型调用失败：额度不足（HTTP 429）");
     expect(messageFailureReason("ai.agent_step_limit", null)).toBe("Agent 已达到执行步数上限");
+    expect(messageFailureReason("ai.agent_tool_arguments_too_large", null)).toBe("工具调用参数超过 2 MiB");
     expect(messageFailureReason("ai.agent_generation_failed", null)).toContain("具体原因未知");
     expect(messageFailureReason("ai.network_failed", "Agent 执行失败")).toBe("模型服务连接失败");
     expect(messageFailureReason("ai.network_failed", "AI 回复生成失败。")).toBe("模型服务连接失败");
     expect(messageFailureReason(null, null)).toContain("具体原因未记录");
+    expect(messageFailureReason("ai.unknown_fixture_code", null)).toBe("本轮回复已中断");
   });
 
   it("按可恢复原因显示不同的警告用语", () => {
@@ -59,6 +61,14 @@ describe("AI 文本生成失败 Toast", () => {
       description: "无法连接模型供应商",
     });
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it("分别展示模型等待、运行时中断和工具待核对", () => {
+    expect(messageFailureReason("ai.agent_model_timeout", null)).toBe("模型响应超时");
+    expect(messageFailureReason("ai.agent_process_lost", null)).toBe("Agent 运行时中断");
+    expect(messageFailureReason("ai.agent_operation_uncertain", null)).toBe("工具执行结果待核对");
+    showAiTextGenerationFailureToast({ code: "ai.agent_model_timeout", message: "第 25 次模型调用等待超时", retryable: true });
+    expect(warning).toHaveBeenCalledWith("模型响应超时", { description: "第 25 次模型调用等待超时" });
   });
 
   it("Agent 超时与运行时失败复用全局 Toast 的严重级别", () => {

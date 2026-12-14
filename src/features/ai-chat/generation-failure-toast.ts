@@ -27,7 +27,8 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_checkpoint_missing": "缺少任务检查点",
   "ai.agent_checkpoint_invalid": "任务检查点无法读取",
   "ai.agent_recovery_unavailable": "任务无法继续恢复",
-  "ai.agent_process_lost": "Agent 进程恢复后再次中断",
+  "ai.agent_process_lost": "Agent 运行时中断",
+  "ai.agent_image_unavailable": "部分生图结果未能保存",
   "ai.agent_operation_uncertain": "工具执行结果待核对",
   "ai.agent_model_interrupted": "模型调用意外中断",
   "ai.agent_runtime_interrupted": "运行时在提交结果前中断",
@@ -38,6 +39,7 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_incomplete_response": "Agent 响应未完成",
   "ai.agent_empty_response": "Agent 未返回内容",
   "ai.agent_timeout": "Agent 执行超时",
+  "ai.agent_model_timeout": "模型响应超时",
   "ai.agent_cleanup_timeout": "Agent 退出超时",
   "ai.agent_cleanup_failed": "Agent 资源回收失败",
   "ai.agent_busy": "Agent 任务已达到并发上限",
@@ -73,6 +75,7 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.security_review_invalid_request": "代码安全审查参数无效",
   "ai.plan_mode_invalid_request": "计划模式参数无效",
   "ai.agent_tool_arguments_invalid": "工具调用参数无效",
+  "ai.agent_tool_arguments_too_large": "工具调用参数超过 2 MiB",
   "ai.agent_tool_result_invalid": "工具返回格式无效",
   "ai.agent_tool_result_too_large": "工具返回结果过大",
   "ai.unsupported_media": "模型不支持该媒体格式",
@@ -110,7 +113,7 @@ export function messageFailureReason(code: string | null | undefined, message: s
   if (message && !/^(?:(?:Agent|智能体|任务)\s*执行失败|(?:(?:Agent|AI|智能体)\s*)?(?:回复)?生成失败)[。！!]?$/i.test(message.trim())) return message;
   if (!code) return "本轮回复已中断，具体原因未记录";
   if (code === "ai.agent_generation_failed") return "这条记录只保存了通用错误码，具体原因未知";
-  return failureTitles[code] ?? code;
+  return failureTitles[code] ?? fallbackFailureTitle(code);
 }
 
 export function aiTextGenerationFailurePresentation(

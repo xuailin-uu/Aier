@@ -30,6 +30,17 @@ def run(*args, **kwargs):
         return result
 
 class TaskShell(unittest.TestCase):
+    def test_two_mib_file_survives_snapshot_transfer_and_larger_output_is_rejected(self):
+        large = base64.b64encode(b"a" * (2 << 20)).decode()
+        companion = base64.b64encode(b"b" * (1 << 20)).decode()
+        files = {"/project/large.txt": large, "/project/companion.txt": companion}
+        accepted = run("test \"$(wc -c < large.txt)\" = 2097152", project=True, files=files)
+        self.assertEqual(accepted["exitCode"], 0, accepted.get("error"))
+        self.assertEqual(accepted["files"], files)
+        rejected = run("python3 -c \"open('/work/large.bin', 'wb').truncate(2097153)\"")
+        self.assertEqual(rejected["error"], "ai.task_shell_artifact_invalid")
+        self.assertEqual(rejected["files"], {})
+
     def test_bytes_modes_and_directories_survive_calls(self):
         files = {"/project/photo.png": base64.b64encode(b"\x89PNG\x00\xff").decode()}
         first = run("mkdir -p /work/empty && cp photo.png /work/out.png && printf '#!/bin/sh\necho ok\n' >/work/go && chmod +x /work/go", project=True, files=files)
@@ -145,7 +156,7 @@ class TaskShell(unittest.TestCase):
         self.assertEqual(run("yes x")["error"],"ai.task_shell_output_limit")
 
     def test_disk_quota(self):
-        self.assertNotEqual(run("head -c 5000000 /dev/urandom > full")["exitCode"],0)
+        self.assertNotEqual(run("head -c 7000000 /dev/urandom > full")["exitCode"],0)
 
     def test_disconnected_owner(self):
         with start("sleep 30", timeoutMs=5000) as child:

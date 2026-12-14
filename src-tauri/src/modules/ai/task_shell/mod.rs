@@ -11,7 +11,8 @@ use tokio::{
 
 const WORKER: &str = include_str!("worker.py");
 const DRIVE_HELPER: &str = include_str!("drive_files.py");
-const MAX_FRAME: u64 = 4 * 1024 * 1024;
+// A 3 MiB snapshot encodes to 4 MiB of base64, before the catalog and receipt metadata.
+const MAX_FRAME: u64 = 6 * 1024 * 1024;
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub(super) fn acquire_slot() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
@@ -108,6 +109,9 @@ impl TaskShell {
         };
         let mut payload = frame.to_string().into_bytes();
         payload.push(b'\n');
+        if payload.len() as u64 > MAX_FRAME {
+            return Err(invalid());
+        }
         #[cfg(windows)]
         let mut command = {
             let root = std::env::var_os("SystemRoot").ok_or_else(unavailable)?;

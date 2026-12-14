@@ -167,7 +167,7 @@ export function searchPublicDocs(model: ChatOpenAIResponses, publicQuery: string
 
 **网页大纲**　模型客户端可以限制重试、超时和并发；LangChain 提供模型重试、工具重试、模型回退中间件；LiteLLM 也可在网关层重试。仓库模型客户端和底层 SDK 均已设置 `maxRetries: 0`。下面是后续需要重试时的一种配置，保持当前默认行为是有效选择。[模型参数](https://docs.langchain.com/oss/javascript/langchain/models) · [官方预建中间件](https://docs.langchain.com/oss/javascript/langchain/middleware/built-in) · [仓库错误分类](../../agent-runtime/src/protocol.ts)
 
-**示例 `retry.ts`**　仅示范一个未输出、没有外部副作用的模型步骤。`canReplay` 由本轮宿主状态决定，包括剩余尝试预算、截止时间、尚未投递增量及未启用托管工具。单次补发也计入底层请求预算。供独立的新策略使用；当前图在模型失败时立即 `control.stop`，直接把重试中间件堆在它外面不能恢复该轮。
+**示例 `retry.ts`**　仅示范一个未输出、没有外部副作用的模型步骤。`canReplay` 由本轮宿主状态决定，包括剩余尝试预算、截止时间、尚未投递增量及未启用托管工具。单次补发也计入底层请求预算。桌面复用自己的模型中间件处理同一步的退避、草稿回滚和纠正，实际派发继续由 Rust 记账。
 
 ```ts
 import { modelRetryMiddleware } from "langchain";
@@ -188,7 +188,7 @@ export function retryReadStep(signal: AbortSignal, canReplay: () => boolean) {
 | --- | --- |
 | 401／403、参数或模型不支持图片／工具 | 分别映射鉴权、请求拒绝或能力错误；提示修正配置。 |
 | 429、临时 5xx、连接超时 | 依上表条件决定可否补发；`Retry-After` 若超出本轮剩余期限则结束。网关回退也要耗用同一总预算。 |
-| 已开始输出、流提前 EOF、输出截断 | 保留已收正文及失败终态；用户明确重新生成时再启动新轮。 |
+| 已开始输出、流提前 EOF、输出截断 | 保留已确认的步骤，撤回该步残缺草稿，在剩余时限内尝试一次更短的完整响应。供应商侧的效果待核对或纠正未成功时，保存当前证据及失败原因。 |
 | 工具结果太大、上下文超限 | 保留原调用 ID 和审计记录；收窄只读查询、分页或摘要。宿主记录修正后的调用次数。 |
 | 写入后超时、批准重复到达、执行结果未知 | 依据项目、调用 ID 和文件版本查已落盘结果／差异；状态核实前停止自动重放。 |
 | 用户取消、未知异常 | 取消进入任务终态并等待释放。其余失败向 UI 发送稳定错误码、`requestId` 和脱敏说明，可重试用警告 Toast，未知严重失败用错误 Toast。 |

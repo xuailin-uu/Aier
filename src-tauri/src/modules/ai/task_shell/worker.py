@@ -11,6 +11,11 @@ import subprocess
 import sys
 import time
 
+MAX_FILE_BYTES = 2 << 20
+MAX_SNAPSHOT_BYTES = 3 << 20
+MAX_FRAME_BYTES = 6 << 20
+STAGING_MIB = 6
+
 
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
@@ -44,10 +49,10 @@ def check_limits():
     group = Path("/sys/fs/cgroup") / relative
     if int((group / "pids.max").read_text()) > 32 or int((group / "memory.max").read_text()) > 256 << 20:
         raise ValueError("cgroup")
-    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "size=4m,nr_inodes=256,nodev,nosuid",
+    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", f"size={STAGING_MIB}m,nr_inodes=256,nodev,nosuid",
                     "tmpfs", "/tmp"], check=True)
     quota = os.statvfs("/tmp")
-    if quota.f_blocks * quota.f_frsize > 4 << 20 or quota.f_files > 256:
+    if quota.f_blocks * quota.f_frsize > STAGING_MIB << 20 or quota.f_files > 256:
         raise ValueError("tmpfs")
 
 
@@ -277,10 +282,10 @@ def command(request):
                     if stat.S_ISDIR(meta.st_mode):
                         layout[name] = stat.S_IMODE(meta.st_mode)
                         continue
-                    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > 256 * 1024:
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > MAX_FILE_BYTES:
                         raise ValueError("file")
                     total += meta.st_size
-                    if len(files) >= 128 or total > 1024 * 1024:
+                    if len(files) >= 128 or total > MAX_SNAPSHOT_BYTES:
                         raise ValueError("quota")
                     files[name] = base64.b64encode(path.read_bytes()).decode("ascii")
                     if stat.S_IMODE(meta.st_mode) != 0o644:
@@ -317,7 +322,7 @@ def main():
         launch()
     try:
         check_limits()
-        raw = sys.stdin.buffer.readline(4 << 20)
+        raw = sys.stdin.buffer.readline(MAX_FRAME_BYTES)
         if not raw.endswith(b"\n"):
             raise ValueError("request")
         receipt = command(json.loads(raw))

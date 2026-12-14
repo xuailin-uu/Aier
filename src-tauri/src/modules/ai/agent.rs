@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use super::agent_questions::{AgentQuestion, AgentQuestionAnswer, QuestionSession};
 use super::service::AiStreamUsage;
 use crate::infrastructure::ai_agent_repository::{AgentJournal, StorageRequest};
-use crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES;
+use crate::modules::mcp_plugins::{MAX_TOOL_ARGUMENT_BYTES, MAX_TOOL_RESULT_BYTES};
 
 // Includes worst-case JSON escaping of a 10 MiB result plus protocol metadata.
 const MAX_PROTOCOL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -40,6 +40,14 @@ pub enum TodoStatus {
 }
 
 impl AgentTodo {
+    pub(super) fn settle(todos: &mut [Self]) {
+        for todo in todos {
+            if todo.status == TodoStatus::InProgress {
+                todo.status = TodoStatus::Pending;
+            }
+        }
+    }
+
     pub(crate) fn validated(value: serde_json::Value) -> Option<Vec<Self>> {
         let items: Vec<Self> = serde_json::from_value(value).ok()?;
         (items.len() <= 64
@@ -329,6 +337,8 @@ pub(crate) enum AgentEvent {
     GeneratedImage {
         id: String,
         data: String,
+        #[serde(rename = "requestId", default)]
+        request_id: Option<uuid::Uuid>,
     },
     ProviderActivity {
         id: String,
@@ -353,7 +363,26 @@ pub(crate) enum AgentEvent {
     },
     Error {
         code: String,
+        #[serde(default)]
+        budget: Vec<BudgetLimit>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetDimension {
+    ModelCalls,
+    ToolDispatches,
+    InputTokens,
+    OutputTokens,
+    WallClock,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BudgetLimit {
+    dimension: BudgetDimension,
+    used: u64,
+    limit: u64,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -384,6 +413,46 @@ pub enum DiagnosticOutcome {
     Started,
     Completed,
     Failed,
+}
+
+// Two delegated models can overlap. A completed sibling or a provider event
+// must not shorten the other model's wait. The worker owns the hard deadline.
+#[derive(Default)]
+struct ProtocolWait {
+    models: HashSet<u32>,
+    retrying: u8,
+}
+
+impl ProtocolWait {
+    fn model(&mut self, step: u32, outcome: &DiagnosticOutcome) -> AppResult<()> {
+        if matches!(outcome, DiagnosticOutcome::Started) {
+            if self.models.len() >= 32 || !self.models.insert(step) {
+                return Err(AppErrorDto::new(
+                    "ai.agent_protocol_error",
+                    "模型调用序号无效",
+                ));
+            }
+        } else {
+            self.models.remove(&step);
+        }
+        Ok(())
+    }
+
+    fn reconnect(&mut self, attempt: u8) {
+        match attempt {
+            1 => self.retrying = self.retrying.saturating_add(1),
+            0 => self.retrying = self.retrying.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    fn window(&self) -> Duration {
+        if self.models.is_empty() && self.retrying == 0 {
+            Duration::from_secs(90)
+        } else {
+            super::service::AGENT_MODEL_TIMEOUT + Duration::from_secs(15)
+        }
+    }
 }
 
 fn diagnostic_exception_kind(value: &str) -> &'static str {
@@ -833,8 +902,27 @@ async fn send_sandbox_reply(
     let (output, is_error) = match result {
         Ok(serde_json::Value::String(text)) => (text, false),
         Ok(value) => (value.to_string(), false),
-        Err(e) if e.code == "ai.agent_artifact_invalid" => return Err(e),
+        Err(e)
+            if matches!(
+                e.code.as_str(),
+                "ai.cancelled"
+                    | "app.shutting_down"
+                    | "ai.agent_task_mismatch"
+                    | "ai.agent_storage_limit"
+                    | "ai.chat_write_failed"
+            ) =>
+        {
+            return Err(e);
+        }
         Err(e) => (format!("{}: {}", e.code, e.message), true),
+    };
+    let (output, is_error) = if output.len() > MAX_TOOL_RESULT_BYTES {
+        (
+            "ai.agent_tool_result_too_large: Narrow the query or read smaller ranges.".into(),
+            true,
+        )
+    } else {
+        (output, is_error)
     };
     let mut frame =
         serde_json::json!({"sandboxResult":{"id":id,"output":output,"isError":is_error}})
@@ -844,6 +932,25 @@ async fn send_sandbox_reply(
         .write_all(frame.as_bytes())
         .await
         .app_error("ai.agent_process_lost", "文件沙盒回执发送失败")
+}
+
+async fn send_storage_reply(
+    input: &mut tokio::process::ChildStdin,
+    receipt: serde_json::Value,
+) -> AppResult<()> {
+    let mut response = serde_json::to_vec(&serde_json::json!({"storageResult":receipt}))
+        .app_error("ai.agent_protocol_error", "无法编码宿主存储回执")?;
+    if response.len() >= MAX_PROTOCOL_FRAME_BYTES {
+        return Err(AppErrorDto::new(
+            "ai.agent_checkpoint_invalid",
+            "宿主存储回执超过上限",
+        ));
+    }
+    response.push(b'\n');
+    input
+        .write_all(&response)
+        .await
+        .app_error("ai.agent_process_lost", "宿主存储回执发送前 Agent 已断开")
 }
 
 async fn review_files(
@@ -964,6 +1071,11 @@ where
     let child = &mut worker.child;
     let managing = std::sync::atomic::AtomicBool::new(false);
     let work = async {
+        if let Some(store) = journal
+            && chat.1.resume
+        {
+            sandbox.restore_saved(store).await?;
+        }
         let mut input = child
             .stdin
             .take()
@@ -976,13 +1088,13 @@ where
         input
             .write_all(configuration.as_bytes())
             .await
-            .app_error("ai.agent_runtime_failed", "无法启动 Agent")?;
+            .app_error("ai.agent_process_lost", "Agent 在启动时断开")?;
         configuration.clear();
         if *control.borrow_and_update() {
             input
                 .write_all(b"{\"paused\":true}\n")
                 .await
-                .app_error("ai.agent_runtime_failed", "无法暂停 Agent")?;
+                .app_error("ai.agent_process_lost", "Agent 在暂停前断开")?;
         }
         let mut reader = BufReader::new(output);
         let mut text = String::new();
@@ -991,7 +1103,8 @@ where
         let mut next_trace_part = 0_u32;
         let mut failed_step: Option<AppErrorDto> = None;
         let mut mcp_request_ids = std::collections::HashSet::new();
-        let mut idle_window = Duration::from_secs(90);
+        let mut wait = ProtocolWait::default();
+        let mut idle_window = wait.window();
         let mut idle = tokio::time::Instant::now() + idle_window;
         let mut line = Vec::new();
         loop {
@@ -1005,20 +1118,20 @@ where
                     if changed.is_err() { return Err(AppErrorDto::new("ai.cancelled", "Agent 控制通道已关闭")); }
                     let paused = *control.borrow_and_update();
                     input.write_all(if paused { b"{\"paused\":true}\n" } else { b"{\"paused\":false}\n" }).await
-                        .app_error("ai.agent_runtime_failed", "无法控制 Agent")?;
+                         .app_error("ai.agent_process_lost", "Agent 控制通道已断开")?;
                     idle = tokio::time::Instant::now() + idle_window;
                     continue;
                 }
                 _ = tokio::time::sleep_until(idle), if !*control.borrow() => {
                     tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "protocol_idle",
                         limit_seconds = idle_window.as_secs(), "Agent timed out");
-                    return Err(AppErrorDto::new("ai.agent_timeout", "Agent 响应超时"));
+                    return Err(AppErrorDto::new("ai.agent_process_lost", "Agent 运行时长时间无响应"));
                 }
                 Some((id, result)) = reads.next(), if !reads.is_empty() => {
                     send_sandbox_reply(&mut input, id, result).await?;
                     continue;
                 }
-                result = bounded.read_until(b'\n', &mut line) => result.app_error("ai.agent_runtime_failed", "Agent 流读取失败")?,
+                result = bounded.read_until(b'\n', &mut line) => result .app_error("ai.agent_process_lost", "Agent 输出通道已断开")?,
             };
             let frame_bytes = line.len();
             if read == 0 || line.last() != Some(&b'\n') {
@@ -1040,31 +1153,32 @@ where
             line.clear();
             let event = if let AgentEvent::ModelTracePart { part, last, text } = event {
                 // The serialized trace of a 64 MiB input can expand when a provider re-encodes messages.
+                if part == 0 {
+                    trace_parts.clear();
+                    next_trace_part = 0;
+                }
                 if part != next_trace_part
                     || part >= 64
                     || trace_parts.len() + text.len() > 2 * MAX_PROTOCOL_FRAME_BYTES
                 {
-                    return Err(AppErrorDto::new(
-                        "ai.agent_protocol_error",
-                        "模型追踪分段无效",
-                    ));
+                    trace_parts.clear();
+                    next_trace_part = 0;
+                    tracing::warn!(target: "ai_agent::diagnostics", "Discarded invalid model trace segment");
+                    continue;
                 }
                 trace_parts.push_str(&text);
                 next_trace_part += 1;
                 if !last {
                     continue;
                 }
-                let reassembled = serde_json::from_str(&trace_parts)
-                    .app_error("ai.agent_protocol_error", "模型追踪分段格式无效")?;
+                let reassembled = serde_json::from_str(&trace_parts);
                 trace_parts = String::new();
                 next_trace_part = 0;
-                if !matches!(reassembled, AgentEvent::ModelTrace { .. }) {
-                    return Err(AppErrorDto::new(
-                        "ai.agent_protocol_error",
-                        "模型追踪分段类型无效",
-                    ));
-                }
-                reassembled
+                let Ok(event @ AgentEvent::ModelTrace { .. }) = reassembled else {
+                    tracing::warn!(target: "ai_agent::diagnostics", "Discarded invalid reassembled model trace");
+                    continue;
+                };
+                event
             } else {
                 event
             };
@@ -1078,7 +1192,11 @@ where
                 }
             }
             match event {
-                AgentEvent::GeneratedImage { id, data } => {
+                AgentEvent::GeneratedImage {
+                    id,
+                    data,
+                    request_id,
+                } => {
                     let (chat, active, model) = image_chat.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未启用生图工具")
                     })?;
@@ -1088,16 +1206,36 @@ where
                             "生图结果标识无效",
                         ));
                     }
-                    chat.store_generated_image(
-                        active,
-                        super::service::AiImageGenerationResult {
-                            model: model.clone(),
-                            data_base64: data,
-                        },
-                        false,
-                        Some(&id),
-                    )
-                    .await?;
+                    let saved = chat
+                        .store_generated_image(
+                            active,
+                            super::service::AiImageGenerationResult {
+                                model: model.clone(),
+                                data_base64: data,
+                            },
+                            false,
+                            Some(&id),
+                        )
+                        .await;
+                    if let Some(request_id) = request_id {
+                        let receipt = match saved {
+                            Ok(_) => serde_json::json!({"id":request_id,"value":true}),
+                            Err(error)
+                                if !matches!(
+                                    error.code.as_str(),
+                                    "ai.cancelled" | "app.shutting_down"
+                                ) =>
+                            {
+                                tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                                    "Agent image was not saved");
+                                serde_json::json!({"id":request_id,"error":"ai.agent_image_unavailable"})
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        send_storage_reply(&mut input, receipt).await?;
+                    } else {
+                        saved?;
+                    }
                 }
                 AgentEvent::ProviderActivity {
                     id,
@@ -1105,16 +1243,6 @@ where
                     status,
                     search,
                 } => {
-                    if name == "image_generation"
-                        && image_chat.is_some()
-                        && status == AgentToolStatus::Running
-                    {
-                        idle_window = Duration::from_secs(300);
-                    }
-                    if name == "image_generation" && status != AgentToolStatus::Running {
-                        idle_window = Duration::from_secs(90);
-                    }
-                    idle = tokio::time::Instant::now() + idle_window;
                     if let Some(call) = provider_calls.record(&id, &name, status, search) {
                         on_event(AgentEvent::Tool { call, step: None })?;
                     }
@@ -1137,6 +1265,15 @@ where
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
                     })?;
+                    let optional_error = match &request {
+                        StorageRequest::PutEvidence { .. }
+                        | StorageRequest::ReadEvidence { .. } => {
+                            Some("ai.agent_evidence_unavailable")
+                        }
+                        StorageRequest::MemorySnapshot => Some("ai.agent_memory_unavailable"),
+                        _ => None,
+                    };
+                    let saved: AppResult<_> = async {
                     let mut archive = None;
                     let request = match request {
                         StorageRequest::PutEvidence { call, .. } => {
@@ -1282,32 +1419,46 @@ where
                             crate::infrastructure::ai_agent_repository::context_files::evidence_file(&dir,&task,&call,content).map(drop)
                         }).await?;
                     }
-                    if let Some(todos) = committed.todos {
-                        on_event(AgentEvent::TodoSnapshot {
-                            todos: serde_json::json!(todos),
-                        })?;
-                    }
-                    let mut response = serde_json::to_vec(
-                        &serde_json::json!({"storageResult":{"id":id,"value":committed.reply}}),
-                    )
-                    .app_error("ai.agent_protocol_error", "无法编码检查点回执")?;
-                    if response.len() >= MAX_PROTOCOL_FRAME_BYTES {
-                        return Err(AppErrorDto::new(
-                            "ai.agent_checkpoint_invalid",
-                            "检查点超过上限",
-                        ));
-                    }
-                    response.push(b'\n');
-                    input
-                        .write_all(&response)
-                        .await
-                        .app_error("ai.agent_process_lost", "检查点已提交，Agent 已断开")?;
+                    Ok(committed)
+                    }.await;
+                    let reply = match saved {
+                        Ok(committed) => {
+                            if let Some(todos) = committed.todos {
+                                on_event(AgentEvent::TodoSnapshot {
+                                    todos: serde_json::json!(todos),
+                                })?;
+                            }
+                            serde_json::json!({"id":id,"value":committed.reply})
+                        }
+                        Err(error)
+                            if optional_error.is_some()
+                                && !matches!(
+                                    error.code.as_str(),
+                                    "ai.cancelled"
+                                        | "app.shutting_down"
+                                        | "ai.agent_task_mismatch"
+                                        | "ai.agent_protocol_error"
+                                ) =>
+                        {
+                            tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                                "Optional Agent context storage unavailable");
+                            serde_json::json!({"id":id,"error":optional_error})
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    send_storage_reply(&mut input, reply).await?;
                 }
                 AgentEvent::Reconnecting { attempt } if attempt > 5 => {
                     return Err(AppErrorDto::new(
                         "ai.agent_protocol_error",
                         "重连次数超出上限",
                     ));
+                }
+                AgentEvent::Reconnecting { attempt } => {
+                    wait.reconnect(attempt);
+                    idle_window = wait.window();
+                    idle = tokio::time::Instant::now() + idle_window;
+                    on_event(AgentEvent::Reconnecting { attempt })?;
                 }
                 event @ AgentEvent::ContextCompressed { .. } => on_event(event)?,
                 AgentEvent::TodoSnapshot { todos } => {
@@ -1369,13 +1520,9 @@ where
                         "Agent runtime step");
                     let summary = matches!(stage, DiagnosticStage::Model)
                         && tool_name.as_deref() == Some("context_summary");
-                    if summary {
-                        idle_window =
-                            Duration::from_secs(if matches!(outcome, DiagnosticOutcome::Started) {
-                                165
-                            } else {
-                                90
-                            });
+                    if matches!(stage, DiagnosticStage::Model) {
+                        wait.model(step, &outcome)?;
+                        idle_window = wait.window();
                         idle = tokio::time::Instant::now() + idle_window;
                     }
                     if let Some(store) = journal
@@ -1448,12 +1595,23 @@ where
                             true,
                         )
                     } else {
-                        let session = Arc::new(QuestionSession::new(id.to_string(), questions)?);
-                        question_batches += 1;
-                        on_event(AgentEvent::QuestionPanel(Some(session.clone())))?;
-                        let answers = session.result().await;
-                        on_event(AgentEvent::QuestionPanel(None))?;
-                        (answers.to_string(), false)
+                        match QuestionSession::new(id.to_string(), questions) {
+                            Ok(session) => {
+                                let session = Arc::new(session);
+                                question_batches += 1;
+                                on_event(AgentEvent::QuestionPanel(Some(session.clone())))?;
+                                let answers = session.result().await;
+                                on_event(AgentEvent::QuestionPanel(None))?;
+                                (answers.to_string(), false)
+                            }
+                            Err(error) => (
+                                format!(
+                                    "{}: {}。请使用当前提问工具的字段重新组织必要的问题",
+                                    error.code, error.message
+                                ),
+                                true,
+                            ),
+                        }
                     };
                     let mut response = serde_json::json!({"questionResult": {"id":id,"output":output,"isError":is_error}}).to_string();
                     response.push('\n');
@@ -1551,29 +1709,56 @@ where
                         send_sandbox_reply(&mut input, id, result).await?;
                         continue;
                     }
-                    if plan_mode
-                        && !(parallel_read(&name)
-                            && matches!(arguments["operation"].as_str(), Some("run" | "download")))
-                    {
-                        return Err(AppErrorDto::new(
-                            "ai.agent_tool_not_allowed",
-                            "计划模式只开放项目目录的只读文件工具",
-                        ));
-                    }
                     let active = active_tools
                         .get_mut(&call_id)
                         .filter(|call| call.name == name);
-                    let Some(active) = active.filter(|call| call.requests < 128) else {
+                    let Some(active) = active else {
                         return Err(AppErrorDto::new(
                             "ai.agent_protocol_error",
                             "文件沙盒请求不属于正在执行的工具",
                         ));
                     };
+                    if active.requests >= 128 {
+                        send_sandbox_reply(
+                            &mut input,
+                            id,
+                            Err(AppErrorDto::new(
+                                "ai.agent_tool_request_limit",
+                                "该工具已达到宿主请求次数上限，请缩小操作范围或继续独立步骤",
+                            )),
+                        )
+                        .await?;
+                        continue;
+                    }
                     active.requests += 1;
+                    if plan_mode
+                        && !(parallel_read(&name)
+                            && matches!(arguments["operation"].as_str(), Some("run" | "download")))
+                    {
+                        send_sandbox_reply(
+                            &mut input,
+                            id,
+                            Err(AppErrorDto::new(
+                                "ai.agent_tool_not_allowed",
+                                "计划模式只开放项目目录的只读文件工具",
+                            )),
+                        )
+                        .await?;
+                        continue;
+                    }
                     if name == "search_web" {
-                        let search = delegation_web_search.ok_or_else(|| {
-                            AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未授权联网搜索")
-                        })?;
+                        let Some(search) = delegation_web_search else {
+                            send_sandbox_reply(
+                                &mut input,
+                                id,
+                                Err(AppErrorDto::new(
+                                    "ai.agent_tool_not_allowed",
+                                    "本轮未授权联网搜索",
+                                )),
+                            )
+                            .await?;
+                            continue;
+                        };
                         if reads.len() >= 2 {
                             return Err(invalid_tool_order());
                         }
@@ -1582,14 +1767,25 @@ where
                         struct Query {
                             query: String,
                         }
-                        let Query { query } = serde_json::from_value(arguments)
-                            .ok()
-                            .filter(|input: &Query| {
-                                !input.query.trim().is_empty() && input.query.chars().count() <= 400
-                            })
-                            .ok_or_else(|| {
-                                AppErrorDto::new("ai.agent_tool_arguments_invalid", "搜索内容无效")
-                            })?;
+                        let Some(Query { query }) =
+                            serde_json::from_value(arguments)
+                                .ok()
+                                .filter(|input: &Query| {
+                                    !input.query.trim().is_empty()
+                                        && input.query.chars().count() <= 400
+                                })
+                        else {
+                            send_sandbox_reply(
+                                &mut input,
+                                id,
+                                Err(AppErrorDto::new(
+                                    "ai.agent_tool_arguments_invalid",
+                                    "搜索内容无效",
+                                )),
+                            )
+                            .await?;
+                            continue;
+                        };
                         reads.push(async move {
                             let result = match tokio::time::timeout(Duration::from_secs(18), search.search(&query)).await {
                                 Ok(Ok(results)) => Ok(serde_json::json!(results.into_iter().take(5).map(|item| {
@@ -1800,8 +1996,7 @@ where
                             session.tools().iter().any(|tool| tool.name == name)
                         })
                     };
-                    if !allowed
-                        || id.is_empty()
+                    if id.is_empty()
                         || id.len() > 64
                         || name.len() > 64
                         || !mcp_request_ids.insert(id.clone())
@@ -1814,123 +2009,161 @@ where
                     let call_started = std::time::Instant::now();
                     tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), "Agent MCP call started");
-                    let cached = if let Some(store) = journal {
-                        store.begin_operation(&call_id, &name, &arguments).await?
+                    let cached = if !allowed {
+                        Err(AppErrorDto::new(
+                            "mcp_plugin.tool_not_allowed",
+                            "本轮未授权该 MCP 工具",
+                        ))
+                    } else if let Some(store) = journal {
+                        store.begin_mcp_operation(&call_id, &name, &arguments).await
                     } else {
-                        None
+                        Ok(None)
                     };
-                    let (output, is_error) = if let Some(receipt) = cached {
-                        receipt
-                    } else {
-                        let reply = if management {
-                            let manager = mcp_manager.as_mut().ok_or_else(|| {
-                                AppErrorDto::new("ai.agent_tool_not_allowed", "本轮无法管理 MCP")
-                            })?;
-                            managing.store(true, std::sync::atomic::Ordering::Release);
-                            let reply = async {
-                                if let Some((plugin_id, name)) =
-                                    manager.connection_consent(&arguments).await?
-                                {
-                                    if !super::agent_questions::approve_operation(
-                                        command_permission,
-                                        cancellation,
-                                        &mut on_event,
-                                        || QuestionSession::mcp_connection(&name),
+                    let (output, is_error) = match cached {
+                        Ok(Some(receipt)) => receipt,
+                        Err(error) if error.code == "ai.agent_operation_uncertain" => (
+                            format!(
+                                "{}: {}。先通过只读查询核对目标状态，再继续能独立完成的步骤",
+                                error.code, error.message
+                            ),
+                            true,
+                        ),
+                        Err(error)
+                            if matches!(
+                                error.code.as_str(),
+                                "mcp_plugin.tool_not_allowed" | "ai.agent_tool_arguments_too_large"
+                            ) =>
+                        {
+                            (format!("{}: {}", error.code, error.message), true)
+                        }
+                        Err(error) => return Err(error),
+                        Ok(None) => {
+                            let reply = if management {
+                                let manager = mcp_manager.as_mut().ok_or_else(|| {
+                                    AppErrorDto::new(
+                                        "ai.agent_tool_not_allowed",
+                                        "本轮无法管理 MCP",
                                     )
-                                    .await?
+                                })?;
+                                managing.store(true, std::sync::atomic::Ordering::Release);
+                                let reply = async {
+                                    if let Some((plugin_id, name)) =
+                                        manager.connection_consent(&arguments).await?
+                                    {
+                                        if !super::agent_questions::approve_operation(
+                                            command_permission,
+                                            cancellation,
+                                            &mut on_event,
+                                            || QuestionSession::mcp_connection(&name),
+                                        )
+                                        .await?
+                                        {
+                                            return Err(AppErrorDto::new(
+                                                "mcp_plugin.tool_not_allowed",
+                                                "本次连接未获用户授权",
+                                            ));
+                                        }
+                                        manager.approve_connection(plugin_id);
+                                    }
+                                    if let Some((title, details)) =
+                                        manager.github_write(&arguments).await?
+                                        && !super::project_git::confirm(
+                                            command_permission,
+                                            title,
+                                            details,
+                                            cancellation,
+                                            &mut on_event,
+                                        )
+                                        .await?
                                     {
                                         return Err(AppErrorDto::new(
-                                            "mcp_plugin.tool_not_allowed",
-                                            "本次连接未获用户授权",
+                                            "ai.project_git_declined",
+                                            "本次 GitHub 写入未获确认",
                                         ));
                                     }
-                                    manager.approve_connection(plugin_id);
+                                    manager.call(arguments, cancellation).await
                                 }
-                                if let Some((title, details)) =
-                                    manager.github_write(&arguments).await?
-                                    && !super::project_git::confirm(
-                                        command_permission,
-                                        title,
-                                        details,
-                                        cancellation,
-                                        &mut on_event,
+                                .await;
+                                managing.store(false, std::sync::atomic::Ordering::Release);
+                                if cancellation.is_cancelled() {
+                                    return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                                }
+                                idle = tokio::time::Instant::now() + idle_window;
+                                reply
+                            } else {
+                                let session = mcp_session.ok_or_else(|| {
+                                    AppErrorDto::new(
+                                        "ai.agent_tool_not_allowed",
+                                        "本轮未选择 MCP 服务",
                                     )
-                                    .await?
-                                {
-                                    return Err(AppErrorDto::new(
-                                        "ai.project_git_declined",
-                                        "本次 GitHub 写入未获确认",
-                                    ));
+                                })?;
+                                let confirmation = session.github_write(&name, &arguments).await;
+                                if matches!(confirmation, Ok(Some(_))) {
+                                    managing.store(true, std::sync::atomic::Ordering::Release);
                                 }
-                                manager.call(arguments, cancellation).await
-                            }
-                            .await;
-                            managing.store(false, std::sync::atomic::Ordering::Release);
-                            if cancellation.is_cancelled() {
-                                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
-                            }
-                            idle = tokio::time::Instant::now() + idle_window;
-                            reply
-                        } else {
-                            let session = mcp_session.ok_or_else(|| {
-                                AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未选择 MCP 服务")
-                            })?;
-                            let confirmation = session.github_write(&name, &arguments).await;
-                            if matches!(confirmation, Ok(Some(_))) {
-                                managing.store(true, std::sync::atomic::Ordering::Release);
-                            }
-                            let reply = async {
-                                if let Some((title, details)) = confirmation?
-                                    && !super::project_git::confirm(
-                                        command_permission,
-                                        title,
-                                        details,
-                                        cancellation,
-                                        &mut on_event,
-                                    )
-                                    .await?
-                                {
-                                    return Err(AppErrorDto::new(
-                                        "ai.project_git_declined",
-                                        "本次 GitHub 写入未获确认",
-                                    ));
+                                let reply = async {
+                                    if let Some((title, details)) = confirmation?
+                                        && !super::project_git::confirm(
+                                            command_permission,
+                                            title,
+                                            details,
+                                            cancellation,
+                                            &mut on_event,
+                                        )
+                                        .await?
+                                    {
+                                        return Err(AppErrorDto::new(
+                                            "ai.project_git_declined",
+                                            "本次 GitHub 写入未获确认",
+                                        ));
+                                    }
+                                    session.call(&name, arguments).await
                                 }
-                                session.call(&name, arguments).await
-                            }
-                            .await;
-                            managing.store(false, std::sync::atomic::Ordering::Release);
-                            idle = tokio::time::Instant::now() + idle_window;
-                            if cancellation.is_cancelled() {
-                                return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
-                            }
-                            reply
-                        };
-                        tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
+                                .await;
+                                managing.store(false, std::sync::atomic::Ordering::Release);
+                                idle = tokio::time::Instant::now() + idle_window;
+                                if cancellation.is_cancelled() {
+                                    return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+                                }
+                                reply
+                            };
+                            tracing::info!(target: "ai_agent::diagnostics", tool = ?name,
                         call_index = mcp_request_ids.len(), elapsed_ms = call_started.elapsed().as_millis() as u64,
                         is_error = reply.as_ref().map(|value| value.is_error).unwrap_or(true),
                         error_code = reply.as_ref().err().map(|error| error.code.as_str()),
                         "Agent MCP call finished");
-                        let (output, is_error) = match reply {
-                            Ok(reply) => (reply.output, reply.is_error),
-                            // Keep the operation intent without a receipt. Regeneration consults
-                            // this same journal before it can dispatch another write.
-                            Err(error)
-                                if matches!(
-                                    error.code.as_str(),
-                                    "mcp_plugin.connection_closed" | "mcp_plugin.tool_timeout"
-                                ) =>
-                            {
-                                return Err(AppErrorDto::new(
-                                    "ai.agent_operation_uncertain",
-                                    "MCP 连接中断，已发出的工具操作结果待核对。请先检查目标状态",
-                                ));
+                            let (output, is_error, confirmed) = match reply {
+                                Ok(reply) => (reply.output, reply.is_error, true),
+                                // Keep the operation intent without a receipt. Regeneration consults
+                                // this same journal before it can dispatch another write.
+                                Err(error)
+                                    if matches!(
+                                        error.code.as_str(),
+                                        "mcp_plugin.connection_closed"
+                                            | "mcp_plugin.tool_timeout"
+                                            | "mcp_plugin.tool_call_failed"
+                                            | "mcp_plugin.tool_result_invalid"
+                                            | "mcp_plugin.tool_result_too_large"
+                                    ) =>
+                                {
+                                    (
+                                        format!(
+                                            "ai.agent_operation_uncertain: {}。先只读核对已派发操作的实际结果，再继续能独立完成的步骤",
+                                            error.message
+                                        ),
+                                        true,
+                                        false,
+                                    )
+                                }
+                                Err(error) => {
+                                    (format!("{}: {}", error.code, error.message), true, true)
+                                }
+                            };
+                            if confirmed && let Some(store) = journal {
+                                store.finish_operation(&call_id, &output, is_error).await?;
                             }
-                            Err(error) => (format!("{}: {}", error.code, error.message), true),
-                        };
-                        if let Some(store) = journal {
-                            store.finish_operation(&call_id, &output, is_error).await?;
+                            (output, is_error)
                         }
-                        (output, is_error)
                     };
                     let mut response = serde_json::to_vec(&serde_json::json!({
                         "mcpResult": { "id": id, "output": output, "isError": is_error },
@@ -1949,7 +2182,7 @@ where
                             .as_ref()
                             .is_some_and(|id| id.len() > 128)
                         || call.name.len() > 64
-                        || call.arguments.len() > 16 * 1024
+                        || call.arguments.len() > MAX_TOOL_ARGUMENT_BYTES
                         || call
                             .output
                             .as_ref()
@@ -2023,7 +2256,14 @@ where
                         (current.input, current.output)
                     } else {
                         match journal {
-                            Some(store) => store.latest_context_usage().await?,
+                            Some(store) => match store.latest_context_usage().await {
+                                Ok(usage) => usage,
+                                Err(error) => {
+                                    tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                                        "Unable to read optional context usage");
+                                    None
+                                }
+                            },
                             None => None,
                         }
                         .unwrap_or((Some(input_tokens), Some(output_tokens)))
@@ -2037,7 +2277,20 @@ where
                         },
                     ));
                 }
-                AgentEvent::Error { code } => {
+                AgentEvent::Error { code, budget } => {
+                    if code == "ai.agent_checkpoint_timeout" && journal.is_some() {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_process_lost",
+                            "Agent 等待宿主回执超时",
+                        ));
+                    }
+                    if code == "ai.agent_step_limit" && budget.len() <= 5 {
+                        for item in budget.into_iter().filter(|item| item.used >= item.limit) {
+                            tracing::info!(target: "ai_agent::diagnostics",
+                                dimension = ?item.dimension, used = item.used, limit = item.limit,
+                                "Agent budget exhausted");
+                        }
+                    }
                     return Err(failed_step
                         .filter(|error| error.code == code)
                         .unwrap_or_else(|| runtime_error(&code)));
@@ -2112,6 +2365,23 @@ fn runtime_error(code: &str) -> AppErrorDto {
     let (code, message) = match code {
         "ai.agent_checkpoint_missing" => ("ai.agent_checkpoint_missing", "缺少本轮已提交的检查点"),
         "ai.agent_checkpoint_invalid" => ("ai.agent_checkpoint_invalid", "检查点格式或版本不兼容"),
+        "ai.agent_checkpoint_timeout" => ("ai.agent_checkpoint_timeout", "检查点存储暂未响应"),
+        "ai.agent_skill_start_failed" => {
+            ("ai.agent_skill_start_failed", "本轮未加载本地 Skill 注册表")
+        }
+        "ai.agent_memory_unavailable" => {
+            ("ai.agent_memory_unavailable", "本轮暂时无法读取桌面记忆")
+        }
+        "ai.agent_image_unavailable" => (
+            "ai.agent_image_unavailable",
+            "部分生图结果未能验证或保存，可在回复中查看已保存的图片",
+        ),
+        "ai.agent_evidence_unavailable" => {
+            ("ai.agent_evidence_unavailable", "工具证据存储暂不可用")
+        }
+        "ai.agent_operation_uncertain" => {
+            ("ai.agent_operation_uncertain", "已派发的工具操作结果待核对")
+        }
         "ai.authentication_failed" => ("ai.authentication_failed", "模型鉴权失败，请检查 API Key"),
         "ai.model_dns_failed" => ("ai.model_dns_failed", "无法通过 DNS 解析模型服务的地址"),
         "ai.unsupported_media" => (
@@ -2153,6 +2423,10 @@ fn runtime_error(code: &str) -> AppErrorDto {
         ),
         "ai.response_too_large" => ("ai.response_too_large", "Agent 回复超过大小上限"),
         "ai.agent_timeout" => ("ai.agent_timeout", "Agent 响应超时"),
+        "ai.agent_model_timeout" => (
+            "ai.agent_model_timeout",
+            "等待模型响应超过 6 分钟，已保留确认的进度",
+        ),
         "ai.context_compression_invalid_output" => (
             "ai.context_compression_invalid_output",
             "摘要格式不完整，原有摘要已保留",
@@ -2173,9 +2447,12 @@ fn runtime_error(code: &str) -> AppErrorDto {
         ),
         "ai.agent_tool_not_allowed" => ("ai.agent_tool_not_allowed", "Agent 请求了未注册的工具"),
         "ai.agent_protocol_error" => ("ai.agent_protocol_error", "Agent 内部通信格式无效"),
-        "ai.agent_tool_arguments_invalid" => (
-            "ai.agent_tool_arguments_invalid",
-            "Agent 工具参数无效或超过上限",
+        "ai.agent_tool_arguments_invalid" => {
+            ("ai.agent_tool_arguments_invalid", "Agent 工具参数无效")
+        }
+        "ai.agent_tool_arguments_too_large" => (
+            "ai.agent_tool_arguments_too_large",
+            "Agent 单次工具调用参数超过 2 MiB 上限",
         ),
         "ai.agent_tool_result_invalid" => {
             ("ai.agent_tool_result_invalid", "Agent 工具结果格式无效")
@@ -2198,12 +2475,14 @@ fn runtime_error(code: &str) -> AppErrorDto {
     if matches!(
         code,
         "ai.agent_timeout"
+            | "ai.agent_model_timeout"
             | "ai.rate_limited"
             | "ai.provider_unavailable"
             | "ai.model_dns_failed"
             | "ai.agent_probe_unreachable"
             | "ai.network_failed"
             | "ai.provider_stream_failed"
+            | "ai.agent_checkpoint_timeout"
     ) {
         error.retryable()
     } else {
@@ -2214,6 +2493,28 @@ fn runtime_error(code: &str) -> AppErrorDto {
 #[cfg(test)]
 mod runtime_path_tests {
     use super::{AgentEvent, AgentToolCall, AgentToolStatus, HashMap, begin_tool, finish_tool};
+
+    #[test]
+    fn model_wait_survives_parallel_completion_and_retry_after() {
+        use super::{DiagnosticOutcome::*, Duration, ProtocolWait};
+        let mut wait = ProtocolWait::default();
+        assert_eq!(super::super::service::AGENT_MODEL_TIMEOUT.as_secs(), 360);
+        assert_eq!(wait.window(), Duration::from_secs(90));
+        wait.model(24, &Started).unwrap();
+        wait.model(25, &Started).unwrap();
+        assert_eq!(wait.window(), Duration::from_secs(375));
+        wait.model(24, &Completed).unwrap();
+        assert_eq!(wait.window(), Duration::from_secs(375));
+        wait.model(25, &Failed).unwrap();
+        assert_eq!(wait.window(), Duration::from_secs(90));
+        wait.reconnect(1);
+        assert_eq!(wait.window(), Duration::from_secs(375));
+        wait.reconnect(0);
+        assert_eq!(wait.window(), Duration::from_secs(90));
+        let error = super::runtime_error("ai.agent_model_timeout");
+        assert!(error.retryable);
+        assert_ne!(error.code, "ai.agent_operation_uncertain");
+    }
 
     #[tokio::test]
     async fn missing_agent_resources_report_repairable_installation_error() {
@@ -2265,6 +2566,21 @@ mod runtime_path_tests {
         begin_tool(&mut tools, &third, true, true).unwrap();
         read.status = AgentToolStatus::Completed;
         finish_tool(&mut tools, &mut read).unwrap();
+    }
+
+    #[test]
+    fn budget_limit_frame_preserves_legacy_and_structured_evidence() {
+        let legacy = r#"{"type":"error","code":"ai.agent_step_limit"}"#;
+        assert!(matches!(serde_json::from_str::<AgentEvent>(legacy),
+            Ok(AgentEvent::Error { budget, .. }) if budget.is_empty()));
+        let typed = r#"{"type":"error","code":"ai.agent_step_limit","budget":[{"dimension":"input_tokens","used":120010,"limit":120000}]}"#;
+        let event = serde_json::from_str::<AgentEvent>(typed).unwrap();
+        assert!(matches!(event, AgentEvent::Error { budget, .. }
+            if budget.len() == 1 && matches!(budget[0].dimension, super::BudgetDimension::InputTokens)
+                && budget[0].used == 120010 && budget[0].limit == 120000));
+        assert!(
+            serde_json::from_str::<AgentEvent>(&typed.replace("input_tokens", "unknown")).is_err()
+        );
     }
 
     #[test]

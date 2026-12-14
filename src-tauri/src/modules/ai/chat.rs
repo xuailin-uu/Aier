@@ -899,6 +899,7 @@ struct AiChatInner {
     shutting_down: AtomicBool,
     pool: Option<SqlitePool>,
     attachment_root: PathBuf,
+    agent_lease_root: PathBuf,
     tasks: TaskRegistry,
     active: Mutex<HashMap<String, ActiveChatTask>>,
     starting: Mutex<HashMap<String, StartingChatTask>>,
@@ -912,7 +913,7 @@ pub(crate) struct ActiveChatTask {
     reconnect_attempt: Arc<Mutex<u8>>,
     sequence: Arc<AtomicU32>,
     todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
-    resume: bool,
+    pub(super) resume: bool,
     trace: Option<Arc<super::agent_trace::TaskTrace>>,
     task: AiChatTask,
     cancellation: CancellationToken,
@@ -941,6 +942,10 @@ pub(crate) struct ActiveChatTask {
 }
 
 impl ActiveChatTask {
+    pub(super) fn saved_image_count(&self) -> usize {
+        self.model_images.lock().len()
+    }
+
     pub(super) fn reply_surface_position(&self) -> (String, u32, u32) {
         let _guard = self.event_lock.lock();
         send_unsent_text_unlocked(self);
@@ -1075,6 +1080,7 @@ impl AiChatService {
                 shutting_down: AtomicBool::new(false),
                 pool: persistence.pool_handle(),
                 attachment_root: app_data.join("ai-chat-attachments"),
+                agent_lease_root: app_data.join("ai-agent-leases"),
                 tasks,
                 active: Mutex::new(HashMap::new()),
                 starting: Mutex::new(HashMap::new()),
@@ -1141,6 +1147,31 @@ impl AiChatService {
         self.inner.trace_exporter.shutdown().await;
     }
 
+    async fn lock_agent_thread(&self, thread: &str) -> AppResult<Option<std::fs::File>> {
+        let id = uuid::Uuid::parse_str(thread)
+            .app_error("ai.agent_checkpoint_invalid", "任务会话 ID 无效")?;
+        let directory = self.inner.agent_lease_root.clone();
+        super::projects::blocking(self.inner.blocking_slots.clone(), move || {
+            std::fs::create_dir_all(&directory)
+                .app_error("ai.agent_recovery_unavailable", "无法准备会话恢复锁")?;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(directory.join(id.to_string()))
+                .app_error("ai.agent_recovery_unavailable", "无法打开会话恢复锁")?;
+            match file.try_lock() {
+                Ok(()) => Ok(Some(file)),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(std::fs::TryLockError::Error(error)) => {
+                    Err(error).app_error("ai.agent_recovery_unavailable", "无法获得会话恢复锁")
+                }
+            }
+        })
+        .await
+    }
+
     pub async fn resume_agent_tasks(&self, ai: Arc<AiService>) -> AppResult<()> {
         for row in AgentJournal::interrupted(self.pool()?).await? {
             if self
@@ -1155,6 +1186,9 @@ impl AiChatService {
             let result: AppResult<()> =
                 async {
                     let thread = row.get::<String, _>("thread_id");
+                    let Some(lease) = self.lock_agent_thread(&thread).await? else {
+                        return Ok(());
+                    };
                     let id = row.get::<String, _>("task_id");
                     let options: RunOptions = serde_json::from_str(row.get("options"))
                         .app_error("ai.agent_checkpoint_invalid", "任务配置无法恢复")?;
@@ -1235,7 +1269,14 @@ impl AiChatService {
                         model_images: Arc::new(Mutex::new(message.attachments)),
                         ..ActiveChatTask::new(task, reservation.cancellation(), None)
                     };
-                    self.activate_generation(ai.clone(), None, reservation, active, options.model);
+                    self.activate_generation(
+                        ai.clone(),
+                        None,
+                        reservation,
+                        active,
+                        options.model,
+                        Some(lease),
+                    );
                     Ok(())
                 }
                 .await;
@@ -3113,6 +3154,17 @@ impl AiChatService {
         if let Some(trace) = &trace {
             trace.model(&model.model_id);
         }
+        let lease = if agent_mode && !request.context_compression {
+            Some(
+                self.lock_agent_thread(&request.conversation_id)
+                    .await?
+                    .ok_or_else(|| {
+                        AppErrorDto::new("ai.agent_busy", "该会话的 Agent 任务已由另一进程接管")
+                    })?,
+            )
+        } else {
+            None
+        };
         let (user, assistant) = cancellable_chat_start(&startup_cancellation, async {
             if let Some(assistant_id) = request.regenerate_assistant_message_id.as_deref() {
                 self.prepare_regeneration_message(
@@ -3226,7 +3278,7 @@ impl AiChatService {
             additional,
             ..ActiveChatTask::new(task.clone(), registration.cancellation, Some(channel))
         };
-        self.activate_generation(ai, web_search, reservation, active, model.id);
+        self.activate_generation(ai, web_search, reservation, active, model.id, lease);
         Ok(task)
     }
 
@@ -3237,6 +3289,7 @@ impl AiChatService {
         reservation: StartReservation,
         active: ActiveChatTask,
         model: String,
+        lease: Option<std::fs::File>,
     ) {
         self.inner
             .active
@@ -3256,6 +3309,7 @@ impl AiChatService {
         let worker_active = active.clone();
         let mut handle = active.abort_handle.lock();
         *handle = Some(tauri::async_runtime::spawn(async move {
+            let _lease = lease;
             service
                 .run_generation(ai, web_search, worker_active, model)
                 .await;
@@ -3674,25 +3728,46 @@ impl AiChatService {
                 _ = active.cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
             }
         };
-        if outcome
-            .as_ref()
-            .is_err_and(|err| err.code == "ai.agent_process_lost")
+        while active.agent_mode
+            && outcome.as_ref().is_err_and(|error| {
+                matches!(
+                    error.code.as_str(),
+                    "ai.agent_process_lost" | "ai.agent_model_timeout"
+                )
+            })
             && !active.cancellation.is_cancelled()
         {
-            let mut resumed = active.clone();
-            resumed.resume = true;
-            outcome = async {
+            let recovery = async {
                 AgentJournal::new(
                     self.pool()?,
                     &active.task.conversation_id,
                     &active.task.task_id,
                 )
-                .claim_resume()
-                .await?;
-                self.execute_generation(&ai, web_search.as_deref(), &resumed, &model_id)
-                    .await
+                .claim_worker_recovery()
+                .await
             }
             .await;
+            match recovery {
+                Ok(resume) => {
+                    let mut next = active.clone();
+                    next.resume = resume;
+                    tracing::info!(target: "ai_agent::diagnostics", resume,
+                        cause = outcome.as_ref().err().map(|e| e.code.as_str()),
+                        "Recovering the same Agent task from the last committed step");
+                    outcome = self
+                        .execute_generation(&ai, web_search.as_deref(), &next, &model_id)
+                        .await;
+                }
+                Err(error) if error.code == "ai.agent_recovery_unavailable" => {
+                    tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                        "Agent worker recovery could not claim a safe attempt");
+                    break;
+                }
+                Err(error) => {
+                    outcome = Err(error);
+                    break;
+                }
+            }
         }
         worker_stop.cancel();
         if active.cancellation.is_cancelled() {
@@ -3726,7 +3801,12 @@ impl AiChatService {
                 }
             }
             if let Err(error) = self.persist_agent_tools(&active).await {
-                outcome = Err(error);
+                if outcome.is_ok() {
+                    outcome = Err(error);
+                } else {
+                    tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                        "Unable to persist tools after the run was interrupted");
+                }
             }
         }
         match outcome {
@@ -3753,11 +3833,14 @@ impl AiChatService {
                     },
                     trimmed_turns,
                 };
+                let mut todos = active.todos.lock().clone();
+                super::agent::AgentTodo::settle(&mut todos);
                 let completion = self.complete_assistant(
                     &active.task.assistant_message_id,
                     &result.text,
                     &usage,
                     &result,
+                    &todos,
                 );
                 let completion_result = tokio::select! {
                     biased;
@@ -3777,7 +3860,16 @@ impl AiChatService {
                         .tasks
                         .set_state(&active.task.task_id, TaskState::Completed);
                     self.finish_task(&active, AiChatTaskStatus::Completed);
-                    match self.message(&active.task.assistant_message_id).await {
+                    let message_id = &active.task.assistant_message_id;
+                    let message = match self.message(message_id).await {
+                        Err(error) if active.agent_mode && error.code == "ai.chat_read_failed" => {
+                            tokio::time::timeout(Duration::from_secs(2), self.message(message_id))
+                                .await
+                                .unwrap_or(Err(error))
+                        }
+                        result => result,
+                    };
+                    match message {
                         Ok(message) => {
                             send_active(&active, AiChatStreamPayload::Usage { usage });
                             send_active(&active, AiChatStreamPayload::Completed { message });
@@ -3796,7 +3888,7 @@ impl AiChatService {
                     }
                 }
             }
-            Err(error) if error.code == "ai.cancelled" => {
+            Err(error) if matches!(error.code.as_str(), "ai.cancelled" | "app.shutting_down") => {
                 self.finish_cancelled_generation(&active).await;
             }
             Err(error) => {
@@ -4515,23 +4607,43 @@ impl AiChatService {
                 .map(|message| message.token_estimate)
                 .sum::<u64>();
             if review.is_none() && total_tokens > target {
-                self.compress_conversation_history(
-                    ai,
-                    active,
-                    model_id,
-                    target,
-                    current_tokens,
-                    true,
-                )
-                .await?;
-                messages = self
-                    .request_history(&active.task.conversation_id, history_end)
-                    .await?;
-                if messages
-                    .iter()
-                    .map(|message| message.token_estimate)
-                    .sum::<u64>()
-                    > target
+                let compression = self
+                    .compress_conversation_history(
+                        ai,
+                        active,
+                        model_id,
+                        target,
+                        current_tokens,
+                        true,
+                    )
+                    .await;
+                match compression {
+                    Ok(_) => {
+                        messages = self
+                            .request_history(&active.task.conversation_id, history_end)
+                            .await?;
+                    }
+                    Err(error)
+                        if active.agent_mode
+                            && !matches!(
+                                error.code.as_str(),
+                                "ai.cancelled"
+                                    | "app.shutting_down"
+                                    | "ai.chat_read_failed"
+                                    | "ai.chat_write_failed"
+                            ) =>
+                    {
+                        tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                            "Conversation compression failed; the Agent will prepare its own context window");
+                    }
+                    Err(error) => return Err(error),
+                }
+                if !active.agent_mode
+                    && messages
+                        .iter()
+                        .map(|message| message.token_estimate)
+                        .sum::<u64>()
+                        > target
                 {
                     return Err(AppErrorDto::new(
                         "ai.context_compression_insufficient",
@@ -4564,7 +4676,11 @@ impl AiChatService {
                 "chat request history prepared"
             );
         }
-        if let Some(query) = active.web_search_query.as_deref() {
+        if let Some(query) = active
+            .web_search_query
+            .as_deref()
+            .filter(|_| !active.resume)
+        {
             let web_search_started = Instant::now();
             let searching = AiChatWebSearch {
                 query: query.to_string(),
@@ -4677,6 +4793,10 @@ impl AiChatService {
                 Ok(_) => {
                     let failed = failed_web_search(query);
                     self.publish_web_search(active, &failed).await;
+                    if active.agent_mode {
+                        append_web_search_material(&mut messages,
+                            "本轮主动联网搜索没有得到可核验的来源。可以继续用已授权来源查证或完成独立部分，说明目前缺少的在线证据。".into());
+                    }
                     tracing::warn!(
                         target: "web_search::performance",
                         operation_id = %active.task.task_id,
@@ -4700,8 +4820,12 @@ impl AiChatService {
                     );
                     let failed = failed_web_search(query);
                     self.publish_web_search(active, &failed).await;
+                    if active.cancellation.is_cancelled() {
+                        return Err(chat_cancelled_error());
+                    }
                     if active.agent_mode {
-                        return Err(error);
+                        append_web_search_material(&mut messages,
+                            "本轮主动联网搜索未取得结果。使用其他已授权的证据来源并继续独立步骤，说明目前无法核验的在线信息。".into());
                     }
                 }
             }
@@ -5241,7 +5365,15 @@ impl AiChatService {
         conversation_id: &str,
         before_sequence: Option<u32>,
     ) -> AppResult<Vec<RequestHistoryMessage>> {
-        let summary = self.context_summary(conversation_id).await?;
+        let agent_history = before_sequence.is_some();
+        let summary = match self.context_summary(conversation_id).await {
+            Err(error) if agent_history && error.code == "ai.chat_invalid_data" => {
+                tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                    "Ignoring an invalid stored summary and reading the original messages");
+                None
+            }
+            value => value?,
+        };
         let after_sequence = summary
             .as_ref()
             .map_or(-1_i64, |value| i64::from(value.through_sequence));
@@ -5249,8 +5381,13 @@ impl AiChatService {
             .as_ref()
             .map_or_else(Vec::new, |value| context_summary_memory(&value.summary));
         output.extend(
-            self.history_range(conversation_id, after_sequence, before_sequence)
-                .await?,
+            self.history_range(
+                conversation_id,
+                after_sequence,
+                before_sequence,
+                agent_history,
+            )
+            .await?,
         );
         Ok(output)
     }
@@ -5260,6 +5397,7 @@ impl AiChatService {
         conversation_id: &str,
         after_sequence: i64,
         before_sequence: Option<u32>,
+        allow_unreadable_attachments: bool,
     ) -> AppResult<Vec<RequestHistoryMessage>> {
         let rows = sqlx::query(
             "SELECT id,sequence,role,content,tool_calls_json FROM ai_chat_messages \
@@ -5306,26 +5444,40 @@ impl AiChatService {
                 parts.push(AiChatRequestPart::Text(content.clone()));
             }
             for attachment in attachments {
-                let bytes = tokio::fs::read(self.attachment_path(&attachment.storage_key)?)
+                let raw = tokio::fs::read(self.attachment_path(&attachment.storage_key)?)
                     .await
-                    .app_error("ai.attachment_read_failed", "无法读取聊天附件")?;
-                match attachment.public.kind {
-                    AiChatAttachmentKind::Image => {
+                    .app_error("ai.attachment_read_failed", "无法读取聊天附件");
+                let result = match (attachment.public.kind, raw) {
+                    (_, Err(error)) => Err(error),
+                    (AiChatAttachmentKind::Image, Ok(bytes)) => {
                         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-                        parts.push(AiChatRequestPart::ImageDataUrl(format!(
+                        Ok(AiChatRequestPart::ImageDataUrl(format!(
                             "data:{};base64,{}",
                             attachment.public.media_type, encoded
-                        )));
+                        )))
                     }
-                    AiChatAttachmentKind::Text => {
-                        let text = String::from_utf8(bytes).map_err(|_| {
+                    (AiChatAttachmentKind::Text, Ok(bytes)) => String::from_utf8(bytes)
+                        .map(|text| {
+                            AiChatRequestPart::FileText(format!(
+                                "--- 附件：{} ---\n{}\n--- 附件结束 ---",
+                                attachment.public.file_name, text
+                            ))
+                        })
+                        .map_err(|_| {
                             AppErrorDto::new("ai.attachment_invalid_utf8", "文本附件不是有效 UTF-8")
-                        })?;
-                        parts.push(AiChatRequestPart::FileText(format!(
-                            "--- 附件：{} ---\n{}\n--- 附件结束 ---",
-                            attachment.public.file_name, text
+                        }),
+                };
+                match result {
+                    Ok(part) => parts.push(part),
+                    Err(error) if allow_unreadable_attachments => {
+                        tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                            "Continuing with other inputs after an attachment could not be opened");
+                        parts.push(AiChatRequestPart::Text(format!(
+                            "附件 {:?} 当前不可读。可以继续使用其他可核验的输入，说明仍需要该附件的步骤。",
+                            attachment.public.file_name
                         )));
                     }
+                    Err(error) => return Err(error),
                 }
             }
             let token_estimate = estimate_parts(&parts);
@@ -5449,6 +5601,7 @@ impl AiChatService {
                 &active.task.conversation_id,
                 after_sequence,
                 Some(before_sequence),
+                active.agent_mode && automatic,
             )
             .await?;
         let mut retained_tokens = 0;
@@ -5910,13 +6063,37 @@ impl AiChatService {
         content: &str,
         usage: &AiChatUsage,
         result: &AiStreamResult,
+        todos: &[super::agent::AgentTodo],
     ) -> AppResult<()> {
         let snapshot = serde_json::to_string(&result.model)
             .app_error("ai.chat_write_failed", "无法保存模型快照")?;
-        sqlx::query("UPDATE ai_chat_messages SET content=?,status='completed',model_snapshot=?,input_tokens=?,output_tokens=?,context_limit=?,retained_context_tokens=?,context_breakdown_json=?,trimmed_turns=?,updated_at=? WHERE id=? AND status='streaming'")
-            .bind(content).bind(snapshot).bind(usage.input_tokens).bind(usage.output_tokens).bind(usage.context_limit)
-            .bind(usage.retained_context_tokens).bind(usage.breakdown.map(|v| serde_json::to_string(&v)).transpose().app_error("ai.chat_write_failed", "无法保存上下文分类")?).bind(usage.trimmed_turns).bind(Utc::now().to_rfc3339()).bind(id).execute(self.pool()?).await
-            .app_error("ai.chat_write_failed", "无法保存模型回复")?;
+        let todos =
+            serde_json::to_string(todos).app_error("ai.chat_write_failed", "无法保存待办记录")?;
+        let context_breakdown = usage
+            .breakdown
+            .map(|value| serde_json::to_string(&value))
+            .transpose()
+            .app_error("ai.chat_write_failed", "无法保存上下文分类")?;
+        sqlx::query(
+            "UPDATE ai_chat_messages SET content=?,status='completed',model_snapshot=?, \
+             input_tokens=?,output_tokens=?,context_limit=?,retained_context_tokens=?, \
+             context_breakdown_json=?,trimmed_turns=?,todos_json=?,updated_at=? \
+             WHERE id=? AND status='streaming'",
+        )
+        .bind(content)
+        .bind(snapshot)
+        .bind(usage.input_tokens)
+        .bind(usage.output_tokens)
+        .bind(usage.context_limit)
+        .bind(usage.retained_context_tokens)
+        .bind(context_breakdown)
+        .bind(usage.trimmed_turns)
+        .bind(todos)
+        .bind(Utc::now().to_rfc3339())
+        .bind(id)
+        .execute(self.pool()?)
+        .await
+        .app_error("ai.chat_write_failed", "无法保存模型回复")?;
         Ok(())
     }
 
@@ -7435,6 +7612,15 @@ fn message_from_row_with_attachments(
         .map(serde_json::from_str)
         .transpose()
         .app_error("ai.chat_invalid_data", "消息联网搜索信息无效")?;
+    let status = AiChatMessageStatus::parse(&status)?;
+    let mut todos: Vec<super::agent::AgentTodo> = serde_json::from_str(
+        row.try_get("todos_json")
+            .app_error("ai.chat_invalid_data", "待办记录无效")?,
+    )
+    .app_error("ai.chat_invalid_data", "待办记录无效")?;
+    if status != AiChatMessageStatus::Streaming {
+        super::agent::AgentTodo::settle(&mut todos);
+    }
     Ok(AiChatMessage {
         steering_positions: serde_json::from_str(
             row.try_get("steering_positions_json")
@@ -7450,11 +7636,7 @@ fn message_from_row_with_attachments(
         agent_failure_code: row
             .try_get("agent_failure_code")
             .app_error("ai.chat_invalid_data", "无法读取任务结束原因")?,
-        todos: serde_json::from_str(
-            row.try_get("todos_json")
-                .app_error("ai.chat_invalid_data", "待办记录无效")?,
-        )
-        .app_error("ai.chat_invalid_data", "待办记录无效")?,
+        todos,
         reply_surfaces: serde_json::from_str(
             row.try_get("charts_json")
                 .app_error("ai.chat_invalid_data", "无法读取回复组件")?,
@@ -7477,7 +7659,7 @@ fn message_from_row_with_attachments(
                 .app_error("ai.chat_invalid_data", "消息无效")?,
         )?,
         role: AiChatRole::parse(&role)?,
-        status: AiChatMessageStatus::parse(&status)?,
+        status,
         generation_kind: AiChatGenerationKind::parse(&generation_kind)?,
         context_compression: row
             .try_get::<i64, _>("is_context_compression")

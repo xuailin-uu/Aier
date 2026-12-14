@@ -5,6 +5,7 @@ use crate::modules::ai::agent::{AgentAction, AgentToolStatus, ControlAgentReques
 use crate::modules::ai::domain::{
     AiApiFormat, AiModel, AiModelCategory, AiModelConfig, GenerationDefaults,
 };
+use crate::modules::mcp_plugins::MAX_TOOL_ARGUMENT_BYTES;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -180,12 +181,52 @@ async fn terminal_message(chat: &AiChatService, task: &AiChatTask) -> AiChatMess
 }
 
 #[cfg(windows)]
+pub(crate) fn mcp_runtime_test_context(
+    persistence: &Persistence,
+    directory: &Path,
+    blocking_slots: Arc<Semaphore>,
+    cancellation: CancellationToken,
+) -> (AiChatService, ActiveChatTask) {
+    let chat = AiChatService::new(
+        persistence,
+        directory,
+        TaskRegistry::default(),
+        blocking_slots,
+        None,
+    );
+    let active = ActiveChatTask::new(
+        AiChatTask {
+            task_id: uuid::Uuid::new_v4().to_string(),
+            conversation_id: String::new(),
+            user_message_id: String::new(),
+            assistant_message_id: String::new(),
+            generation_kind: AiChatGenerationKind::Chat,
+            agent_execution: true,
+            context_compression: false,
+            status: AiChatTaskStatus::Running,
+        },
+        cancellation,
+        None,
+    );
+    (chat, active)
+}
+
+#[cfg(windows)]
 pub(crate) async fn project_mcp_roundtrip(
     base_url: &str,
     services: McpPluginService,
     selected: Vec<String>,
 ) -> AiChatMessage {
-    let (directory, mut chat, ai, model, _) = fixture(base_url).await;
+    let (directory, mut chat, ai, model, _) = project_model_fixture(
+        base_url,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        128_000,
+        512,
+    )
+    .await;
     Arc::get_mut(&mut chat.inner).unwrap().mcp_plugins = Some(services);
     let group = chat
         .create_group(CreateAiChatGroupRequest {
@@ -415,6 +456,52 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
 }
 
 #[tokio::test]
+async fn agent_context_keeps_readable_inputs_when_an_attachment_is_missing() {
+    let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let attached = chat
+        .upload_attachment(UploadAiChatAttachmentRequest {
+            conversation_id: conv.id.clone(),
+            file_name: "details.txt".into(),
+            media_type: "text/plain".into(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode("fixture details"),
+        })
+        .await
+        .unwrap();
+    let mut input = request(&conv.id, "Use the available inputs.");
+    input.attachment_ids = vec![attached.id];
+    let attachments = chat.validate_staged_selection(&input).await.unwrap();
+    let (user, _) = chat
+        .create_generation_messages(&input, &attachments)
+        .await
+        .unwrap();
+    let stored = chat.attachments_for_message(&user.id).await.unwrap();
+    tokio::fs::remove_file(chat.attachment_path(&stored[0].storage_key).unwrap())
+        .await
+        .unwrap();
+
+    let history = chat
+        .request_history(&conv.id, Some(user.sequence + 1))
+        .await
+        .unwrap();
+    let content = history
+        .last()
+        .unwrap()
+        .request
+        .parts
+        .iter()
+        .filter_map(AiChatRequestPart::text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(content.contains("Use the available inputs."));
+    assert!(content.contains("details.txt") && content.contains("当前不可读"));
+    assert_eq!(
+        chat.request_history(&conv.id, None).await.unwrap_err().code,
+        "ai.attachment_read_failed"
+    );
+}
+
+#[tokio::test]
 async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
     let (_directory, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
     let agent = conversation(&chat, true, &model.id).await;
@@ -530,7 +617,7 @@ async fn bounded_provider(
     let worker = tokio::spawn(async move {
         // The two document migrations and independent recall probes need up to 15 requests.
         let mut wait_for_question = false;
-        for _ in 0..16 {
+        'connections: for _ in 0..16 {
             let Ok(Ok((mut stream, _))) = tokio::time::timeout(
                 Duration::from_secs(if wait_for_question { 75 } else { 30 }),
                 listener.accept(),
@@ -542,10 +629,18 @@ async fn bounded_provider(
             let mut bytes = Vec::new();
             let mut buffer = [0_u8; 8192];
             let body = loop {
-                let size = stream.read(&mut buffer).await.expect("read request");
-                if size == 0 {
-                    return;
-                }
+                // An HTTP pool can replace an aborted socket and close the idle
+                // replacement when the worker exits. It is not another request.
+                let size = match stream.read(&mut buffer).await {
+                    Ok(0) if bytes.is_empty() => continue 'connections,
+                    Err(e)
+                        if bytes.is_empty() && e.kind() == std::io::ErrorKind::ConnectionReset =>
+                    {
+                        continue 'connections;
+                    }
+                    Ok(n) if n > 0 => n,
+                    other => panic!("incomplete fixture request: {other:?}"),
+                };
                 bytes.extend_from_slice(&buffer[..size]);
                 assert!(bytes.len() < max_request_bytes);
                 if let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
@@ -568,6 +663,16 @@ async fn bounded_provider(
                 }
             };
             captured.lock().push(body.clone());
+            if body["messages"].as_array().is_some_and(|messages| {
+                messages
+                    .iter()
+                    .any(|m| m["content"] == "model timeout after clock")
+                    && messages.last().is_some_and(|m| m["role"] == "tool")
+            }) && captured.lock().len() == 2
+            {
+                tokio::time::sleep(Duration::from_millis(1650)).await;
+                continue;
+            }
             let offline = body["messages"]
                 .as_array()
                 .and_then(|m| m.last())
@@ -579,7 +684,8 @@ async fn bounded_provider(
             if body["messages"]
                 .as_array()
                 .and_then(|messages| messages.last())
-                .is_some_and(|message| message["content"] == "quota failure fixture")
+                .and_then(|message| message["content"].as_str())
+                .is_some_and(|text| text == "quota failure fixture")
             {
                 let error =
                     r#"{"error":{"code":"insufficient_quota","message":"private-provider-text"}}"#;
@@ -775,7 +881,28 @@ async fn bounded_provider(
                 let (kind, _) = text.strip_prefix("chart fixture ")?.split_once('\n')?;
                 matches!(kind, "line" | "bar").then_some(kind)
             });
-            let delta = if let Some(kind) = chart_kind {
+            let delta = if messages
+                .last()
+                .is_some_and(|m| m["tool_call_id"] == "bounded-write")
+            {
+                json!({"role":"assistant","content":"已完成修正后的写入。"})
+            } else if fs_step > 0
+                && messages
+                    .iter()
+                    .any(|m| m["content"] == "oversized write fixture")
+            {
+                let repairing = last_prompt.contains("cohesive files by responsibility");
+                let mut arguments = json!({"file_path":"/work/academic.js","content":""});
+                let content = if repairing {
+                    let overhead = arguments.to_string().len();
+                    "x".repeat(MAX_TOOL_ARGUMENT_BYTES - overhead)
+                } else {
+                    "界".repeat(MAX_TOOL_ARGUMENT_BYTES.div_ceil(3))
+                };
+                arguments["content"] = json!(content);
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":if repairing {"bounded-write"} else {"large-write"},"type":"function",
+                    "function":{"name":"write_file","arguments":arguments.to_string()}}]})
+            } else if let Some(kind) = chart_kind {
                 if has_tool_result {
                     if let Some((ready, release)) = gate.take() {
                         ready.notify_one();
@@ -856,6 +983,8 @@ async fn bounded_provider(
                     }
                     None => json!({"role":"assistant","content":"done"}),
                 }
+            } else if recovery && last_prompt.starts_with("Reconcile the open todo list") {
+                json!({"role":"assistant", "content":format!("Reply from {model}")})
             } else if recovery && !has_tool_result {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}).to_string()}}]})
             } else if verify {
@@ -2629,7 +2758,20 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     .await
     .unwrap();
     assert_eq!(receipts, 2);
-    assert_eq!(requests.lock().len(), 5);
+    {
+        let captured = requests.lock();
+        assert_eq!(captured.len(), 6);
+        let before = &captured[3]["messages"].as_array().unwrap()[1..];
+        let after = &captured[4]["messages"].as_array().unwrap()[1..];
+        assert_eq!(before.last().unwrap()["tool_call_id"], "verify-1");
+        assert_eq!(before, after);
+        assert!(
+            captured[5]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("Reconcile the open todo list")
+        );
+    }
     let mut regenerate = request(&conv.id, "");
     regenerate.regenerate_assistant_message_id = Some(task.assistant_message_id.clone());
     let regenerated = fresh
@@ -2655,16 +2797,184 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, isolated SQLite and local HTTP fixture"]
+async fn model_timeout_recovers_same_task_without_duplicate_tool() {
+    let (base, requests, server) = mock_provider().await;
+    let (_dir, chat, mut ai, model, _) = fixture(&base).await;
+    Arc::get_mut(&mut ai).unwrap().agent_model_timeout = Duration::from_millis(1200);
+    let conv = conversation(&chat, true, &model.id).await;
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "model timeout after clock"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    let counts: (i64, i64, i64) =
+        sqlx::query_as("SELECT attempts,model_calls,tool_calls FROM ai_agent_runs WHERE task_id=?")
+            .bind(&task.task_id)
+            .fetch_one(chat.pool().unwrap())
+            .await
+            .unwrap();
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{message:?}"
+    );
+    assert_eq!(message.content, "Reply from model-one");
+    assert_eq!(counts, (2, 3, 1));
+    assert_eq!(
+        message
+            .tool_calls
+            .iter()
+            .filter(|c| c.name == "current_datetime")
+            .count(),
+        1
+    );
+    let captured = requests.lock();
+    assert_eq!(captured.len(), 3);
+    let before = &captured[1]["messages"].as_array().unwrap()[1..];
+    let after = &captured[2]["messages"].as_array().unwrap()[1..];
+    assert_eq!(before.last().unwrap()["tool_call_id"], "date-1");
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn g06_process_loss_releases_conversation_lease_and_preserves_the_journal() {
+    use crate::infrastructure::ai_agent_repository::StorageRequest;
+    const ROOT: &str = "TOOLS_DESKTOP_G06_CHILD_DIR";
+    const THREAD: &str = "TOOLS_DESKTOP_G06_CHILD_THREAD";
+    const TASK: &str = "TOOLS_DESKTOP_G06_CHILD_TASK";
+    if let Some(directory) = std::env::var_os(ROOT) {
+        let root = PathBuf::from(directory);
+        let thread = std::env::var(THREAD).unwrap();
+        let id = std::env::var(TASK).unwrap();
+        let persistence =
+            Persistence::for_test(&root.join("agent.sqlite"), Arc::new(TestDataProtector)).await;
+        let child = AiChatService::new(
+            &persistence,
+            &root,
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+            None,
+        );
+        let _lease = child.lock_agent_thread(&thread).await.unwrap().unwrap();
+        let store = AgentJournal::new(child.pool().unwrap(), &thread, &id);
+        let checkpoint = StorageRequest::Put {
+            id: uuid::Uuid::new_v4().to_string(),
+            parent: None,
+            data: ("json".into(), "YQ==".into()),
+            todos: None,
+        };
+        store.storage(checkpoint).await.unwrap();
+        assert_eq!(store.admit_model().await.unwrap(), 1);
+        assert!(
+            store
+                .begin_operation("sandbox-origin", "sandbox.origin", &json!({}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .begin_operation("opaque", "fixture.write", &json!({"key":"D17"}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        std::fs::write(root.join("ready"), b"before snapshot dispatch").unwrap();
+        std::future::pending::<()>().await;
+        return;
+    }
+
+    let (root, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (user, assistant) = chat
+        .create_generation_messages(&request(&conv.id, "isolated G06"), &[])
+        .await
+        .unwrap();
+    let task = uuid::Uuid::new_v4().to_string();
+    let store = AgentJournal::new(chat.pool().unwrap(), &conv.id, &task);
+    let options: RunOptions = serde_json::from_value(json!({
+        "model": model.id, "group": null, "trace_order": null, "plugins": [], "selections": []
+    }))
+    .unwrap();
+    store
+        .start(&user.id, &assistant.id, &options)
+        .await
+        .unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let mut child = tokio::process::Command::new(exe)
+        .arg("g06_process_loss_releases_conversation_lease_and_preserves_the_journal")
+        .env(ROOT, root.path())
+        .env(THREAD, &conv.id)
+        .env(TASK, &task)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !root.path().join("ready").is_file() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "fixture child exited before the saved boundary"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(chat.lock_agent_thread(&conv.id).await.unwrap().is_none());
+    child.kill().await.unwrap();
+    let _lease = chat.lock_agent_thread(&conv.id).await.unwrap().unwrap();
+    store.claim_resume().await.unwrap();
+    assert_eq!(store.admit_model().await.unwrap(), 2);
+    assert_eq!(
+        store
+            .begin_operation("sandbox-origin", "sandbox.origin", &json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_operation_uncertain",
+        "the old generic reservation path incorrectly blocked the read-only recovery"
+    );
+    assert!(store.sandbox_origin().await.unwrap().is_none());
+    let bytes = serde_json::to_string(&super::super::sandbox::Snapshot::default()).unwrap();
+    store
+        .finish_operation("sandbox-origin", &bytes, false)
+        .await
+        .unwrap();
+    assert_eq!(store.sandbox_origin().await.unwrap(), Some((bytes, false)));
+    assert_eq!(
+        store
+            .begin_operation("opaque", "fixture.write", &json!({"key":"D17"}))
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_operation_uncertain"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "bundled agent and loopback provider, isolated SQLite"]
-async fn agent_failure_reason_survives_delivery_history_and_regeneration() {
-    let (base, _requests, provider) = mock_provider().await;
+async fn agent_quota_failure_keeps_the_reason_without_a_duplicate_model_call() {
+    let (base, requests, provider) = mock_provider().await;
     let (_dir, chat, ai, model, _) = fixture(&base).await;
     let conv = conversation(&chat, true, &model.id).await;
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let sink = Channel::new(move |body| {
         if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
             let event: Value = serde_json::from_str(&raw).unwrap();
-            if event["payload"]["type"] == "failed" {
+            if matches!(
+                event["payload"]["type"].as_str(),
+                Some("completed" | "failed")
+            ) {
                 tx.try_send(event["payload"].clone()).unwrap();
             }
         }
@@ -2680,6 +2990,7 @@ async fn agent_failure_reason_survives_delivery_history_and_regeneration() {
         .unwrap();
     provider.abort();
     let _ = provider.await;
+    assert_eq!(live["type"], "failed");
     assert_eq!(live["code"], "ai.insufficient_quota");
     let detail = live["message"].as_str().unwrap();
     assert!(
@@ -2702,8 +3013,13 @@ async fn agent_failure_reason_survives_delivery_history_and_regeneration() {
         .iter()
         .find(|item| item.id == task.assistant_message_id)
         .unwrap();
+    assert_eq!(saved.status, AiChatMessageStatus::Failed);
     assert_eq!(saved.agent_failure_message.as_deref(), Some(detail));
-    assert_eq!(saved.agent_failure_code.as_deref(), live["code"].as_str());
+    assert_eq!(
+        saved.agent_failure_code.as_deref(),
+        Some("ai.insufficient_quota")
+    );
+    assert_eq!(requests.lock().len(), 1);
     let (_, retry) = chat
         .prepare_regeneration_message(&conv.id, &saved.id, AiChatGenerationKind::Chat)
         .await
@@ -2715,7 +3031,7 @@ async fn agent_failure_reason_survives_delivery_history_and_regeneration() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "bundled sidecar and isolated loopback model"]
-async fn t11_network_exhaustion_releases_task_and_regenerates_empty_reply() {
+async fn t11_network_exhaustion_preserves_the_failure_and_allows_regeneration() {
     let (base, requests, server) = mock_provider().await;
     let (_dir, chat, ai, model, _) = fixture(&base).await;
     let conv = conversation(&chat, true, &model.id).await;
@@ -2736,7 +3052,7 @@ async fn t11_network_exhaustion_releases_task_and_regenerates_empty_reply() {
         )
         .await
         .unwrap();
-    let (attempts, failure) = tokio::time::timeout(Duration::from_secs(45), async {
+    let (attempts, reply) = tokio::time::timeout(Duration::from_secs(45), async {
         let mut attempts = Vec::new();
         loop {
             let frame = rx.recv().await.unwrap();
@@ -2752,14 +3068,16 @@ async fn t11_network_exhaustion_releases_task_and_regenerates_empty_reply() {
     .await
     .unwrap();
     assert_eq!(attempts, [1, 2, 3, 4, 5, 0]);
-    assert_eq!(failure["code"], "ai.network_failed");
     assert_eq!(requests.lock().len(), 6);
     let saved = chat.message(&task.assistant_message_id).await.unwrap();
     assert_eq!(saved.status, AiChatMessageStatus::Failed);
-    assert!(saved.content.is_empty());
+    assert_eq!(
+        saved.agent_failure_code.as_deref(),
+        Some("ai.network_failed")
+    );
     assert_eq!(
         saved.agent_failure_message.as_deref(),
-        failure["message"].as_str()
+        reply["message"].as_str()
     );
     let mut retry = request(&conv.id, "");
     retry.regenerate_assistant_message_id = Some(saved.id.clone());
@@ -2773,6 +3091,146 @@ async fn t11_network_exhaustion_releases_task_and_regenerates_empty_reply() {
     assert_eq!(recovered.status, AiChatMessageStatus::Completed);
     assert!(recovered.agent_failure_code.is_none() && !recovered.content.is_empty());
     assert_eq!(requests.lock().len(), 7);
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn terminal_todo_readback_preserves_unfinished_work() {
+    use crate::modules::ai::agent::TodoStatus;
+
+    let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
+    let conversation = conversation(&chat, true, &model.id).await;
+    let (_, message) = chat
+        .create_generation_messages(&request(&conversation.id, "fixture"), &[])
+        .await
+        .unwrap();
+    let raw = json!([
+        {"content":"已核验", "status":"completed"},
+        {"content":"验收浏览器", "status":"in_progress"},
+        {"content":"交付资料", "status":"pending"},
+    ]);
+    sqlx::query("UPDATE ai_chat_messages SET todos_json=? WHERE id=?")
+        .bind(raw.to_string())
+        .bind(&message.id)
+        .execute(chat.pool().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        chat.message(&message.id).await.unwrap().todos[1].status,
+        TodoStatus::InProgress,
+    );
+    chat.finish_assistant(&message.id, "部分已验收", "completed")
+        .await
+        .unwrap();
+    let saved = chat.message(&message.id).await.unwrap();
+    assert_eq!(saved.status, AiChatMessageStatus::Completed);
+    assert_eq!(
+        saved
+            .todos
+            .into_iter()
+            .map(|todo| todo.status)
+            .collect::<Vec<_>>(),
+        [
+            TodoStatus::Completed,
+            TodoStatus::Pending,
+            TodoStatus::Pending
+        ],
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled sidecar and isolated loopback model"]
+async fn oversized_write_is_corrected_in_the_original_graph_with_prior_tool_receipt() {
+    let (base, requests, server) = bounded_provider(None, 3 * 1024 * 1024).await;
+    let (_dir, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        1_000_000,
+        512,
+    )
+    .await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "oversized write fixture"),
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                    let event: Value = serde_json::from_str(&raw).unwrap();
+                    let _ = tx.send(event["payload"].clone());
+                }
+                Ok(())
+            }),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let event = rx.recv().await.unwrap();
+            assert_ne!(event["type"], "failed");
+            if event["type"] == "completed" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let saved = terminal_message(&chat, &task).await;
+    assert_eq!(saved.status, AiChatMessageStatus::Completed);
+    assert!(saved.content.contains("已完成修正后的写入"));
+    assert!(saved.agent_failure_code.is_none());
+    assert_eq!(saved.tool_calls.len(), 2);
+    assert_eq!(saved.tool_calls[0].name, "current_datetime");
+    assert_eq!(saved.tool_calls[0].status, AgentToolStatus::Completed);
+    assert_eq!(saved.tool_calls[1].name, "write_file");
+    assert_eq!(saved.tool_calls[1].status, AgentToolStatus::Completed);
+    assert_eq!(saved.tool_calls[1].id, "bounded-write");
+    assert_eq!(saved.tool_calls[1].arguments.len(), MAX_TOOL_ARGUMENT_BYTES);
+    {
+        let captured = requests.lock();
+        let requests: Vec<_> = captured
+            .iter()
+            .filter(|body| {
+                body["tools"]
+                    .as_array()
+                    .is_some_and(|tools| !tools.is_empty())
+            })
+            .collect();
+        assert_eq!(requests.len(), 4);
+        assert!(
+            requests[2]
+                .to_string()
+                .contains("cohesive files by responsibility")
+        );
+        assert!(
+            requests[2]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["tool_call_id"] == "date-1")
+        );
+        assert!(
+            requests[3]
+                .to_string()
+                .contains("Large historical tool arguments were omitted")
+        );
+        assert!(
+            requests[3]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["tool_call_id"] == "bounded-write")
+        );
+        assert!(!requests[2].to_string().contains("界界"));
+    }
     chat.shutdown();
     chat.wait_for_shutdown().await;
     server.abort();
@@ -2984,6 +3442,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
         .start(&user.id, &assistant.id, &options)
         .await
         .unwrap();
+    assert!(!journal.claim_worker_recovery().await.unwrap());
     let checkpoint = uuid::Uuid::new_v4().to_string();
     let put = |id: &str, todos: Value| {
         serde_json::from_value::<StorageRequest>(
@@ -3074,6 +3533,51 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
             .unwrap_err()
             .code,
         "ai.agent_checkpoint_invalid"
+    );
+    assert!(journal.claim_worker_recovery().await.unwrap());
+    assert_eq!(
+        journal.claim_worker_recovery().await.unwrap_err().code,
+        "ai.agent_recovery_unavailable"
+    );
+    let mut args = json!({"target": "fixture", "value": ""});
+    let overhead = args.to_string().len();
+    let tool = "mcp__fixture__write";
+    args["value"] = json!("x".repeat(MAX_TOOL_ARGUMENT_BYTES + 1 - overhead));
+    assert_eq!(
+        journal
+            .begin_mcp_operation("oversized-mcp-call", tool, &args)
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_tool_arguments_too_large",
+    );
+    args["value"] = json!("x".repeat(MAX_TOOL_ARGUMENT_BYTES - overhead));
+    assert!(
+        journal
+            .begin_mcp_operation("first-dispatch", tool, &args)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let reopened = AgentJournal::new(chat.pool().unwrap(), &conv.id, &journal.task);
+    assert_eq!(
+        reopened
+            .begin_mcp_operation("changed-provider-id", tool, &args)
+            .await
+            .unwrap_err()
+            .code,
+        "ai.agent_operation_uncertain",
+    );
+    journal
+        .finish_operation("first-dispatch", "verified receipt", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened
+            .begin_mcp_operation("first-dispatch", tool, &args)
+            .await
+            .unwrap(),
+        Some(("verified receipt".into(), false)),
     );
     use sha2::{Digest, Sha256};
     let call = "visible-screenshot";
@@ -3443,6 +3947,8 @@ async fn agent_selected_hosted_images_roundtrip() {
         &std::fs::read(std::env::var_os("TOOLBOX_IMAGE_FIXTURE_CONFIG").unwrap()).unwrap(),
     )
     .unwrap();
+    let expected_saved = fixture["expectedSaved"].as_u64().unwrap_or(2) as usize;
+    let expected_failure = fixture["expectedFailureCode"].as_str();
     let model_name = fixture["model"].as_str().unwrap();
     let (_directory, chat, ai, model, _) = model_fixture(
         &format!("http://127.0.0.1:{port}/v1"),
@@ -3484,10 +3990,15 @@ async fn agent_selected_hosted_images_roundtrip() {
     .unwrap();
     assert_eq!(
         message.status,
-        AiChatMessageStatus::Completed,
+        if expected_failure.is_some() {
+            AiChatMessageStatus::Failed
+        } else {
+            AiChatMessageStatus::Completed
+        },
         "{:?}",
-        message.agent_failure_message
+        message.agent_failure_message,
     );
+    assert_eq!(message.agent_failure_code.as_deref(), expected_failure);
     let completed = message
         .tool_calls
         .iter()
@@ -3495,7 +4006,7 @@ async fn agent_selected_hosted_images_roundtrip() {
         .count();
     assert_eq!(
         completed,
-        2,
+        expected_saved,
         "tool records: {:?}",
         message
             .tool_calls
@@ -3503,7 +4014,7 @@ async fn agent_selected_hosted_images_roundtrip() {
             .map(|c| (&c.name, &c.status))
             .collect::<Vec<_>>()
     );
-    assert_eq!(message.attachments.len(), 2);
+    assert_eq!(message.attachments.len(), expected_saved);
     for (index, attachment) in message.attachments.iter().enumerate() {
         let preview = chat.read_attachment_preview(&attachment.id).await.unwrap();
         let bytes = base64::engine::general_purpose::STANDARD

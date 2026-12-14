@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use super::*;
 
 pub(crate) const MAX_AGENT_MCP_TOOLS: usize = 31;
-pub(crate) const MAX_TOOL_PAYLOAD_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOOL_SCHEMAS_BYTES: usize = 512 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(8);
@@ -262,7 +262,8 @@ async fn call_tool(
         .ok_or_else(|| runtime_error("tool_not_allowed", "Agent 请求了未注册的 MCP 工具"))?;
     if !arguments.is_object()
         || !bounded_json(&arguments, 32, &mut 4096)
-        || serde_json::to_vec(&arguments).map_or(true, |bytes| bytes.len() > MAX_TOOL_PAYLOAD_BYTES)
+        || serde_json::to_vec(&arguments)
+            .map_or(true, |bytes| bytes.len() > MAX_TOOL_ARGUMENT_BYTES)
     {
         return Err(runtime_error(
             "tool_arguments_invalid",

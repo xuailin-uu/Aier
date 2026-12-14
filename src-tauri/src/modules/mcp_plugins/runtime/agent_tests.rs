@@ -262,6 +262,30 @@ async fn mcp_agent_rejects_external_schema_references_and_duplicate_tools() {
 }
 
 #[tokio::test]
+async fn mcp_agent_checks_the_serialized_argument_boundary() {
+    let mut tool = probe();
+    tool["inputSchema"]["properties"]["value"] = json!({"type": "string"});
+    let mut fixture = Fixture::new(vec![tool], json!({"content": []})).await;
+    (&mut fixture.ready).await.unwrap().unwrap();
+
+    let overhead = json!({"value": ""}).to_string().len();
+    let max_text = MAX_TOOL_ARGUMENT_BYTES - overhead;
+    let allowed = fixture
+        .call("probe", json!({"value": "x".repeat(max_text)}))
+        .await
+        .unwrap();
+    assert!(!allowed.is_error);
+    let rejected = fixture
+        .call("probe", json!({"value": "x".repeat(max_text + 1)}))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(rejected.code, "mcp_plugin.tool_arguments_invalid");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn mcp_agent_accepts_results_above_old_limit_and_at_new_boundary() {
     for size in [16 * 1024 + 1, MAX_TOOL_RESULT_BYTES] {
         let empty = json!({"content": [{"type": "text", "text": ""}]});

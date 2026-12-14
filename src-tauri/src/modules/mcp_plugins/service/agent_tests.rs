@@ -604,6 +604,12 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
     let fixture = InstalledFixture::new().await;
     fixture.enable_all().await;
     let cancellation = CancellationToken::new();
+    let (chat, active) = crate::modules::ai::chat::agent_tests::mcp_runtime_test_context(
+        &fixture.persistence,
+        fixture.directory.path(),
+        fixture.blocking_slots.clone(),
+        cancellation.clone(),
+    );
     let started = Instant::now();
     let mut session = fixture
         .service
@@ -625,7 +631,8 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         &cancellation,
         receiver,
         crate::modules::ai::agent::RuntimeLaunch {
-            image_chat: None,
+            chat: (&chat, &active),
+            image_model: None,
             #[cfg(windows)]
             user_message: "",
             command_permission: Default::default(),
@@ -654,6 +661,8 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         .close()
         .await
         .expect("MCP cleanup after model calls");
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
     let reaped_ms = started.elapsed().as_secs_f64() * 1000.;
     let completed: Vec<_> = calls
         .iter()

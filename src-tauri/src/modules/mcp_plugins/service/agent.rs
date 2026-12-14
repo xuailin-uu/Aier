@@ -8,7 +8,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use super::super::runtime::agent::{
-    AgentChannels, MAX_AGENT_MCP_TOOLS, MAX_TOOL_PAYLOAD_BYTES, ToolRequest,
+    AgentChannels, MAX_AGENT_MCP_TOOLS, MAX_TOOL_ARGUMENT_BYTES, ToolRequest,
 };
 use super::*;
 
@@ -158,7 +158,7 @@ impl AgentMcpSession {
         }
         if !arguments.is_object()
             || serde_json::to_vec(&arguments)
-                .map_or(true, |bytes| bytes.len() > MAX_TOOL_PAYLOAD_BYTES)
+                .map_or(true, |bytes| bytes.len() > MAX_TOOL_ARGUMENT_BYTES)
         {
             return Err(invalid_request("MCP 工具参数无效或超过上限"));
         }

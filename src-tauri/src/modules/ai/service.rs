@@ -33,7 +33,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const MODEL_TEST_TIMEOUT: Duration = Duration::from_secs(4);
 const STREAM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
-const SUMMARY_ACTIVITY_TIMEOUT: Duration = Duration::from_secs(150);
+pub(super) const AGENT_MODEL_TIMEOUT: Duration = Duration::from_secs(6 * 60);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TITLE_STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 const ERROR_BODY_LOG_TIMEOUT: Duration = Duration::from_millis(250);
@@ -58,6 +58,8 @@ pub struct AiInvocationService {
     repository: AiRepository,
     client: Client,
     request_slots: Arc<Semaphore>,
+    #[cfg(test)]
+    pub(super) agent_model_timeout: Duration,
     model_test_slots: Arc<Semaphore>,
     background_slots: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -94,6 +96,27 @@ pub(super) struct AgentInvocation<'a> {
     pub cancellation: &'a CancellationToken,
     pub control: tokio::sync::watch::Receiver<bool>,
     pub blocking_slots: Arc<Semaphore>,
+}
+
+fn restrict_recovered_responses(body: &mut Value, tools: &mut Vec<Value>) {
+    tools.retain(|tool| {
+        matches!(
+            tool["type"].as_str(),
+            Some("web_search" | "web_search_preview")
+        )
+    });
+    if let Some(parameters) = body.as_object_mut() {
+        parameters.remove("previous_response_id");
+        parameters.remove("conversation");
+        if parameters.get("tool_choice").is_some_and(|choice| {
+            matches!(
+                choice["type"].as_str(),
+                Some("image_generation" | "code_interpreter")
+            )
+        }) {
+            parameters.remove("tool_choice");
+        }
+    }
 }
 
 struct PreparedTextInvocation {
@@ -308,6 +331,8 @@ impl AiInvocationService {
             repository,
             client,
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_AI_REQUESTS)),
+            #[cfg(test)]
+            agent_model_timeout: AGENT_MODEL_TIMEOUT,
             model_test_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_MODEL_TESTS)),
             background_slots: Arc::new(Semaphore::new(1)),
             shutdown: CancellationToken::new(),
@@ -1060,7 +1085,7 @@ impl AiInvocationService {
             selections,
         )?;
         // Only provider-executed tools can be added here. Local functions remain owned by the Agent registry.
-        let hosted_tools: Vec<_> = body["tools"]
+        let mut hosted_tools: Vec<_> = body["tools"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1074,6 +1099,11 @@ impl AiInvocationService {
             })
             .cloned()
             .collect();
+        if resume && credentials.provider.api_format == AiApiFormat::Responses {
+            // Restart the graph from desktop receipts. Never append the failed turn
+            // to a remote conversation or let the new worker issue another image.
+            restrict_recovered_responses(&mut body, &mut hosted_tools);
+        }
         let image_enabled = hosted_tools
             .iter()
             .any(|tool| tool["type"] == "image_generation");
@@ -1102,28 +1132,68 @@ impl AiInvocationService {
         let mut unavailable = Vec::new();
         let mcp_session = if read_only_command || mcp_plugin_ids.is_empty() {
             None
-        } else {
-            let service = mcp_plugins
-                .as_ref()
-                .ok_or_else(|| AppErrorDto::new("mcp_plugin.unavailable", "MCP 服务尚未初始化"))?;
-            let session = if mcp_manager.is_some() {
-                service
-                    .collect_page_tools(
-                        mcp_plugin_ids,
-                        cancellation,
-                        tokio::time::Instant::now() + Duration::from_secs(30),
-                        Some(&mut unavailable),
-                    )
-                    .await?
+        } else if let Some(service) = &mcp_plugins {
+            if mcp_manager.is_some() {
+                Some(
+                    service
+                        .collect_page_tools(
+                            mcp_plugin_ids,
+                            cancellation,
+                            tokio::time::Instant::now() + Duration::from_secs(30),
+                            Some(&mut unavailable),
+                        )
+                        .await?,
+                )
             } else {
-                super::agent_retry::read(
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                match super::agent_retry::read(
                     cancellation,
                     |attempt| on_event(super::agent::AgentEvent::Reconnecting { attempt }),
-                    |deadline| service.page_agent_tools(mcp_plugin_ids, cancellation, deadline),
+                    |until| {
+                        service.page_agent_tools(mcp_plugin_ids, cancellation, until.min(deadline))
+                    },
                 )
-                .await?
-            };
-            Some(session)
+                .await
+                {
+                    Ok(session) => Some(session),
+                    Err(error)
+                        if cancellation.is_cancelled()
+                            || matches!(
+                                error.code.as_str(),
+                                "mcp_plugin.cancelled" | "ai.cancelled" | "app.shutting_down"
+                            ) =>
+                    {
+                        return Err(error);
+                    }
+                    Err(error) if tokio::time::Instant::now() >= deadline => {
+                        unavailable.extend(
+                            mcp_plugin_ids
+                                .iter()
+                                .cloned()
+                                .map(|id| (id, error.code.clone())),
+                        );
+                        None
+                    }
+                    Err(_) => Some(
+                        service
+                            .collect_page_tools(
+                                mcp_plugin_ids,
+                                cancellation,
+                                deadline,
+                                Some(&mut unavailable),
+                            )
+                            .await?,
+                    ),
+                }
+            }
+        } else {
+            unavailable.extend(
+                mcp_plugin_ids
+                    .iter()
+                    .cloned()
+                    .map(|id| (id, "mcp_plugin.unavailable".into())),
+            );
+            None
         };
         let project_context = project.as_ref().filter(|_| !security_review).map(|run| {
             json!({
@@ -1140,6 +1210,7 @@ impl AiInvocationService {
             "format": credentials.provider.api_format,
             "parameters": body,
             "hostedTools": hosted_tools,
+            "modelTimeoutMs": AGENT_MODEL_TIMEOUT.as_millis(),
             "supportsVision": model.config.capabilities.supports_vision,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
@@ -1156,11 +1227,17 @@ impl AiInvocationService {
                 Ok(rendered)
             }).collect::<AppResult<Vec<_>>>()?,
         });
+        #[cfg(test)]
+        {
+            configuration["modelTimeoutMs"] = json!(self.agent_model_timeout.as_millis());
+        }
         if !unavailable.is_empty() {
             configuration["unavailableMcp"] = json!(unavailable);
         }
-        configuration["session"] =
-            json!({ "thread": journal.thread, "task": journal.task, "resume": resume });
+        configuration["session"] = json!({
+            "thread": journal.thread, "task": journal.task, "resume": resume,
+            "savedImages": image_chat.1.saved_image_count(),
+        });
         if delegation_web_search.is_some() && !read_only_command {
             configuration["delegationWebSearch"] = json!(true);
         }
@@ -1407,7 +1484,7 @@ impl AiInvocationService {
         // Emit the request before any semaphore wait so a saturated or stalled queue is
         // observable immediately from the parent CMD log.
         let (first_event_timeout, idle_timeout) = if action == "summarize_chat_context" {
-            (SUMMARY_ACTIVITY_TIMEOUT, SUMMARY_ACTIVITY_TIMEOUT)
+            (AGENT_MODEL_TIMEOUT, AGENT_MODEL_TIMEOUT)
         } else {
             (STREAM_FIRST_TOKEN_TIMEOUT, STREAM_IDLE_TIMEOUT)
         };
@@ -1481,6 +1558,11 @@ impl AiInvocationService {
             prepared.credentials.api_key.as_str(),
         )
         .json(&prepared.body);
+        let request = if action == "summarize_chat_context" {
+            request.timeout(AGENT_MODEL_TIMEOUT)
+        } else {
+            request
+        };
         let mut response = tokio::select! {
             _ = self.shutdown.cancelled() => {
                 return Err(with_request_id(cancelled_error(), &request_id));
@@ -2894,6 +2976,21 @@ fn status_error(status: StatusCode) -> AppErrorDto {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovered_responses_only_keep_read_only_provider_tools() {
+        let mut body = json!({
+            "conversation":"conv_old", "previous_response_id":"resp_old",
+            "tool_choice":{"type":"image_generation"}, "max_output_tokens":1024
+        });
+        let mut tools = vec![
+            json!({"type":"image_generation"}),
+            json!({"type":"web_search"}),
+        ];
+        restrict_recovered_responses(&mut body, &mut tools);
+        assert_eq!(tools, vec![json!({"type":"web_search"})]);
+        assert_eq!(body, json!({"max_output_tokens":1024}));
+    }
+
     use std::sync::Arc;
 
     use serde_json::json;

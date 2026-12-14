@@ -7,6 +7,7 @@ use crate::modules::ai::{
     chat::AgentCommandPermission,
     domain::ExtraBodySelection,
 };
+use crate::modules::mcp_plugins::MAX_TOOL_ARGUMENT_BYTES;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
@@ -101,6 +102,13 @@ pub(crate) enum StepKind {
 pub(crate) struct StorageCommit {
     pub reply: Value,
     pub todos: Option<Vec<AgentTodo>>,
+}
+
+fn uncertain_operation() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.agent_operation_uncertain",
+        "上次工具调用的结果待核对，已停止重复执行",
+    )
 }
 
 fn invalid() -> AppErrorDto {
@@ -199,25 +207,40 @@ impl AgentJournal {
     }
 
     pub async fn claim_resume(&self) -> AppResult<()> {
-        let row = sqlx::query(
+        self.claim_attempt(false).await.map(drop)
+    }
+
+    pub async fn claim_worker_recovery(&self) -> AppResult<bool> {
+        self.claim_attempt(true).await
+    }
+
+    async fn claim_attempt(&self, allow_restart: bool) -> AppResult<bool> {
+        // Without a checkpoint, only the original, undispatched input can be restarted.
+        let resume = sqlx::query_scalar::<_, bool>(
             "UPDATE ai_agent_runs SET attempts = attempts + 1
-            WHERE task_id = ? AND thread_id = ? AND attempts < 3
-              AND EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ?)
-            RETURNING attempts",
+             WHERE task_id = ? AND thread_id = ? AND attempts < 3
+               AND (EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ?)
+                    OR (? AND model_calls = 0 AND tool_calls = 0
+                        AND NOT EXISTS(SELECT 1 FROM ai_agent_operations WHERE task_id = ?)))
+               AND EXISTS(SELECT 1 FROM ai_chat_messages m WHERE m.id=assistant_id
+                          AND m.conversation_id=thread_id AND m.agent_task_id=task_id AND m.status='streaming')
+             RETURNING EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ?)",
         )
         .bind(&self.task)
         .bind(&self.thread)
         .bind(&self.task)
+        .bind(allow_restart)
+        .bind(&self.task)
+        .bind(&self.task)
         .fetch_optional(&self.pool)
         .await
         .app_error("ai.chat_write_failed", "无法登记恢复尝试")?;
-        if row.is_none() {
-            return Err(AppErrorDto::new(
+        resume.ok_or_else(|| {
+            AppErrorDto::new(
                 "ai.agent_recovery_unavailable",
-                "缺少已提交检查点，或任务已达到自动恢复次数上限",
-            ));
-        }
-        Ok(())
+                "缺少可恢复的检查点，或已用完本轮恢复次数",
+            )
+        })
     }
 
     pub async fn model_usage(
@@ -752,14 +775,15 @@ impl AgentJournal {
         .app_error("ai.chat_read_failed", "无法读取这条回复的网页截图")
     }
 
-    pub async fn sandbox_receipts(&self) -> AppResult<Vec<(String, String)>> {
+    pub async fn sandbox_receipts(&self, include_origin: bool) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT name,receipt FROM ai_agent_operations
-            WHERE task_id=? AND name IN ('sandbox.source','sandbox.change')
+            WHERE task_id=? AND (name IN ('sandbox.source','sandbox.change') OR (? AND name='sandbox.origin'))
             AND json_type(receipt)='array' ORDER BY rowid",
         )
         .bind(&self.task)
+        .bind(include_origin)
         .fetch_all(&self.pool)
         .await
         .app_error("ai.chat_read_failed", "无法读取任务文件回执")?;
@@ -828,7 +852,28 @@ impl AgentJournal {
         name: &str,
         args: &Value,
     ) -> AppResult<Option<(String, bool)>> {
-        self.reserve_operation(id, name, args, false).await
+        self.reserve_operation(id, name, args, false, false).await
+    }
+
+    pub(crate) async fn begin_mcp_operation(
+        &self,
+        id: &str,
+        name: &str,
+        args: &Value,
+    ) -> AppResult<Option<(String, bool)>> {
+        self.reserve_operation(id, name, args, false, true).await
+    }
+
+    pub(crate) async fn sandbox_origin(&self) -> AppResult<Option<(String, bool)>> {
+        match self
+            .begin_operation("sandbox-origin", "sandbox.origin", &json!({}))
+            .await
+        {
+            // An interrupted snapshot read never publishes project changes. Re-read it
+            // under the same task and let the first committed receipt win.
+            Err(error) if error.code == "ai.agent_operation_uncertain" => Ok(None),
+            result => result,
+        }
     }
 
     pub(crate) async fn begin_project_git_operation(
@@ -836,7 +881,8 @@ impl AgentJournal {
         id: &str,
         args: &Value,
     ) -> AppResult<Option<(String, bool)>> {
-        self.reserve_operation(id, "project_git", args, true).await
+        self.reserve_operation(id, "project_git", args, true, false)
+            .await
     }
 
     #[cfg(windows)]
@@ -846,8 +892,14 @@ impl AgentJournal {
         args: &Value,
         requires_confirmation: bool,
     ) -> AppResult<Option<(String, bool)>> {
-        self.reserve_operation(id, "host.windows.execute", args, requires_confirmation)
-            .await
+        self.reserve_operation(
+            id,
+            "host.windows.execute",
+            args,
+            requires_confirmation,
+            false,
+        )
+        .await
     }
 
     async fn reserve_operation(
@@ -856,14 +908,21 @@ impl AgentJournal {
         name: &str,
         args: &Value,
         reuse_in_task: bool,
+        block_unresolved_in_task: bool,
     ) -> AppResult<Option<(String, bool)>> {
         self.verify_owner(true).await?;
         if id.is_empty() || id.len() > 128 {
             return Err(invalid());
         }
         let args = args.to_string();
-        if name.len() > 64 || args.len() > 16384 {
+        if name.len() > 64 {
             return Err(invalid());
+        }
+        if args.len() > MAX_TOOL_ARGUMENT_BYTES {
+            return Err(AppErrorDto::new(
+                "ai.agent_tool_arguments_too_large",
+                "Agent 单次工具调用参数超过 2 MiB 上限",
+            ));
         }
         let mut tx = self
             .pool
@@ -904,12 +963,15 @@ impl AgentJournal {
                 "SELECT o.receipt FROM ai_agent_operations o
                 JOIN ai_agent_runs r ON o.task_id = r.task_id
                 JOIN ai_agent_runs current ON current.assistant_id = r.assistant_id
-                WHERE current.task_id = ? AND (r.task_id <> current.task_id OR (? AND o.call_id <> ?)) AND o.name = ? AND o.arguments = ? AND o.name NOT LIKE 'sandbox.%' AND o.name NOT IN ('mcp__task_bash','mcp__task_writeback')
+                WHERE current.task_id = ?
+                  AND (r.task_id <> current.task_id OR (o.call_id <> ? AND (? OR (? AND o.receipt IS NULL))))
+                  AND o.name = ? AND o.arguments = ? AND o.name NOT LIKE 'sandbox.%' AND o.name NOT IN ('mcp__task_bash','mcp__task_writeback')
                 ORDER BY r.rowid DESC, o.rowid DESC LIMIT 1",
             )
             .bind(&self.task)
-            .bind(reuse_in_task)
             .bind(id)
+            .bind(reuse_in_task)
+            .bind(block_unresolved_in_task)
             .bind(name)
             .bind(&args)
             .fetch_optional(&mut *tx)
@@ -917,6 +979,12 @@ impl AgentJournal {
             .app_error("ai.chat_read_failed", "无法核对旧轮次回执")?;
             if let Some(row) = prior {
                 let receipt = row.get::<Option<String>, _>("receipt");
+                if block_unresolved_in_task && receipt.is_none() {
+                    tx.rollback()
+                        .await
+                        .app_error("ai.chat_write_failed", "无法撤销未派发的操作")?;
+                    return Err(uncertain_operation());
+                }
                 self.reserve_bytes(&mut tx, receipt.as_ref().map_or(0, String::len))
                     .await?;
                 sqlx::query(
@@ -949,12 +1017,9 @@ impl AgentJournal {
         if row.get::<&str, _>("name") != name || row.get::<&str, _>("arguments") != args {
             return Err(invalid());
         }
-        let receipt = row.get::<Option<String>, _>("receipt").ok_or_else(|| {
-            AppErrorDto::new(
-                "ai.agent_operation_uncertain",
-                "上次工具调用的结果待核对，已停止重复执行",
-            )
-        })?;
+        let receipt = row
+            .get::<Option<String>, _>("receipt")
+            .ok_or_else(uncertain_operation)?;
         serde_json::from_str(&receipt)
             .map(Some)
             .map_err(|_| invalid())
