@@ -1,9 +1,8 @@
-import { Check, Copy, FileDiff, GitBranch, RotateCcw } from "lucide-react";
-import { Collapsible } from "radix-ui";
+import { Check, Copy, GitBranch, RotateCcw } from "lucide-react";
 
 import { MessageAction, MessageActions, MessageToolbar } from "../../components/ai-elements";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
-import { AgentFileDiff } from "./AgentFileDiff";
+import { AgentDiffPopover } from "./AgentDiffPopover";
 import { latestAgentFileChange } from "./agent-execution-model";
 import { messageFailureReason } from "./generation-failure-toast";
 import { formatMessageDateTime } from "./message-time";
@@ -36,10 +35,7 @@ export function ChatMessageToolbar({ message, latest, busy, copied, retranslatin
   const translation = message.generationKind === "translation";
   const regenerate = translation ? "重新翻译" : image ? "重新生图" : "重新生成";
   return (
-    <Collapsible.Root className="ai-chat-message-controls">
-      {showDiff && <Collapsible.Content>
-        <AgentFileDiff conversationId={message.conversationId} messageId={message.id} callId={fileChange.callId} />
-      </Collapsible.Content>}
+    <div className="ai-chat-message-controls">
       <MessageToolbar>
         <MessageActions>
           {showActions && <MessageAction disabled={!text} label={copied ? "已复制消息" : "复制消息"}
@@ -57,11 +53,9 @@ export function ChatMessageToolbar({ message, latest, busy, copied, retranslatin
               <RotateCcw className={retranslating ? "is-spinning" : undefined} size={14} />
             </MessageAction>
           )}
-          {showDiff && <Collapsible.Trigger asChild>
-            <MessageAction tooltip="代码差异" className="ai-chat-message__diff-action">
-              <FileDiff aria-hidden="true" size={14} />
-            </MessageAction>
-          </Collapsible.Trigger>}
+          {showDiff && <AgentDiffPopover reference={{
+            conversationId: message.conversationId, messageId: message.id, callId: fileChange.callId,
+          }} />}
         </MessageActions>
         {showActions && !interrupted && (
           <div className="ai-chat-message__meta">
@@ -69,6 +63,6 @@ export function ChatMessageToolbar({ message, latest, busy, copied, retranslatin
           </div>
         )}
       </MessageToolbar>
-    </Collapsible.Root>
+    </div>
   );
 }

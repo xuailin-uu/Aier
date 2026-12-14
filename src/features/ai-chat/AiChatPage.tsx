@@ -95,7 +95,9 @@ import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { AgentTodoProgress } from "./AgentTodoProgress";
 import { isVisibleAgentTool } from "./agent-execution-model";
 import { ChatMessageToolbar } from "./ChatMessageToolbar";
-import { AgentExecution, AgentFileChanges } from "./AgentThinking";
+import { AgentExecution } from "./AgentThinking";
+import { AgentFileChanges } from "./AgentDiffPopover";
+import { UserMessageContent } from "./UserMessageContent";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ChatStreamSequence } from "./chat-stream-sequence";
 import { useChatMcpPage } from "./chat-mcp-page";
@@ -3087,9 +3089,11 @@ export function AiChatPage() {
             groups={groups}
             onSelect={(value) => void changeAgentScope(value)}
           />
-          {planMessage && <AgentFileChanges calls={planMessage.toolCalls} />}
+          {planMessage && <AgentFileChanges key={`changes:${planMessage.conversationId}:${planMessage.id}`} conversationId={planMessage.conversationId}
+            messageId={planMessage.id} calls={planMessage.toolCalls} />}
           {planMessage?.todos?.length ? (
-            <AgentTodoProgress key={planMessage.id} todos={planMessage.todos}
+            <AgentTodoProgress key={`todos:${planMessage.conversationId}:${planMessage.id}`} todos={planMessage.todos}
+              settled={planMessage.status !== "streaming"}
               running={planMessage.status === "streaming" && (!activeTask || activeTask.status === "running")} />
           ) : null}
         </div>}
@@ -3335,8 +3339,10 @@ export function AiChatPage() {
                                 <ImagePlus aria-hidden="true" size={16} />
                                 生图
                               </span>
-                              {message.content && <span>{message.content}</span>}
+                              {message.content && <UserMessageContent content={message.content} />}
                             </div>
+                          ) : message.role === "user" && message.content ? (
+                            <UserMessageContent content={message.content} />
                           ) : message.content ? (
                             <MessageResponse isAnimating={message.status === "streaming"}>
                               {message.role === "assistant" ? planModeMarkdown(message.content) : message.content}

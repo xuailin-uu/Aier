@@ -122,8 +122,11 @@
   --ai-chat-agent-file-icon-size: var(--ai-chat-activity-icon-size);
   --ai-chat-agent-file-icon-min-lightness: 0.42;
   --ai-chat-agent-file-icon-max-lightness: 0.65;
+  --ai-chat-diff-summary: var(--muted-foreground);
   --ai-chat-diff-added: var(--success);
   --ai-chat-diff-removed: var(--destructive);
+  --ai-chat-user-message-preview-height: 12rem;
+  --ai-chat-diff-popover-width: 36rem;
   --ai-chat-diff-editor-height: 17rem;
   --ai-chat-diff-row-height: 2rem;
   --ai-chat-diff-added-surface: color-mix(in oklab, var(--ai-chat-diff-added) 14%, var(--code-background));

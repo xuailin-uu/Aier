@@ -1,20 +1,21 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
 import { Accordion } from "radix-ui";
 import { lazy, Suspense, useRef, useState, type UIEvent } from "react";
 
+import { MessageAction } from "../../components/ai-elements";
 import { commands, type AgentDiffFile } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { agentFileIcon } from "./agent-file-icons";
 
 const DiffEditor = lazy(() => import("./AgentDiffEditor"));
 
-type DiffReference = { conversationId: string; messageId: string; callId: string };
+export type AgentDiffReference = { conversationId: string; messageId: string; callId: string };
 
 const fileActions = { created: "新增", modified: "修改", deleted: "删除" };
 
-function FileComparison({ reference, file }: { reference: DiffReference; file: AgentDiffFile }) {
+function FileComparison({ reference, file }: { reference: AgentDiffReference; file: AgentDiffFile }) {
   const { conversationId, messageId, callId } = reference;
   const hasText = file.added !== null && file.removed !== null;
   const comparison = useQuery({
@@ -44,7 +45,7 @@ function FileComparison({ reference, file }: { reference: DiffReference; file: A
   );
 }
 
-export function AgentFileDiff(reference: DiffReference) {
+export default function AgentFileDiff(reference: AgentDiffReference) {
   const { conversationId, messageId, callId } = reference;
   const viewport = useRef<HTMLDivElement>(null);
   const [expandedFile, setExpandedFile] = useState("");
@@ -96,7 +97,7 @@ export function AgentFileDiff(reference: DiffReference) {
               <Accordion.Trigger className="ai-chat-agent-diff__file" title={file.path}>
                 <Icon aria-hidden="true" className="ai-chat-agent-file-icon" size={14} color={color} style={{ color }} />
                 <span className="ai-chat-agent-diff__path" dir="ltr">{file.path}</span>
-                <span className="ai-chat-agent-diff__action">{fileActions[file.kind]}</span>
+                <span className="sr-only">{fileActions[file.kind]}</span>
                 {file.added !== null && <span data-change="added" aria-label={`新增 ${file.added} 行`}>+{file.added}</span>}
                 {file.removed !== null && <span data-change="removed" aria-label={`删除 ${file.removed} 行`}>-{file.removed}</span>}
                 <ChevronRight aria-hidden="true" size={14} className="ai-chat-agent-diff__chevron" />
@@ -131,10 +132,12 @@ export function AgentFileDiff(reference: DiffReference) {
           </div>}
       {pages.isFetchNextPageError && <p className="ai-chat-agent-diff__notice" role="alert">{errorMessage(pages.error)}</p>}
       {pages.hasNextPage && (
-        <button type="button" className="button button--quiet ai-chat-agent-diff__more"
+        <MessageAction className="ai-chat-agent-diff__more"
+          tooltip={pages.isFetchingNextPage ? "正在加载变更文件…" : pages.isFetchNextPageError ? "重试加载" : "再加载 5 个文件"}
           disabled={pages.isFetchingNextPage} onClick={loadNextPage}>
-          {pages.isFetchingNextPage ? "正在加载…" : pages.isFetchNextPageError ? "重试加载" : "再加载 5 个文件"}
-        </button>
+          {pages.isFetchingNextPage ? <LoaderCircle aria-hidden="true" className="is-spinning" size={16} />
+            : pages.isFetchNextPageError ? <RotateCcw aria-hidden="true" size={16} /> : <ChevronDown aria-hidden="true" size={16} />}
+        </MessageAction>
       )}
     </section>
   );

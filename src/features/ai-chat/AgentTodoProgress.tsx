@@ -15,11 +15,16 @@ function TodoIcon({ status, running }: { status: AgentTodo["status"]; running: b
   );
 }
 
-export function AgentTodoProgress({ todos, running }: { todos: AgentTodo[]; running: boolean }) {
+export function AgentTodoProgress({ todos, running, settled = false }: {
+  todos: AgentTodo[];
+  running: boolean;
+  settled?: boolean;
+}) {
   const completed = todos.filter(todo => todo.status === "completed").length;
   // Snapshots are ordered and have no item IDs or transition timestamps.
   const newestFirst = [...todos].reverse();
   const current = newestFirst.find(todo => todo.status === "in_progress")
+    ?? (settled ? todos.find(todo => todo.status === "pending") : undefined)
     ?? newestFirst.find(todo => todo.status === "completed") ?? todos[0];
   if (!current) return null;
 

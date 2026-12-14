@@ -29,10 +29,12 @@ it("labels the expanded MCP group with its service and each child with its tool"
 });
 
 it("展开简洁进度行能按顺序读取不同工具的参数和结果", () => {
+  const skill = { ...search, id: "skill", name: "skills",
+    arguments: '{"request":{"action":"activate","id":"fixture-skill"}}', output: "SKILL_RESULT" };
   const clock = { ...search, id: "time", name: "current_datetime", output: "12:00" };
-  const html = renderToStaticMarkup(<AgentExecution display="compact" calls={[search, clock]} content="" status="streaming" />);
+  const html = renderToStaticMarkup(<AgentExecution display="compact" calls={[search, skill, clock]} content="" status="streaming" />);
   expect(html.match(/data-compact="true"/g)).toHaveLength(1);
-  expect(html.match(/aria-label="参数"/g)).toHaveLength(2);
-  expect(html.match(/aria-label="结果"/g)).toHaveLength(2);
-  expect(html).toMatch(/find this[\s\S]*?https:\/\/example\.org[\s\S]*?12:00/);
+  expect(html.match(/aria-label="参数"/g)).toHaveLength(3);
+  expect(html.match(/aria-label="结果"/g)).toHaveLength(3);
+  expect(html).toMatch(/find this.*?https:\/\/example\.org.*?fixture-skill · 加载 Skill.*?SKILL_RESULT.*?12:00/s);
 });

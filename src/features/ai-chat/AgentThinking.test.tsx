@@ -11,7 +11,8 @@ vi.mock("../../components/ai-elements", () => ({
 }));
 
 import { AgentTodoProgress } from "./AgentTodoProgress";
-import { AgentExecution, AgentFileChanges } from "./AgentThinking";
+import { AgentExecution } from "./AgentThinking";
+import { AgentFileChanges } from "./AgentDiffPopover";
 
 const call: AgentToolCall = {
   id: "call", name: "current_datetime", arguments: "{}", status: "completed",
@@ -86,6 +87,13 @@ describe("Agent 文本展示顺序", () => {
     expect(done).toContain("1/1");
     expect(done).toContain('data-icon="approved"');
     expect(done).not.toContain("is-spinning");
+    const partial = renderToStaticMarkup(<AgentTodoProgress running={false} settled todos={[
+      { content: "等浏览器验收", status: "pending" },
+      { content: "接口已核对", status: "completed" },
+    ]} />);
+    expect(partial).toContain("1/2");
+    expect(partial).toContain("待处理，等浏览器验收");
+    expect(partial).not.toContain("is-spinning");
     expect(renderToStaticMarkup(<AgentTodoProgress running todos={[]} />)).toBe("");
   });
   it("重连序号来自任务事件，终态清除 Wi-Fi 提示", () => {
@@ -122,8 +130,29 @@ describe("Agent 文本展示顺序", () => {
     expect(view([terminal])).toMatch(/运行命令.*?Get-Date/s);
     expect(view([terminal])).not.toContain("PowerShell");
     expect(view([terminal]).match(/aria-expanded="false"/g)).toHaveLength(1);
-    expect(view([script, terminal])).toMatch(/report · 运行命令.*?\/usr\/bin\/python3 -- \/skills\/aabb\/scripts\/make.py.*?Get-Date/s);
-    expect(view([script, terminal]).match(/aria-expanded="false"/g)).toHaveLength(2);
+    expect(view([script])).toMatch(/report · 运行命令.*?\/usr\/bin\/python3 -- \/skills\/aabb\/scripts\/make.py.*?a b/s);
+    expect(view([script]).match(/aria-expanded="false"/g)).toHaveLength(1);
+  });
+
+  it("简洁模式把同一正文边界的命令、读取与 Skill 操作折叠到一行", () => {
+    const content = "先核对现有进度";
+    const base = { ...call, textOffsetUtf16: content.length };
+    const calls: AgentToolCall[] = [
+      { ...base, id: "setup", name: "execute", arguments: '{"command":"python3 --version"}' },
+      { ...base, id: "load", name: "skills", arguments: '{"request":{"action":"activate","id":"ego-browser"}}' },
+      { ...base, id: "read", name: "read_file", arguments: '{"file_path":"/project/app.js"}' },
+      { ...base, id: "doctor", name: "skills", arguments: '{"request":{"action":"doctor","id":"ego-browser"}}' },
+      { ...base, id: "probe", name: "execute", arguments: '{"command":"command -v ego-browser"}' },
+    ];
+    for (const status of ["streaming", "failed"] as const) {
+      const html = renderToStaticMarkup(<AgentExecution display="compact" calls={calls} content={content} status={status} />);
+      expect(html.match(/aria-expanded="false"/g)).toHaveLength(1);
+      expect(html).toMatch(/先核对现有进度.*?运行命令.*?command -v ego-browser/s);
+      expect(html).not.toMatch(/python3 --version|加载 Skill|读取 app\.js|诊断 Skill/);
+    }
+    const detailed = renderToStaticMarkup(<AgentExecution display="detailed" calls={calls} content={content} status="streaming" />);
+    expect(detailed.match(/aria-expanded="false"/g)).toHaveLength(5);
+    expect(detailed).toMatch(/python3 --version.*?加载 Skill.*?读取 app\.js.*?诊断 Skill.*?command -v ego-browser/s);
   });
 
   it("简洁模式优先显示最近仍在执行的调用，任务状态独立显示在工具行下方", () => {
@@ -327,10 +356,16 @@ describe("Agent 文本展示顺序", () => {
 it("输入面板采用本轮最新宿主快照，包括撤销至零的情况", () => {
   const first = { ...call, changeSummary: { files: 2, added: 4, removed: 1, uncounted: 0 } };
   const undone = { ...call, id: "undo", changeSummary: { files: 0, added: 0, removed: 0, uncounted: 0 } };
-  const html = renderToStaticMarkup(<AgentFileChanges calls={[first, call]} />);
-  expect(html).toContain("2 个文件已变更");
+  const renderChanges = (calls: typeof call[]) =>
+    renderToStaticMarkup(<AgentFileChanges conversationId="chat" messageId="reply" calls={calls} />);
+  const html = renderChanges([first, call]);
+  expect(html).toContain('aria-label="查看本轮代码差异，2 个文件已变更，新增 4 行，删除 1 行"');
+  expect(html.replace(/<[^>]+>/g, "")).toBe("2 个文件已变更+4-1");
+  expect(html).toContain('aria-expanded="false"');
   expect(html).toContain(">+4<");
   expect(html).toContain(">-1<");
-  expect(renderToStaticMarkup(<AgentFileChanges calls={[first, undone]} />)).toContain("0 个文件已变更");
-  expect(renderToStaticMarkup(<AgentFileChanges calls={[call]} />)).toBe("");
+  const empty = renderChanges([first, undone]);
+  expect(empty.replace(/<[^>]+>/g, "")).toBe("0 个文件已变更+0-0");
+  expect(empty).not.toContain("<button");
+  expect(renderChanges([call])).toBe("");
 });

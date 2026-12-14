@@ -1,6 +1,7 @@
 import { externalFileDropHandlers } from "../../lib/native-drag";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
+import { UserMessageContent } from "./UserMessageContent";
 import { appendReplySelection } from "./message-context-actions";
 import type { ChatDraftRequest } from "./companion-panel-model";
 import { Channel } from "@tauri-apps/api/core";
@@ -542,7 +543,9 @@ export function AiTransientSideChat({
             )}
             <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
               <MessageContent>
-                {message.content ? (
+                {message.role === "user" && message.content ? (
+                  <UserMessageContent content={message.content} />
+                ) : message.content ? (
                   <MessageResponse isAnimating={message.status === "streaming"}>
                     {message.content}
                   </MessageResponse>

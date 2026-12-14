@@ -12,7 +12,7 @@ import {
 import { Collapsible } from "radix-ui";
 import Avatar from "boring-avatars";
 import { useQuery } from "@tanstack/react-query";
-import { Component, lazy, memo, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
 import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
@@ -25,7 +25,6 @@ import {
   formatToolPayload,
   buildAgentExecutionLayout,
   currentStageLabel,
-  latestAgentFileChange,
   summarizeOperations,
   type AgentExecutionStage,
   type ToolStageModel,
@@ -105,19 +104,6 @@ function ToolPayload({ label, value, meta, children }: {
     </section>
   );
 }
-
-export const AgentFileChanges = memo(function AgentFileChanges({ calls }: { calls: AgentToolCall[] }) {
-  const changes = latestAgentFileChange(calls)?.summary;
-  if (!changes) return null;
-  return (
-    <output className="ai-chat-composer__changes" aria-label="本轮文件差异"
-      title={changes.uncounted ? changes.uncounted + " 个二进制或未加载的文件仅计入文件数" : undefined}>
-      <span>{changes.files} 个文件已变更</span>
-      <span data-change="added" aria-label={"新增 " + changes.added + " 行"}>+{changes.added}</span>
-      <span data-change="removed" aria-label={"删除 " + changes.removed + " 行"}>-{changes.removed}</span>
-    </output>
-  );
-});
 
 function PagedToolOutput({ reference, meta, children }: {
   reference: AgentOutputRef; meta: ReactNode; children?: ReactNode;
@@ -265,16 +251,19 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
 
 type OperationGroup = Extract<AgentExecutionStage, { kind: "operations" }>;
 
-function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel, compact }: {
+function toolPulse({ call }: ToolStageModel, live: boolean) {
+  if (!live) return undefined;
+  const recent = call.startedAtMs !== null && call.durationMs !== null
+    && Date.now() - call.startedAtMs - call.durationMs < 1000;
+  return call.status === "running" || recent ? call.id : undefined;
+}
+
+function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
   stage: ToolStageModel | OperationGroup; now: number; live: boolean; isGroupItem?: boolean; groupItemLabel?: string | undefined;
-  compact?: boolean;
 }) {
   const tools = stage.kind === "operations" ? stage.tools : [stage];
   const active = live ? tools.find(tool => tool.call.status === "running") : undefined;
   const latest = stage.kind === "tool" ? stage : stage.tools.at(-1) ?? stage.tools[0];
-  const recent = live && latest.call.startedAtMs !== null && latest.call.durationMs !== null
-    && Date.now() - latest.call.startedAtMs - latest.call.durationMs < 1000;
-  const pulse = active?.call.id ?? (recent ? latest.call.id : undefined);
   const displayed = active ?? latest;
   const delegation = displayed.delegation;
   let label = delegation ? `${delegation.role} · ${delegation.objective}` : groupItemLabel ?? active?.runningLabel ?? latest.label;
@@ -284,9 +273,8 @@ function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel, comp
   }
   return (
     <Collapsible.Root className="ai-chat-agent-tool">
-      <ToolTrigger icon={displayed.icon} label={label} running={!!active} pulse={pulse}
+      <ToolTrigger icon={displayed.icon} label={label} running={!!active} pulse={toolPulse(displayed, live)}
         command={displayed.command} file={isGroupItem ? displayed.file : undefined} isGroupItem={isGroupItem}
-        compact={compact === true}
         subagent={delegation ? { id: displayed.call.id, status: displayed.call.status } : undefined} />
       <Collapsible.Content className={stage.kind === "operations" ? "ai-chat-agent-tool__children" : "ai-chat-agent-tool__content"}>
         {stage.kind === "operations"
@@ -315,9 +303,7 @@ function CompactToolRun({ tools, live, now }: {
 }) {
   const latest = tools.at(-1);
   if (!latest) return null;
-  if (tools.length === 1 && latest.command) {
-    return <ToolStage stage={latest} live={live} now={now} compact />;
-  }
+  const directDetails = tools.length === 1 && (latest.command !== undefined || latest.call.name === "skills");
   // Parallel calls can finish out of order. Show the newest call that is still running.
   const active = live ? lastRunningTool(tools) : undefined;
   const parent = active ?? latest;
@@ -329,10 +315,11 @@ function CompactToolRun({ tools, live, now }: {
   return (
     <Collapsible.Root className="ai-chat-agent-tool">
       <ToolTrigger compact icon={tool.icon} label={label} running={running}
-        pulse={running ? tool.call.id : undefined} command={tool.command} file={undefined} isGroupItem={false}
+        pulse={toolPulse(tool, live)} command={tool.command} file={undefined} isGroupItem={false}
         subagent={tool.delegation ? { id: tool.call.id, status: tool.call.status } : undefined} />
-      <Collapsible.Content className="ai-chat-agent-tool__children">
-        {tools.map(item => <ToolStage key={item.call.id} stage={item} live={live} now={now} />)}
+      <Collapsible.Content className={directDetails ? "ai-chat-agent-tool__content" : "ai-chat-agent-tool__children"}>
+        {directDetails ? <ToolDetails tool={latest} now={now} />
+          : tools.map(item => <ToolStage key={item.call.id} stage={item} live={live} now={now} />)}
       </Collapsible.Content>
     </Collapsible.Root>
   );
@@ -402,9 +389,6 @@ function ExecutionStages({ stages, streaming, animateText, now, failureCode, com
     } else if (stage.kind === "current") {
       finishRun();
       rows.push(<CurrentStage key="current" failureCode={failureCode} stage={stage} />);
-    } else if (stage.kind === "tool" && stage.call.name === "skills") {
-      finishRun();
-      rows.push(<ToolStage key={stage.call.id} now={now} stage={stage} live={streaming} compact={compact} />);
     } else if (compact) {
       if (stage.kind === "tool") tools.push(stage);
       else tools.push(...stage.tools);

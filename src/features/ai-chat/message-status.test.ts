@@ -7,6 +7,11 @@ const pageSource = readFileSync(new URL("./AiChatPage.tsx", import.meta.url), "u
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 
 describe("文本对话消息状态", () => {
+  it("切换会话或轮次时分别卸载文件变更和待办，避免重复 key 残留旧节点", () => {
+    expect(pageSource).toContain('<AgentFileChanges key={`changes:${planMessage.conversationId}:${planMessage.id}`}');
+    expect(pageSource).toContain('<AgentTodoProgress key={`todos:${planMessage.conversationId}:${planMessage.id}`}');
+  });
+
   it("以灰色文本提示回复已终止", () => {
     expect(pageSource).toContain("本次回复已终止");
     expect(pageSource).not.toContain(">已停止</small>");
