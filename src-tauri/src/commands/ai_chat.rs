@@ -470,7 +470,8 @@ pub async fn update_ai_side_browser<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     tab_id: String,
     action: crate::infrastructure::platform::windows::side_browser::SideBrowserAction,
-) -> AppResult<()> {
+) -> AppResult<Option<crate::infrastructure::platform::windows::side_browser::SideBrowserLocation>>
+{
     crate::infrastructure::platform::windows::side_browser::update(window, tab_id, action).await
 }
 

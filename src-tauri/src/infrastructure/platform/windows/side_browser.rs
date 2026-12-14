@@ -1,5 +1,5 @@
 use crate::error::{AppErrorDto, AppResult};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 #[derive(Deserialize, Type)]
@@ -7,6 +7,8 @@ use specta::Type;
 pub enum SideBrowserAction {
     Show {
         url: String,
+        #[serde(rename = "resumeUrl")]
+        resume_url: Option<String>,
         revision: u32,
         x: u32,
         y: u32,
@@ -17,11 +19,20 @@ pub enum SideBrowserAction {
     Close,
 }
 
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SideBrowserLocation {
+    tab_id: String,
+    requested_url: String,
+    revision: u32,
+    url: String,
+}
+
 pub async fn update<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     tab_id: String,
     action: SideBrowserAction,
-) -> AppResult<()> {
+) -> AppResult<Option<SideBrowserLocation>> {
     crate::modules::ai::message_links::authorize_window(window.label())?;
     let id = tab_id
         .strip_prefix("browser-")
@@ -29,6 +40,7 @@ pub async fn update<R: tauri::Runtime>(
         .ok_or_else(|| AppErrorDto::new("ai.browser_invalid_tab", "浏览器标签无效"))?;
     if let SideBrowserAction::Show {
         url,
+        resume_url,
         x,
         y,
         width,
@@ -37,6 +49,9 @@ pub async fn update<R: tauri::Runtime>(
     } = &action
     {
         crate::modules::ai::message_links::validate_link(url)?;
+        if let Some(resume_url) = resume_url {
+            crate::modules::ai::message_links::validate_link(resume_url)?;
+        }
         if *width == 0
             || *height == 0
             || x.saturating_add(*width) > 65_535
@@ -72,132 +87,180 @@ pub async fn update<R: tauri::Runtime>(
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) mod native {
     use super::*;
-    use std::{cell::RefCell, collections::HashMap};
+    use std::cell::RefCell;
+    use uuid::Uuid;
     use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
     struct Tab {
+        id: Uuid,
+        instance: Uuid,
         view: WebView,
-        url: String,
+        requested_url: String,
         revision: u32,
     }
 
-    // WebView2 controllers belong to the window's UI thread. Reserve a slot before
-    // creating one: WebView2 initialization can pump nested window messages.
-    thread_local! { static TABS: RefCell<HashMap<uuid::Uuid, Option<Tab>>> = RefCell::default(); }
+    impl Tab {
+        fn location(&self) -> Option<SideBrowserLocation> {
+            let url = self.view.url().ok()?;
+            if url == self.requested_url {
+                return None;
+            }
+            crate::modules::ai::message_links::validate_link(&url).ok()?;
+            Some(SideBrowserLocation {
+                tab_id: format!("browser-{}", self.id),
+                requested_url: self.requested_url.clone(),
+                revision: self.revision,
+                url,
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct Slot {
+        tab: Option<Tab>,
+        updating: bool,
+        clear_requested: bool,
+    }
+
+    // WebView2 can dispatch nested window messages while creating or closing a controller.
+    // Keep the single slot reserved without holding a RefCell borrow across native calls.
+    thread_local! { static BROWSER: RefCell<Slot> = RefCell::default(); }
 
     pub(super) fn unavailable() -> AppErrorDto {
         AppErrorDto::new("ai.browser_unavailable", "无法打开侧边浏览器，请刷新后重试")
     }
 
+    fn with_tab<T>(update: impl FnOnce(&mut Option<Tab>) -> AppResult<T>) -> AppResult<T> {
+        BROWSER.with(|browser| {
+            let mut tab = {
+                let mut slot = browser.borrow_mut();
+                if slot.updating {
+                    return Err(unavailable());
+                }
+                slot.updating = true;
+                slot.tab.take()
+            };
+            let result = update(&mut tab);
+            {
+                let mut slot = browser.borrow_mut();
+                if !slot.clear_requested {
+                    slot.tab = tab;
+                    slot.updating = false;
+                    return result;
+                }
+            }
+            drop(tab);
+            let mut slot = browser.borrow_mut();
+            slot.clear_requested = false;
+            slot.updating = false;
+            Err(unavailable())
+        })
+    }
+
     pub(crate) fn clear() {
-        let tabs = TABS.with(|tabs| std::mem::take(&mut *tabs.borrow_mut()));
-        drop(tabs);
+        let updating = BROWSER.with(|browser| {
+            let mut slot = browser.borrow_mut();
+            slot.clear_requested = slot.updating;
+            slot.updating
+        });
+        if !updating {
+            let _ = with_tab(|tab| {
+                drop(tab.take());
+                Ok(())
+            });
+        }
     }
 
     pub(super) fn apply<R: tauri::Runtime>(
-        id: uuid::Uuid,
+        id: Uuid,
         action: SideBrowserAction,
         parent: &tauri::WebviewWindow<R>,
         platform: tauri::webview::PlatformWebview,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<SideBrowserLocation>> {
         use SideBrowserAction::*;
-        match action {
-            Close => {
-                let tab = TABS.with(|tabs| tabs.borrow_mut().remove(&id));
-                drop(tab);
-                Ok(())
-            }
-            Hide => TABS.with(|tabs| {
-                if let Some(Some(tab)) = tabs.borrow().get(&id) {
-                    tab.view.set_visible(false).map_err(|_| unavailable())?;
-                }
-                Ok(())
-            }),
-            Show {
-                url,
-                revision,
-                x,
-                y,
-                width,
-                height,
-            } => {
-                let bounds = wry::Rect {
-                    position: tauri::PhysicalPosition::new(x as i32, y as i32).into(),
-                    size: tauri::PhysicalSize::new(width, height).into(),
+        with_tab(|tab| {
+            let released =
+                if matches!(action, Close) || tab.as_ref().is_some_and(|tab| tab.id != id) {
+                    tab.take().and_then(|previous| previous.location())
+                } else {
+                    None
                 };
-                let existing = TABS.with(|tabs| -> AppResult<bool> {
-                    let mut tabs = tabs.borrow_mut();
-                    if let Some(slot) = tabs.get_mut(&id) {
-                        let tab = slot.as_mut().ok_or_else(unavailable)?;
+
+            match action {
+                Close => {}
+                Hide => {
+                    if let Some(tab) = tab {
+                        tab.view.set_visible(false).map_err(|_| unavailable())?;
+                    }
+                }
+                Show {
+                    url,
+                    resume_url,
+                    revision,
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    let bounds = wry::Rect {
+                        position: tauri::PhysicalPosition::new(x as i32, y as i32).into(),
+                        size: tauri::PhysicalSize::new(width, height).into(),
+                    };
+                    if let Some(tab) = tab {
                         tab.view.set_bounds(bounds).map_err(|_| unavailable())?;
-                        if tab.url != url {
+                        if tab.requested_url != url {
                             tab.view.load_url(&url).map_err(|_| unavailable())?;
-                            tab.url.clone_from(&url);
+                            tab.requested_url = url;
                         } else if tab.revision != revision {
                             tab.view.reload().map_err(|_| unavailable())?;
                         }
                         tab.revision = revision;
                         tab.view.set_visible(true).map_err(|_| unavailable())?;
-                        return Ok(true);
+                    } else {
+                        if BROWSER.with(|browser| browser.borrow().clear_requested) {
+                            return Err(unavailable());
+                        }
+                        let instance = Uuid::new_v4();
+                        let owner = parent.clone();
+                        // Keep remote content in a child with its own controller and no Tauri IPC.
+                        let view = WebViewBuilder::new()
+                            .with_environment(platform.environment())
+                            .with_incognito(true)
+                            .with_url(resume_url.as_deref().unwrap_or(&url))
+                            .with_bounds(bounds)
+                            .with_focused(false)
+                            .with_navigation_handler(|url| {
+                                crate::modules::ai::message_links::validate_link(&url).is_ok()
+                            })
+                            .with_new_window_req_handler(move |url, _| {
+                                if crate::modules::ai::message_links::validate_link(&url).is_ok() {
+                                    let _ = owner.run_on_main_thread(move || {
+                                        let _ = with_tab(|tab| {
+                                            if let Some(tab) =
+                                                tab.as_ref().filter(|tab| tab.instance == instance)
+                                            {
+                                                let _ = tab.view.load_url(&url);
+                                            }
+                                            Ok(())
+                                        });
+                                    });
+                                }
+                                wry::NewWindowResponse::Deny
+                            })
+                            .with_download_started_handler(|_, _| false)
+                            .build_as_child(parent)
+                            .map_err(|_| unavailable())?;
+                        *tab = Some(Tab {
+                            id,
+                            instance,
+                            view,
+                            requested_url: url,
+                            revision,
+                        });
                     }
-                    if tabs.len() >= 8 {
-                        return Err(AppErrorDto::new(
-                            "ai.browser_tab_limit",
-                            "浏览器最多打开 8 个标签",
-                        ));
-                    }
-                    tabs.insert(id, None);
-                    Ok(false)
-                })?;
-                if existing {
-                    return Ok(());
                 }
-                // An independent Wry child preserves Tauri's main WebviewWindow
-                // identity and never installs its privileged initialization scripts.
-                let owner = parent.clone();
-                let view = WebViewBuilder::new()
-                    .with_environment(platform.environment())
-                    .with_incognito(true)
-                    .with_url(&url)
-                    .with_bounds(bounds)
-                    .with_focused(false)
-                    .with_navigation_handler(|url| {
-                        crate::modules::ai::message_links::validate_link(&url).is_ok()
-                    })
-                    .with_new_window_req_handler(move |url, _| {
-                        if crate::modules::ai::message_links::validate_link(&url).is_ok() {
-                            let _ = owner.run_on_main_thread(move || {
-                                TABS.with(|tabs| {
-                                    if let Some(Some(tab)) = tabs.borrow().get(&id) {
-                                        let _ = tab.view.load_url(&url);
-                                    }
-                                });
-                            });
-                        }
-                        wry::NewWindowResponse::Deny
-                    })
-                    .with_download_started_handler(|_, _| false)
-                    .build_as_child(parent);
-                TABS.with(|tabs| {
-                    let mut tabs = tabs.borrow_mut();
-                    match view {
-                        Ok(view) => {
-                            if let Some(slot) = tabs.get_mut(&id) {
-                                *slot = Some(Tab {
-                                    view,
-                                    url,
-                                    revision,
-                                });
-                            }
-                            Ok(())
-                        }
-                        Err(_) => {
-                            tabs.remove(&id);
-                            Err(unavailable())
-                        }
-                    }
-                })
             }
-        }
+            Ok(released)
+        })
     }
 }

@@ -1,30 +1,8 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { commands, type SideBrowserAction } from "../../lib/ipc/bindings";
-import { commandData, errorMessage } from "../local-terminal/ipc";
-
-type Update = { action: SideBrowserAction; failed?: (error: unknown) => void };
-// At most one native call and one latest layout per tab, including across React remounts.
-const pending = new Map<string, Update | null>();
-
-function update(tabId: string, next: Update) {
-  const busy = pending.has(tabId);
-  pending.set(tabId, next);
-  if (busy) return;
-  void (async () => {
-    let job = pending.get(tabId);
-    while (job) {
-      pending.set(tabId, null);
-      try {
-        await commandData(commands.updateAiSideBrowser(tabId, job.action));
-      } catch (error) {
-        job.failed?.(error);
-      }
-      job = pending.get(tabId);
-    }
-    pending.delete(tabId);
-  })();
-}
+import { useLayoutEffect, useRef, useState } from "react";
+import type { SideBrowserAction } from "../../lib/ipc/bindings";
+import { errorMessage } from "../local-terminal/ipc";
+import { registerSideBrowserTab, updateSideBrowser } from "./side-browser-updates";
 
 type ClientBounds = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
 
@@ -74,18 +52,23 @@ export function useSideBrowser(tabId: string, active: boolean, url: string, revi
   const [error, setError] = useState("");
   const desktop = isTauri();
 
-  useEffect(() => () => {
-    if (desktop) update(tabId, { action: { kind: "close" } });
+  const needsView = desktop && active && Boolean(url);
+
+  useLayoutEffect(() => {
+    if (desktop) return registerSideBrowserTab(tabId);
   }, [desktop, tabId]);
+
+  // Deactivation runs before the next tab's layout effects. Only the active tab
+  // can request a native view; overlays merely hide the current view.
+  useLayoutEffect(() => {
+    if (!needsView) return;
+    return () => { updateSideBrowser({ tabId, action: { kind: "close" } }); };
+  }, [needsView, tabId]);
 
   useLayoutEffect(() => {
     setError("");
-    if (!desktop || !url) return;
     const element = host.current;
-    if (!active || !element) {
-      update(tabId, { action: { kind: "hide" } });
-      return;
-    }
+    if (!needsView || !element) return;
     let disposed = false;
     let frame = 0;
     let previous = "";
@@ -96,11 +79,13 @@ export function useSideBrowser(tabId: string, active: boolean, url: string, revi
       // A child HWND paints above HTML portals. Reply menus normally stay in the other pane.
       const rect = visibleBounds(element);
       const bounds = !document.hidden && !blockedByOverlay(rect) && nativeBounds(rect);
-      const action: SideBrowserAction = bounds ? { kind: "show", url, revision, ...bounds } : { kind: "hide" };
+      const action: SideBrowserAction = bounds
+        ? { kind: "show", url, resumeUrl: null, revision, ...bounds }
+        : { kind: "hide" };
       const key = JSON.stringify(action);
       if (previous === key) return;
       previous = key;
-      update(tabId, { action, failed: (reason) => {
+      updateSideBrowser({ tabId, action, failed: (reason) => {
         if (!disposed && previous === key) setError(errorMessage(reason));
       } });
     };
@@ -122,6 +107,6 @@ export function useSideBrowser(tabId: string, active: boolean, url: string, revi
       document.removeEventListener("visibilitychange", sync);
       cancelAnimationFrame(frame);
     };
-  }, [desktop, tabId, active, url, revision]);
+  }, [needsView, tabId, url, revision]);
   return { host, desktop, error };
 }
