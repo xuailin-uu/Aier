@@ -3,9 +3,9 @@ import { useDatabaseNotice } from "./use-database-notice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
-import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import type { DragEndEvent } from "@dnd-kit/core";
+import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
+import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { Eye, GripVertical, LoaderCircle, Minus, Plus, Save, Undo2, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
@@ -129,7 +129,6 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
   const mounted = useRef(true);
   const generation = useRef(0);
   const schemaRequests = useRef(new Map<string, Promise<DatabaseTableSchema>>());
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const editable = action === "create" || action === "design";
   const dirty = editable && (JSON.stringify(design) !== baseline || action === "create" && tableName !== "");
   const selectedColumnIndex = selectedColumnId === null ? -1 : columnKeys.indexOf(selectedColumnId);
@@ -382,13 +381,13 @@ export function TableDesignDialog({ connectionId, engine, schema, database, acti
           <Tabs.Content value="columns" className="database-table-designer__category">
           <section className="database-table-design-dialog__section" aria-label="字段定义">
             <div className="database-table-designer__table-scroll">
-              <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dragEnd}>
+              <DragDropContext onDragEnd={dragEnd}>
                 <SortableContext items={columnKeys} strategy={verticalListSortingStrategy}>
                   <Table className="database-table-designer__table" aria-label="字段定义"><TableHeader><TableRow><TableHead scope="col">排序</TableHead><TableHead scope="col">序号</TableHead><TableHead scope="col">字段名称</TableHead><TableHead scope="col">类型</TableHead><TableHead scope="col">长度 / 精度</TableHead><TableHead scope="col">小数位</TableHead><TableHead scope="col">主键序号</TableHead><TableHead scope="col">可空</TableHead>{!sqlite && <TableHead scope="col">注释</TableHead>}</TableRow></TableHeader><TableBody>
                   {design.columns.map((column, index) => <SortableColumn key={columnKeys[index]} id={columnKeys[index] ?? ""} selected={selectedColumnId === columnKeys[index]} onSelect={() => setSelectedColumnId(columnKeys[index] ?? null)} engine={engine} column={column} index={index} disabled={pending !== null} canInsert={design.columns.length < 256} onInsert={(side) => insertColumn(index + (side === "below" ? 1 : 0))} onChange={(next) => changeDesign((current) => ({ ...current, columns: current.columns.map((item, itemIndex) => itemIndex === index ? next : item) }))} onDelete={() => deleteColumn(index)} />)}
                   </TableBody></Table>
                 </SortableContext>
-              </DndContext>
+              </DragDropContext>
             </div>
             {selectedColumn && <ColumnAdvancedOptions key={selectedColumnId} column={selectedColumn} engine={engine} onChange={(column) => changeDesign((current) => ({ ...current, columns: current.columns.map((item, index) => index === selectedColumnIndex ? column : item) }))} />}
           </section>
@@ -460,16 +459,19 @@ function SortableColumn({ id, column, engine, index, selected, disabled, canInse
   const postgres = engine === "postgresql";
   const sqlite = engine === "sqlite";
   const generated = column.generatedExpression !== null;
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: disabled || generated });
-  const style = { transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.55 : undefined };
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, style, dragSource } = useSortableDrag({
+    id,
+    disabled: disabled || generated,
+    preview: { label: column.name || `字段 ${index + 1}` },
+  });
   const dimensional = (postgres || sqlite ? ["char", "varchar"] : ["char", "varchar", "binary", "varbinary", "bit"]).includes(column.dataType);
   const decimal = ["decimal", "numeric"].includes(column.dataType);
   const temporal = !postgres && (sqlite ? ["datetime"].includes(column.dataType) : ["datetime", "timestamp", "time"].includes(column.dataType));
   function update<K extends keyof DatabaseTableColumnDesign>(key: K, value: DatabaseTableColumnDesign[K]) {
     onChange({ ...column, [key]: value });
   }
-  return <ContextMenu><ContextMenuTrigger asChild><TableRow className="database-table-designer__column-row" ref={setNodeRef} style={style} tabIndex={0} data-state={selected ? "selected" : undefined} aria-selected={selected} onClick={onSelect} onFocus={onSelect} onContextMenu={onSelect} aria-label={`字段 ${column.name}`}>
-    <TableCell><button className="database-table-design-dialog__drag" type="button" aria-label={`拖动字段 ${column.name}`} disabled={generated} {...attributes} {...listeners}><GripVertical size={15} /></button></TableCell>
+  return <ContextMenu><ContextMenuTrigger asChild><TableRow className="database-table-designer__column-row" ref={setNodeRef} style={style} data-drag-source={dragSource} tabIndex={0} data-state={selected ? "selected" : undefined} aria-selected={selected} onClick={onSelect} onFocus={onSelect} onContextMenu={onSelect} aria-label={`字段 ${column.name}`}>
+    <TableCell><button className="database-table-design-dialog__drag" ref={setActivatorNodeRef} type="button" aria-label={`拖动字段 ${column.name}`} disabled={disabled || generated} {...attributes} {...listeners}><GripVertical size={15} /></button></TableCell>
     <TableCell>{index + 1}</TableCell>
     <TableCell><label className="field-label"><span className="database-table-designer__cell-label">字段名称</span><input disabled={generated} maxLength={64} value={column.name} onChange={(event) => update("name", event.target.value)} /></label></TableCell>
     <TableCell><label className="field-label"><span className="database-table-designer__cell-label">类型</span><Select disabled={generated} value={column.dataType} onValueChange={(value) => { const needsLength = (postgres || sqlite ? ["char", "varchar", "numeric"] : ["char", "varchar", "binary", "varbinary", "bit", "decimal", "numeric"]).includes(value); const needsScale = postgres ? value === "numeric" : sqlite ? value === "decimal" : ["decimal", "numeric", "datetime", "timestamp", "time"].includes(value); onChange({ ...column, dataType: value, enumValues: value === "enum" || value === "set" ? column.enumValues.length ? column.enumValues : ["value"] : [], length: needsLength ? column.length ?? (value === "bit" ? 1 : ["decimal", "numeric"].includes(value) ? 10 : 80) : null, scale: needsScale ? column.scale ?? 0 : null, unsigned: postgres || sqlite ? false : column.unsigned, autoIncrement: postgres ? column.autoIncrement && ["smallint", "integer", "bigint"].includes(value) : sqlite ? column.autoIncrement && value === "integer" : column.autoIncrement }); }}><SelectTrigger aria-label={`${column.name} 字段类型`}><SelectValue /></SelectTrigger><SelectContent className="database-select-menu">{dataTypes(engine).map((value) => <SelectItem key={value} value={value}>{value.toUpperCase()}</SelectItem>)}</SelectContent></Select></label></TableCell>

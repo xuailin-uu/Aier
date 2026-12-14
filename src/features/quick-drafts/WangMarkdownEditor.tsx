@@ -23,6 +23,7 @@ import { ListTree, Maximize2, Minimize2 } from "lucide-react";
 import { toast } from "sonner";
 import tocbot from "tocbot";
 
+import { finishNativeDrag, indicateNativeFileDrop, leaveNativeDrop, previewNativeDrag } from "../../lib/native-drag";
 import { markdownToWangEditorHtml, wangEditorHtmlToMarkdown } from "./wang-markdown";
 
 import "@wangeditor/editor/dist/css/style.css";
@@ -79,6 +80,10 @@ function fileAsDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error("无法读取图片"));
     reader.readAsDataURL(file);
   });
+}
+
+function isEditorContent(target: EventTarget): boolean {
+  return target instanceof Element && !!target.closest('[data-slate-editor="true"]');
 }
 
 export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkdownEditorProps>(
@@ -435,6 +440,15 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
         data-disabled={disabled ? "true" : "false"}
         aria-label={ariaLabel}
         onKeyDownCapture={handleKeyDownCapture}
+        onDragStart={event => {
+          if (disabled || !isEditorContent(event.target)) return;
+          const label = event.dataTransfer.getData("text/plain").trimStart().slice(0, 120).split(/\r?\n/u, 1)[0];
+          previewNativeDrag(event, label || "移动编辑器内容");
+        }}
+        onDragOver={event => indicateNativeFileDrop(event, !disabled && isEditorContent(event.target))}
+        onDragLeave={leaveNativeDrop}
+        onDragEnd={finishNativeDrag}
+        onDrop={finishNativeDrag}
         role="group"
       >
         <Toolbar

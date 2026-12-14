@@ -297,8 +297,6 @@
 
 .database-page .database-page__layout { min-width: 0; min-height: 0; }
 .database-page .database-page__sidebar-panel, .database-page .database-page__workspace-panel { min-height: 0; overflow: hidden; }
-.database-page .database-page__separator { flex-shrink: 0; width: 1px; background: var(--border); }
-.database-page .database-page__separator:hover, .database-page .database-page__separator:active, .database-page .database-page__separator:focus-visible { background: var(--primary); }
 .database-page .database-tree__heading { flex-shrink: 0; padding: var(--space-1) var(--space-2); }
 
 /* Tree rows are navigation targets; the search field remains editable/selectable. */

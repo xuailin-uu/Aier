@@ -1,12 +1,16 @@
 "use client";
 
-import { GripVertical } from "lucide-react";
+import { useEffect, useRef } from "react";
 import * as ResizablePrimitive from "react-resizable-panels";
 
 import { cn } from "../../lib/cn";
+import { trackLayoutDrag } from "../../lib/layout-drag";
+
+const resizeTarget = { fine: 16, coarse: 24 };
 
 function ResizablePanelGroup({
   className,
+  resizeTargetMinimumSize = resizeTarget,
   ...props
 }: ResizablePrimitive.GroupProps) {
   return (
@@ -16,6 +20,7 @@ function ResizablePanelGroup({
         className,
       )}
       data-slot="resizable-panel-group"
+      resizeTargetMinimumSize={resizeTargetMinimumSize}
       {...props}
     />
   );
@@ -27,24 +32,32 @@ function ResizablePanel(props: ResizablePrimitive.PanelProps) {
 
 function ResizableHandle({
   className,
-  withHandle,
+  disabled,
+  onPointerDown,
   ...props
-}: ResizablePrimitive.SeparatorProps & { withHandle?: boolean }) {
+}: ResizablePrimitive.SeparatorProps) {
+  const release = useRef<(() => void) | null>(null);
+  useEffect(() => () => release.current?.(), []);
+
   return (
     <ResizablePrimitive.Separator
       className={cn(
-        "relative flex w-px items-center justify-center bg-border after:absolute after:inset-y-0 after:left-1/2 after:w-1 after:-translate-x-1/2 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-offset-1 aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full aria-[orientation=horizontal]:after:left-0 aria-[orientation=horizontal]:after:h-1 aria-[orientation=horizontal]:after:w-full aria-[orientation=horizontal]:after:translate-x-0 aria-[orientation=horizontal]:after:-translate-y-1/2 [&[aria-orientation=horizontal]>div]:rotate-90",
+        "relative w-px shrink-0 aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full",
         className,
       )}
       data-slot="resizable-handle"
+      data-resize-divider=""
+      disabled={disabled}
+      onPointerDown={event => {
+        onPointerDown?.(event);
+        // The primitive prevents the native default in its document capture listener.
+        if (disabled || event.currentTarget.getAttribute("aria-disabled") === "true" ||
+            !event.isPrimary || event.button !== 0) return;
+        release.current?.();
+        release.current = trackLayoutDrag(event.currentTarget, event.pointerId);
+      }}
       {...props}
-    >
-      {withHandle && (
-        <div className="z-10 flex h-4 w-3 items-center justify-center rounded-xs border bg-border">
-          <GripVertical className="size-2.5" />
-        </div>
-      )}
-    </ResizablePrimitive.Separator>
+    />
   );
 }
 

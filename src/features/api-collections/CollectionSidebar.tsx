@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEventHandler } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from "react";
+import { useDroppable, type CollisionDetection, type DragMoveEvent } from "@dnd-kit/core";
+import { DragDropContext, useDraggableItem } from "../../components/ui/DragDrop";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import ConfigProvider from "antd/es/config-provider";
@@ -8,9 +10,46 @@ import { ChevronLeft, ChevronRight, Copy, Folder, FolderPlus, FolderTree, Link, 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui";
 import { commands, type CollectionNode, type CollectionNodeKind, type CollectionPlacement } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, collectionKeys, listCollectionPage } from "./api";
+import { collectionDropPlacement } from "./collection-drop";
 
-type Entry = TreeDataNode & { key: string; record?: CollectionNode; path?: string; next?: () => void };
+type Entry = TreeDataNode & { key: string; record?: CollectionNode; ancestors?: readonly string[]; path?: string; next?: () => void };
 type Props = { active: boolean; busy: boolean; selected: string | null; onOpen: (node: CollectionNode) => void; onCreate: (parentId: string | null, kind: CollectionNodeKind) => void; onAction: (node: CollectionNode, action: "rename" | "delete" | "copy" | "copyUrl") => void; onMove: (node: CollectionNode, target: CollectionNode, placement: CollectionPlacement) => void };
+
+type CollectionDrop = { id: string; placement: CollectionPlacement };
+
+function getCollectionDrop({ collisions }: DragMoveEvent): CollectionDrop | null {
+  const target = collisions?.[0];
+  const placement: unknown = target?.data?.placement;
+  if (!target || (placement !== "inside" && placement !== "before" && placement !== "after")) return null;
+  return { id: String(target.id), placement };
+}
+
+function CollectionDragTitle({ node, ancestors, disabled, placement, children }: {
+  node: CollectionNode; ancestors: readonly string[]; disabled: boolean; placement: CollectionPlacement | undefined; children: ReactNode;
+}) {
+  const canDrag = !disabled && node.kind !== "collection";
+  const drag = useDraggableItem({
+    id: node.id,
+    disabled: !canDrag,
+    preview: { label: node.name, icon: node.kind === "folder" ? <Folder size={15} /> : undefined },
+  });
+  const drop = useDroppable({ id: node.id, data: { ancestors }, disabled });
+  const setNodeRef = useCallback((element: HTMLSpanElement | null) => {
+    drag.setNodeRef(element);
+    drop.setNodeRef(element?.closest<HTMLElement>(".ant-tree-treenode") ?? element);
+  }, [drag.setNodeRef, drop.setNodeRef]);
+
+  return <ContextMenuTrigger asChild>
+    <span ref={setNodeRef} className="collection-tree-title" data-node-id={node.id} data-draggable={canDrag || undefined}
+      data-drag-source={drag.dragSource} data-drop-target={placement}
+      onPointerDown={event => {
+        if (!(event.target instanceof Element) || event.target.closest("button, input, a")) return;
+        drag.listeners?.onPointerDown?.(event);
+      }}>
+      {children}
+    </span>
+  </ContextMenuTrigger>;
+}
 
 export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, onAction, onMove }: Props) {
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -20,7 +59,16 @@ export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, on
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const dragNode = useRef<CollectionNode | null>(null);
+  const [dropTarget, setDropTarget] = useState<CollectionDrop | null>(null);
+  const dragEnabled = active && !busy && !query;
+  useEffect(() => {
+    if (!dragEnabled || dropTarget?.placement !== "inside" || expanded.includes(dropTarget.id) || expanded.length >= 32) return;
+    const id = dropTarget.id;
+    const timer = window.setTimeout(() => {
+      setExpanded(current => current.includes(id) || current.length >= 32 ? current : [...current, id]);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [dragEnabled, dropTarget, expanded]);
   const treeScroll = useRef(0);
   const hadSearch = useRef(false);
   useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 350); return () => window.clearTimeout(timer); }, [search]);
@@ -47,29 +95,52 @@ export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, on
   }, []);
   const pages = new Map(expanded.map((id, index) => [id, children[index]?.data]));
   const browseData = (() => {
-    const build = (records: CollectionNode[], depth: number): Entry[] => records.map(record => {
+    const build = (records: CollectionNode[], ancestors: readonly string[]): Entry[] => records.map(record => {
       const page = pages.get(record.id);
-      const nested = page && depth < 32 ? build(page.items, depth + 1) : [];
+      const nested = page && ancestors.length < 32 ? build(page.items, [...ancestors, record.id]) : [];
       if (page && (offsets[record.id] ?? 0) > 0) nested.unshift({ key: `${record.id}:previous`, isLeaf: true, title: "上一页", next: () => setOffsets(value => ({ ...value, [record.id]: Math.max(0, (value[record.id] ?? 0) - 50) })) });
       if (page?.nextOffset !== null && page?.nextOffset !== undefined) nested.push({ key: `${record.id}:next`, isLeaf: true, title: "下一页", next: () => setOffsets(value => ({ ...value, [record.id]: page.nextOffset ?? 0 })) });
-      return { key: record.id, record, isLeaf: record.kind === "http" || record.kind === "websocket", ...(nested.length ? { children: nested } : {}) };
+      return { key: record.id, record, ancestors, isLeaf: record.kind === "http" || record.kind === "websocket", ...(nested.length ? { children: nested } : {}) };
     });
-    return build(roots.data?.items ?? [], 0);
+    return build(roots.data?.items ?? [], []);
   })();
   const treeData: Entry[] = query ? matches.data?.pages.flatMap(page => page.items.map(item => ({ key: item.node.id, record: item.node, isLeaf: true, path: item.ancestors.map(node => node.name).join(" / ") }))) ?? [] : browseData;
   const records = [ ...(roots.data?.items ?? []), ...[...pages.values()].flatMap(page => page?.items ?? []) ];
   const nodeById = new Map(records.map(node => [node.id, node]));
+  const findDrop: CollisionDetection = ({ active, pointerCoordinates, droppableContainers }) => {
+    if (!dragEnabled || !pointerCoordinates) return [];
+    const source = nodeById.get(String(active.id));
+    const element = viewport.current?.ownerDocument.elementFromPoint(pointerCoordinates.x, pointerCoordinates.y);
+    const row = element?.closest<HTMLElement>(".ant-tree-treenode");
+    if (!source || !row || !viewport.current?.contains(row)) return [];
+    const id = row.querySelector<HTMLElement>(".collection-tree-title")?.dataset.nodeId;
+    const entry = id ? droppableContainers.find(container => container.id === id && !container.disabled)?.data.current : null;
+    const target = id && nodeById.get(id);
+    if (!id || !entry || !target) return [];
+    const bounds = row.getBoundingClientRect();
+    if (bounds.height <= 0) return [];
+    const ancestors: unknown = entry.ancestors;
+    if (!Array.isArray(ancestors)) return [];
+    const placement = collectionDropPlacement(source, target, ancestors, (pointerCoordinates.y - bounds.top) / bounds.height);
+    return placement ? [{ id, data: { placement } }] : [];
+  };
+  const trackDrop = (event: DragMoveEvent) => {
+    const next = getCollectionDrop(event);
+    setDropTarget(current => current?.id === next?.id && current?.placement === next?.placement ? current : next);
+  };
+  const clearDrag = () => setDropTarget(null);
   const failure = query ? matches.error : roots.error ?? children.find(query => query.error)?.error;
   const renderTitle = (entry: Entry) => {
     const node = entry.record;
     if (!node) return <button type="button" className="collection-page-action" onClick={event => { event.stopPropagation(); entry.next?.(); }}>{entry.title as string}</button>;
     const container = node.kind === "collection" || node.kind === "folder";
-    return <ContextMenu><ContextMenuTrigger asChild><span className="collection-tree-title" data-node-id={node.id}>
+    return <ContextMenu><CollectionDragTitle node={node} ancestors={entry.ancestors ?? []} disabled={!dragEnabled}
+      placement={dragEnabled && dropTarget?.id === node.id ? dropTarget.placement : undefined}>
       {node.kind === "collection" ? <FolderTree size={15} /> : node.kind === "folder" ? <Folder size={15} /> : <span className="collection-method" data-method={node.kind === "websocket" ? "WS" : node.method}>{node.kind === "websocket" ? "WS" : node.method}</span>}
       <span className="collection-tree-name" title={entry.path ? `${entry.path} / ${node.name}` : node.name}>{node.name}{entry.path && <small className="collection-search-path">{entry.path}</small>}</span>
       {container && <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="icon-button split-pane-list-action" aria-label={`在 ${node.name} 中新建`} title="新建接口或文件夹" disabled={busy} onClick={event => event.stopPropagation()}><Plus size={14} /></button></DropdownMenuTrigger><DropdownMenuContent align="start" onClick={event => event.stopPropagation()}><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "http")}><Send size={14} />新建 HTTP</DropdownMenuItem><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "websocket")}><Radio size={14} />新建 WebSocket</DropdownMenuItem><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "folder")}><FolderPlus size={14} />新建文件夹</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
       {node.kind === "collection" && <button type="button" className="icon-button split-pane-list-action" aria-label={`配置 ${node.name}`} title="集合配置" onClick={event => { event.stopPropagation(); onOpen(node); }}><Settings2 size={14} /></button>}
-    </span></ContextMenuTrigger><ContextMenuContent onClick={event => event.stopPropagation()}>
+    </CollectionDragTitle><ContextMenuContent onClick={event => event.stopPropagation()}>
       {container ? <>
         <ContextMenuItem disabled={busy} onSelect={() => onCreate(node.id, "http")}><Send size={14} />新建 HTTP</ContextMenuItem>
         <ContextMenuItem disabled={busy} onSelect={() => onCreate(node.id, "websocket")}><Radio size={14} />新建 WebSocket</ContextMenuItem>
@@ -96,22 +167,22 @@ export function CollectionSidebar({ active, busy, selected, onOpen, onCreate, on
   };
   return <div className="collection-sidebar" data-search={!!query}>
     <div className="collection-sidebar-tools"><label className="search-field"><Search size={16} aria-hidden="true" /><input type="search" value={search} maxLength={256} aria-label="搜索集合名称或 URL" placeholder="搜索名称或 URL" onChange={event => { if (!search && event.target.value) treeScroll.current = viewport.current?.querySelector(".ant-tree-list-holder")?.scrollTop ?? 0; setSearch(event.target.value); }} onKeyDown={event => { if (event.key === "Escape") setSearch(""); }} /></label><button type="button" className="icon-button" title="新建集合" aria-label="新建集合" disabled={!isTauri() || busy} onClick={() => onCreate(null, "collection")}><Plus size={16} /></button></div>
-    <div ref={viewport} onKeyDownCapture={handleTreeKeyDown} className="collection-tree-viewport" title="可拖拽移动；Alt+↑/↓ 调整同级顺序，Alt+←/→ 移出/移入目录" onDragStartCapture={event => {
-      const element = event.target;
-      if (!(element instanceof Element)) return;
-      const id = element.closest(".ant-tree-treenode")?.querySelector<HTMLElement>(".collection-tree-title")?.dataset.nodeId;
-      if (id && nodeById.get(id)?.kind === "collection") { event.preventDefault(); event.stopPropagation(); }
-    }}>
-      <ConfigProvider theme={{ token: { motion: false, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--split-pane-sidebar-background)" }, components: { Tree: { titleHeight: 28, indentSize: 16, nodeHoverBg: "var(--split-pane-item-hover)", nodeSelectedBg: "var(--split-pane-item-selected)", nodeSelectedColor: "var(--foreground)" } } }}>
-        <Tree<Entry> activeKey={focusKey} onActiveChange={key => setFocusKey(key == null ? null : String(key))} aria-label="接口集合目录" treeData={treeData} height={height} virtual blockNode itemHeight={query ? 44 : 28} motion={null} expandedKeys={query ? [] : expanded} selectedKeys={selected ? [selected] : []} titleRender={renderTitle} onExpand={keys => { if (keys.length <= 32) setExpanded(keys.map(String)); }} onSelect={(_, info) => { setFocusKey(String(info.node.key)); if (info.node.record) onOpen(info.node.record); else info.node.next?.(); }} switcherIcon={({ expanded: open }) => <ChevronRight size={13} data-expanded={open} className="collection-tree-chevron" />}
-          // rc-tree installs drop handlers only on draggable nodes. Keep roots as targets,
-          // and prevent starting a root drag in the capture handler above.
-          draggable={!query && !busy ? { icon: false, nodeDraggable: entry => nodeById.has(String(entry.key)) } : false}
-          onDragStart={({ node }) => { dragNode.current = node.record ?? null; }} onDragEnd={() => { dragNode.current = null; }}
-          allowDrop={({ dropNode, dropPosition }) => !!dropNode.record && !!dragNode.current && dropNode.record.collectionId === dragNode.current.collectionId && dropNode.record.id !== dragNode.current.id && (dropPosition !== 0 ? dropNode.record.kind !== "collection" : dropNode.record.kind === "collection" || dropNode.record.kind === "folder")}
-          onDrop={info => { const source = info.dragNode.record, target = info.node.record; if (!source || !target) return; const relative = info.dropPosition - Number(info.node.pos.split("-").at(-1)); onMove(source, target, !info.dropToGap ? "inside" : relative < 0 ? "before" : "after"); }}
-        />
-      </ConfigProvider>
+    <div ref={viewport} onKeyDownCapture={handleTreeKeyDown} className="collection-tree-viewport" title="可拖拽移动；Alt+↑/↓ 调整同级顺序，Alt+←/→ 移出/移入目录">
+      <DragDropContext keyboard={false} collisionDetection={findDrop} accessibility={{ screenReaderInstructions: { draggable: "可用 Alt 和方向键移动接口集合中的项目。" } }}
+        onDragMove={trackDrop} onDragOver={trackDrop} onDragCancel={clearDrag}
+        onDragEnd={event => {
+          clearDrag();
+          const drop = getCollectionDrop(event);
+          if (!dragEnabled || !drop) return;
+          const source = nodeById.get(String(event.active.id));
+          const target = nodeById.get(drop.id);
+          if (source && target) onMove(source, target, drop.placement);
+        }}>
+        <ConfigProvider theme={{ token: { motion: false, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--split-pane-sidebar-background)" }, components: { Tree: { titleHeight: 28, indentSize: 16, nodeHoverBg: "var(--split-pane-item-hover)", nodeSelectedBg: "var(--split-pane-item-selected)", nodeSelectedColor: "var(--foreground)" } } }}>
+          <Tree<Entry> activeKey={focusKey} onActiveChange={key => setFocusKey(key == null ? null : String(key))} aria-label="接口集合目录" treeData={treeData} height={height} virtual blockNode itemHeight={query ? 44 : 28} motion={null} expandedKeys={query ? [] : expanded} selectedKeys={selected ? [selected] : []} titleRender={renderTitle} onExpand={keys => { if (keys.length <= 32) setExpanded(keys.map(String)); }} onSelect={(_, info) => { setFocusKey(String(info.node.key)); if (info.node.record) onOpen(info.node.record); else info.node.next?.(); }} switcherIcon={({ expanded: open }) => <ChevronRight size={13} data-expanded={open} className="collection-tree-chevron" />}
+          />
+        </ConfigProvider>
+      </DragDropContext>
       {(query ? matches.isPending : roots.isPending) && active && isTauri() && <p className="collection-empty">正在读取集合…</p>}
       {!query && !roots.isPending && !roots.data?.items.length && !failure && <p className="collection-empty">点击 + 创建集合</p>}
       {query && !matches.isPending && !treeData.length && !failure && <p className="collection-empty">{matches.hasNextPage ? "当前范围未匹配，请继续搜索。" : matches.data?.pageParams[0] ? "当前显示范围没有匹配，可清空后重新搜索。" : "没有匹配的名称或 URL。"}</p>}

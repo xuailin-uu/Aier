@@ -1,3 +1,4 @@
+import { externalFileDropHandlers } from "../../lib/native-drag";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { appendReplySelection } from "./message-context-actions";
@@ -22,7 +23,6 @@ import {
 import {
   type ChangeEvent,
   type ClipboardEvent,
-  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -419,11 +419,6 @@ export function AiTransientSideChat({
     await addFiles(files);
   };
 
-  const dropAttachments = async (event: DragEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    await addFiles(Array.from(event.dataTransfer.files));
-  };
-
   const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (sending || isUploading) return;
     const files = pastedImageFiles(event.clipboardData);
@@ -572,8 +567,7 @@ export function AiTransientSideChat({
       <form
         className="ai-chat-composer"
         onSubmit={send}
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => void dropAttachments(event)}
+        {...externalFileDropHandlers(addFiles, !sending && !isUploading)}
       >
         {attachments.length > 0 && (
           <div className="ai-chat-composer__attachments">

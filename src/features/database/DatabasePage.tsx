@@ -125,7 +125,7 @@ export function DatabasePage() {
       />
     </aside>
     </ResizablePanel>
-    <ResizableHandle className="database-page__separator" aria-label="调整数据库导航宽度" />
+    <ResizableHandle aria-label="调整数据库导航宽度" />
     <ResizablePanel id="database-workspace" minSize="320px" className="database-page__workspace-panel">
     <div className="database-page__content">
       <div className="database-page__sql-workspace" hidden={nativeWorkspace}><QueryWorkspace onOverviewChange={setOverviewActive} emptyContent={connectionsOverview} ref={workspace} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible && !nativeWorkspace} onStatus={updateQueryStatus} onTableChanged={(connectionId) => { setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", connectionId] }); }} /></div>

@@ -5,7 +5,8 @@ import { useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Home, MoreHorizontal, Pencil, ChevronLeft, Download, Upload, Copy, FilePlus2, FileText, PencilRuler, FolderOpen, FolderPlus, ListChecks, MoveRight, Pin, PinOff, Redo2, RefreshCw, Save, Search, Settings2, Trash2, Undo2, X, Palette } from "lucide-react";
-import { DndContext, DragOverlay, PointerSensor, pointerWithin, useSensor, useSensors, type CollisionDetection } from "@dnd-kit/core";
+import { pointerWithin, type CollisionDetection } from "@dnd-kit/core";
+import { DragDropContext } from "../../components/ui/DragDrop";
 import { Channel } from "@tauri-apps/api/core";
 import { Collapsible } from "radix-ui";
 import { UsageRing } from "../../components/ai-elements/context";
@@ -84,8 +85,6 @@ export function CloudDocumentPage() {
   const [batchReport, setBatchReport] = useState<CloudBatchReport | null>(null);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const pendingBatch = useRef<CloudBatchRequest | null>(null);
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
-  const [draggingMeta, setDraggingMeta] = useState<CloudDocumentMeta | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
   const [revealId, setRevealId] = useState<string | null>(null);
@@ -477,11 +476,8 @@ export function CloudDocumentPage() {
 
     <ResizablePanelGroup orientation="horizontal" className="cloud-documents__layout">
       <ResizablePanel id="cloud-documents-sidebar" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size">
-        <DndContext sensors={sensors} collisionDetection={cloudDropCollision} accessibility={{ screenReaderInstructions: { draggable: "使用指针拖入目录；键盘请在文档树中按 Shift+F10 打开菜单，再选择移动到。" } }}
-          onDragStart={event => setDraggingMeta((event.active.data.current?.meta as CloudDocumentMeta | undefined) ?? null)}
-          onDragCancel={() => setDraggingMeta(null)}
+        <DragDropContext keyboard={false} collisionDetection={cloudDropCollision} accessibility={{ screenReaderInstructions: { draggable: "使用指针拖入目录；键盘请在文档树中按 Shift+F10 打开菜单，再选择移动到。" } }}
           onDragEnd={event => {
-            setDraggingMeta(null);
             const meta = event.active.data.current?.meta as CloudDocumentMeta | undefined;
             const destination = event.over?.data.current;
             if (!meta || !destination || !("parentId" in destination) || busy || trash) return;
@@ -531,12 +527,9 @@ export function CloudDocumentPage() {
             <span className="cloud-documents__sync-ring"><UsageRing percent={syncProgress.percent} label={syncProgress.phase} size={48} /><span>{syncProgress.percent}%</span></span><span>{syncProgress.phase}</span>
           </div>}
         </aside>
-        {createPortal(<DragOverlay className="cloud-documents__drag-overlay" dropAnimation={null}>
-          {draggingMeta && <div className="cloud-documents__drag-preview" aria-hidden="true"><CloudDocumentIcon kind={draggingMeta.kind} name={draggingMeta.name} folderColor={draggingMeta.folderColor} /><span className="cloud-documents__row-label">{documentDisplayName(draggingMeta)}</span></div>}
-        </DragOverlay>, document.body)}
-        </DndContext>
+        </DragDropContext>
       </ResizablePanel>
-      <ResizableHandle className="cloud-documents__separator" aria-label="调整云文档侧栏宽度" />
+      <ResizableHandle aria-label="调整云文档侧栏宽度" />
       <ResizablePanel id="cloud-documents-content" minSize="320px">
       <div className="cloud-documents__workspace">
         {session ? <><header><button type="button" className="icon-button" aria-label="返回文档列表" title="返回文档列表" disabled={busy} onClick={backToDocuments}><ChevronLeft size={16} /></button><button className="cloud-documents__title-button" title="点击重命名" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => { setName(session.document.meta.name); setNameAction({ type: "rename", target: session.document.meta }); }}>{documentDisplayName(session.document.meta)}</button><div>{(preview || (isSpreadsheetFile(session.document.meta) && !isCsvDocument(session.document.meta))) && <span className="cloud-documents__preview-label">只读预览</span>}{!preview && !isSpreadsheetFile(session.document.meta) && !isSnapshotDocument(session.document.meta) && session.document.meta.kind !== "markdown" && session.document.meta.kind !== "binary" && <><button type="button" className="icon-button" title={textSearchOpen ? "关闭搜索" : "搜索和替换（Ctrl+F）"} aria-label={textSearchOpen ? "关闭搜索" : "搜索和替换"} aria-expanded={textSearchOpen} disabled={busy || session.document.waitingForSync} onClick={() => textEditorRef.current?.openSearch()}>{textSearchOpen ? <X size={16} /> : <Search size={16} />}</button><button className="icon-button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canUndo} onClick={() => textEditorRef.current?.undo()}><Undo2 size={16} /></button><button className="icon-button" title="重做（Ctrl+Y）" aria-label="重做" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canRedo} onClick={() => textEditorRef.current?.redo()}><Redo2 size={16} /></button></>}{isSpreadsheetFile(session.document.meta) && !isCsvDocument(session.document.meta) && session.document.meta.kind === "binary" && <button type="button" className="icon-button" aria-label="转为可编辑表格" title="转为可编辑表格副本" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void convertUploadedSpreadsheet(session.document.meta)}><FilePlus2 size={16} /></button>}{session.document.meta.kind === "sheet" ? <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" title="导出表格" aria-label="导出表格" disabled={busy || session.document.waitingForSync || session.document.meta.deleted}><Download size={16} /></button></DropdownMenuTrigger><DropdownMenuContent className="cloud-documents__scroll-surface" align="end">{sheetExportItems(session.document.meta, "dropdown")}</DropdownMenuContent></DropdownMenu> : <button className="icon-button" title="导出文件" aria-label="导出文件" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void exportDocument(session.document.meta)}><Download size={16} /></button>}<button className="icon-button" title="保存（Ctrl+S）" aria-label="保存" disabled={busy || session.document.waitingForSync || !!preview || (isSpreadsheetFile(session.document.meta) && !isCsvDocument(session.document.meta)) || (session.document.meta.kind === "binary" && !isCsvDocument(session.document.meta))} onClick={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })}><Save size={16} /></button></div></header>

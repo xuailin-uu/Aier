@@ -10,6 +10,7 @@ import { WorkspaceTabs } from "./WorkspaceTabs";
 import { WorkspaceProtectionProvider, useWorkspaceProtection } from "./WorkspaceProtection";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { beginUiNavigation } from "../../lib/ui-performance";
+import { unhandledFileDropGuards } from "../../lib/native-drag";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useWindowTitlebar } from "./use-window-titlebar";
 
@@ -92,7 +93,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
       : "app-body";
 
   return (
-      <div className={showTitlebar ? "app-shell app-shell--top-navigation" : "app-shell"} onClickCapture={protectLink}>
+      <div className={showTitlebar ? "app-shell app-shell--top-navigation" : "app-shell"} onClickCapture={protectLink} {...unhandledFileDropGuards}>
         {showTitlebar && (
           <header className="app-titlebar" data-tauri-drag-region={titlebar.integrated || undefined}>
             {horizontalNavigation ? (

@@ -45,9 +45,10 @@ describe("quick draft integration", () => {
     expect(pageSource).toContain('orientation="horizontal"');
     expect(pageSource).toContain('defaultSize="15.5rem"');
     expect(pageSource).toContain('minSize="12rem"');
-    expect(pageSource).toContain('<ResizableHandle className="quick-draft-resizable-handle" withHandle />');
+    expect(pageSource).toContain('<ResizableHandle className="quick-draft-resizable-handle" aria-label="调整随手记列表宽度" />');
     expect(resizableSource).toContain('from "react-resizable-panels"');
     expect(resizableSource).toContain('data-slot="resizable-handle"');
+    expect(resizableSource).toContain('data-resize-divider=""');
     expect(pageStyles).not.toContain("grid-template-columns: 15.5rem");
     expect(pageStyles).toContain(
       "--quick-draft-list-columns: minmax(4rem, 1fr) 3.5rem minmax(2.5rem, .8fr)",

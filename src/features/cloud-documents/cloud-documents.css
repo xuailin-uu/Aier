@@ -82,12 +82,9 @@
 .cloud-documents__checkbox:hover { border-color: var(--ring); }
 .cloud-documents__checkbox:active { filter: brightness(.9); }
 .cloud-documents__checkbox:disabled { opacity: .5; cursor: default; }
-.cloud-documents__tree-row[data-over=true], .cloud-documents__drop-root[data-over=true] { background: var(--split-pane-item-hover); outline: 1px solid var(--border); }
-.cloud-documents__tree[data-root-over=true] { outline: 1px solid var(--border); outline-offset: -1px; }
+.cloud-documents__tree-row[data-over=true], .cloud-documents__drop-root[data-over=true] { background: var(--split-pane-item-hover); outline: 1px solid var(--drag-outline); outline-offset: -1px; }
+.cloud-documents__tree[data-root-over=true] { outline: 1px solid var(--drag-outline); outline-offset: -1px; }
 .cloud-documents__tree-indent { width: 12px; flex: 0 0 12px !important; }
-.cloud-documents__tree-row[data-dragging=true] { opacity: .5; }
-.cloud-documents__drag-overlay { z-index: var(--z-popover); pointer-events: none; }
-.cloud-documents__drag-preview { display: flex; align-items: center; gap: var(--cloud-list-inner-gap); max-width: 18rem; height: 32px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); font-size: var(--text-sm); }
 .cloud-documents__batch { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--shadow-popover); }
 .cloud-documents__batch > span { flex: 1; font-size: var(--text-xs); }
 .cloud-documents__batch-report { display: flex; flex-direction: column; gap: var(--space-2); max-height: 20rem; overflow: auto; }
@@ -114,8 +111,6 @@
 .cloud-documents { overflow: hidden; }
 .cloud-documents__layout { min-width: 0; min-height: 0; }
 .cloud-documents__sidebar { width: 100%; overflow: hidden; }
-.cloud-documents .cloud-documents__separator { flex-shrink: 0; background: var(--border); }
-.cloud-documents .cloud-documents__separator:is(:hover, :focus-visible, [data-separator=active]) { background: var(--primary); }
 .cloud-documents__sidebar > header { flex-shrink: 0; }
 .cloud-documents__sidebar > header > .icon-button { margin-left: auto; }
 .cloud-documents__sidebar .search-field { flex-shrink: 0; background: var(--split-pane-content-background); }

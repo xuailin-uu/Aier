@@ -501,7 +501,7 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
           </aside>
         </ResizablePanel>
 
-        <ResizableHandle className="quick-draft-resizable-handle" withHandle />
+        <ResizableHandle className="quick-draft-resizable-handle" aria-label="调整随手记列表宽度" />
 
         <ResizablePanel minSize="18rem">
           <div className="quick-draft-workspace">

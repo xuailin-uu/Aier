@@ -30,3 +30,67 @@ export function onLayoutDragEnd(listener: LayoutDragEndListener): () => void {
     endListeners.delete(listener);
   };
 }
+
+type LayoutDragHandlers = {
+  onMove?: (event: PointerEvent) => void;
+  onFinish?: (event?: PointerEvent) => void;
+  onCancel?: () => void;
+};
+
+export function trackLayoutDrag(
+  target: HTMLElement,
+  pointerId: number,
+  { onMove, onFinish, onCancel }: LayoutDragHandlers = {},
+): () => void {
+  const view = target.ownerDocument.defaultView ?? window;
+  const releaseDrag = beginLayoutDrag();
+  let disposed = false;
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    if (onMove) view.removeEventListener("pointermove", move);
+    view.removeEventListener("pointerup", finish);
+    view.removeEventListener("pointercancel", cancel);
+    view.removeEventListener("blur", blur);
+    target.removeEventListener("lostpointercapture", cancel);
+    delete target.dataset.layoutResizing;
+    if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    releaseDrag();
+  };
+  const end = (callback: () => void) => {
+    try {
+      callback();
+    } finally {
+      dispose();
+    }
+  };
+  const move = (event: PointerEvent) => {
+    if (event.pointerId === pointerId) onMove?.(event);
+  };
+  const finish = (event: PointerEvent) => {
+    if (event.pointerId === pointerId) end(() => onFinish?.(event));
+  };
+  const cancel = (event: PointerEvent) => {
+    if (event.pointerId === pointerId) end(() => onCancel?.());
+  };
+  const blur = () => end(() => onFinish?.());
+
+  target.dataset.layoutResizing = "true";
+  // Capture on pointerdown so an adjacent embedded surface can't swallow the first move.
+  try {
+    target.setPointerCapture(pointerId);
+  } catch (error) {
+    if (!(error instanceof DOMException) || error.name !== "NotFoundError") {
+      dispose();
+      throw error;
+    }
+  }
+  if (onMove) view.addEventListener("pointermove", move);
+  view.addEventListener("pointerup", finish);
+  view.addEventListener("pointercancel", cancel);
+  view.addEventListener("blur", blur);
+  target.addEventListener("lostpointercapture", cancel);
+
+  return dispose;
+}

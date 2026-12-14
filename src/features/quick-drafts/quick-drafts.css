@@ -25,16 +25,7 @@
   min-height: 0;
 }
 
-.quick-draft-resizable-handle {
-  z-index: 3;
-  background: var(--border);
-  transition: background-color var(--duration-fast) var(--ease-standard);
-}
-
-.quick-draft-resizable-handle:hover,
-.quick-draft-resizable-handle:focus-visible {
-  background: var(--ring);
-}
+.quick-draft-resizable-handle { z-index: 3; }
 
 .quick-draft-page .text-code-editor .cm-search {
   --ring: var(--decorative-blue);

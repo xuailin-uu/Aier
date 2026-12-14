@@ -1,24 +1,16 @@
 import {
-  DndContext,
-  DragOverlay,
-  KeyboardSensor,
-  PointerSensor,
   closestCenter,
   pointerWithin,
   useDroppable,
-  useSensor,
-  useSensors,
   type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
+import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
 import {
   SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import Skeleton from "antd/es/skeleton";
@@ -51,7 +43,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type FormEvent,
   type ReactNode,
   type UIEvent,
@@ -311,10 +302,6 @@ export function AiChatSidebar({
   const conversationOrders = useAiChatSidebarStore((state) => state.conversationOrders);
   const setConversationOrders = useAiChatSidebarStore((state) => state.setConversationOrders);
   const removeGroupMetadata = useAiChatSidebarStore((state) => state.removeGroup);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
   const backendSearch = useQuery({
     queryKey: ["ai", "chat", "search", debouncedSearch],
     enabled: debouncedSearch.length >= 2,
@@ -515,7 +502,6 @@ export function AiChatSidebar({
     () => rows.filter((row): row is Extract<SidebarRow, { kind: "conversation" }> => row.kind === "conversation").map((row) => row.id),
     [rows],
   );
-  const draggedConversation = draggedId ? conversationsById.get(draggedId) ?? null : null;
 
   const closeMenuAndRun = (action: () => void | Promise<unknown>) => {
     setOpenMenu(null);
@@ -842,7 +828,7 @@ export function AiChatSidebar({
           onOpenConversation={onSelect}
         />
       </div>
-      <DndContext sensors={sensors} collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
+      <DragDropContext collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
         <div
           aria-busy={loadingConversations || loadingMoreConversations}
           className="ai-chat-sidebar__scroll"
@@ -903,8 +889,7 @@ export function AiChatSidebar({
             </>
           )}
         </div>
-        <DragOverlay>{draggedConversation ? <div className="ai-chat-drag-overlay">{draggedConversation.title}</div> : null}</DragOverlay>
-      </DndContext>
+      </DragDropContext>
 
       {groupDialog && <ProjectDialog
         project={groupDialog.mode === "bind" ? groupDialog.group : null}
@@ -1014,12 +999,17 @@ function GroupRow({ row, color, creatingConversation, openMenu, setOpenMenu, spe
 
 function ConversationRow({ conversation, depth, selected, active, disabled, openMenu, setOpenMenu, specs, onSelect }: { conversation: AiChatConversation; depth: 0 | 1; selected: boolean; active: boolean; disabled: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onSelect: () => void }) {
   const menuBase = `conversation:${conversation.id}`;
-  const sortable = useSortable({ id: `conversation:${conversation.id}`, disabled, data: { kind: "conversation", conversationId: conversation.id } });
-  const style: CSSProperties = { transform: CSS.Transform.toString(sortable.transform), transition: sortable.transition, zIndex: sortable.isDragging ? 3 : undefined };
+  const sortable = useSortableDrag({
+    id: `conversation:${conversation.id}`,
+    disabled,
+    data: { kind: "conversation", conversationId: conversation.id },
+    preview: { label: conversation.title },
+  });
   return (
     <ContextMenu open={openMenu === `${menuBase}:context`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:context` : null)}>
       <ContextMenuTrigger asChild>
-        <div ref={sortable.setNodeRef} style={style} className={`ai-chat-conversation-row ai-chat-conversation-row--depth-${depth}${selected ? " is-active" : ""}${sortable.isDragging ? " is-dragging" : ""}`}>
+        <div ref={sortable.setNodeRef} data-drag-source={sortable.dragSource}
+          style={sortable.style} className={`ai-chat-conversation-row ai-chat-conversation-row--depth-${depth}${selected ? " is-active" : ""}`}>
           <button ref={sortable.setActivatorNodeRef} className="ai-chat-conversation-row__select" type="button" onClick={onSelect} title={conversation.title} aria-current={selected ? "page" : undefined} aria-label={`${conversation.title}，点击打开，拖动整理`} {...sortable.attributes} {...sortable.listeners}>
             {conversation.isPinned && !conversation.groupId && <MessageSquareText className="ai-chat-conversation-row__icon" size={16} aria-hidden="true" />}
             <span>{conversation.title}</span>

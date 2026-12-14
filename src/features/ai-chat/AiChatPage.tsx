@@ -1,3 +1,4 @@
+import { externalFileDropHandlers } from "../../lib/native-drag";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { Channel } from "@tauri-apps/api/core";
 import AntImage from "antd/es/image";
@@ -30,7 +31,6 @@ import {
   type ChangeEvent,
   type ClipboardEvent,
   type CSSProperties,
-  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -527,7 +527,6 @@ function isCancellationError(error: unknown): boolean {
 }
 
 const chatPaneMinSize = "28.25rem";
-const chatResizeTarget = { fine: 16, coarse: 24 };
 
 function AiChatDivider({ label, disabled }: { label: string; disabled?: boolean }) {
   return (
@@ -535,10 +534,6 @@ function AiChatDivider({ label, disabled }: { label: string; disabled?: boolean 
       className="ai-chat-workspace__divider"
       aria-label={label}
       disabled={disabled}
-      onPointerDown={(event) => {
-        // 在首次移动前捕获指针，避免拖入浏览器 iframe 时丢失拖动和松开事件。
-        if (event.isPrimary && event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
-      }}
     />
   );
 }
@@ -554,7 +549,7 @@ function AiChatWorkspace({ sidebar, children }: {
 
   return (
     <div className="ai-chat-workspace">
-      <ResizablePanelGroup orientation="horizontal" resizeTargetMinimumSize={chatResizeTarget} style={{ minWidth }}>
+      <ResizablePanelGroup orientation="horizontal" style={{ minWidth }}>
         <ResizablePanel
           id={`${layoutId}-${collapsed ? "rail" : "list"}`}
           defaultSize={collapsed ? sidebarMinSize : "18rem"}
@@ -1807,11 +1802,6 @@ export function AiChatPage() {
     await uploadFiles(files);
   };
 
-  const dropAttachments = async (event: DragEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    await uploadFiles(Array.from(event.dataTransfer.files));
-  };
-
   const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (
       activeCommand?.allowsAttachments === false ||
@@ -2593,8 +2583,7 @@ export function AiChatPage() {
         ref={surface === "primary" ? primaryComposerRef : sideComposerRef}
         onSubmit={send}
         onFocusCapture={() => setActiveComposerSurface(surface)}
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => void dropAttachments(event)}
+        {...externalFileDropHandlers(uploadFiles, !isGenerating && !isUploading)}
       >
         {attachments.length > 0 && (
           <div className="ai-chat-composer__attachments">
@@ -3170,7 +3159,6 @@ export function AiChatPage() {
           data-view={companionView}
           style={{ minWidth: companionSplit ? `calc(${chatPaneMinSize} * 2 + 1px)` : undefined }}
           orientation="horizontal"
-          resizeTargetMinimumSize={chatResizeTarget}
         >
           <ResizablePanel defaultSize="62%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={companionExpanded} disabled={!companionSplit}>
             <section className="ai-chat-primary-pane" aria-label="文本对话" data-reply-menu-boundary>

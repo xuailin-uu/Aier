@@ -1,3 +1,4 @@
+import { hasDragDistance } from "../../lib/drag-input";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -265,7 +266,7 @@ export function ApiCapturePage() {
       </div>
     </nav>
     </ResizablePanel>
-    <ResizableHandle className="capture-resizer" aria-label="调整接口侧栏宽度" />
+    <ResizableHandle aria-label="调整接口侧栏宽度" />
     <ResizablePanel id="capture-content" minSize="320px">
     <section className="capture-workspace" aria-label="接口工作区">
       {collectionsOpened && <Suspense fallback={<div className="capture-empty">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status} /></Suspense>}
@@ -300,7 +301,7 @@ export function ApiCapturePage() {
           onPointerMove={event => {
             const active = drag.current; if (!active || event.pointerId !== active.pointerId) return;
             active.x = event.clientX; active.y = event.clientY;
-            if (Math.abs(active.x - active.startX) + Math.abs(active.y - active.startY) > 4) active.moved = true;
+            if (hasDragDistance(active.x - active.startX, active.y - active.startY)) active.moved = true;
             if (active.moved) { setSelected(null); updateDrag(); if (dragFrame.current === null) dragFrame.current = requestAnimationFrame(scrollDrag); }
           }}
           onPointerUp={event => {

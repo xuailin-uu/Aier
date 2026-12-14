@@ -7,20 +7,12 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import {
-  closestCenter,
-  DndContext,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
+import type { DragEndEvent } from "@dnd-kit/core";
+import { DragDropContext, useSortableDrag } from "../ui/DragDrop";
 import {
   horizontalListSortingStrategy,
   SortableContext,
-  useSortable,
 } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import {
   CopyX,
   ListX,
@@ -39,7 +31,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "../ui/ContextMenu";
-import { beginLayoutDrag } from "../../lib/layout-drag";
+import { trackLayoutDrag } from "../../lib/layout-drag";
 import { useWorkspaceProtection } from "./WorkspaceProtection";
 import {
   workspaceEmptyPath,
@@ -124,7 +116,6 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
   const navigate = useNavigate();
   const protection = useWorkspaceProtection();
   const request = (paths: string[], action: () => void, reason?: "navigate" | "close") => { void protection.request(paths, action, reason); };
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const suppressActivationRef = useRef(false);
   const closeTab = useWorkspaceTabsStore((state) => state.closeTab);
   const closeOtherTabs = useWorkspaceTabsStore((state) => state.closeOtherTabs);
@@ -190,9 +181,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
 
   return (
     <div className="workspace-tabs">
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
+      <DragDropContext keyboard={false}
         onDragStart={() => {
           suppressActivationRef.current = true;
         }}
@@ -222,7 +211,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
             })}
           </SortableContext>
         </Tabs.List>
-      </DndContext>
+      </DragDropContext>
 
       <button
         className="workspace-tabs__close-all"
@@ -353,7 +342,7 @@ function WorkspaceSplitResizer({
   useEffect(() => () => cleanupRef.current(), []);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0) return;
     event.preventDefault();
     cleanupRef.current();
 
@@ -365,7 +354,6 @@ function WorkspaceSplitResizer({
     const root = document.documentElement;
     const previousCursor = root.style.cursor;
     const previousUserSelect = root.style.userSelect;
-    const releaseDrag = beginLayoutDrag();
     let latestRatio = ratio;
     let animationFrame: number | null = null;
 
@@ -391,43 +379,30 @@ function WorkspaceSplitResizer({
       }
     };
 
-    const cleanup = () => {
-      window.removeEventListener("pointermove", scheduleRatio);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", cancel);
-      window.removeEventListener("blur", finish);
-      if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-        animationFrame = null;
-      }
+    const restoreAppearance = () => {
+      if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
       root.style.cursor = previousCursor;
       root.style.userSelect = previousUserSelect;
-      releaseDrag();
       cleanupRef.current = () => undefined;
     };
 
-    const finish = (finishEvent: Event) => {
-      if (finishEvent instanceof PointerEvent) {
-        latestRatio = ratioFromPointer(finishEvent);
-      }
-      applyRatio();
-      cleanup();
-      onCommit(latestRatio);
-    };
-
-    const cancel = () => {
-      latestRatio = ratio;
-      applyRatio();
-      cleanup();
-    };
-
-    cleanupRef.current = cleanup;
     root.style.cursor = direction === "right" ? "col-resize" : "row-resize";
     root.style.userSelect = "none";
-    window.addEventListener("pointermove", scheduleRatio);
-    window.addEventListener("pointerup", finish, { once: true });
-    window.addEventListener("pointercancel", cancel, { once: true });
-    window.addEventListener("blur", finish, { once: true });
+    const release = trackLayoutDrag(separator, event.pointerId, {
+      onMove: scheduleRatio,
+      onFinish: pointerEvent => {
+        if (pointerEvent) latestRatio = ratioFromPointer(pointerEvent);
+        restoreAppearance();
+        applyRatio();
+        onCommit(latestRatio);
+      },
+      onCancel: () => {
+        latestRatio = ratio;
+        restoreAppearance();
+        applyRatio();
+      },
+    });
+    cleanupRef.current = () => { restoreAppearance(); release(); };
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -447,6 +422,7 @@ function WorkspaceSplitResizer({
     <div
       className={`workspace-split-resizer workspace-split-resizer--${direction}`}
       role="separator"
+      data-resize-divider="quiet"
       tabIndex={0}
       aria-label={direction === "right" ? "调整左右分屏宽度" : "调整上下分屏高度"}
       aria-orientation={direction === "right" ? "vertical" : "horizontal"}
@@ -482,21 +458,19 @@ function SortableWorkspaceTab({
   onCloseSplit,
   onSplit,
 }: SortableWorkspaceTabProps) {
-  const sortable = useSortable({ id: path });
-  const style: CSSProperties = {
-    position: "relative",
-    zIndex: sortable.isDragging ? 4 : undefined,
-    transform: CSS.Transform.toString(sortable.transform),
-    transition: sortable.transition,
-  };
+  const sortable = useSortableDrag({
+    id: path,
+    preview: { label: item.label, icon: <item.icon size={16} aria-hidden="true" /> },
+  });
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
-          className={`workspace-tab${sortable.isDragging ? " is-dragging" : ""}`}
+          className="workspace-tab"
           ref={sortable.setNodeRef}
-          style={style}
+          data-drag-source={sortable.dragSource}
+          style={sortable.style}
         >
           <Tabs.Trigger
             className="workspace-tab__select"

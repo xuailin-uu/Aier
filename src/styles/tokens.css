@@ -14,6 +14,10 @@
   --titlebar-control-width: 2.875rem;
   --titlebar-drag-min-width: var(--space-8);
   --workspace-chrome-background: var(--background);
+  --workspace-tab-gap: 6px;
+  --workspace-tab-hover-background: var(--split-pane-item-hover);
+  --workspace-tab-selected-background: var(--split-pane-item-selected);
+  --workspace-tab-focus-ring: var(--border-strong);
   --titlebar-background: var(--workspace-chrome-background);
   --titlebar-foreground: var(--foreground);
   --titlebar-control-hover: var(--split-pane-item-hover);
@@ -40,6 +44,10 @@
   --file-space-track: color-mix(in oklab, var(--foreground) 10%, transparent);
   --file-space-used: oklch(0.61 0.214 357);
   --table-row-divider-width: 1px;
+  --drag-preview-width: min(16rem, 70vw);
+  --drag-preview-height: var(--space-8);
+  --drag-source-opacity: .28;
+  --drag-outline: var(--ring);
 
   --database-control-height: var(--control-height-sm);
   --database-toolbar-control-height: calc(var(--control-height-sm) - var(--space-1));
@@ -355,8 +363,8 @@
   --split-pane-muted-foreground: #666d76;
   --split-pane-content-background: #ffffff;
   --ai-chat-queue-action: #737373;
-  --ai-chat-divider: #00000014;
-  --ai-chat-divider-emphasis: #d4d4d4;
+  --drag-divider: #00000014;
+  --drag-divider-emphasis: #d4d4d4;
   --split-pane-button-hover: #e9ebf1;
   --conversation-list-background: var(--split-pane-sidebar-background);
   --conversation-list-item-hover: var(--split-pane-item-hover);
@@ -437,7 +445,10 @@
   --radius-lg: 0.75rem;
   --radius-full: 9999px;
   --feature-list-width: 18rem;
-  --ai-chat-divider-grip-width: 3px;
+  --drag-divider-line-width: 1px;
+  --drag-divider-grip-width: 3px;
+  --drag-divider-grip-length: var(--space-8);
+  --drag-divider-hit-size: var(--space-4);
   --sidebar-width: 15.5rem;
   --sidebar-collapsed-width: 2.8125rem;
   --statusbar-height: 1.75rem;
@@ -566,8 +577,8 @@
   --split-pane-muted-foreground: #a1a7b0;
   --split-pane-content-background: #181818;
   --ai-chat-queue-action: #b0b0b0;
-  --ai-chat-divider: #ffffff1a;
-  --ai-chat-divider-emphasis: #525252;
+  --drag-divider: #ffffff1a;
+  --drag-divider-emphasis: #525252;
   --split-pane-button-hover: #33363e;
   --conversation-list-background: var(--split-pane-sidebar-background);
   --conversation-list-item-hover: var(--split-pane-item-hover);

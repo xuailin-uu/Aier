@@ -28,8 +28,6 @@
 .capture-navigation .split-pane-list-item:active:not(:disabled), .capture-navigation .split-pane-list-item[aria-current=page], .capture-navigation .split-pane-list-item[aria-current=page]:hover:not(:disabled) { background: var(--split-pane-item-selected); }
 .capture-navigation .split-pane-list-item:disabled { color: var(--muted-foreground); opacity: var(--control-disabled-opacity); cursor: default; }
 .capture-layout { width: 100%; min-width: 0; }
-.capture-resizer { background: var(--border-subtle); }
-.capture-resizer:hover, .capture-resizer:active { background: var(--primary); }
 .capture-workspace { height: 100%; width: 100%; flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--split-pane-content-background); }
 .capture-proxy-bar { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
 .capture-proxy-bar input { width: 9rem; min-width: 0; height: var(--control-height-sm); border: 1px solid var(--input); border-radius: var(--radius-sm); background: var(--split-pane-content-background); color: var(--foreground); padding: var(--space-1) var(--space-2); font-family: var(--font-mono); font-size: var(--text-sm); }

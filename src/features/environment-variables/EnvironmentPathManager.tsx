@@ -1,7 +1,7 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
-import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import type { DragEndEvent } from "@dnd-kit/core";
+import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, GripVertical, ListMinus, LoaderCircle, Plus, Save, Search, X } from "lucide-react";
@@ -52,7 +52,6 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
     rangeExtractor: range => { const indices = defaultRangeExtractor(range); const index = rows.findIndex(row => row.entry.id === editing); return index < 0 || indices.includes(index) ? indices : [...indices, index].sort((a, b) => a - b); },
   });
   const items = virtualized ? virtual.getVirtualItems() : rows.map(({ entry }, index) => ({ index, key: entry.id, start: index * 48, end: (index + 1) * 48 }));
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const update = (sourceId: string, change: (entries: PathEntry[]) => PathEntry[]) => { completed.current = false; setDrafts(current => current.map(draft => pathSourceKey(draft.source) === sourceId ? { ...draft, entries: change(draft.entries) } : draft)); };
   const add = (draft: PathDraft) => {
     const entry = { id: crypto.randomUUID(), value: "" };
@@ -104,7 +103,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
     </div></div>
     {(snapshot.truncated || snapshot.sources.some(source => source.state === "unavailable")) && <div className="environment-source-notices" role="status">{snapshot.sources.filter(source => source.state === "unavailable").map(source => <span key={pathSourceKey(source)}>{source.label}：{source.message ?? "不可用"}</span>)}{snapshot.truncated && <span>变量数量超过安全上限，当前结果已截断</span>}</div>}
     {error && <p className="environment-path-error" role="alert">{error}</p>}
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={reorder} accessibility={{ screenReaderInstructions: { draggable: "按空格开始排序，使用上下方向键移动，再按空格确认，Escape 取消。仅可调整同一来源内的顺序。" } }}>
+    <DragDropContext onDragEnd={reorder} accessibility={{ screenReaderInstructions: { draggable: "按空格开始排序，使用上下方向键移动，再按空格确认，Escape 取消。仅可调整同一来源内的顺序。" } }}>
       <div className="environment-table-region" ref={scroll}>
         <Table className="environment-table environment-path-table" aria-label="PATH 目录" aria-rowcount={rows.length + 1}>
           <colgroup><col className="environment-path-handle-column" /><col className="environment-table__index-column" /><col /><col className="environment-table__source-column" /><col className="environment-path-actions-column" /></colgroup>
@@ -119,7 +118,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
         </Table>
         {!rows.length && <div className="environment-table-empty">{query ? "没有匹配的目录，可清除搜索或切换来源" : "当前来源没有 PATH 目录，可点击右上角新增"}</div>}
       </div>
-    </DndContext>
+    </DragDropContext>
   </>;
 }
 
@@ -129,17 +128,21 @@ function PathTableRow({ draft, entry, index, rowIndex, busy, editing, onEdit, on
   onOpenDirectory: Props["onOpenDirectory"];
 }) {
   const disabled = busy || !draft.source.editable || draft.original?.editable === false || draft.source.state !== "available";
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: entry.id, disabled: disabled || editing });
-  const style: CSSProperties = { transform: CSS.Transform.toString(transform), transition, position: "relative", zIndex: isDragging ? 2 : undefined };
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, style: dragStyle, dragSource } = useSortableDrag({
+    id: entry.id,
+    disabled: disabled || editing,
+    preview: { label: entry.value || "空目录" },
+  });
+  const style: CSSProperties = { ...dragStyle, position: "relative" };
   const directory = directDirectoryValue(entry.value, draft.source.scope);
   const canOpen = !!directory;
   const initialEdit = useRef(entry.value);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (editing) { initialEdit.current = entry.value; input.current?.scrollIntoView({ block: "nearest" }); input.current?.focus(); input.current?.select(); } }, [editing]);
-  return <TableRow ref={setNodeRef} style={style} aria-rowindex={rowIndex} data-state={editing || isDragging ? "selected" : undefined} tabIndex={disabled ? undefined : 0}
+  return <TableRow ref={setNodeRef} style={style} data-drag-source={dragSource} aria-rowindex={rowIndex} data-state={editing ? "selected" : undefined} tabIndex={disabled ? undefined : 0}
     onDoubleClick={event => { if (!disabled && !(event.target as HTMLElement).closest("button, input")) onEdit(); }}
     onKeyDown={event => { if (event.key === "Enter" && event.target === event.currentTarget && !disabled) { event.preventDefault(); onEdit(); } }}>
-    <TableCell><button type="button" className="icon-button environment-drag-handle" title="拖动调整顺序；键盘按空格后使用方向键" aria-label={`调整目录 ${index + 1} 的顺序`} disabled={disabled || editing} {...attributes} {...listeners}><GripVertical size={16} aria-hidden="true" /></button></TableCell>
+    <TableCell><button type="button" className="icon-button environment-drag-handle" ref={setActivatorNodeRef} title="拖动调整顺序；键盘按空格后使用方向键" aria-label={`调整目录 ${index + 1} 的顺序`} disabled={disabled || editing} {...attributes} {...listeners}><GripVertical size={16} aria-hidden="true" /></button></TableCell>
     <TableCell className="environment-table__index">{index + 1}</TableCell>
     <TableCell>{editing ? <input ref={input} className="environment-path-input" aria-label={`编辑目录 ${index + 1}`} value={entry.value} disabled={disabled} spellCheck={false} onChange={event => onChange(event.target.value)} onBlur={onFinish} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onFinish(); } if (event.key === "Escape") { event.preventDefault(); onChange(initialEdit.current); onFinish(); } }} /> : <code title={entry.value}>{entry.value || "（空目录，请双击编辑）"}</code>}</TableCell>
     <TableCell><span className="badge environment-source-tag" data-scope={draft.source.scope}>{draft.source.scope === "windowsUser" ? "用户变量" : "系统变量"}</span></TableCell>

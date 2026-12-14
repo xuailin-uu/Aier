@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Check, ChevronDown, ChevronRight, Minus, Pin, MoreHorizontal } from "lucide-react";
-import { useDndContext, useDraggable, useDroppable } from "@dnd-kit/core";
+import { useDndContext, useDroppable } from "@dnd-kit/core";
 import { Checkbox } from "radix-ui";
+import { useDraggableItem } from "../../components/ui/DragDrop";
 import { CloudDocumentIcon, documentDisplayName } from "./presentation";
 import { selectionState, type TreeSelection } from "./tree-selection";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, ContextMenu, ContextMenuContent, ContextMenuTrigger, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../../components/ui";
@@ -93,12 +94,20 @@ type RowProps = {
 };
 function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, onClick, expanded, hasChildren, active, flat, busy, batch, selection, onSelect, onTogglePin, actions, moreActions, folderActions }: RowProps) {
   const { active: activeDrag } = useDndContext();
-  const drag = useDraggable({ id: meta.id, data: { meta }, disabled: busy || meta.deleted });
+  const drag = useDraggableItem({
+    id: meta.id,
+    data: { meta },
+    disabled: busy || meta.deleted,
+    preview: {
+      label: documentDisplayName(meta),
+      icon: <CloudDocumentIcon kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />,
+    },
+  });
   const drop = useDroppable({ id: `cloud-folder:${meta.id}`, data: { parentId: meta.id }, disabled: busy || meta.deleted || meta.kind !== "folder" || activeDrag?.id === meta.id || ancestors.includes(String(activeDrag?.id)) });
   const checked = selectionState(meta.id, ancestors, selection);
   return <SidebarMenuItem ref={drop.setNodeRef} role="treeitem" id={`cloud-tree-${meta.id}`} aria-label={meta.name} aria-level={depth}
     aria-expanded={meta.kind === "folder" && !flat && hasChildren ? expanded : undefined} aria-selected={batch ? checked === true : active}
-    className="cloud-documents__tree-row" style={style} data-drop-id={`cloud-folder:${meta.id}`} data-over={drop.isOver} data-dragging={drag.isDragging}>
+    className="cloud-documents__tree-row" style={style} data-drop-id={`cloud-folder:${meta.id}`} data-over={drop.isOver} data-drag-source={drag.dragSource}>
     {batch && <Checkbox.Root className="cloud-documents__checkbox" aria-label={`选择 ${meta.name}`} checked={checked} disabled={busy} onCheckedChange={onSelect}>
       <Checkbox.Indicator>{checked === "indeterminate" ? <Minus size={12} /> : <Check size={12} />}</Checkbox.Indicator>
     </Checkbox.Root>}
