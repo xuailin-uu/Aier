@@ -6,6 +6,7 @@ export type QueuedMessage = {
   id: string;
   conversationId: string;
   content: string;
+  modelConfigId: string | null;
   mcpPluginIds: string[];
   commandPermission?: AgentCommandPermission;
   extraBodySelections: ExtraBodySelection[];
@@ -16,6 +17,14 @@ export type QueuedMessage = {
 };
 export type QueueInput = Omit<QueuedMessage, "id" | "status" | "draft" | "dragging">;
 export const maxFollowupBytes = 64 * 1024;
+
+export function canSteerQueuedMessage(
+  item: Pick<QueuedMessage, "content" | "modelConfigId">,
+  activeModelConfigId: string | null,
+) {
+  return !isComposerSkillInvocation(item.content)
+    && (item.modelConfigId === null || item.modelConfigId === activeModelConfigId);
+}
 
 export class AgentMessageQueue {
   private items: QueuedMessage[] = [];
@@ -60,11 +69,12 @@ export class AgentMessageQueue {
   }
 
   // A claim is synchronous. Stream events, a double click and React effect replay can share a turn.
-  claim(conversationId: string, running: boolean) {
+  claim(conversationId: string, activeModelConfigId?: string | null) {
+    const running = activeModelConfigId !== undefined;
     const rows = this.items.filter(item => item.conversationId === conversationId);
     if (rows.some(item => item.status === "sending" || item.dragging)) return;
     const priority = rows.find(item => item.immediate && item.status === "waiting" && item.draft === undefined
-      && (!running || !isComposerSkillInvocation(item.content)));
+      && (activeModelConfigId === undefined || canSteerQueuedMessage(item, activeModelConfigId)));
     const next = priority ?? (running ? undefined : rows[0]);
     if (next?.status !== "waiting" || next.draft !== undefined) return;
     this.update(next.id, { status: "sending" });

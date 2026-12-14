@@ -824,6 +824,7 @@ export type AiChatStreamPayload_Serialize = ({ type: "reconnecting"; attempt: nu
 
 export type AiChatTask = {
 	taskId: string,
+	modelConfigId: string | null,
 	conversationId: string,
 	userMessageId: string,
 	assistantMessageId: string,
@@ -4529,6 +4530,7 @@ export type StageCollectionSecretRequest = {
 
 export type StartAiChatGenerationRequest = {
 	conversationId: string,
+	modelConfigId?: string | null,
 	content: string,
 	attachmentIds: string[],
 	regenerateAssistantMessageId: string | null,

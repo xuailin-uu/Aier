@@ -445,6 +445,7 @@ impl AiChatTaskStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AiChatTask {
     pub task_id: String,
+    pub model_config_id: Option<String>,
     pub conversation_id: String,
     pub user_message_id: String,
     pub assistant_message_id: String,
@@ -694,6 +695,8 @@ impl AgentCommandPermission {
 #[serde(rename_all = "camelCase")]
 pub struct StartAiChatGenerationRequest {
     pub conversation_id: String,
+    #[serde(default)]
+    pub model_config_id: Option<String>,
     pub content: String,
     pub attachment_ids: Vec<String>,
     pub regenerate_assistant_message_id: Option<String>,
@@ -1221,6 +1224,7 @@ impl AiChatService {
                         .await?;
                     let task = AiChatTask {
                         task_id: id,
+                        model_config_id: Some(options.model.clone()),
                         conversation_id: thread,
                         user_message_id: row.get("user_id"),
                         assistant_message_id: assistant.clone(),
@@ -3066,6 +3070,10 @@ impl AiChatService {
             }
             let model = match request.generation_kind {
                 AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
+                AiChatGenerationKind::Chat if request.model_config_id.is_some() => {
+                    ai.resolve_chat_model(request.model_config_id.as_deref())
+                        .await?
+                }
                 AiChatGenerationKind::Chat => match ai
                     .resolve_chat_model(conversation.model_config_id.as_deref())
                     .await
@@ -3212,6 +3220,7 @@ impl AiChatService {
         );
         let task = AiChatTask {
             task_id: registration.id.clone(),
+            model_config_id: Some(model.id.clone()),
             conversation_id: request.conversation_id.clone(),
             user_message_id: user.id.clone(),
             assistant_message_id: assistant.id,
@@ -7786,6 +7795,7 @@ mod tests {
         });
         let active = ActiveChatTask::new(
             AiChatTask {
+                model_config_id: None,
                 task_id: "task".into(),
                 conversation_id: "conversation".into(),
                 user_message_id: "user".into(),
@@ -8238,6 +8248,7 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
+                    model_config_id: None,
                     conversation_id: conversation.id,
                     content: "三只苹果".into(),
                     attachment_ids: Vec::new(),
@@ -8346,6 +8357,7 @@ mod tests {
             .await
             .expect("create conversation");
         let request = StartAiChatGenerationRequest {
+            model_config_id: None,
             conversation_id: conversation.id.clone(),
             content: "蓝色机械鸟".into(),
             attachment_ids: Vec::new(),
@@ -8368,6 +8380,7 @@ mod tests {
             .register(conversation.id.clone(), "ai-chat");
         let mut active = ActiveChatTask::new(
             AiChatTask {
+                model_config_id: None,
                 task_id: registration.id,
                 conversation_id: conversation.id,
                 user_message_id: user.id,
@@ -9137,6 +9150,7 @@ mod tests {
             .expect("upload attachment");
         let selected = service
             .validate_staged_selection(&StartAiChatGenerationRequest {
+                model_config_id: None,
                 conversation_id: conversation.id.clone(),
                 content: "read it".into(),
                 attachment_ids: vec![attachment.id.clone()],
@@ -9154,6 +9168,7 @@ mod tests {
         service
             .create_generation_messages(
                 &StartAiChatGenerationRequest {
+                    model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "read it".into(),
                     attachment_ids: vec![attachment.id],
@@ -9237,6 +9252,7 @@ mod tests {
             .await
             .expect("upload image");
         let request = StartAiChatGenerationRequest {
+            model_config_id: None,
             conversation_id: conversation.id,
             content: "describe it".into(),
             attachment_ids: vec![attachment.id.clone()],
@@ -9319,6 +9335,7 @@ mod tests {
         let (_, compression) = service
             .create_generation_messages(
                 &StartAiChatGenerationRequest {
+                    model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "/压缩".into(),
                     attachment_ids: vec![],
@@ -9709,6 +9726,7 @@ mod tests {
             .set_state(&registration.id, TaskState::Running);
         let (status, receiver) = watch::channel(AiChatTaskStatus::Running);
         let task = AiChatTask {
+            model_config_id: None,
             task_id: registration.id.clone(),
             conversation_id: conversation.id.clone(),
             user_message_id: "user-message".into(),
@@ -9866,6 +9884,7 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
+                    model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "你好".into(),
                     attachment_ids: Vec::new(),
@@ -9998,6 +10017,7 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
+                    model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "你好".into(),
                     attachment_ids: Vec::new(),

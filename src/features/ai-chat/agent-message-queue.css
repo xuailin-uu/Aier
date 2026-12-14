@@ -15,7 +15,7 @@
 .agent-queue td { height: var(--ai-chat-queue-row-height); padding: var(--space-1); }
 .agent-queue tr:hover { background: var(--ai-chat-queue-row-hover); }
 .agent-queue tr:has(.agent-queue__text:focus-visible) { background: var(--ai-chat-queue-row-hover); }
-.agent-queue tr:is([data-dragging], [data-editing]) { background: var(--ai-chat-queue-row-selected); }
+.agent-queue tr[data-editing] { background: var(--ai-chat-queue-row-selected); }
 .agent-queue .agent-queue__handle { width: calc(var(--ai-chat-row-action-size) + var(--space-2)); }
 .agent-queue .agent-queue__actions { width: calc(3 * var(--ai-chat-row-action-size) + 2em + var(--space-2)); text-align: right; }
 .agent-queue .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--ai-chat-row-action-size); height: var(--ai-chat-row-action-size); vertical-align: middle; }

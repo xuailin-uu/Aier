@@ -85,7 +85,7 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AgentMessageQueuePanel } from "./AgentMessageQueuePanel";
-import { agentMessageQueue } from "./agent-message-queue";
+import { agentMessageQueue, canSteerQueuedMessage } from "./agent-message-queue";
 import { ProjectEntry } from "./project-entry";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { AgentScopePicker } from "./AgentScopePicker";
@@ -151,7 +151,6 @@ import {
   composerCommand,
   composerCommandQuery,
   composerSkillQuery,
-  isComposerSkillInvocation,
   matchingComposerCommands,
   planModeInput,
   planModeMarkdown,
@@ -203,7 +202,6 @@ import {
   type AiChatMessagePage,
   type AiChatStreamEvent,
   type AiChatTask,
-  type AgentCommandPermission,
   type StartAiChatGenerationRequest,
   type AgentQuestionBatch,
   type PromptEntry,
@@ -220,6 +218,7 @@ type DraftAttachment = {
 type PendingMessage = {
   startedAt: number;
   content: string;
+  modelConfigId: string | null;
   attachments: AiChatAttachment[];
   generationKind: AiChatGenerationKind;
   webSearchEnabled: boolean;
@@ -595,7 +594,8 @@ export function AiChatPage() {
   const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [selectedCommandId, setSelectedCommandId] = useState<ComposerCommandId | null>(null);
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
-  const [commandPermission, setCommandPermission] = useState<AgentCommandPermission>("askApproval");
+  const commandPermission = useAgentPreferences((state) => state.commandPermission);
+  const setCommandPermission = useAgentPreferences((state) => state.setCommandPermission);
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
   useChatMcpPage();
@@ -640,6 +640,8 @@ export function AiChatPage() {
   const [activeComposerSurface, setActiveComposerSurface] =
     useState<ComposerSurface>("primary");
   const [modelMenuSurface, setModelMenuSurface] = useState<ComposerSurface | null>(null);
+  const [selectingChatModel, setSelectingChatModel] = useState(false);
+  const selectingChatModelRef = useRef(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const {
     activeTabId: activeCompanionTabId,
@@ -828,10 +830,17 @@ export function AiChatPage() {
     ) &&
     !model?.config.capabilities.supportsVision;
   const activeTask = selected ? activeTasks[selected.id] : undefined;
-  const runningAgent = activeTask?.agentExecution
-    ?? (selected ? pendingRef.current[selected.id]?.agentExecution === true : false);
+  const pendingTask = selected ? pendingRef.current[selected.id] : undefined;
+  const runningAgent = activeTask?.agentExecution ?? pendingTask?.agentExecution ?? false;
   const isGenerating = Boolean(activeTask)
     || Boolean(selectedId && startingIds.has(selectedId));
+  const activeAgentModelId = runningAgent ? activeTask?.modelConfigId ?? pendingTask?.modelConfigId ?? null : undefined;
+  const queuedModelId = model?.id ?? null;
+  const steerOnSubmit = deliveryMode === "immediate"
+    && canSteerQueuedMessage(
+      { content: input, modelConfigId: queuedModelId },
+      activeAgentModelId === undefined ? queuedModelId : activeAgentModelId,
+    );
   const skillQuery = selected?.agentMode && !activeCommand && !translationMode ? composerSkillQuery(input) : null;
   const skillMenuOpen = skillQuery !== null && !commandMenuDismissed && (!isGenerating || runningAgent);
   const installedSkills = useQuery({
@@ -1698,7 +1707,11 @@ export function AiChatPage() {
   }, []);
 
   const selectModel = async (modelId: string) => {
-    if (!selected) return;
+    if (!selected || selectingChatModelRef.current) return;
+    setModelMenuSurface(null);
+    if (selected.modelConfigId === modelId) return;
+    selectingChatModelRef.current = true;
+    setSelectingChatModel(true);
     try {
       replaceConversation(
         await commandData(
@@ -1709,9 +1722,11 @@ export function AiChatPage() {
         ),
       );
       void refreshConversations().catch((error) => setNotice(errorMessage(error)));
-      setModelMenuSurface(null);
     } catch (error) {
       setNotice(errorMessage(error));
+    } finally {
+      selectingChatModelRef.current = false;
+      setSelectingChatModel(false);
     }
   };
 
@@ -2144,7 +2159,10 @@ export function AiChatPage() {
     const { conversationId, content, generationKind = "chat", webSearchEnabled = false, contextCompression = false } = request;
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
-    const pending = { startedAt: Date.now(), content, attachments: remoteAttachments, generationKind, webSearchEnabled, contextCompression, agentExecution };
+    const pending: PendingMessage = {
+      startedAt: Date.now(), content, modelConfigId: request.modelConfigId ?? null, attachments: remoteAttachments,
+      generationKind, webSearchEnabled, contextCompression, agentExecution,
+    };
     pendingRef.current[conversationId] = pending;
     markStarting(conversationId, true);
     try {
@@ -2199,7 +2217,7 @@ export function AiChatPage() {
     const task = activeTasksRef.current[conversationId];
     if ((!task && (pendingRef.current[conversationId] || startingIds.has(conversationId))) ||
         (task && (!task.agentExecution || task.status !== "running"))) return;
-    const item = agentMessageQueue.claim(conversationId, !!task);
+    const item = agentMessageQueue.claim(conversationId, task ? task.modelConfigId ?? null : undefined);
     if (!item) return;
     try {
       if (task) {
@@ -2211,6 +2229,7 @@ export function AiChatPage() {
       } else {
         await startMessage({
           conversationId, content: item.content, regenerateAssistantMessageId: null, attachmentIds: [],
+          modelConfigId: item.modelConfigId,
           generationKind: "chat", mcpPluginIds: item.mcpPluginIds, extraBodySelections: item.extraBodySelections,
           commandPermission: item.commandPermission ?? "askApproval",
         }, [], true);
@@ -2240,13 +2259,14 @@ export function AiChatPage() {
     override?: { forceContextCompression?: boolean },
   ) => {
     event?.preventDefault?.();
+    if (selectingChatModelRef.current) return;
     if (selected && (runningAgent || (selectedQueue.length && !isGenerating && !activeCommand && !translationMode && !attachments.length))
       && !override?.forceContextCompression) {
       if (!input.trim() || isUploading || attachments.length) return;
       try {
         agentMessageQueue.add({
-          conversationId: selected.id, content: input, immediate: deliveryMode === "immediate" && !isComposerSkillInvocation(input),
-          commandPermission,
+          conversationId: selected.id, content: input, immediate: steerOnSubmit,
+          modelConfigId: queuedModelId, commandPermission,
           mcpPluginIds: [...selectedMcpPluginIds],
           extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
         });
@@ -2398,6 +2418,7 @@ export function AiChatPage() {
       && !securityReview && !planning && !webSearchEnabled;
     const request: StartAiChatGenerationRequest = {
       conversationId: selected.id, content,
+      modelConfigId: agentExecution ? queuedModelId : null,
       attachmentIds: remoteAttachments.map(attachment => attachment.id), regenerateAssistantMessageId: null,
       webSearchEnabled, generationKind, contextCompression,
       mcpPluginIds: agentExecution ? selectedMcpPluginIds : [],
@@ -2503,7 +2524,8 @@ export function AiChatPage() {
     && Date.parse(latestAssistantMessage.updatedAt) > Date.parse(newestUsageMessage.updatedAt)
     ? latestAssistantMessage : newestUsageMessage;
   const usedTokens = usageMessage ? usedMessageTokens(usageMessage) : null;
-  const contextLimit = chatContextLimit(model, usageMessage?.usage.contextLimit);
+  const usageModel = chatModels.find((candidate) => candidate.id === activeTask?.modelConfigId) ?? model;
+  const contextLimit = chatContextLimit(usageModel, usageMessage?.usage.contextLimit);
   const showPendingMessage = selected && startingIds.has(selected.id)
     && !storedMessages.some(message => message.status === "streaming");
   const pendingCompression = Boolean(
@@ -2712,7 +2734,7 @@ export function AiChatPage() {
                   event.currentTarget.scrollTop > 0,
                 );
               }}
-              placeholder={runningAgent ? (deliveryMode === "queue" ? "输入下一条排队消息…" : "输入给当前 Agent 的补充消息…") : translationMode
+              placeholder={runningAgent ? (steerOnSubmit ? "输入给当前 Agent 的补充消息…" : "输入下一条排队消息…") : translationMode
                 ? "输入需要翻译的原文…"
                 : activeCommand
                 ? isImageCommand && attachments.length > 0
@@ -2879,8 +2901,8 @@ export function AiChatPage() {
                   <ModelSelectorTrigger asChild>
                     <button
                       type="button"
-                      disabled={isGenerating || !selected}
-                      title={model?.displayName ?? "选择模型"}
+                      disabled={selectingChatModel || (isGenerating && !runningAgent) || !selected}
+                      title={runningAgent ? "选择下一条消息的模型" : model?.displayName ?? "选择模型"}
                     >
                       {model ? (
                         <AiEntityIcon
@@ -3013,8 +3035,8 @@ export function AiChatPage() {
               <button
                 className="ai-chat-send"
                 type="submit"
-                title={runningAgent ? (deliveryMode === "queue" ? "加入队列" : "立即发送") : undefined}
-                aria-label={runningAgent ? (deliveryMode === "queue" ? "加入队列" : "立即发送") : translationMode
+                title={runningAgent ? (steerOnSubmit ? "立即发送" : "加入队列") : undefined}
+                aria-label={runningAgent ? (steerOnSubmit ? "立即发送" : "加入队列") : translationMode
                   ? "翻译原文"
                   : reviewScope !== null
                     ? "开始代码安全审查"
@@ -3023,7 +3045,8 @@ export function AiChatPage() {
                       : activeCommand?.id === "contextCompression"
                         ? "压缩上下文"
                         : "发送消息"}
-                disabled={runningAgent ? (!input.trim() || isUploading || attachments.length > 0) : (
+                disabled={runningAgent ? (selectingChatModel || !input.trim() || isUploading || attachments.length > 0) : (
+                  selectingChatModel ||
                   (translationMode
                     ? !translationProvider || !translationTargetLanguage || !input.trim()
                     : isImageCommand
@@ -3055,7 +3078,7 @@ export function AiChatPage() {
     return (
       <div className="ai-chat-agent-composer">
         {showQuestions && !questions.batch.authorizationImage && renderTaskQuestions(activeTask, questions.batch)}
-        {!!selectedQueue.length && <AgentMessageQueuePanel key={selectedId} items={selectedQueue} running={runningAgent} />}
+        {!!selectedQueue.length && <AgentMessageQueuePanel key={selectedId} items={selectedQueue} activeModelConfigId={activeAgentModelId} />}
         {selected && <div className="ai-chat-agent-dock">
           <AgentScopePicker
             additionalDirectory={selected?.additionalDirectory ?? null}

@@ -149,6 +149,7 @@ fn command_permission_defaults_to_confirmation_and_is_restored_from_run_options(
 
 fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest {
     StartAiChatGenerationRequest {
+        model_config_id: None,
         conversation_id: conversation_id.into(),
         content: content.into(),
         attachment_ids: vec![],
@@ -196,6 +197,7 @@ pub(crate) fn mcp_runtime_test_context(
     );
     let active = ActiveChatTask::new(
         AiChatTask {
+            model_config_id: None,
             task_id: uuid::Uuid::new_v4().to_string(),
             conversation_id: String::new(),
             user_message_id: String::new(),
@@ -3143,6 +3145,58 @@ async fn terminal_todo_readback_preserves_unfinished_work() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "bundled sidecar and isolated loopback model"]
+async fn next_turn_uses_its_captured_model_and_rejects_a_deleted_selection() {
+    let (base, requests, server) = mock_provider().await;
+    let (_dir, chat, ai, first, second) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        128_000,
+        512,
+    )
+    .await;
+    let conversation = conversation(&chat, true, &first.id).await;
+
+    let mut queued = request(&conversation.id, "plain benchmark fixture");
+    queued.model_config_id = Some(second.id.clone());
+    let task = chat
+        .start_generation(ai.clone(), None, queued, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    assert_eq!(task.model_config_id.as_deref(), Some(second.id.as_str()));
+    assert_eq!(
+        terminal_message(&chat, &task).await.status,
+        AiChatMessageStatus::Completed
+    );
+    assert_eq!(requests.lock()[0]["model"], second.model_id);
+    assert_eq!(
+        chat.conversation(&conversation.id)
+            .await
+            .unwrap()
+            .model_config_id
+            .as_deref(),
+        Some(first.id.as_str()),
+    );
+
+    let mut missing = request(&conversation.id, "missing queued model");
+    missing.model_config_id = Some(uuid::Uuid::new_v4().to_string());
+    let error = chat
+        .start_generation(ai, None, missing, Channel::new(|_| Ok(())))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "ai.model_not_found");
+    assert_eq!(requests.lock().len(), 1);
+
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled sidecar and isolated loopback model"]
 async fn oversized_write_is_corrected_in_the_original_graph_with_prior_tool_receipt() {
     let (base, requests, server) = bounded_provider(None, 3 * 1024 * 1024).await;
     let (_dir, chat, ai, model, _) = project_model_fixture(
@@ -3291,6 +3345,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
     );
     let active = ActiveChatTask::new(
         AiChatTask {
+            model_config_id: None,
             conversation_id: conv.id.clone(),
             task_id: store.task.clone(),
             user_message_id: user.id.clone(),

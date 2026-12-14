@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { AgentMessageQueue } from "./agent-message-queue";
 
 const message = (content: string, conversationId = "a", immediate = false) => ({
-  conversationId, content, immediate, mcpPluginIds: [], extraBodySelections: [],
+  conversationId, content, immediate, modelConfigId: null, mcpPluginIds: [], extraBodySelections: [],
 });
 
 describe("Agent message queue", () => {
@@ -12,17 +12,17 @@ describe("Agent message queue", () => {
     queue.add(message("second"));
     const [first, second] = queue.snapshot();
     queue.update(second!.id, { dragging: true });
-    expect(queue.claim("a", false)).toBeUndefined();
+    expect(queue.claim("a")).toBeUndefined();
     queue.reorder(second!.id, first!.id);
     queue.update(second!.id, { dragging: false });
     queue.update(second!.id, { draft: "corrected" });
-    expect(queue.claim("a", false)).toBeUndefined();
+    expect(queue.claim("a")).toBeUndefined();
     queue.update(second!.id, { content: "corrected", draft: undefined });
-    expect(queue.claim("a", true)).toBeUndefined();
-    expect(queue.claim("a", false)?.content).toBe("corrected");
-    expect(queue.claim("a", false)).toBeUndefined();
+    expect(queue.claim("a", "model-a")).toBeUndefined();
+    expect(queue.claim("a")?.content).toBe("corrected");
+    expect(queue.claim("a")).toBeUndefined();
     queue.remove(second!.id);
-    expect(queue.claim("a", false)?.content).toBe("first");
+    expect(queue.claim("a")?.content).toBe("first");
   });
 
   it("steers a chosen item and leaves other conversations and cancelled queues independent", () => {
@@ -30,15 +30,31 @@ describe("Agent message queue", () => {
     queue.add(message("later"));
     queue.add(message("other", "b"));
     queue.add(message("now", "a", true));
-    const immediate = queue.claim("a", true)!;
+    const immediate = queue.claim("a", "model-a")!;
     expect(immediate.content).toBe("now");
     queue.update(immediate.id, { immediate: false, status: "waiting" });
-    expect(queue.claim("a", true)).toBeUndefined();
+    expect(queue.claim("a", "model-a")).toBeUndefined();
     queue.hold("a");
-    expect(queue.claim("a", false)).toBeUndefined();
-    expect(queue.claim("b", false)?.content).toBe("other");
+    expect(queue.claim("a")).toBeUndefined();
+    expect(queue.claim("b")?.content).toBe("other");
     queue.clear("a");
     expect(queue.snapshot()).toHaveLength(1);
+  });
+
+  it("keeps the selected model and its parameters for a new turn while a different model runs", () => {
+    const queue = new AgentMessageQueue();
+    queue.add({ ...message("use model B", "a", true), modelConfigId: "model-b",
+      extraBodySelections: [{ controlId: "model-b-control", selectedItemIds: ["model-b-item"] }] });
+    queue.add({ ...message("guide model A", "a", true), modelConfigId: "model-a" });
+    const onActive = queue.claim("a", "model-a");
+    expect(onActive?.content).toBe("guide model A");
+    queue.remove(onActive!.id);
+    expect(queue.claim("a", "model-a")).toBeUndefined();
+    expect(queue.claim("a")).toMatchObject({
+      content: "use model B",
+      modelConfigId: "model-b",
+      extraBodySelections: [{ controlId: "model-b-control", selectedItemIds: ["model-b-item"] }],
+    });
   });
 
   it("rejects excess size and capacity without losing any admitted item", () => {
