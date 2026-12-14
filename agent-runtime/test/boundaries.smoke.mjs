@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
 import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 
 const mcp = "mcp__fixture__probe";
@@ -36,6 +37,17 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) test
   assert.equal(errorIn(result.frames), "ai.agent_incomplete_response");
   assert.ok(!result.frames.some(f => f.type === "done"));
 });
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " discards a truncated draft and continues the same model step", async t => {
+    const server = await fixture(t, (_request, n) => sse(format, n === 1
+      ? { text: "残缺草稿", truncated: true } : { text: "完成后的回复" }));
+    const result = await runSidecar(config(server.url, { format }));
+    assert.equal(result.text, "完成后的回复");
+    assert.equal(result.frames.at(-1).type, "done");
+    assert.ok(result.frames.some(frame => frame.type === "textSnapshot" && frame.text === ""));
+    assert.equal(server.requests.length, 2);
+  });
+}
 for (const [status, expected] of [[401, "authentication_failed"], [403, "authentication_failed"], [429, "rate_limited"],
   [500, "provider_unavailable"], [400, "request_rejected"]]) test("HTTP " + status + " is sanitized and uses its retry policy", async t => {
   const server = await fixture(t, () => ({ status, data: JSON.stringify({ error: { message: "provider-secret-marker" } }) }));
@@ -142,10 +154,16 @@ test("10 MiB escaped MCP result remains in history and only model input is short
   const input = server.requests[1].body.messages.at(-1);
   assert.equal(input.tool_call_id, "one"); assert.match(input.content, /Narrow the query/);
 });
-test("oversized MCP arguments are refused before dispatch", async t => {
-  const server = await fixture(t, () => sse("chatCompletions", { calls: [ask("big", "x".repeat(16384))] }));
-  const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }));
-  assert.equal(errorIn(frames), "ai.agent_tool_arguments_invalid"); assert.ok(!frames.some(f => f.type === "mcpRequest"));
+test("MCP arguments one UTF-8 byte over 2 MiB are refused before dispatch", async t => {
+  const textBytes = TOOL_ARGUMENT_LIMIT + 1 - Buffer.byteLength(JSON.stringify({ value: "" }));
+  const value = "界".repeat(Math.floor(textBytes / 3)) + "x".repeat(textBytes % 3);
+  const def = toolDef(mcp);
+  def.inputSchema.properties.value.type = "string";
+  const server = await fixture(t, () => sse("chatCompletions", { calls: [ask("big", value)] }));
+  const { frames } = await runSidecar(config(server.url, { mcpTools: [def] }));
+  assert.equal(errorIn(frames), "ai.agent_tool_arguments_too_large");
+  assert.ok(!frames.some(event => event.type === "mcpRequest"));
+  assert.equal(server.requests.length, 3);
 });
 test("the complete request reserves system, tool and output tokens before dispatch", async t => {
   const server = await fixture(t, () => sse("chatCompletions", { text: "unexpected" }));

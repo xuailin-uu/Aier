@@ -1,27 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ToolMessage } from "@langchain/core/messages";
-import { run } from "../dist/test-modules/agent.js";
-import { diagnostic, FrameReader, FRAME_LIMIT, errorCode, AgentFailure, RunControl } from "../dist/test-modules/protocol.js";
+import { configuration, diagnostic, FrameReader, FRAME_LIMIT, errorCode, AgentFailure, RunControl, TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
 import { currentDatetime } from "../dist/test-modules/tools.js";
 import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 
-test("an invalid SDK tool result reports the failed call before stopping", async t => {
-  const server = await provider(() => sse("chatCompletions", {
-    calls: [{id:"invalid-result", name:"current_datetime", args:{timezone:"UTC"}}],
-  }));
+test("model steps default to six minutes and private overrides cannot extend the deadline", () => {
+  const settings = config("http://127.0.0.1:1234");
+  assert.equal(configuration.parse(settings).modelTimeoutMs, 360_000);
+  assert.equal(configuration.safeParse({ ...settings, modelTimeoutMs: 360_001 }).success, false);
+  assert.equal(configuration.safeParse({ ...settings, modelTimeoutMs: 0 }).success, false);
+});
+
+test("an invalid tool receipt reaches the next model step as a sanitized tool failure", async t => {
+  const server = await provider((_request, n) => sse("chatCompletions", n === 1
+    ? { calls: [{ id: "invalid-result", name: "execute", args: { command: "fixture" } }] }
+    : { text: "Continued using verified evidence." }));
   t.after(() => server.close());
-  const isToolMessage = ToolMessage.isInstance.bind(ToolMessage);
-  t.mock.method(ToolMessage, "isInstance", message =>
-    message?.tool_call_id === "invalid-result" ? false : isToolMessage(message));
-  const frames = [];
-  const control = new RunControl(async frame => { frames.push(frame); });
-  await assert.rejects(run(config(server.url, {mcpTools: []}), control));
-  assert.equal(errorCode(control.abort.signal.reason), "ai.agent_tool_result_invalid");
+  const { frames, text } = await runSidecar(config(server.url), {
+    frame(event, { write }) {
+      if (event.type === "sandboxRequest") {
+        write({ sandboxResult: { id: event.id, output: "invalid-private-payload", isError: false } });
+      }
+    },
+  });
+  assert.equal(text, "Continued using verified evidence.");
+  assert.equal(frames.at(-1).type, "done");
   const calls = frames.filter(f => f.type === "tool").map(f => f.call);
   assert.deepEqual(calls.map(c => c.status), ["running", "failed"]);
-  assert.equal(calls.at(-1).output, "工具执行失败");
-  assert.equal(server.requests.length, 1);
+  assert.match(calls.at(-1).output, /^ai.agent_tool_result_invalid:/);
+  assert.equal(server.requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(server.requests[1].body), /invalid-private-payload/);
 });
 
 test("UTF-8 split frames and coalesced controls", () => {
@@ -80,34 +88,83 @@ test("aborting a paused boundary uses its original timeout", async () => {
   await paused.promise; control.stop(new AgentFailure("ai.agent_timeout"));
   await assert.rejects(boundary,{code:"ai.agent_timeout"});
 });
-test("late or oversized broker replies cannot settle the next call", async () => {
-  const request = Promise.withResolvers(), control = new RunControl(async f => request.resolve(f));
-  const result = control.callMcp("mcp__probe", {});
-  const f = await request.promise;
-  assert.throws(() => control.receive({mcpResult:{id:f.id,output:"x".repeat(10*1024*1024+1),isError:false}}));
-  control.receive({mcpResult:{id:f.id,output:"ok",isError:false}}); assert.equal((await result).output,"ok");
-  assert.throws(() => control.receive({mcpResult:{id:f.id,output:"late",isError:false}}));
+test("an oversized correlated broker reply becomes a tool error and leaves the next call usable", async () => {
+  let frame;
+  const control = new RunControl(async event => { frame = event; });
+  const oversized = control.callMcp("mcp__probe", {}, "too-large");
+  const oversizedId = frame.id;
+  control.receive({ mcpResult: { id: oversizedId, output: "x".repeat(10 * 1024 * 1024 + 1), isError: false } });
+  const receipt = await oversized;
+  assert.equal(receipt.isError, true);
+  assert.match(receipt.output, /^ai.agent_tool_result_too_large:/);
+
+  const next = control.callMcp("mcp__probe", {}, "next");
+  assert.throws(() => control.receive({ mcpResult: { id: oversizedId, output: "late", isError: false } }),
+    { code: "ai.agent_protocol_error" });
+  control.receive({ mcpResult: { id: frame.id, output: "ok", isError: false } });
+  assert.equal((await next).output, "ok");
 });
-test("invalid clock arguments fail without serializing schema exception", async t => {
+test("invalid clock arguments are corrected before dispatch without echoing the rejected input", async t => {
   const server = await provider((_r,n) => sse("chatCompletions", n === 1 ?
-    {calls:[{id:"bad",name:"current_datetime",args:{timezone:"UTC",secret:"sensitive-validation-text"}}]} : {text:"done"}));
+    {calls:[{id:"bad",name:"current_datetime",args:{timezone:"UTC",secret:"sensitive-validation-text"}}]} :
+    n === 2 ? {calls:[{id:"fixed",name:"current_datetime",args:{timezone:"UTC"}}]} : {text:"done"}));
   t.after(() => server.close());
   const { frames } = await runSidecar(config(server.url));
-  const last = frames.filter(f => f.type === "tool").at(-1).call;
-  assert.equal(last.status,"failed"); assert.doesNotMatch(last.output,/sensitive-validation-text/);
+  assert.equal(frames.at(-1).type, "done");
+  assert.deepEqual(frames.filter(f => f.type === "tool").map(f => [f.call.id, f.call.status]),
+    [["fixed", "running"], ["fixed", "completed"]]);
+  assert.match(JSON.stringify(server.requests[1].body.messages), /registered schemas/);
+  assert.doesNotMatch(JSON.stringify(server.requests.slice(1)), /sensitive-validation-text/);
 });
+test("repeated invalid proposals replan from confirmed receipts and dispatch independent work", async t => {
+  const clock = (id, timezone) => ({ id, name: "current_datetime", args: { timezone } });
+  const server = await provider((_request, step) => sse("chatCompletions", {
+    1: { calls: [clock("original", "UTC")] },
+    2: { calls: [clock("invalid-first", 123)] },
+    3: { calls: [clock("界".repeat(43), "UTC")] },
+    4: { calls: [clock("independent", "Asia/Shanghai")] },
+    5: { text: "Independent work completed." },
+  }[step]));
+  t.after(() => server.close());
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(frames.at(-1)?.type, "done");
+  assert.equal(text, "Independent work completed.");
+  assert.deepEqual(frames.filter(event => event.type === "tool" && event.call.status === "running")
+    .map(event => event.call.id), ["original", "independent"]);
+  for (const step of [2, 3, 4, 5]) {
+    assert.equal(server.requests[step - 1].body.messages.filter(message => message.tool_call_id === "original").length, 1);
+  }
+  assert.match(server.requests[3].body.messages.at(-1).content, /Skip the rejected call/);
+  assert.equal(server.requests[3].body.tool_choice, undefined);
+});
+
 test("exact MCP argument budget and 31 tools are usable", async t => {
-  const name="mcp__probe0";
-  const args={value:""}; args.value = "x".repeat(16384 - Buffer.byteLength(JSON.stringify(args)));
-  const server=await provider((_r,n)=>sse("chatCompletions", n === 1 ? {calls:[{id:"ok",name,args}]} : {text:"done"}));
-  t.after(()=>server.close());
-  const defs=Array.from({length:31},(_,i)=>({...toolDef("mcp__probe"+i), inputSchema:{type:"object", properties:{value:{type:"string"}}}}));
+  assert.equal(TOOL_ARGUMENT_LIMIT, 2 * 1024 * 1024);
+  const name = "mcp__probe0";
+  const overhead = Buffer.byteLength(JSON.stringify({ value: "" }));
+  const args = { value: "x".repeat(TOOL_ARGUMENT_LIMIT - overhead) };
+  const server = await provider((_request, step) => sse("chatCompletions", step === 1
+    ? { calls: [{ id: "ok", name, args }] } : { text: "done" }));
+  t.after(() => server.close());
+  const defs = Array.from({ length: 31 }, (_, i) => ({
+    ...toolDef("mcp__probe" + i),
+    inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+  }));
   // Leave room for the full argument, registered tool schemas and the follow-up model request.
-  const { frames }=await runSidecar(config(server.url,{mcpTools:defs,contextLimit:32768}), {frame(f,{write}){
-    if(f.type==="mcpRequest") write({mcpResult:{id:f.id,output:"ok",isError:false}});
-  }});
-  assert.equal(frames.at(-1).type,"done"); assert.equal(server.requests[0].body.tools.length,32);
-  assert.equal(frames.filter(f=>f.type==="mcpRequest").length,1);
+  const { frames } = await runSidecar(config(server.url, { mcpTools: defs, contextLimit: 1_000_000 }), {
+    frame(event, { write }) {
+      if (event.type === "mcpRequest") write({ mcpResult: { id: event.id, output: "ok", isError: false } });
+    },
+  });
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(server.requests[0].body.tools.length, 32);
+  const dispatched = frames.filter(event => event.type === "mcpRequest");
+  assert.equal(dispatched.length, 1);
+  assert.equal(Buffer.byteLength(JSON.stringify(dispatched[0].arguments)), TOOL_ARGUMENT_LIMIT);
+  const history = server.requests[1].body.messages;
+  assert.equal(history.find(message => message.tool_call_id === "ok")?.content, "ok");
+  assert.match(JSON.stringify(history), /Large historical tool arguments were omitted/);
+  assert.doesNotMatch(JSON.stringify(history), /x{100}/);
 });
 
 test("a full selection dispatches the grouped tool with its original call ID", async t => {

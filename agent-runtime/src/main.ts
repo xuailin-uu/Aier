@@ -18,8 +18,9 @@ async function emit(frame: Record<string, unknown>) {
     return;
   }
   if (frame.type !== "modelTrace") {
+    const limit = frame.type === "error" ? FRAME_LIMIT : FRAME_LIMIT - 4096;
+    if (written + size > limit) throw new AgentFailure("ai.response_too_large");
     written += size;
-    if (written > FRAME_LIMIT) throw new AgentFailure("ai.response_too_large");
   }
   await write(payload);
 }
@@ -83,10 +84,12 @@ try {
   await run(value.data, control, assembled, process.argv.includes("--swe-bench-bash-only"));
 } catch (caught) {
   const error = control.abort.signal.aborted ? control.abort.signal.reason : caught;
+  control.stop(error);
   if (!disconnected) {
+    await diagnostic(emit, "runtime", "failed", 0, performance.now(), error).catch(() => undefined);
     try {
-      await diagnostic(emit, "runtime", "failed", 0, performance.now(), error);
-      await emit({ type: "error", code: errorCode(error) });
+      const budget = error instanceof AgentFailure ? error.budget : undefined;
+      await emit({ type: "error", code: errorCode(error), ...(budget ? { budget } : {}) });
     } catch { process.exitCode = 1; }
   }
 } finally {

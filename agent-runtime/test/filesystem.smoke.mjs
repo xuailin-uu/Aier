@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
 import { tmpdir } from "node:os";
 import { config, provider, runSidecar, sse } from "./fixture.mjs";
 import { DesktopSandbox } from "../dist/test-modules/sandbox.js";
@@ -144,6 +145,38 @@ test("project creation passes the host writeback receipt to the next model call"
   assert.equal(frames.at(-1).type, "done");
   const reply = server.requests[1].body.messages.find(m => m.tool_call_id === "create-page");
   assert.ok(reply.content.includes("Verified project writeback: " + JSON.stringify(receipt.operations)), reply.content);
+});
+
+test("oversized writes are repaired by splitting modules before any batch member reaches the host", async t => {
+  const entry = { id: "entry", name: "write_file", args: {
+    file_path: "/project/static/academic.js", content: 'import { enroll } from "./enrollment.js";\nenroll();',
+  } };
+  const module = { id: "module", name: "write_file", args: {
+    file_path: "/project/static/enrollment.js", content: "export function enroll() {}",
+  } };
+  const oversized = { ...entry, id: "oversized", args: { ...entry.args, content: "界".repeat(Math.ceil(TOOL_ARGUMENT_LIMIT / 3)) } };
+  const server = await provider((_request, n) => sse("chatCompletions", n === 1
+    ? { calls: [module, oversized] }
+    : n === 2 ? { calls: [module, entry] } : { text: "Modules connected." }));
+  t.after(() => server.close());
+  const paths = [];
+  const project = { context: "Fixture project at /project", timezone: null, tempDirectory: tmpdir(), writable: true };
+  const { frames, text } = await runSidecar(config(server.url, { project }), { frame(event, { write }) {
+    if (event.type !== "sandboxRequest") return;
+    assert.equal(server.requests.length, 2, "the rejected batch must never dispatch");
+    const { operation, path } = event.arguments;
+    if (operation === "upload") paths.push(path);
+    write({ sandboxResult: { id: event.id, isError: false, output: JSON.stringify(
+      operation === "download" ? { error: "file_not_found" } : { error: null },
+    ) } });
+  } });
+  assert.equal(frames.at(-1)?.type, "done", JSON.stringify(frames.slice(-3)));
+  assert.equal(text, "Modules connected.");
+  assert.deepEqual(paths, [module.args.file_path, entry.args.file_path]);
+  assert.equal(frames.filter(frame => frame.type === "tool" && frame.call.status === "running").length, 2);
+  assert.match(JSON.stringify(server.requests[0].body.messages), /split it by responsibility/);
+  assert.match(JSON.stringify(server.requests[1].body.messages), /2097152 UTF-8 bytes.*?cohesive files by responsibility/);
+  assert.doesNotMatch(JSON.stringify(server.requests[1].body.messages), /界{2}/);
 });
 
 for (const [state, persistent] of [["staging", false], ["staging", true], ["written_and_verified", false]]) {

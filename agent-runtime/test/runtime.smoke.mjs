@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
 import { bundled, config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 import { webFetchToolInput } from "../dist/test-modules/tools.js";
 
@@ -219,6 +220,89 @@ test("Responses delivers each hosted image once without placing pixels in graph 
   for (const image of images) assert.ok(!traces.includes(image));
 });
 
+test("Responses keeps a later valid image when the host rejects an earlier image", async t => {
+  const server = await provider((_request, step) => sse("responses", step === 1
+    ? { images: ["unusable", "valid"], text: "Some results were returned." }
+    : { text: "已保存一张图片，另一张未能保存。" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, {
+    format: "responses", hostedTools: [{ type: "image_generation" }],
+  }), { acceptImage(event) {
+    if (event.id === "image_0") return { error: "ai.agent_image_unavailable" };
+  } });
+  assert.deepEqual(result.frames.filter(f => f.type === "generatedImage").map(f => f.id), ["image_0", "image_1"]);
+  assert.deepEqual(result.frames.filter(f => f.type === "providerActivity" && f.status !== "running").map(f => f.status), ["failed", "completed"]);
+  assert.equal(result.frames.at(-1)?.type, "done");
+  assert.equal(result.text, "已保存一张图片，另一张未能保存。");
+  assert.equal(server.requests.length, 2);
+  assert.match(JSON.stringify(server.requests[1].body.input), /1 confirmed image attachments/);
+  assert.equal(server.requests[1].body.tools.some(tool => tool.type === "image_generation"), false);
+});
+
+test("Responses repairs a rejected local write when enabled image generation was unused", async t => {
+  const file = "/work/recovered.ts";
+  const writeCall = (id, content) => ({ id, name: "write_file", args: { file_path: file, content } });
+  const hostedTools = [{ type: "web_search" }, { type: "image_generation" }];
+  const server = await provider((_request, step) => sse("responses", step === 1
+    ? { calls: [writeCall("too-large", "界".repeat(Math.ceil(TOOL_ARGUMENT_LIMIT / 3)))] }
+    : step === 2 ? { calls: [writeCall("corrected", "export const recovered = true;")] } : { text: "已继续执行" }));
+  t.after(() => server.close());
+  const uploads = [];
+  const result = await runSidecar(config(server.url, { format: "responses", hostedTools }), {
+    frame(event, { write }) {
+      if (event.type !== "sandboxRequest") return;
+      assert.equal(server.requests.length, 2, "the rejected call must never reach the host");
+      const { operation, path, data } = event.arguments;
+      if (operation === "upload") uploads.push([path, Buffer.from(data, "base64").toString()]);
+      write({ sandboxResult: { id: event.id, isError: false,
+        output: JSON.stringify(operation === "download" ? { error: "file_not_found" } : { error: null }) } });
+    },
+  });
+  assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-3)));
+  assert.equal(result.text, "已继续执行");
+  assert.deepEqual(uploads, [[file, "export const recovered = true;"]]);
+  assert.equal(server.requests.length, 3);
+  assert.match(JSON.stringify(server.requests[1].body.input), /2097152 UTF-8 bytes/);
+  assert.doesNotMatch(JSON.stringify(server.requests[1].body.input), /界{2}/);
+  assert.equal(server.requests[0].body.tools.some(tool => tool.type === "image_generation"), true);
+  assert.equal(server.requests[1].body.tools.some(tool => tool.type === "image_generation"), false);
+  assert.equal(server.requests[1].body.tools.some(tool => tool.type === "web_search"), true);
+  assert.equal(server.requests[2].body.tools.some(tool => tool.type === "image_generation"), true);
+});
+
+for (const stateful of [false, true]) {
+  test("Responses continues from desktop history after a completed guarded request, stateful=" + stateful, async t => {
+    const server = await provider((_request, step) => sse("responses", {
+      1: {
+        images: stateful ? [] : ["aW1hZ2U="],
+        calls: [{ id: "invalid", name: "write_file", args: {
+          file_path: "/work/large.ts", content: "界".repeat(Math.ceil(TOOL_ARGUMENT_LIMIT / 3)),
+        } }],
+      },
+      2: { calls: [{ id: "independent", name: "current_datetime", args: { timezone: "UTC" } }] },
+      3: { text: "已继续完成可执行的工作。" },
+    }[step]));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, {
+      format: "responses", hostedTools: [{ type: "web_search" }, { type: "image_generation" }],
+      ...(stateful && { parameters: { max_tokens: 128, previous_response_id: "resp_previous" } }),
+    }));
+    assert.equal(result.frames.at(-1)?.type, "done");
+    assert.equal(result.text, "已继续完成可执行的工作。");
+    assert.equal(result.frames.some(frame => frame.type === "sandboxRequest"), false);
+    assert.equal(result.frames.filter(frame => frame.type === "generatedImage").length, stateful ? 0 : 1);
+    assert.deepEqual(result.frames.filter(frame => frame.type === "tool" && frame.call.status === "completed")
+      .map(frame => frame.call.id), ["independent"]);
+    assert.equal(server.requests.length, 3);
+    if (stateful) assert.equal(server.requests[0].body.previous_response_id, "resp_previous");
+    for (const { body } of server.requests.slice(1)) {
+      assert.equal(body.previous_response_id, undefined);
+      assert.equal(body.tools.some(tool => tool.type === "image_generation"), false);
+      assert.equal(body.tools.some(tool => tool.type === "web_search"), true);
+    }
+  });
+}
+
 test("Responses avoids replaying a dispatched image request after a gateway failure", async t => {
   const server = await provider(() => ({ status: 503, data: "{}" }));
   t.after(() => server.close());
@@ -284,6 +368,31 @@ test("Bash Only rejects a hidden file tool before any host dispatch", async t =>
 });
 
 for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["responses", "/responses"], ["anthropicMessages", "/messages"]]) {
+  test(format + " acknowledges only delivered memory revisions and redacts traced preferences", async t => {
+    const server = await provider(() => sse(format, { text: "done" }));
+    t.after(() => server.close());
+    const sent = [];
+    const text = "<desktop_preferences>isolated-private-default</desktop_preferences>";
+    const result = await runSidecar(config(server.url, { format, traceContents: true, desktopMemory: true }), {
+      frame(event, { write }) {
+        if (event.type !== "storage") return;
+        if (event.request.op === "memorySnapshot") {
+          write({ storageResult: { id: event.id, value: { text, versions: ["entry:2"] } } });
+        }
+        if (event.request.op === "memoryDelivered") {
+          sent.push(event.request.versions);
+          write({ storageResult: { id: event.id, value: null } });
+        }
+      },
+    });
+    assert.equal(result.text, "done");
+    assert.deepEqual(sent, [["entry:2"]]);
+    const request = JSON.stringify(server.requests[0].body);
+    assert.equal(request.split("isolated-private-default").length, 2);
+    assert.match(request, /Omit excluded verification targets from the plan and tool calls/);
+    assert.ok(!JSON.stringify(result.frames.filter(f => f.type === "modelTrace")).includes("isolated-private-default"));
+  });
+
   test(format + " refreshes and removes host memory over actual model requests", async t => {
     const snapshots = ["report language = French", "report language = Chinese", ""];
     let reads = 0;
@@ -403,6 +512,43 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
     }
   });
 }
+
+test("an early final draft gives the Agent one more chance to finish and update its todos", async t => {
+  const open = [{ content: "核对回执", status: "in_progress" }];
+  const done = [{ content: "核对回执", status: "completed" }];
+  const call = (id, todos) => ({ id, name: "write_todos", args: { todos } });
+  const server = await provider((_request, step) => sse("chatCompletions", {
+    1: { calls: [call("plan", open)] },
+    2: { text: "提前给出的答复" },
+    3: { calls: [call("settle-plan", done)] },
+    4: { text: "已核对并交付" },
+  }[step]));
+  t.after(() => server.close());
+
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(frames.at(-1)?.type, "done");
+  assert.equal(text, "已核对并交付");
+  assert.deepEqual(frames.filter(frame => frame.type === "todoSnapshot").map(frame => frame.todos), [open, done]);
+  assert.match(server.requests[2].body.messages.at(-1).content, /Reconcile the open todo list/);
+  assert.equal(server.requests.length, 4);
+});
+
+test("a failed todo reconciliation keeps a usable answer and does not complete blocked work", async t => {
+  const plan = [{ content: "浏览器验收", status: "pending" }];
+  const partial = "接口已核验，浏览器验收仍待处理。";
+  const server = await provider((_request, step) => {
+    if (step === 1) return sse("chatCompletions", { calls: [{ id: "plan", name: "write_todos", args: { todos: plan } }] });
+    if (step === 2) return sse("chatCompletions", { text: partial });
+    return { status: 400, data: "{}" };
+  });
+  t.after(() => server.close());
+
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(frames.at(-1)?.type, "done");
+  assert.equal(text, partial);
+  assert.deepEqual(frames.filter(frame => frame.type === "todoSnapshot").map(frame => frame.todos), [plan]);
+  assert.equal(server.requests.length, 3);
+});
 
 test("committed main graph TODOs replace the whole list and completion still waits for text", async t => {
   const list = ["配置", "说明", "记录"].map(content => ({ content, status: "pending" }));

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import test from "node:test";
+import { TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
 import { bundled, config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 
 const delegate = { id: "call_parent", name: "task", args: {
@@ -9,7 +10,11 @@ const delegate = { id: "call_parent", name: "task", args: {
 } };
 const source = "52f393ca-647d-48ad-a5a9-72c9bd68318c";
 
-async function run(t, format, replies, overrides = {}, { sandbox = false } = {}) {
+function sandboxReply(write, id, output = "") {
+  write({ sandboxResult: { id, output: JSON.stringify({ output, exitCode: 0, truncated: false }), isError: false } });
+}
+
+async function run(t, format, replies, overrides = {}, onFrame) {
   const server = await provider((_request, index) => replies[index - 1]
     ? sse(format, replies[index - 1]) : { status: 400, data: "{}" });
   t.after(() => server.close());
@@ -17,9 +22,7 @@ async function run(t, format, replies, overrides = {}, { sandbox = false } = {})
   const result = await runSidecar(config(server.url, {
     format, session: { thread: randomUUID(), task: source, resume: false }, ...overrides,
   }), { frame(event, { write }) {
-    if (sandbox && event.type === "sandboxRequest") {
-      write({ sandboxResult: { id: event.id, output: JSON.stringify({ output: "", exitCode: 0, truncated: false }), isError: false } });
-    }
+    onFrame?.(event, write);
     if (event.type !== "storage") return;
     const r = event.request;
     const value = r.op === "admit" ? ++counts[r.kind] : r.op === "readEvidence" ? { text: "PRIVATE_RECEIPT" } : null;
@@ -74,12 +77,67 @@ test("context-reader completes long investigations past the previous graph step 
   assert.deepEqual(result.counts, { model: 23, tool: 21 });
 });
 
+test("a repeated listing cannot interrupt a fresh file read in the same verifier batch", async t => {
+  const list = id => ({ id, name: "ls", args: { path: "/work" } });
+  let completedListings = 0;
+  let pendingRead;
+  const result = await run(t, "chatCompletions", [
+    { calls: [{ ...delegate, args: { ...delegate.args, subagent_type: "verifier" } }] },
+    { calls: [list("first")] },
+    { calls: [list("second")] },
+    { calls: [list("third"), { id: "new", name: "read_file",
+      args: { file_path: "/project/package-lock.json", offset: 0, limit: 8 } }] },
+    { text: "Verified the lockfile." },
+    { text: "Continued after verification." },
+  ], { project: { context: "Fixture", timezone: null, tempDirectory: ".", writable: false } }, (event, write) => {
+    if (event.type === "sandboxRequest") {
+      if (event.arguments.command.includes("/project/package-lock.json")) pendingRead = event.id;
+      else sandboxReply(write, event.id);
+    }
+    if (event.type === "tool" && event.call.name === "ls" && event.call.status === "completed") completedListings++;
+    // Force the duplicate result to arrive before the new evidence, regardless of tool scheduling.
+    if (completedListings === 3 && pendingRead) {
+      sandboxReply(write, pendingRead, "NEW_LOCKFILE_EVIDENCE");
+      pendingRead = undefined;
+    }
+  });
+  assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-4)));
+  assert.equal(result.text, "Continued after verification.");
+  assert.equal(result.requests.length, 6);
+  assert.match(JSON.stringify(result.requests[4].messages), /NEW_LOCKFILE_EVIDENCE/);
+  assert.match(JSON.stringify(result.requests[5].messages), /Verified the lockfile/);
+});
+
+test("a child that cannot find new evidence after re-planning returns a local failure to the parent", async t => {
+  const read = id => ({ id, name: "read_evidence", args: { source, call: "file", offset: 0 } });
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] },
+    { calls: [read("first")] },
+    { calls: [read("second")] },
+    { calls: [read("third")] },
+    { calls: [read("fourth")] },
+    { text: "Continued with the available evidence." },
+  ]);
+  assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-4)));
+  assert.equal(result.text, "Continued with the available evidence.");
+  assert.deepEqual(result.counts, { model: 6, tool: 5 });
+  assert.match(JSON.stringify(result.requests[4].messages), /produced no new evidence/);
+  assert.match(JSON.stringify(result.requests[5].messages), /Subagent failed: ai.agent_no_new_evidence/);
+  assert.ok(!JSON.stringify(result.requests[5].messages).includes("PRIVATE_RECEIPT"));
+  const tools = result.frames.filter(frame => frame.type === "tool").map(frame => frame.call);
+  assert.equal(tools.filter(call => call.name === "read_evidence" && call.status === "completed").length, 4);
+  assert.match(tools.find(call => call.name === "task" && call.status === "failed")?.output,
+    /Subagent failed: ai.agent_no_new_evidence/);
+});
+
 test("a child may list its default workspace with the root shortcut", async t => {
   const result = await run(t, "chatCompletions", [
     { calls: [delegate] },
     { calls: [{ id: "list", name: "ls", args: { path: "/" } }] },
     { text: "Workspace listing complete." }, { text: "done" },
-  ], {}, { sandbox: true });
+  ], {}, (event, write) => {
+    if (event.type === "sandboxRequest") sandboxReply(write, event.id);
+  });
   assert.equal(result.text, "done");
   const child = result.frames.find(frame => frame.type === "tool" && frame.call.name === "ls");
   assert.equal(JSON.parse(child.call.arguments).path, "/work");
@@ -87,11 +145,11 @@ test("a child may list its default workspace with the root shortcut", async t =>
 });
 
 test("rejects provider IDs in the host's private reader receipt namespace", async t => {
-  const result = await run(t, "chatCompletions", [
-    { calls: [{ ...delegate, id: "context-reader:" + randomUUID() }] },
-  ]);
+  const invalid = { calls: [{ ...delegate, id: "context-reader:" + randomUUID() }] };
+  const result = await run(t, "chatCompletions", [invalid, invalid, invalid]);
   assert.deepEqual(result.frames.at(-1), { type: "error", code: "ai.agent_tool_arguments_invalid" });
   assert.equal(result.counts.tool, 0);
+  assert.equal(result.requests.length, 3);
 });
 
 test("delegation stays registered when MCP tools fill the remaining slots", async t => {
@@ -264,7 +322,7 @@ for (const invalid of ["json", "scope", "tool", "size", "id"]) for (const correc
       json: { data: toolReply.data.replace(JSON.stringify(JSON.stringify(search.args)), JSON.stringify('{"query":"DO_NOT_REPLAY"]')) },
       scope: sse("chatCompletions", { calls: [{ id: "invalid-scope", name: "read_file", args: { file_path: "/conversation/messages/DO_NOT_REPLAY.txt" } }] }),
       tool: sse("chatCompletions", { calls: [{ id: "unregistered", name: "execute", args: { command: "DO_NOT_REPLAY" } }] }),
-      size: sse("chatCompletions", { calls: [{ id: "oversized", name: "grep", args: { path: "/work", pattern: "DO_NOT_REPLAY".repeat(1300) } }] }),
+      size: sse("chatCompletions", { calls: [{ id: "oversized", name: "grep", args: { path: "/work", pattern: "DO_NOT_REPLAY".repeat(Math.ceil(TOOL_ARGUMENT_LIMIT / 13)) } }] }),
       id: sse("chatCompletions", { calls: [{ ...search, id: "subagent:DO_NOT_REPLAY" }] }),
     }[invalid];
     assert.notEqual(invalidReply.data, toolReply.data);

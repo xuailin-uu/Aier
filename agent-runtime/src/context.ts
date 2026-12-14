@@ -3,7 +3,7 @@ import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { Command } from "@langchain/langgraph";
 import { createMiddleware } from "langchain";
 import { z } from "zod";
-import { AgentFailure, TOOL_RETRY, type Configuration } from "./protocol.js";
+import { AgentFailure, errorCode, isControlFailure, TOOL_RETRY, type Configuration } from "./protocol.js";
 import { contextMessageTokens } from "./context-usage.js";
 
 const summarySchema = z.object({ version: z.literal(1), through: z.int().positive(), lastId: z.string(), text: z.string() });
@@ -24,19 +24,24 @@ function record(message: BaseMessage) {
     call: ToolMessage.isInstance(message) ? message.tool_call_id : undefined });
 }
 
-// Keep the user's exact request even when the summarized prefix extends into its tool loop.
-function retained(history: BaseMessage[], through: number, lastUser: number) {
-  return lastUser >= 0 && lastUser < through ? [history[lastUser], ...history.slice(through)] : history.slice(through);
+// Pin the current request and all subsequent steering when retiring tool batches.
+function retained(history: BaseMessage[], through: number, user: number) {
+  return [...(user >= 0 ? history.slice(user, through).filter(HumanMessage.isInstance) : []), ...history.slice(through)];
 }
 
 export function contextMiddleware(options: {
   systemText: string; limit: number; output: number; allowed: Set<string>;
   format: Configuration["format"];
+  signal: AbortSignal;
+  replayable: boolean;
+  optionalFailure: (error: unknown, source: string) => Promise<void>;
   summarize: (data: string, instruction: string) => Promise<string>;
   skillContext?: (budget: number) => string;
   memorySnapshot?: () => Promise<string>;
 }) {
   let baseBudget: number | undefined;
+  let memoryAvailable = true;
+  let summaryAvailable = true;
   const fixedTokens = (text: string) => {
     let tokens = 0;
     for (const char of text) tokens += char.codePointAt(0)! < 128 ? 0.25 : 2;
@@ -44,6 +49,54 @@ export function contextMiddleware(options: {
   };
   const messageTokens = (message: BaseMessage) => contextMessageTokens(message, options.format);
   const tokens = (messages: BaseMessage[]) => Math.ceil(messages.reduce((size, m) => size + messageTokens(m), 0));
+  const boundToolHistory = (messages: BaseMessage[], budget: number) => {
+    const bounded = [...messages];
+    let size = tokens(bounded);
+    for (let i = 0; size > budget && i < bounded.length; i++) {
+      const m = bounded[i];
+      if (!ToolMessage.isInstance(m) || messageTokens(m) <= 512 || m.name === "read_evidence" || m.name === "task") continue;
+      const content = typeof m.content === "string" && m.content.startsWith("read_evidence ")
+        ? m.content.split("\n", 2).filter((line, index) => index === 0 || line.startsWith("/conversation/evidence/")).join("\n")
+        : TOOL_RETRY;
+      bounded[i] = new ToolMessage({ id: m.id, tool_call_id: m.tool_call_id, name: m.name, status: m.status, content });
+      size -= messageTokens(m) - messageTokens(bounded[i]);
+    }
+    if (size <= budget) return bounded;
+
+    // Only the provider's history is shortened. The graph, timeline and durable
+    // receipts keep the actual arguments and still own retry and replay decisions.
+    const settled = new Set(messages.filter(ToolMessage.isInstance.bind(ToolMessage)).map(message => message.tool_call_id));
+    for (let i = 0; size > budget && i < bounded.length; i++) {
+      const message = bounded[i];
+      if (!AIMessage.isInstance(message) || !message.tool_calls?.length) continue;
+      const shortened = new Set<string>();
+      const tool_calls = message.tool_calls.map(call => {
+        if (!call.id || !settled.has(call.id) || Buffer.byteLength(JSON.stringify(call.args)) <= 4096) return call;
+        shortened.add(call.id);
+        const args = Object.fromEntries(Object.entries(call.args)
+          .filter(([key, value]) => key.length <= 128 && Buffer.byteLength(JSON.stringify(value) ?? "") <= 256)
+          .slice(0, 8));
+        return { ...call, args };
+      });
+      if (!shortened.size) continue;
+      const note = "Large historical tool arguments were omitted. Use these calls' receipts and read back the actual target if more detail is needed.";
+      const original = message.content;
+      let content: typeof original;
+      if (typeof original === "string") {
+        content = original ? original + "\n\n" + note : note;
+      } else {
+        const omittedBlocks = original.filter(block =>
+          block.type === "tool_use" && typeof block.id === "string" && shortened.has(block.id));
+        const indices = new Set(omittedBlocks.flatMap(block => "index" in block ? [block.index] : []));
+        content = [...original.filter(block => !omittedBlocks.includes(block)
+          && !(block.type === "input_json_delta" && "index" in block && indices.has(block.index))),
+          { type: "text", text: note }];
+      }
+      bounded[i] = new AIMessage({ ...message, content, tool_calls });
+      size -= messageTokens(message) - messageTokens(bounded[i]);
+    }
+    return bounded;
+  };
   return createMiddleware({
     name: "SummarizationMiddleware",
     stateSchema: z.object({ desktopSummary: summarySchema.optional() }),
@@ -54,10 +107,20 @@ export function contextMiddleware(options: {
         baseBudget = options.limit - options.output - 1024 - fixedTokens(options.systemText + JSON.stringify(declarations));
       }
       const history = original.messages;
-      const user = history.findLastIndex(HumanMessage.isInstance);
+      const user = history.findLastIndex(m => HumanMessage.isInstance(m) && !m.id?.startsWith("steer:"));
       const lastBatch = history.findLastIndex(m => AIMessage.isInstance(m) && !!m.tool_calls?.length);
       const essential = retained(history, Math.max(0, user, lastBatch), user);
-      const projection = await options.memorySnapshot?.() ?? "";
+      let projection = "";
+      if (memoryAvailable && options.memorySnapshot) {
+        try {
+          projection = await options.memorySnapshot();
+        } catch (error) {
+          options.signal.throwIfAborted();
+          if (isControlFailure(error)) throw error;
+          memoryAvailable = false;
+          await options.optionalFailure(error, "read_memory");
+        }
+      }
       const memoryCost = fixedTokens(projection);
       const includeMemory = memoryCost <= baseBudget - tokens(essential);
       const remaining = baseBudget - (includeMemory ? memoryCost : 0);
@@ -72,7 +135,18 @@ export function contextMiddleware(options: {
         response_metadata: { desktopContextKind: "memory" } });
       const tail = retained(history, start, user);
       const effective = previous ? [material(previous.text), ...tail] : tail;
-      if (tokens(effective) <= budget) return handler({ ...request, messages: effective });
+      const invoke = async (messages: BaseMessage[]) => {
+        try {
+          return await handler({ ...request, messages });
+        } catch (error) {
+          options.signal.throwIfAborted();
+          if (!options.replayable || errorCode(error) !== "ai.context_length_exceeded") throw error;
+          const reduced = boundToolHistory(essential, Math.floor(tokens(essential) / 2));
+          if (tokens(reduced) >= tokens(messages)) throw error;
+          return handler({ ...request, messages: reduced });
+        }
+      };
+      if (tokens(effective) <= budget) return invoke(effective);
 
       // Last decision and ALL of its replies stay together. The newest user turn is also pinned.
       let end = Math.max(user, lastBatch);
@@ -81,46 +155,45 @@ export function contextMiddleware(options: {
         const candidate = start + priorUser;
         if (priorUser > 0 && tokens(history.slice(candidate)) < budget / 2) end = candidate;
       }
-      const keep = retained(history, Math.max(0, end), user);
-      // Legacy/unpersisted tool outputs can be too large even in the last batch.
-      // Replace only those results and preserve their call IDs and any durable evidence pointers.
-      for (let i = 0, size = tokens(keep); size > budget && i < keep.length; i++) {
-        const m = keep[i];
-        if (ToolMessage.isInstance(m) && messageTokens(m) > 512 && m.name !== "read_evidence" && m.name !== "task") {
-          const content = typeof m.content === "string" && m.content.startsWith("read_evidence ") ? m.content.split("\n", 2).filter((line, index) => index === 0 || line.startsWith("/conversation/evidence/")).join("\n") : TOOL_RETRY;
-          keep[i] = new ToolMessage({ id: m.id, tool_call_id: m.tool_call_id, name: m.name, status: m.status, content });
-          size -= messageTokens(m) - messageTokens(keep[i]);
-        }
-      }
+      // Preserve the last complete tool batch with its paired receipts.
+      const keep = boundToolHistory(retained(history, Math.max(0, end), user), budget);
       if (tokens(keep) > budget) throw new AgentFailure("ai.context_length_exceeded");
-      if (end <= start) {
-        const window = previous ? [material(previous.text), ...keep] : keep;
-        if (tokens(window) > budget) throw new AgentFailure("ai.context_length_exceeded");
-        return handler({ ...request, messages: window });
-      }
-      const source = history.slice(start, end).filter(m => m !== history[user]).map(record).join("\n");
-      if (!source) {
-        const window = previous ? [material(previous.text), ...keep] : keep;
-        if (tokens(window) > budget) throw new AgentFailure("ai.context_length_exceeded");
-        return handler({ ...request, messages: window });
-      }
+      const fallback = () => {
+        const note = new HumanMessage({
+          content: "Some earlier history did not fit the current context. Use the preserved request, tool results and authorized evidence lookup to verify any missing details.",
+        });
+        const withNote = [note, ...keep];
+        const withPrevious = previous ? [material(previous.text), ...withNote] : withNote;
+        return invoke(tokens(withPrevious) <= budget ? withPrevious : tokens(withNote) <= budget ? withNote : keep);
+      };
+      if (!summaryAvailable || end <= start) return fallback();
+      const source = history.slice(start, end).filter((message, i) =>
+        start + i < user || !HumanMessage.isInstance(message)).map(record).join("\n");
+      if (!source) return fallback();
       // Each pass has its own input bound. Slice on UTF-8 boundaries, including very large older messages.
       const bytes = Buffer.from(source);
       let text = previous?.text ?? "";
       let position = 0;
-      for (let pass = 0; position < bytes.length; pass++) {
-        const prefix = "Existing summary:\n" + text + "\nNew records:\n";
-        const available = 2 * (options.limit - options.output - 1024) - Buffer.byteLength(summaryInstruction + prefix);
-        if (available < 256 || pass >= 32) throw new AgentFailure("ai.context_length_exceeded");
-        let stop = Math.min(bytes.length, position + available);
-        while (stop < bytes.length && (bytes[stop] & 0xc0) === 0x80) stop--;
-        text = (await options.summarize(prefix + bytes.toString("utf8", position, stop), summaryInstruction)).trim();
-        if (!validSummary(text)) throw new AgentFailure("ai.context_compression_invalid_output");
-        position = stop;
+      try {
+        for (let pass = 0; position < bytes.length; pass++) {
+          const prefix = "Existing summary:\n" + text + "\nNew records:\n";
+          const available = 2 * (options.limit - options.output - 1024) - Buffer.byteLength(summaryInstruction + prefix);
+          if (available < 256 || pass >= 32) throw new AgentFailure("ai.context_length_exceeded");
+          let stop = Math.min(bytes.length, position + available);
+          while (stop < bytes.length && (bytes[stop] & 0xc0) === 0x80) stop--;
+          text = (await options.summarize(prefix + bytes.toString("utf8", position, stop), summaryInstruction)).trim();
+          if (!validSummary(text)) throw new AgentFailure("ai.context_compression_invalid_output");
+          position = stop;
+        }
+        if (tokens([material(text), ...keep]) > budget) throw new AgentFailure("ai.context_length_exceeded");
+      } catch (error) {
+        options.signal.throwIfAborted();
+        if (isControlFailure(error)) throw error;
+        summaryAvailable = false;
+        await options.optionalFailure(error, "context_summary");
+        return fallback();
       }
-      const messages = [material(text), ...keep];
-      if (tokens(messages) > budget) throw new AgentFailure("ai.context_length_exceeded");
-      await handler({ ...request, messages });
+      await invoke([material(text), ...keep]);
       return new Command({ update: { desktopSummary: { version: 1, through: end, lastId: history[end - 1].id, text } } });
     },
   });

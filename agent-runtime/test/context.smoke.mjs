@@ -98,13 +98,52 @@ test("T09 preserves the latest request, early evidence and a complete tool batch
     server.requests.map(r => r.body));
 });
 
-test("T09 rejects an incomplete summary before issuing the next normal request", async t => {
-  const server = await provider(() => sse(format, { text: "<summary>incomplete</summary>" }));
+test("T09 continues with the current request when an incomplete summary is rejected", async t => {
+  const server = await provider(({ body }) => {
+    if (!body.tools?.length) return sse(format, { text: "<summary>incomplete</summary>" });
+    assert.equal(body.messages.at(-1).content, latest);
+    assert.doesNotMatch(JSON.stringify(body.messages), /<summary>incomplete/);
+    return sse(format, { text: "只交付已核实内容" });
+  });
   t.after(() => server.close());
   const result = await runSidecar(config(server.url, { contextLimit: 11000, messages: history }));
-  assert.equal(result.frames.at(-1).code, "ai.context_compression_invalid_output");
-  assert.equal(result.text, "");
-  assert.equal(server.requests.length, 1);
+  assert.equal(result.frames.at(-1).type, "done");
+  assert.equal(result.text, "只交付已核实内容");
+  assert.ok(result.frames.some(frame => frame.error_code === "ai.context_compression_invalid_output"));
+  assert.ok(!result.frames.some(frame => frame.type === "contextCompressed"));
+  assert.equal(server.requests.length, 2);
+});
+
+test("a provider context rejection retries with a smaller input and the exact current request", async t => {
+  const server = await provider(({ body }, n) => {
+    assert.equal(body.messages.at(-1).content, latest);
+    if (n === 1) return { status: 400, data: JSON.stringify({ error: { code: "context_length_exceeded" } }) };
+    assert.doesNotMatch(JSON.stringify(body.messages), /previous conversation marker/);
+    return sse(format, { text: "继续当前请求" });
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, {
+    messages: [{ role: "user", content: "previous conversation marker" },
+      { role: "assistant", content: "historic answer" }, { role: "user", content: latest }],
+  }));
+  assert.equal(result.text, "继续当前请求");
+  assert.equal(result.frames.at(-1).type, "done");
+  assert.equal(server.requests.length, 2);
+});
+
+test("an unavailable memory projection does not prevent the model from using the current request", async t => {
+  const server = await provider(() => sse(format, { text: "继续" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { desktopMemory: true }), {
+    frame(event, { write }) {
+      if (event.type === "storage" && event.request.op === "memorySnapshot") {
+        write({ storageResult: { id: event.id, error: "ai.agent_memory_unavailable" } });
+      }
+    },
+  });
+  assert.equal(result.text, "继续");
+  assert.ok(result.frames.some(frame => frame.error_code === "ai.agent_memory_unavailable"));
+  assert.equal(result.frames.at(-1).type, "done");
 });
 
 test("T09 summarizes retired batches within one user turn and never replays their tools", async t => {

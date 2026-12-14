@@ -25,14 +25,14 @@ test("F6 actual outgoing requests observe Retry-After and retain the original re
 });
 
 test("F6 long Retry-After does not dispatch and F4 cancellation releases a pending wait", async t => {
-  for (const after of [300, 1]) {
+  for (const after of [361, 1]) {
     const server = await provider(() => ({ status: 429, headers: { "retry-after": String(after) }, data: "{}" }));
     t.after(() => server.close());
     const { frames } = await runSidecar(config(server.url), { frame(event, { cancel }) {
       if (event.type === "reconnecting") cancel();
     } });
     assert.equal(server.requests.length, 1);
-    assert.deepEqual(frames.filter(f => ["done", "error"].includes(f.type)).map(f => f.code), after === 300 ? ["ai.rate_limited"] : []);
+    assert.deepEqual(frames.filter(f => ["done", "error"].includes(f.type)).map(f => f.code), after === 361 ? ["ai.rate_limited"] : []);
     assert.equal(frames.some(f => f.type === "reconnecting"), after === 1);
   }
 });
@@ -59,7 +59,7 @@ test("F7 incomplete tool arguments and unregistered sending have zero dispatches
     const { frames } = await runSidecar(config(server.url, { mcpTools: partial ? [toolDef(name)] : [], messages: [{ role: "user", content: "只生成草稿" }] }));
     assert.equal(frames.at(-1).type, "error");
     assert.ok(!frames.some(f => ["tool", "mcpRequest", "done", "reconnecting"].includes(f.type)));
-    assert.equal(server.requests.length, 1);
+    assert.equal(server.requests.length, partial ? 2 : 3);
   }
 });
 
@@ -71,19 +71,32 @@ test("F8 repeated reads without new evidence terminate with their receipts", asy
     if (event.type === "sandboxRequest") write({ sandboxResult: { id: event.id, output: JSON.stringify(event.arguments.operation === "download" ? { error: null, data: Buffer.from("unchanged").toString("base64") } : { output: "unchanged", exitCode: 0, truncated: false }), isError: false } });
   } });
   assert.equal(frames.at(-1).code, "ai.agent_no_new_evidence");
-  assert.equal(server.requests.length, 3);
-  assert.equal(frames.filter(f => f.type === "tool" && f.call.status === "completed").length, 3);
+  assert.equal(server.requests.length, 4);
+  assert.match(JSON.stringify(server.requests[3].body.messages), /produced no new evidence/);
+  assert.equal(frames.filter(f => f.type === "tool" && f.call.status === "completed").length, 4);
 });
 
-test("an interrupted command reports the network cause and is never executed twice", async t => {
-  const server = await provider(() => sse("chatCompletions", { calls: [{ id: "cmd", name: "execute", args: { command: "fixture" } }] }));
+test("an interrupted command resumes from a read without dispatching the command again", async t => {
+  const server = await provider((_request, n) => sse("chatCompletions", n <= 2
+    ? { calls: [{ id: "cmd-" + n, name: "execute", args: { command: "fixture" } }] }
+    : n === 3 ? { calls: [{ id: "check", name: "read_file", args: { file_path: "/work/check.txt" } }] }
+    : { text: "Verified the existing file." }));
   t.after(() => server.close());
-  const { frames } = await runSidecar(config(server.url), { frame(event, { write }) {
-    if (event.type === "sandboxRequest") write({ sandboxResult: { id: event.id, output: JSON.stringify({ output: "Could not resolve host", exitCode: 6, truncated: false,
-      receipt: { exitCode: 6, stderr: "curl: (6) Could not resolve host: fixture" } }), isError: false } });
+  const { frames, text } = await runSidecar(config(server.url), { frame(event, { write }) {
+    if (event.type !== "sandboxRequest") return;
+    const output = event.name === "execute" ? { output: "Could not resolve host", exitCode: 6, truncated: false,
+      receipt: { exitCode: 6, stderr: "curl: (6) Could not resolve host: fixture" } }
+            : event.arguments.operation === "download"
+        ? { error: null, data: Buffer.from("still present").toString("base64") }
+        : { output: "still present", exitCode: 0, truncated: false };
+    write({ sandboxResult: { id: event.id, output: JSON.stringify(output), isError: false } });
   } });
-  assert.equal(frames.at(-1).code, "ai.agent_command_network_interrupted");
-  assert.equal(frames.filter(f => f.type === "sandboxRequest").length, 1);
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(text, "Verified the existing file.");
+  assert.deepEqual(frames.filter(f => f.type === "sandboxRequest").map(f => f.name), ["execute", "read_file"]);
+  assert.match(JSON.stringify(server.requests[1].body.messages.at(-1)), /ai.agent_command_network_interrupted/);
+  assert.match(JSON.stringify(server.requests[2].body.messages.at(-1)), /ai.agent_operation_uncertain/);
+  assert.match(JSON.stringify(server.requests[3].body.messages.at(-1)), /still present/);
 });
 
 for (const persistent of [false, true]) test("read-only HTTPS probe retries the same call, persistent=" + persistent, async t => {
@@ -101,7 +114,7 @@ for (const persistent of [false, true]) test("read-only HTTPS probe retries the 
     }) } });
   } });
   assert.deepEqual(ids, Array(persistent ? 6 : 2).fill("url"));
-  assert.equal(frames.at(-1).type, persistent ? "error" : "done");
-  if (persistent) assert.equal(frames.at(-1).code, "ai.agent_probe_unreachable");
+  assert.equal(frames.at(-1).type, "done");
+  if (persistent) assert.match(JSON.stringify(server.requests.at(-1).body.messages.at(-1)), /ai.agent_probe_unreachable/);
   assert.equal(frames.filter(f => f.type === "tool" && f.call.status === "running").length, 1);
 });

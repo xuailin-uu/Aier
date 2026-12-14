@@ -82,7 +82,7 @@ export class SkillsSession {
 
   async start() {
     const response = await this.control.callSandbox("skills", "@skills", { action: "startup" });
-    if (response.isError) throw new AgentFailure("ai.agent_protocol_error");
+    if (response.isError) throw new AgentFailure("ai.agent_skill_start_failed");
     const result = startup.parse(JSON.parse(response.output));
     this.catalog = result.catalog;
     this.active = result.activations;

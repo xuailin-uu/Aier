@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
+// Matches the host ceiling. The private launch configuration may only shorten it.
+export const MODEL_TIMEOUT_MS = 6 * 60_000;
 export const FRAME_LIMIT = 64 * 1024 * 1024;
-export const TOOL_ARGUMENT_LIMIT = 16 * 1024;
+export const TOOL_ARGUMENT_LIMIT = 2 * 1024 * 1024;
 export const RESULT_LIMIT = 10 * 1024 * 1024;
 // Rust owns the 60 s decision deadline. Allow time on either side for the private pipe.
 export const QUESTION_REPLY_MS = 70_000;
@@ -40,12 +42,17 @@ export const projectPreparation = projectContext.extend({ mcpTools, unavailableM
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
 export const configuration = z.strictObject({
   project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
+  modelTimeoutMs: z.int().positive().max(MODEL_TIMEOUT_MS).default(MODEL_TIMEOUT_MS),
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
   supportsVision: z.boolean().optional(),
   hostedTools: z.array(z.looseObject({ type: z.enum(["image_generation", "web_search", "web_search_preview"]) })).max(32).optional(),
-  session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean() }).optional(),
+  session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean(), savedImages: z.uint32().optional() }).optional(),
+  benchmarkBudget: z.strictObject({ modelCalls: z.int().min(0).max(24), toolDispatches: z.int().min(0).max(20),
+    inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional(),
+  developmentUsage: z.strictObject({ modelCalls: z.int().nonnegative(), toolDispatches: z.int().nonnegative(),
+    inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional(),
   traceContents: z.boolean().optional(),
   contextLimit: z.int().positive(),
   hasConversationSummary: z.boolean().optional(),
@@ -69,11 +76,35 @@ export type Configuration = z.infer<typeof configuration>;
 export type Emit = (frame: Record<string, unknown>) => Promise<void>;
 
 const reply = z.strictObject({ id: z.string(), output: z.string(), isError: z.boolean() });
-const controlFrame = z.union([z.strictObject({ storageResult: z.strictObject({ id: z.uuid(), value: z.unknown() }) }), z.strictObject({ paused: z.boolean() }), z.strictObject({ questionResult: reply }), z.strictObject({ mcpResult: reply }), z.strictObject({ sandboxResult: reply })]);
+const storageReply = z.union([
+  z.strictObject({ id: z.uuid(), value: z.unknown() }),
+  z.strictObject({ id: z.uuid(), error: z.string() }),
+]);
+const controlFrame = z.union([z.strictObject({ storageResult: storageReply }), z.strictObject({ paused: z.boolean() }), z.strictObject({ questionResult: reply }), z.strictObject({ mcpResult: reply }), z.strictObject({ sandboxResult: reply })]);
 type Reply = z.infer<typeof reply>;
 
+export type BudgetLimit = {
+  dimension: "model_calls" | "tool_dispatches" | "input_tokens" | "output_tokens" | "wall_clock";
+  used: number;
+  limit: number;
+};
+
 export class AgentFailure extends Error {
-  constructor(readonly code: string) { super(code); }
+  constructor(readonly code: string, readonly budget?: readonly BudgetLimit[]) { super(code); }
+}
+
+const controlFailureCodes = new Set([
+  "ai.cancelled", "app.shutting_down", "ai.agent_protocol_error", "ai.agent_checkpoint_invalid",
+  "ai.agent_checkpoint_missing", "ai.agent_checkpoint_timeout", "ai.agent_task_mismatch", "ai.agent_storage_limit",
+]);
+
+export function isControlFailure(error: unknown): boolean {
+  return controlFailureCodes.has(errorCode(error)) || (error instanceof AgentFailure && error.code === "ai.agent_step_limit");
+}
+
+export function budgetFailure(counters: readonly BudgetLimit[]): AgentFailure | undefined {
+  const exhausted = counters.filter(counter => counter.used >= counter.limit);
+  return exhausted.length ? new AgentFailure("ai.agent_step_limit", exhausted) : undefined;
 }
 
 // SDKs may wrap an HTTP error, use a provider code as Error.name, or nest it in error/cause.
@@ -181,7 +212,8 @@ export class RunControl {
   private resume?: () => void;
   private pauseTransition?: Promise<void>;
   private readonly pending = new Map<string, { type: "questionRequest" | "mcpRequest" | "sandboxRequest"; resolve: (value: Reply) => void }>();
-  private readonly storageRequests = new Map<string, (value: unknown) => void>();
+  private readonly expired = new Map<string, "questionRequest" | "mcpRequest" | "sandboxRequest">();
+  private readonly storageRequests = new Map<string, (value: z.infer<typeof storageReply>) => void>();
   readonly abort = new AbortController();
   constructor(readonly emit: Emit) {}
   stop(reason: unknown) {
@@ -198,30 +230,46 @@ export class RunControl {
     if ("storageResult" in frame) {
       const accept = this.storageRequests.get(frame.storageResult.id);
       if (!accept) throw new AgentFailure("ai.agent_protocol_error");
-      accept(frame.storageResult.value);
+      accept(frame.storageResult);
       return;
     }
     const [type, result] = "questionResult" in frame ? ["questionRequest", frame.questionResult] as const
       : "sandboxResult" in frame ? ["sandboxRequest", frame.sandboxResult] as const : ["mcpRequest", frame.mcpResult] as const;
     const pending = this.pending.get(result.id);
-    if (!pending || pending.type !== type || Buffer.byteLength(result.output) > RESULT_LIMIT) {
+    if (!pending && this.expired.get(result.id) === type) {
+      this.expired.delete(result.id);
+      return;
+    }
+    if (!pending || pending.type !== type) {
       throw new AgentFailure("ai.agent_protocol_error");
     }
     this.pending.delete(result.id);
-    pending.resolve(result);
+    pending.resolve(Buffer.byteLength(result.output) > RESULT_LIMIT
+      ? { id: result.id, output: "ai.agent_tool_result_too_large: Narrow the request or read a smaller range.", isError: true }
+      : result);
   }
   async storage(request: Record<string, unknown>) {
+    return this.hostValue(id => ({ type: "storage", id, request }));
+  }
+
+  async saveImage(id: string, data: string) {
+    const saved = await this.hostValue(requestId => ({ type: "generatedImage", id, data, requestId }));
+    if (saved !== true) throw new AgentFailure("ai.agent_protocol_error");
+  }
+
+  private async hostValue(frame: (id: string) => Record<string, unknown>) {
     this.abort.signal.throwIfAborted();
     if (this.storageRequests.size >= 64) throw new AgentFailure("ai.agent_protocol_error");
     const id = randomUUID();
-    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    const { promise, resolve, reject } = Promise.withResolvers<z.infer<typeof storageReply>>();
     this.storageRequests.set(id, resolve);
     const cancel = () => reject(this.abort.signal.reason);
     this.abort.signal.addEventListener("abort", cancel, { once: true });
-    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), 15000);
+    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_checkpoint_timeout")), 15000);
     try {
-      const [, result] = await Promise.all([this.emit({ type: "storage", id, request }), promise]);
-      return result;
+      const [, result] = await Promise.all([this.emit(frame(id)), promise]);
+      if ("error" in result) throw new AgentFailure(result.error);
+      return result.value;
     } finally {
       clearTimeout(timer);
       this.storageRequests.delete(id);
@@ -259,7 +307,9 @@ export class RunControl {
     return this.hostRequest("questionRequest", "ask_user_question", { questions }, callId);
   }
   private async hostRequest(type: "mcpRequest" | "sandboxRequest" | "questionRequest", name: string, args: Record<string, unknown>, callId: string) {
-    if (this.pending.size >= 2) throw new AgentFailure("ai.agent_protocol_error");
+    if (this.pending.size + this.expired.size >= 2) {
+      throw new AgentFailure(this.expired.size ? "ai.agent_tool_busy" : "ai.agent_protocol_error");
+    }
     const id = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<Reply>();
     const signal = this.abort.signal;
@@ -270,7 +320,13 @@ export class RunControl {
     const replyMs = type === "sandboxRequest" && name === "execute" && args.operation === "runWindows" ? WINDOWS_EXECUTE_REPLY_MS
       : type === "questionRequest" ? QUESTION_REPLY_MS : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS : type === "mcpRequest" ? MCP_TOOL_REPLY_MS
       : name === "skills" ? SKILLS_REPLY_MS : name === "project_git" ? PROJECT_GIT_REPLY_MS : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
-    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_timeout")), replyMs);
+    const timer = setTimeout(() => {
+      // The host may still be finishing the operation. Keep a bounded identity
+      // for its late reply and require outcome verification before a redispatch.
+      this.pending.delete(id);
+      this.expired.set(id, type);
+      reject(new AgentFailure("ai.agent_operation_uncertain"));
+    }, replyMs);
     try {
       const [, result] = await Promise.all([this.emit(type === "questionRequest" ? { type, id, callId, questions: args.questions } : { type, id, callId, name, arguments: args }), promise]);
       return result;
