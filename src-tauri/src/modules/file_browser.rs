@@ -1,4 +1,9 @@
 pub(crate) mod actions;
+#[cfg(any(feature = "desktop", test))]
+pub(crate) mod media;
+mod office;
+#[cfg(windows)]
+mod wsl_search;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -551,8 +556,20 @@ impl FileBrowserService {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let (kind, mime_type) = preview_format(&extension);
+        if matches!(kind, FilePreviewKind::Audio | FilePreviewKind::Video) {
+            // The player requests bounded byte ranges using the existing opaque entry handle.
+            return Ok(FilePreview {
+                kind,
+                mime_type: mime_type.map(str::to_owned),
+                text: None,
+                data_url: None,
+                truncated: false,
+            });
+        }
+        if kind == FilePreviewKind::OfficeText {
+            return office::preview(&path, &extension, metadata.len());
+        }
         if kind == FilePreviewKind::Text
-            || kind == FilePreviewKind::Webpage
             || (kind == FilePreviewKind::Unsupported && metadata.len() <= MAX_TEXT_PREVIEW_BYTES)
         {
             let mut bytes = Vec::with_capacity(
@@ -583,7 +600,7 @@ impl FileBrowserService {
                     truncated,
                 });
             }
-            if kind == FilePreviewKind::Text || kind == FilePreviewKind::Webpage {
+            if kind == FilePreviewKind::Text {
                 return Err(AppErrorDto::new(
                     "file.preview_encoding_unsupported",
                     "该文本预览不是有效的 UTF-8 编码",
@@ -600,13 +617,34 @@ impl FileBrowserService {
                 truncated: false,
             });
         }
-        if metadata.len() > MAX_BINARY_PREVIEW_BYTES {
+        let limit = if kind == FilePreviewKind::Spreadsheet {
+            10 * 1024 * 1024
+        } else {
+            MAX_BINARY_PREVIEW_BYTES
+        };
+        if metadata.len() > limit {
             return Err(AppErrorDto::new(
                 "file.preview_too_large",
-                "内置预览仅支持不超过 24MB 的媒体文件",
+                if kind == FilePreviewKind::Spreadsheet {
+                    "表格预览支持不超过 10 MB 的文件"
+                } else {
+                    "图片和 PDF 预览支持不超过 24 MB 的文件"
+                },
             ));
         }
-        let bytes = fs::read(&path).app_error("file.preview_failed", "无法读取文件预览")?;
+        let mut bytes = Vec::new();
+        fs::File::open(&path)
+            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+            .app_error("file.preview_failed", "无法读取文件预览")?;
+        if bytes.len() as u64 > limit {
+            return Err(AppErrorDto::new(
+                "file.preview_too_large",
+                "文件大小已超出预览限制",
+            ));
+        }
+        if kind == FilePreviewKind::Spreadsheet {
+            office::validate_workbook(&bytes, &extension)?;
+        }
         let mime_type = mime_type.unwrap_or("application/octet-stream");
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         Ok(FilePreview {
@@ -1270,7 +1308,19 @@ fn preview_format(extension: &str) -> (FilePreviewKind, Option<&'static str>) {
         | "bat" | "cmd" | "sh" | "env" | "gitignore" => {
             (FilePreviewKind::Text, Some("text/plain; charset=utf-8"))
         }
-        "html" | "htm" => (FilePreviewKind::Webpage, Some("text/html; charset=utf-8")),
+        "html" | "htm" | "xhtml" => (FilePreviewKind::Text, Some("text/plain; charset=utf-8")),
+        "docx" | "docm" | "dotx" | "pptx" | "pptm" | "ppsx" | "odt" | "odp" => {
+            (FilePreviewKind::OfficeText, None)
+        }
+        "xls" | "xlsx" | "xlsb" | "xlsm" | "ods" => (
+            FilePreviewKind::Spreadsheet,
+            Some("application/octet-stream"),
+        ),
+        "avif" => (FilePreviewKind::Image, Some("image/avif")),
+        "ico" => (FilePreviewKind::Image, Some("image/x-icon")),
+        "aac" => (FilePreviewKind::Audio, Some("audio/aac")),
+        "opus" => (FilePreviewKind::Audio, Some("audio/ogg")),
+        "ogv" => (FilePreviewKind::Video, Some("video/ogg")),
         "png" => (FilePreviewKind::Image, Some("image/png")),
         "jpg" | "jpeg" => (FilePreviewKind::Image, Some("image/jpeg")),
         "gif" => (FilePreviewKind::Image, Some("image/gif")),
@@ -1966,10 +2016,10 @@ mod tests {
     }
 
     #[test]
-    fn html_previews_use_the_sandboxed_webpage_contract() {
+    fn html_previews_use_the_code_editor_contract() {
         assert_eq!(
             preview_format("html"),
-            (FilePreviewKind::Webpage, Some("text/html; charset=utf-8")),
+            (FilePreviewKind::Text, Some("text/plain; charset=utf-8")),
         );
         assert_eq!(
             preview_format("tsx"),

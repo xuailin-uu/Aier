@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronRight, ClipboardPaste, CircleAlert, FolderPlus, FilePlus2, RefreshCw } from "lucide-react";
 
@@ -11,6 +11,8 @@ import {
 } from "../../components/ui";
 import type { DirectoryEntry } from "../../lib/ipc/bindings";
 import { EntryContextMenu, type EntryMenuActions } from "./EntryContextMenu";
+import { rangeSelection, type Selection } from "./entry-selection";
+import { useEntryMarquee } from "./use-entry-marquee";
 import { folderKey } from "./locations";
 import { useFileDetails } from "./file-details";
 import { useDirectoryRows } from "./use-directory-rows";
@@ -27,6 +29,8 @@ type FileEntryPaneProps = EntryMenuActions & {
   loading: boolean;
   error: string | null;
   selectedRef: string | null;
+  selection?: Selection | null;
+  onSelection?: (selection: Selection) => void;
   pinned?: ReadonlySet<string>;
   tree: boolean;
   showHidden: boolean;
@@ -45,6 +49,8 @@ export function FileEntryPane({
   loading,
   error,
   selectedRef,
+  selection,
+  onSelection,
   clipboardAvailable,
   pinned,
   tree,
@@ -102,12 +108,49 @@ export function FileEntryPane({
     });
   }, [rows, slots, visible]);
 
+  const current = useMemo<Selection>(() => {
+    if (selection) return selection;
+    const selected = selectedRef && rows.find((row) => "entry" in row && row.entry.entryRef === selectedRef);
+    return { entries: selected && "entry" in selected ? [selected.entry] : [], anchor: selectedRef };
+  }, [rows, selectedRef, selection]);
+  useEffect(() => {
+    if (!selection || loading || !onSelection) return;
+    const visible = new Set(rows.map((row) => ("entry" in row ? row.entry.entryRef : null)));
+    const entries = selection.entries.filter((item) => visible.has(item.entryRef));
+    if (entries.length !== selection.entries.length) {
+      onSelection({ entries, anchor: visible.has(selection.anchor) ? selection.anchor : null });
+    }
+  }, [rows, selection, loading, onSelection]);
+  const { drag, onPointerDown, suppressClick } = useEntryMarquee(
+    rows,
+    view === "list" ? FILE_LIST_ROW_HEIGHT : null,
+    current,
+    (next) => onSelection?.(next),
+  );
+  const selectedRefs = useMemo(
+    () => new Set((drag?.selection ?? current).entries.map((entry) => entry.entryRef)),
+    [drag, current],
+  );
+
   const navigateByKeyboard = (event: KeyboardEvent<HTMLDivElement>) => {
     const target = (event.target as HTMLElement).closest<HTMLElement>("[data-file-index]");
-    if (!target || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.altKey || !event.currentTarget.contains(event.target as Node)) return;
+    const additive = event.ctrlKey || event.metaKey;
+    if (additive && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      const entries = rows.flatMap((row) => ("entry" in row ? [row.entry] : []));
+      onSelection?.({ entries, anchor: entries[0]?.entryRef ?? null });
+      return;
+    }
+    if (!target || (additive && !event.shiftKey && event.key !== " ")) return;
     const index = Number(target.dataset.fileIndex);
     const row = rows[index];
     if (!row || !("entry" in row)) return;
+    if (event.key === " " && (event.shiftKey || additive)) {
+      event.preventDefault();
+      onSelection?.(rangeSelection(rows, current, index, event.shiftKey, additive));
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       if (row.entry.isDirectory) onOpen(row.entry);
@@ -157,6 +200,7 @@ export function FileEntryPane({
     event.preventDefault();
     while (rows[nextIndex] && !("entry" in (rows[nextIndex] ?? {}))) nextIndex += direction;
     if (!rows[nextIndex]) return;
+    if (event.shiftKey) onSelection?.(rangeSelection(rows, current, nextIndex, true, additive));
     if (view === "list") virtualizer.scrollToIndex(nextIndex);
     if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
     focusFrame.current = requestAnimationFrame(() => {
@@ -173,7 +217,11 @@ export function FileEntryPane({
     const indent = tree ? "calc(var(--file-directory-indent) * " + Math.min(row.depth, 10) + ")" : undefined;
     if ("message" in row)
       return (
-        <div className="file-branch-message" style={{ marginInlineStart: indent }} role={row.failed ? "alert" : "status"}>
+        <div
+          className="file-branch-message"
+          style={{ marginInlineStart: indent }}
+          role={row.failed ? "alert" : "status"}
+        >
           <span title={row.message}>{row.message}</span>
           {row.failed && (
             <button className="icon-button" aria-label="重试" onClick={onRefresh}>
@@ -183,7 +231,7 @@ export function FileEntryPane({
         </div>
       );
     const { entry, open } = row;
-    const selected = selectedRef === entry.entryRef;
+    const selected = selectedRefs.has(entry.entryRef);
     const expandable = tree && entry.isDirectory && !entry.isSymlink;
     const scan = sizes.get(entry.entryRef);
     const size = entry.isDirectory && !entry.isSymlink ? (scan?.text ?? "…") : formatFileSize(entry.sizeBytes);
@@ -204,7 +252,8 @@ export function FileEntryPane({
         onPaste={onPaste}
         onRename={onRename}
         onReveal={onReveal}
-        onSelect={() => onSelect(entry, row.hiddenParent)}
+        selectedEntries={selected ? current.entries : []}
+        onSelect={() => (selected && selection ? true : onSelect(entry, row.hiddenParent))}
       >
         <button
           className={view === "grid" ? "file-grid-item" : "file-list-item"}
@@ -221,9 +270,13 @@ export function FileEntryPane({
           aria-setsize={tree ? undefined : rows.length}
           type="button"
           title={entry.displayPath + (scan ? " · " + scan.title : "")}
-          onClick={() => onSelect(entry, row.hiddenParent)}
-          onDoubleClick={() => {
-            if (entry.isDirectory) onOpen(entry);
+          onClick={(event) => {
+            if (event.shiftKey || event.ctrlKey || event.metaKey) {
+              onSelection?.(rangeSelection(rows, current, index, event.shiftKey, event.ctrlKey || event.metaKey));
+            } else onSelect(entry, row.hiddenParent);
+          }}
+          onDoubleClick={(event) => {
+            if (!event.shiftKey && !event.ctrlKey && !event.metaKey && entry.isDirectory) onOpen(entry);
           }}
         >
           <EntryContent entry={entry} view={view} size={size} sizeTitle={scan?.title ?? size} />
@@ -258,12 +311,37 @@ export function FileEntryPane({
       <header className="file-entry-pane__header">
         <strong title={title}>{title}</strong>
         <div className="file-entry-pane__header-actions">
-          <span>{loading ? "读取中" : error ? "读取失败" : entries.length + " 项"}</span>
+          <span>
+            {loading
+              ? "读取中"
+              : error
+                ? "读取失败"
+                : selectedRefs.size > 1
+                  ? "已选 " + selectedRefs.size + " 项"
+                  : entries.length + " 项"}
+          </span>
         </div>
       </header>
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div className="file-entry-pane__body" ref={scrollRef} onKeyDown={navigateByKeyboard}>
+          <div
+            className="file-entry-pane__body"
+            ref={scrollRef}
+            tabIndex={-1}
+            onKeyDown={navigateByKeyboard}
+            onPointerDown={onPointerDown}
+            onClickCapture={(event) => {
+              if (!event.currentTarget.contains(event.target as Node)) return;
+              if (suppressClick.current && event.detail) {
+                suppressClick.current = false;
+                event.preventDefault();
+                event.stopPropagation();
+              } else if (!(event.target as HTMLElement).closest("button") && !event.ctrlKey && !event.shiftKey) {
+                onSelection?.({ entries: [], anchor: null });
+              }
+            }}
+          >
+            {drag && <div className="file-entry-marquee" style={drag.box} aria-hidden="true" />}
             {loading ? (
               <div className="file-entry-state" role="status">
                 正在加载目录…
@@ -291,13 +369,14 @@ export function FileEntryPane({
                 </button>
               </div>
             ) : view === "grid" ? (
-              <div className="file-entry-grid" role="listbox" aria-label={title + "文件"}>
+              <div className="file-entry-grid" role="listbox" aria-multiselectable="true" aria-label={title + "文件"}>
                 {rows.map((_, index) => renderEntry(index))}
               </div>
             ) : (
               <div
                 className="file-entry-list"
                 role={tree ? "tree" : "listbox"}
+                aria-multiselectable="true"
                 aria-label={title + "文件"}
                 style={{ height: virtualizer.getTotalSize() }}
               >
@@ -321,7 +400,10 @@ export function FileEntryPane({
           >
             <ClipboardPaste size={14} /> 粘贴
           </ContextMenuItem>
-          <ContextMenuItem disabled={!currentDirectoryRef || loading} onSelect={() => onCreate(currentDirectoryRef, "file")}>
+          <ContextMenuItem
+            disabled={!currentDirectoryRef || loading}
+            onSelect={() => onCreate(currentDirectoryRef, "file")}
+          >
             <FilePlus2 size={14} /> 新建文件
           </ContextMenuItem>
           <ContextMenuItem

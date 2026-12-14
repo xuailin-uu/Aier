@@ -329,6 +329,7 @@ export const commands = {
 	limit: number,
 	offset?: number,
 } | null) => typedError<{
+	partial: boolean,
 	requestId: string,
 	items: FileSearchResult[],
 	totalCount: number,
@@ -2718,7 +2719,7 @@ export type FilePreview = {
 	truncated: boolean,
 };
 
-export type FilePreviewKind = "directory" | "text" | "webpage" | "image" | "pdf" | "audio" | "video" | "unsupported";
+export type FilePreviewKind = "directory" | "text" | "webpage" | "officeText" | "spreadsheet" | "image" | "pdf" | "audio" | "video" | "unsupported";
 
 export type FileProviderKind = "windows" | "wsl" | "ssh";
 
@@ -2730,6 +2731,7 @@ export type FileRecoveryEntry = {
 };
 
 export type FileSearchResponse = {
+	partial: boolean,
 	requestId: string,
 	items: FileSearchResult[],
 	totalCount: number,

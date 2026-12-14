@@ -32,7 +32,7 @@ import {
   ContextMenuTrigger,
 } from "../../components/ui";
 import type { DirectoryEntry, FileEntryAction } from "../../lib/ipc/bindings";
-import { pathBreadcrumbs } from "./model";
+import { copyPathLevels, slashPath } from "./entry-selection";
 
 export type EntryMenuActions = {
   clipboardAvailable: boolean;
@@ -78,6 +78,7 @@ type Props = EntryMenuActions & {
   entry: DirectoryEntry;
   children: ReactNode;
   pinned: boolean;
+  selectedEntries?: DirectoryEntry[];
   onSelect: () => void | boolean;
 };
 
@@ -86,6 +87,7 @@ export function EntryContextMenu({
   children,
   clipboardAvailable,
   pinned,
+  selectedEntries = [],
   onPin,
   onSelect,
   onCopy,
@@ -100,10 +102,11 @@ export function EntryContextMenu({
   onSystemMenu,
 }: Props) {
   const afterClose = useRef<(() => void) | null>(null);
-  const folder = entry.isDirectory && !entry.isSymlink;
-  const disabled = entry.isSymlink;
+  const multi = selectedEntries.length > 1;
+  const folder = !multi && entry.isDirectory && !entry.isSymlink;
+  const disabled = entry.isSymlink || selectedEntries.some((item) => item.isSymlink);
   const path = entry.displayPath;
-  const parent = folder ? pathBreadcrumbs(path).at(-2)?.path : null;
+
   return (
     <ContextMenu>
       <ContextMenuTrigger
@@ -128,7 +131,11 @@ export function EntryContextMenu({
       >
         <div className="fm-entry-tools" role="group" aria-label="快捷操作" onKeyDown={moveAcrossIcons}>
           {folder && (
-            <ContextMenuItem aria-label="新建文件夹" title="新建文件夹" onSelect={() => onCreate(entry.entryRef, "folder")}>
+            <ContextMenuItem
+              aria-label="新建文件夹"
+              title="新建文件夹"
+              onSelect={() => onCreate(entry.entryRef, "folder")}
+            >
               <FolderPlus />
             </ContextMenuItem>
           )}
@@ -148,7 +155,12 @@ export function EntryContextMenu({
               <ClipboardPaste />
             </ContextMenuItem>
           )}
-          <ContextMenuItem aria-label="重命名" title="重命名 (F2)" disabled={disabled} onSelect={() => onRename(entry)}>
+          <ContextMenuItem
+            aria-label="重命名"
+            title="重命名 (F2)"
+            disabled={disabled || multi}
+            onSelect={() => onRename(entry)}
+          >
             <Pencil />
           </ContextMenuItem>
           <ContextMenuItem
@@ -227,14 +239,14 @@ export function EntryContextMenu({
             </ContextMenuSub>
           </>
         )}
-        {parent ? (
+        {!multi ? (
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <Link />
               复制路径
             </ContextMenuSubTrigger>
             <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu fm-entry-paths">
-              {[path, parent].map((value) => (
+              {copyPathLevels(path).map((value) => (
                 <ContextMenuItem key={value} title={value} onSelect={() => void copyPath(value)}>
                   <span>{value}</span>
                 </ContextMenuItem>
@@ -242,37 +254,55 @@ export function EntryContextMenu({
             </ContextMenuSubContent>
           </ContextMenuSub>
         ) : (
-          <ContextMenuItem onSelect={() => void copyPath(path)}>
-            <Link />
-            复制路径
-          </ContextMenuItem>
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <Link />
+              复制路径（{selectedEntries.length} 项）
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu">
+              <ContextMenuItem
+                onSelect={() => void copyPath(selectedEntries.map((item) => item.displayPath).join("\n"))}
+              >
+                Windows 路径
+              </ContextMenuItem>
+              <ContextMenuItem
+                onSelect={() => void copyPath(selectedEntries.map((item) => slashPath(item.displayPath)).join("\n"))}
+              >
+                正斜杠路径（/）
+              </ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
         )}
-        <ContextMenuItem disabled={disabled} onSelect={() => onReveal(entry)}>
-          <FolderOpen />在 Windows 文件资源管理器中显示
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" disabled={disabled} onSelect={() => onDelete(entry, true)}>
-          <XCircle />
-          永久删除
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          disabled={disabled}
-          aria-haspopup="menu"
-          onSelect={() => {
-            afterClose.current = () => onSystemMenu(entry);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowRight") {
-              event.preventDefault();
-              event.currentTarget.click();
-            }
-          }}
-        >
-          <Ellipsis />
-          更多选项
-          <ChevronRight className="ml-auto" />
-        </ContextMenuItem>
+        {!multi && (
+          <>
+            <ContextMenuItem disabled={disabled} onSelect={() => onReveal(entry)}>
+              <FolderOpen />在 Windows 文件资源管理器中显示
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem variant="destructive" disabled={disabled} onSelect={() => onDelete(entry, true)}>
+              <XCircle />
+              永久删除
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              disabled={disabled}
+              aria-haspopup="menu"
+              onSelect={() => {
+                afterClose.current = () => onSystemMenu(entry);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowRight") {
+                  event.preventDefault();
+                  event.currentTarget.click();
+                }
+              }}
+            >
+              <Ellipsis />
+              更多选项
+              <ChevronRight className="ml-auto" />
+            </ContextMenuItem>
+          </>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

@@ -20,7 +20,7 @@ const pane = (overrides: Partial<Parameters<typeof FileEntryPane>[0]> = {}) => r
   onRename: noop, onDelete: noop, onReveal: noop, onCreate: noop, onAction: noop, onSearch: noop, onSystemMenu: noop,
   onRefresh: noop, tree: false, showHidden: false, revision: 0, ...overrides,
 })}</QueryClientProvider>);
-const response: FileSearchResponse = { requestId: "search", items: [{ ...entry, driveId: "D", parentPath: "D:\\fixture" }], totalCount: 2, offset: 0, hasMore: true, elapsedMs: 2 };
+const response: FileSearchResponse = { requestId: "search", items: [{ ...entry, driveId: "D", parentPath: "D:\\fixture" }], totalCount: 2, offset: 0, hasMore: true, partial: false, elapsedMs: 2 };
 const search = (loading: boolean, error: string | null, result: FileSearchResponse | null) => renderToStaticMarkup(createElement(FileSearchResults, {
   loading, error, response: result, onSelect: noop, onLoadMore: noop, onRetry: noop, onClear: noop,
 }));

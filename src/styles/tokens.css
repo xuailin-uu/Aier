@@ -38,6 +38,9 @@
   --file-menu-action-hover: color-mix(in srgb, var(--file-menu-action-foreground) 14%, transparent);
   --file-view-button-size: calc(var(--control-height-sm) - var(--space-1));
   --file-directory-indent: var(--feature-sidebar-tree-indent);
+  --file-breadcrumb-inset: 3px;
+  --file-selection-fill: color-mix(in srgb, var(--primary) 12%, transparent);
+  --file-selection-border: var(--primary);
   --file-thumbnail-size: 2.75rem;
   --file-recycle-row-height: 44px;
   --file-drive-icon: color-mix(in oklab, var(--decorative-blue) 38%, var(--split-pane-muted-foreground));

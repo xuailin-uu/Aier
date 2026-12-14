@@ -27,6 +27,80 @@ fn system32() -> PathBuf {
         .join("System32")
 }
 
+pub(crate) fn wsl_find(distribution: &str) -> tokio::process::Command {
+    let system = system32();
+    let mut command = tokio::process::Command::new(system.join("wsl.exe"));
+    command
+        .current_dir(system)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .args([
+            "--distribution",
+            distribution,
+            "--cd",
+            "/",
+            "--exec",
+            "/usr/bin/timeout",
+            "-k",
+            "1",
+            "18",
+            "/usr/bin/stdbuf",
+            // Flush NUL-delimited matches even if the overall scan times out.
+            "-o0",
+            "/usr/bin/find",
+            "-P",
+            "/tmp",
+            "/home",
+            "/root",
+            "/",
+            "-xdev",
+            "-mindepth",
+            "1",
+            "(",
+            "-path",
+            "/home",
+            "-o",
+            "-path",
+            "/root",
+            "-o",
+            "-path",
+            "/tmp",
+            ")",
+            // Don't walk these starting points twice. Still match their names under /.
+            "-prune",
+            "-false",
+            "-o",
+            "(",
+            "-path",
+            "/proc",
+            "-o",
+            "-path",
+            "/dev",
+            "-o",
+            "-path",
+            "/sys",
+            "-o",
+            "-path",
+            "/run",
+            "-o",
+            "-path",
+            "/mnt",
+            "-o",
+            "-name",
+            ".tools-desktop-recovery",
+            ")",
+            "-prune",
+            "-o",
+            "(",
+            "-type",
+            "f",
+            "-o",
+            "-type",
+            "d",
+            ")",
+        ]);
+    command
+}
+
 fn terminal(path: &Path, shell: ShellKind) -> AppResult<Command> {
     let system = system32();
     let mut command = match shell {
@@ -53,7 +127,16 @@ fn terminal(path: &Path, shell: ShellKind) -> AppResult<Command> {
         }
         ShellKind::WindowsPowerShell => {
             let mut ps = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
-            ps.current_dir(path).args(["-NoLogo", "-NoProfile"]);
+            ps.args(["-NoLogo", "-NoProfile"]);
+            if wsl_distribution_for_path(path).is_some() {
+                ps.current_dir(&system).env("TOOLBOX_FOLDER", path).args([
+                    "-NoExit",
+                    "-Command",
+                    "Set-Location -LiteralPath $env:TOOLBOX_FOLDER; Remove-Item Env:TOOLBOX_FOLDER",
+                ]);
+            } else {
+                ps.current_dir(path);
+            }
             ps
         }
         ShellKind::WslDefault => {
@@ -72,8 +155,85 @@ fn terminal(path: &Path, shell: ShellKind) -> AppResult<Command> {
     Ok(command)
 }
 
+// A GUI host can have closed or redirected standard handles. WSL reads EOF and
+// exits immediately when those are inherited. Request fresh console handles.
+fn launch_wsl_console(command: &Command, hidden_probe: bool) -> AppResult<()> {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        CreateProcessW, GetExitCodeProcess, PROCESS_INFORMATION, STARTF_USESHOWWINDOW,
+        STARTUPINFOW, WaitForSingleObject,
+    };
+    use windows::core::PWSTR;
+    let exe = HSTRING::from(command.get_program());
+    let cwd = HSTRING::from(system32().as_os_str());
+    let mut line = String::from("wsl.exe");
+    for arg in command.get_args() {
+        let value = arg.to_string_lossy();
+        if value.contains(['"', '\0', '\r', '\n']) || value.ends_with('\\') {
+            return Err(AppErrorDto::new("file.terminal_path", "WSL 启动路径无效"));
+        }
+        // wsl.exe parses its own option tokens before splitting the Linux argv.
+        // Quoting --distribution or --cd turns the flag into a shell command.
+        line.push(' ');
+        if value.contains(char::is_whitespace) {
+            line.push('"');
+            line.push_str(&value);
+            line.push('"');
+        } else {
+            line.push_str(&value);
+        }
+    }
+    let mut wide = line.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let mut startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    if hidden_probe {
+        startup.dwFlags = STARTF_USESHOWWINDOW;
+    }
+    let mut process = PROCESS_INFORMATION::default();
+    // SAFETY: executable and cwd are fixed system paths, the writable argv buffer
+    // is NUL terminated, and both returned handles are closed on every success path.
+    unsafe {
+        CreateProcessW(
+            &exe,
+            Some(PWSTR(wide.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NEW_CONSOLE,
+            None,
+            &cwd,
+            &startup,
+            &mut process,
+        )
+        .map_err(|_| {
+            AppErrorDto::new("file.open_terminal", "无法启动 WSL，请检查发行版和终端安装")
+        })?;
+        let _ = CloseHandle(process.hThread);
+        let wait = WaitForSingleObject(process.hProcess, if hidden_probe { 10000 } else { 350 });
+        let mut code = 0;
+        let failed = wait == WAIT_OBJECT_0
+            && (GetExitCodeProcess(process.hProcess, &mut code).is_err()
+                || code != 0
+                || !hidden_probe);
+        let _ = CloseHandle(process.hProcess);
+        if failed || (hidden_probe && wait != WAIT_OBJECT_0) {
+            return Err(AppErrorDto::new(
+                "file.wsl_terminal_exited",
+                "WSL 启动后已退出，请检查发行版、默认 Shell 和目录权限",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn open_terminal(path: &Path, shell: ShellKind) -> AppResult<()> {
-    terminal(path, shell)?
+    let mut command = terminal(path, shell)?;
+    if shell == ShellKind::WslDefault {
+        return launch_wsl_console(&command, false);
+    }
+    command
         .spawn()
         .app_error("file.open_terminal", "未能打开终端，请检查终端是否已安装")?;
     Ok(())
@@ -344,6 +504,31 @@ mod tests {
                 assert!(count > 0);
             }
             CoUninitialize();
+        }
+    }
+
+    #[test]
+    #[ignore = "uses a hidden fresh console and a running WSL distribution"]
+    fn file_menu_wsl_console_probe() {
+        let name = std::env::var("TOOLBOX_TEST_RUNNING_DISTRO").unwrap();
+        let fixture = tempfile::Builder::new()
+            .prefix("选择 & test-")
+            .tempdir_in(format!(r"\\wsl.localhost\{name}\tmp"))
+            .unwrap();
+        let disk = tempfile::tempdir_in(r"D:\DeveloperToolbox").unwrap();
+        for path in [fixture.path(), disk.path()] {
+            let marker = uuid::Uuid::new_v4().to_string();
+            std::fs::write(path.join(&marker), b"").unwrap();
+            let mut cmd = terminal(path, ShellKind::WslDefault).unwrap();
+            cmd.args([
+                "--exec",
+                "/bin/sh",
+                "-c",
+                "test -t 0 && test -t 1 && test -f $1",
+                "verify-cwd",
+                &marker,
+            ]);
+            launch_wsl_console(&cmd, true).unwrap();
         }
     }
 

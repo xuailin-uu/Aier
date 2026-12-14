@@ -692,6 +692,7 @@ fn to_search_response(response: RawSearchResponse, elapsed: Duration) -> FileSea
     let has_more = response.offset.saturating_add(items.len() as u64) < response.total_count;
     FileSearchResponse {
         request_id: uuid::Uuid::new_v4().to_string(),
+        partial: false,
         total_count: response.total_count,
         offset: response.offset,
         has_more,

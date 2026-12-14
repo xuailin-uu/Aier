@@ -44,7 +44,7 @@ describe("file manager home and navigation", () => {
     expect(diskSpace({ ...disk, freeBytes: disk.totalBytes })?.used).toBe(0);
   });
   it("does not invent a capacity for unavailable, empty or invalid volumes", () => {
-    for (const value of [wsl, { ...disk, totalBytes: 0 }, { ...disk, freeBytes: -1 }, { ...disk, totalBytes: 5 }]) {
+    for (const value of [wsl, { ...disk, kind: "wsl" as const }, { ...disk, totalBytes: 0 }, { ...disk, freeBytes: -1 }, { ...disk, totalBytes: 5 }]) {
       expect(diskSpace(value)).toBeNull();
     }
   });

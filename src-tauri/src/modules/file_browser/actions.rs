@@ -9,8 +9,8 @@ static MUTATION: Semaphore = Semaphore::const_new(1);
 const ENTRY_LIMIT: usize = 100_000;
 
 pub(crate) struct Operation {
-    cancel: CancellationToken,
-    deadline: Instant,
+    pub(super) cancel: CancellationToken,
+    pub(super) deadline: Instant,
 }
 
 impl Operation {
@@ -73,7 +73,11 @@ async fn worker<T: Send + 'static>(
 }
 
 impl FileBrowserService {
-    fn action_target(&self, entry_ref: &str) -> AppResult<(PathBuf, DirectoryScopeState)> {
+    fn manager_target(
+        &self,
+        entry_ref: &str,
+        allow_wsl_root: bool,
+    ) -> AppResult<(PathBuf, DirectoryScopeState)> {
         let (handle, scope) = self.resolve(entry_ref)?;
         if !scope.session_id.starts_with("file-manager:") {
             return Err(AppErrorDto::new(
@@ -81,9 +85,16 @@ impl FileBrowserService {
                 "仅支持文件管理器内的项目",
             ));
         }
-        let path = validate_in_scope(&scope, &handle.path, false)?;
-        ensure_not_scope_root(&scope, &path)?;
+        let path = validate_in_scope(
+            &scope,
+            &handle.path,
+            allow_wsl_root && scope.provider == FileProviderKind::Wsl,
+        )?;
         Ok((path, scope))
+    }
+
+    fn action_target(&self, entry_ref: &str) -> AppResult<(PathBuf, DirectoryScopeState)> {
+        self.manager_target(entry_ref, false)
     }
 
     pub(crate) fn action_path(&self, entry_ref: &str) -> AppResult<PathBuf> {
@@ -184,7 +195,7 @@ impl FileBrowserService {
         };
         let files = self.clone();
         worker("folder-search", 20, tasks, slots, move |op| {
-            let (path, scope) = files.action_target(&entry_ref)?;
+            let (path, scope) = files.manager_target(&entry_ref, true)?;
             find(&path, &scope, op, &token, request).map(Some)
         })
         .await
@@ -287,6 +298,10 @@ fn find(
         .file_type
         .as_ref()
         .map(crate::modules::everything::file_extensions);
+    #[cfg(windows)]
+    if scope.provider == FileProviderKind::Wsl && path == scope.root {
+        return super::wsl_search::search(scope, op, token, &request, &matcher, filter);
+    }
     let mut items = Vec::new();
     let mut total = 0;
     let drive_id = scope.session_id.trim_start_matches("file-manager:");
@@ -324,6 +339,7 @@ fn find(
     })?;
     Ok(FileSearchResponse {
         request_id: uuid::Uuid::new_v4().to_string(),
+        partial: false,
         total_count: total,
         offset: request.offset,
         has_more: request.offset + (items.len() as u64) < total,
@@ -420,7 +436,7 @@ mod tests {
                     .code,
                 "file.conflict"
             );
-            let list = Command::new(r"C:\Windows\System32\tar.exe")
+            let list = std::process::Command::new(r"C:\Windows\System32\tar.exe")
                 .arg("-tf")
                 .arg(&target)
                 .output()

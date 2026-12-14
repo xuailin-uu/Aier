@@ -49,6 +49,7 @@ export function favoriteLocations(drives: FileDrive[], pins: readonly string[]):
 }
 
 export function diskSpace(drive: FileDrive) {
+  if (drive.kind !== "disk") return null;
   const { freeBytes, totalBytes } = drive;
   if (freeBytes == null || totalBytes == null || totalBytes <= 0 || freeBytes < 0 || freeBytes > totalBytes) return null;
   return {

@@ -755,6 +755,7 @@ pub struct FileSearchResult {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSearchResponse {
+    pub partial: bool,
     pub request_id: String,
     pub items: Vec<FileSearchResult>,
     pub total_count: u64,
@@ -769,6 +770,8 @@ pub enum FilePreviewKind {
     Directory,
     Text,
     Webpage,
+    OfficeText,
+    Spreadsheet,
     Image,
     Pdf,
     Audio,

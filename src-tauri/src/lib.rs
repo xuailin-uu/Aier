@@ -600,7 +600,7 @@ pub fn run() -> tauri::Result<()> {
     let bindings = specta_builder::<tauri::Wry>();
     let bindings_duration = bindings_started.elapsed();
     let event_bindings = bindings.clone();
-    let builder = tauri::Builder::default();
+    let builder = modules::file_browser::media::register(tauri::Builder::default());
     #[cfg(windows)]
     let builder = builder.on_page_load(|view, page| {
         if view.label() == "main" && matches!(page.event(), tauri::webview::PageLoadEvent::Started)

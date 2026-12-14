@@ -93,7 +93,7 @@ describe("file manager model", () => {
       totalCount: 1_000,
       offset: 512,
       hasMore: true,
-      elapsedMs: 4,
+      partial: false, elapsedMs: 4,
     };
 
     expect(nextEverythingOffset(page)).toBe(768);

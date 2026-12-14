@@ -3,7 +3,17 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
-import { ArrowUp, RefreshCw, ChevronDown, CircleAlert, Filter, FolderSearch2, LoaderCircle, Search, X } from "lucide-react";
+import {
+  ArrowUp,
+  RefreshCw,
+  ChevronDown,
+  CircleAlert,
+  Filter,
+  FolderSearch2,
+  LoaderCircle,
+  Search,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -43,6 +53,7 @@ import { commands } from "../../lib/ipc/bindings";
 import { everythingStatusQueryKey, observeEverythingStatus } from "./everything-status";
 import { DeleteEntryDialog, TextEntryDialog } from "./FileManagerDialogs";
 import { FileViewControls } from "./FileViewControls";
+import { operationRoots, type Selection } from "./entry-selection";
 import { FileEntryPane } from "./FileEntryPane";
 import { FilePreviewPane } from "./FilePreviewPane";
 import { FileSearchResults } from "./FileSearchResults";
@@ -63,7 +74,7 @@ import { directoryListing, driveScope, favoriteLocations, folderKey, sectionTitl
 import "./file-manager.css";
 import "./file-locations.css";
 
-type ClipboardState = { entry: DirectoryEntry; mode: "copy" | "cut" } | null;
+type ClipboardState = { entries: DirectoryEntry[]; mode: "copy" | "cut" } | null;
 
 const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: string }> = [
   { value: "document", label: "文档" },
@@ -85,6 +96,7 @@ export function FileManagerPage() {
     [requestProtectedAction],
   );
   const mutationPendingRef = useRef(false);
+  const transferPending = useRef(false);
   const [mutationPending, setMutationPending] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [section, setSection] = useState<Section>("home");
@@ -95,7 +107,9 @@ export function FileManagerPage() {
   const [column, setColumn] = useState<DirectoryEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [openError, setOpenError] = useState<{ driveId: string; path: string | undefined; message: string } | null>(null);
+  const [openError, setOpenError] = useState<{ driveId: string; path: string | undefined; message: string } | null>(
+    null,
+  );
   const navigationSequenceRef = useRef(0);
   useEffect(
     () => () => {
@@ -118,12 +132,17 @@ export function FileManagerPage() {
     return () => observer.disconnect();
   }, [location, searchOpen]);
 
+  const [selection, setSelection] = useState<(Selection & { directoryRef: string }) | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DirectoryEntry | null>(null);
   const [viewPreference, setViewPreference] = useState<FileViewPreference>("auto");
   const [sort, setSort] = useState<FileSortOption>("nameAsc");
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
   const [renameEntry, setRenameEntry] = useState<DirectoryEntry | null>(null);
-  const [deleteEntry, setDeleteEntry] = useState<{ entry: DirectoryEntry; permanent: boolean } | null>(null);
+  const [deleteEntry, setDeleteEntry] = useState<{
+    entry: DirectoryEntry;
+    entries: DirectoryEntry[];
+    permanent: boolean;
+  } | null>(null);
   const [creation, setCreation] = useState<{ parentRef: string; kind: "file" | "folder" } | null>(null);
   const [searchFolder, setSearchFolder] = useState<DirectoryEntry | null>(null);
   const [searchScope, setSearchScope] = useState("all");
@@ -151,21 +170,20 @@ export function FileManagerPage() {
   });
 
   useEffect(() => observeEverythingStatus(queryClient), [queryClient]);
-  const wslSpace = useQuery({
-    queryKey: ["file-manager-wsl-space"],
-    queryFn: () => fileCommandData(commands.listWslDriveSpace()),
-    enabled: !!drivesQuery.data?.some((d) => d.kind === "wsl"),
-    retry: false,
-    staleTime: 30_000,
-  });
-  const drives = useMemo(
-    () =>
-      (drivesQuery.data ?? []).map((drive) =>
-        !wslSpace.isError && drive.kind === "wsl" ? (wslSpace.data?.find((wsl) => wsl.id === drive.id) ?? drive) : drive,
-      ),
-    [drivesQuery.data, wslSpace.data, wslSpace.isError],
-  );
-  const disks = drives.filter((d) => d.kind === "disk");
+  const drives = useMemo(() => drivesQuery.data ?? [], [drivesQuery.data]);
+  const disks = drives.filter((d) => d.kind === "disk" || d.kind === "wsl");
+  const searchDrive = disks.find((drive) => drive.id === searchScope);
+  const wslSearch = !searchFolder && searchDrive?.kind === "wsl";
+  const searchTimer = useRef<number | undefined>(undefined);
+  const folderRequest = useRef<string | null>(null);
+  const beginSearch = () => {
+    if (!searchOpen) {
+      const current = drives.find((drive) => drive.id === selectedDriveId);
+      setSearchScope(current?.kind === "wsl" ? current.id : "all");
+      setSearchOpen(true);
+    }
+    searchInputRef.current?.focus();
+  };
   const favoritesQuery = useQuery({
     queryKey: ["file-manager-favorites"],
     queryFn: () => fileCommandData(commands.listFileFavorites()),
@@ -233,6 +251,7 @@ export function FileManagerPage() {
       setSection(next);
       setSelectedDriveId(driveId);
       setLocation(location);
+      setSelection(null);
       setColumn(null);
       setSelectedEntry(null);
     });
@@ -257,7 +276,6 @@ export function FileManagerPage() {
       // more recent navigation or discard changes made while opening it.
       if (sequence === navigationSequenceRef.current) {
         show("directory", driveId, location);
-        if (scope.providerKind === "wsl" && !wslSpace.data?.some((d) => d.id === driveId)) void wslSpace.refetch();
       }
     } catch (error) {
       if (sequence === navigationSequenceRef.current) setOpenError({ driveId, path, message: fileErrorMessage(error) });
@@ -293,7 +311,7 @@ export function FileManagerPage() {
   const activeDirectoryRef = location?.directoryRef;
   const everythingStatus = everythingQuery.data;
   const everythingReady = everythingStatus?.canSearch === true;
-  const canSearch = !!searchFolder || everythingReady;
+  const canSearch = !!searchFolder || wslSearch || everythingReady;
   const searchIndexLabel = everythingReady
     ? `Everything${everythingStatus?.version ? ` ${everythingStatus.version}` : ""} 服务已就绪`
     : (everythingStatus?.message ?? "正在检测 Everything…");
@@ -360,6 +378,7 @@ export function FileManagerPage() {
       navigationSequenceRef.current += 1;
       setOpening(false);
       setOpenError(null);
+      setSelection(null);
       setHiddenParent(inHiddenFolder);
       if (!inNext) setColumn(!tree && entry.isDirectory && !entry.isSymlink ? entry : null);
       setSelectedEntry(entry);
@@ -377,19 +396,40 @@ export function FileManagerPage() {
     else show(section === "directory" ? "computer" : "home");
   };
 
-  const copyEntry = (entry: DirectoryEntry) => setClipboard({ entry, mode: "copy" });
-  const cutEntry = (entry: DirectoryEntry) => setClipboard({ entry, mode: "cut" });
+  const selectMany = (directoryRef: string, next: Selection) => {
+    protect(() => {
+      navigationSequenceRef.current += 1;
+      setOpening(false);
+      setOpenError(null);
+      setSelectedEntry(null);
+      if (directoryRef === activeDirectoryRef) setColumn(null);
+      setSelection(next.entries.length ? { ...next, directoryRef } : null);
+    });
+  };
+
+  const targets = (entry: DirectoryEntry) =>
+    selection?.entries.some((item) => item.entryRef === entry.entryRef) ? operationRoots(selection.entries) : [entry];
+
+  const prepareTransfer = (entry: DirectoryEntry, mode: "copy" | "cut") => {
+    const items = targets(entry);
+    if (items.some((item) => item.isSymlink)) return toast.warning("所选项目包含链接，请先取消选择链接");
+    setClipboard({ entries: items, mode });
+  };
+  const requestDelete = (entry: DirectoryEntry, permanent: boolean) => {
+    const entries = targets(entry);
+    if (entries.some((item) => item.isSymlink)) return toast.warning("所选项目包含链接，请先取消选择链接");
+    if (permanent && entries.length > 1) return;
+    protect(() => setDeleteEntry({ entry: entries[0] ?? entry, entries, permanent }));
+  };
 
   const pasteInto = useCallback(
     async (directoryRef: string) => {
-      if (!clipboard) return;
+      if (!clipboard || transferPending.current) return;
       const channel = new Channel<FileOperationEvent>();
-      channel.onmessage = (event) => {
-        if (event.type === "failed") toast.error(event.error.message);
-      };
+      transferPending.current = true;
       try {
         const request = {
-          sourceRefs: [clipboard.entry.entryRef],
+          sourceRefs: clipboard.entries.map((entry) => entry.entryRef),
           targetDirectoryRef: directoryRef,
           conflictStrategy: "keepBoth" as const,
         };
@@ -397,17 +437,25 @@ export function FileManagerPage() {
           await fileCommandData(commands.copyEntries(request, channel));
         } else {
           await fileCommandData(commands.moveEntries(request, channel));
-          if (selectedEntry?.entryRef === clipboard.entry.entryRef) setSelectedEntry(null);
+          if (clipboard.entries.some((item) => item.entryRef === selectedEntry?.entryRef)) setSelectedEntry(null);
+          setSelection(null);
           setClipboard(null);
         }
-        await refreshDirectories();
         toast.success(clipboard.mode === "copy" ? "已复制项目" : "已移动项目");
       } catch (error) {
         toast.error(fileErrorMessage(error));
+      } finally {
+        transferPending.current = false;
+        await refreshDirectories();
       }
     },
     [clipboard, refreshDirectories, selectedEntry?.entryRef],
   );
+
+  const paste = (directoryRef: string) => {
+    if (clipboard?.mode === "cut") protect(() => pasteInto(directoryRef));
+    else void pasteInto(directoryRef);
+  };
 
   const revealEntry = useCallback(async (entry: DirectoryEntry) => {
     try {
@@ -430,6 +478,7 @@ export function FileManagerPage() {
       );
       if (column?.entryRef === renameEntry.entryRef) setColumn(updated);
       setRenameEntry(null);
+      setSelection(null);
       setSelectedEntry(updated);
       await refreshDirectories();
       showSaveSuccessToast("已重命名");
@@ -445,8 +494,9 @@ export function FileManagerPage() {
     if (!deleteEntry || mutationPendingRef.current) return;
     mutationPendingRef.current = true;
     setMutationPending(true);
+    let completed = 0;
     try {
-      const { entry, permanent } = deleteEntry;
+      const { entry, entries, permanent } = deleteEntry;
       if (permanent) {
         await fileCommandData(
           commands.runFileEntryAction(entry.entryRef, {
@@ -457,18 +507,28 @@ export function FileManagerPage() {
           }),
         );
       } else {
-        await fileCommandData(commands.trashEntries({ entryRefs: [entry.entryRef] }));
-        void queryClient.invalidateQueries({ queryKey: ["file-manager-recycle"] });
+        // Persist each recovery receipt before advancing, including on a partial WSL failure.
+        for (const item of entries) {
+          await fileCommandData(commands.trashEntries({ entryRefs: [item.entryRef] }));
+          completed++;
+        }
       }
-      if (clipboard?.entry.entryRef === entry.entryRef) setClipboard(null);
-      if (column?.entryRef === entry.entryRef) setColumn(null);
+      const removed = new Set(entries.map((item) => item.entryRef));
+      if (clipboard?.entries.some((item) => removed.has(item.entryRef))) setClipboard(null);
+      if (column && removed.has(column.entryRef)) setColumn(null);
+      setSelection(null);
       setDeleteEntry(null);
       setSelectedEntry(null);
-      await refreshDirectories();
       toast.success(permanent ? "已永久删除" : "已移到回收站");
     } catch (error) {
-      toast.error(fileErrorMessage(error));
+      toast.error((completed ? "已移到回收站 " + completed + " 项，其余操作已停止。" : "") + fileErrorMessage(error));
+      if (deleteEntry.entries.length > 1) {
+        setSelection(null);
+        setDeleteEntry(null);
+      }
     } finally {
+      void queryClient.invalidateQueries({ queryKey: ["file-manager-recycle"] });
+      await refreshDirectories();
       mutationPendingRef.current = false;
       setMutationPending(false);
     }
@@ -495,6 +555,7 @@ export function FileManagerPage() {
   const submitSearch = useCallback(
     async (event?: FormEvent, offset = 0, append = false) => {
       event?.preventDefault();
+      window.clearTimeout(searchTimer.current);
       const query = searchDraft.trim();
       if (!canSearch) {
         setSearchError(everythingStatus?.message ?? "Everything 尚未就绪");
@@ -511,15 +572,20 @@ export function FileManagerPage() {
       try {
         const request: SearchEverythingFilesRequest = {
           query,
-          driveIds: searchFolder || searchScope === "all" ? [] : [searchScope],
+          driveIds: searchFolder || wslSearch || searchScope === "all" ? [] : [searchScope],
           regex: searchRegex,
           matchCase: searchMatchCase,
           fileType: searchFileType,
           limit: 256,
           offset,
         };
-        const response = searchFolder
-          ? await fileCommandData(commands.searchFileFolder(searchFolder.entryRef, request))
+        const folderRef =
+          searchFolder?.entryRef ??
+          (wslSearch ? (await queryClient.fetchQuery(driveScope(searchScope))).rootRef : null);
+        if (requestSequence !== searchRequestSequenceRef.current) return;
+        folderRequest.current = folderRef;
+        const response = folderRef
+          ? await fileCommandData(commands.searchFileFolder(folderRef, request))
           : await fileCommandData(commands.searchEverythingFiles(request));
         if (!response) return;
         // A slower page must never replace a newer query/page.  This also makes
@@ -547,6 +613,8 @@ export function FileManagerPage() {
     },
     [
       canSearch,
+      queryClient,
+      wslSearch,
       searchFolder,
       everythingStatus?.message,
       searchDraft,
@@ -559,25 +627,36 @@ export function FileManagerPage() {
 
   useEffect(() => {
     searchRequestSequenceRef.current += 1;
-    if (!canSearch || !searchDraft.trim()) return;
     setSearchResponse(null);
-    setSearchError(null);
     setSearchLoading(false);
-    const timer = window.setTimeout(() => {
-      void submitSearch();
-    }, EVERYTHING_SEARCH_DEBOUNCE_MS);
+    setSearchError(null);
+    if (!searchDraft.trim()) return;
+    if (!canSearch) {
+      setSearchError("Everything 尚未就绪，可选择 WSL 发行版或在文件夹内搜索");
+      return;
+    }
+    searchTimer.current = window.setTimeout(
+      () => {
+        void submitSearch();
+      },
+      wslSearch ? 400 : EVERYTHING_SEARCH_DEBOUNCE_MS,
+    );
     return () => {
-      window.clearTimeout(timer);
-      if (searchFolder) void commands.searchFileFolder(searchFolder.entryRef, null).catch(() => undefined);
+      searchRequestSequenceRef.current += 1;
+      window.clearTimeout(searchTimer.current);
+      if (folderRequest.current) {
+        void commands.searchFileFolder(folderRequest.current, null).catch(() => undefined);
+        folderRequest.current = null;
+      }
     };
-  }, [canSearch, searchFolder, searchDraft, searchFileType, searchMatchCase, searchRegex, searchScope, submitSearch]);
+  }, [canSearch, searchDraft, submitSearch, wslSearch]);
 
   const chooseSearchResult = (result: FileSearchResult) =>
     void openLocation(result.driveId, result.isDirectory ? result.displayPath : result.parentPath);
 
   useEffect(() => {
-    if (searchOpen) searchInputRef.current?.focus();
-  }, [searchOpen]);
+    if (searchOpen && canSearch) searchInputRef.current?.focus();
+  }, [searchOpen, canSearch, searchScope]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -594,46 +673,63 @@ export function FileManagerPage() {
       if (target?.matches("input, textarea, select") || target?.isContentEditable) return;
       if (event.ctrlKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        setSearchOpen(true);
-        searchInputRef.current?.focus();
+        beginSearch();
         return;
       }
       if (searchDraft.trim() || !target.closest(".file-entry-pane")) return;
       if (event.ctrlKey && event.key.toLowerCase() === "v" && activeDirectoryRef) {
         event.preventDefault();
-        void pasteInto(target.closest<HTMLElement>(".file-entry-pane")?.dataset.directoryRef || activeDirectoryRef);
+        paste(target.closest<HTMLElement>(".file-entry-pane")?.dataset.directoryRef || activeDirectoryRef);
         return;
       }
-      // A focused expansion arrow or the other column must never operate on
-      // a previous, possibly invisible selection.
-      if (!selectedEntry || target.closest<HTMLElement>("[data-entry-ref]")?.dataset.entryRef !== selectedEntry.entryRef)
-        return;
-      if (event.key === "F2") {
+      const ref = target.closest<HTMLElement>("[data-entry-ref]")?.dataset.entryRef;
+      const pane = target.closest<HTMLElement>(".file-entry-pane");
+      const active =
+        selection &&
+        selection.directoryRef === pane?.dataset.directoryRef &&
+        (ref || target.matches(".file-entry-pane__body"))
+          ? selection.entries[0]
+          : selectedEntry && selectedEntry.entryRef === ref
+            ? selectedEntry
+            : null;
+      if (!active) return;
+      if (event.key === "F2" && (selection?.entries.length ?? 1) === 1) {
         event.preventDefault();
-        protect(() => setRenameEntry(selectedEntry));
+        protect(() => setRenameEntry(active));
       } else if (event.key === "Delete") {
         event.preventDefault();
-        protect(() => setDeleteEntry({ entry: selectedEntry, permanent: false }));
-      } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
+        requestDelete(active, false);
+      } else if (event.ctrlKey && ["c", "x"].includes(event.key.toLowerCase())) {
         event.preventDefault();
-        copyEntry(selectedEntry);
-      } else if (event.ctrlKey && event.key.toLowerCase() === "x") {
-        event.preventDefault();
-        cutEntry(selectedEntry);
+        prepareTransfer(active, event.key.toLowerCase() === "c" ? "copy" : "cut");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeDirectoryRef, pasteInto, protect, searchDraft, selectedEntry]);
+  }, [
+    activeDirectoryRef,
+    pasteInto,
+    protect,
+    searchDraft,
+    selectedEntry,
+    selection,
+    drives,
+    selectedDriveId,
+    searchOpen,
+  ]);
 
   const switchTree = (enabled: boolean) => {
     if (tree === enabled) return;
+    setSelection(null);
     setTree(enabled);
     setColumn(null);
     if (selectedEntry?.isDirectory) setSelectedEntry(null);
   };
 
-  const runAction = async (entry: DirectoryEntry, action: Exclude<FileEntryAction, { action: "deletePermanently" }>) => {
+  const runAction = async (
+    entry: DirectoryEntry,
+    action: Exclude<FileEntryAction, { action: "deletePermanently" }>,
+  ) => {
     const notice = action.action === "archive" ? { id: toast.loading("正在压缩 " + entry.name) } : undefined;
     try {
       await fileCommandData(commands.runFileEntryAction(entry.entryRef, action));
@@ -665,11 +761,11 @@ export function FileManagerPage() {
     onPin: toggleBookmark,
     clipboardAvailable: Boolean(clipboard),
     onOpen: openEntry,
-    onCopy: copyEntry,
-    onCut: cutEntry,
-    onPaste: (ref: string) => void pasteInto(ref),
+    onCopy: (entry: DirectoryEntry) => prepareTransfer(entry, "copy"),
+    onCut: (entry: DirectoryEntry) => prepareTransfer(entry, "cut"),
+    onPaste: paste,
     onRename: (entry: DirectoryEntry) => protect(() => setRenameEntry(entry)),
-    onDelete: (entry: DirectoryEntry, permanent: boolean) => protect(() => setDeleteEntry({ entry, permanent })),
+    onDelete: requestDelete,
     onCreate: (parentRef: string, kind: "file" | "folder") => setCreation({ parentRef, kind }),
     onSearch: (entry: DirectoryEntry) => {
       searchInputRef.current?.focus();
@@ -684,7 +780,6 @@ export function FileManagerPage() {
 
   const refreshLocations = () => {
     void drivesQuery.refetch();
-    if (drives.some((d) => d.kind === "wsl")) void wslSpace.refetch();
     void refreshDirectories();
     if (section === "recycle") void queryClient.invalidateQueries({ queryKey: ["file-manager-recycle"] });
   };
@@ -708,49 +803,53 @@ export function FileManagerPage() {
             <div className="fm-content">
               {searchOpen ? (
                 <section className="file-manager-search" aria-label="快速文件检索">
-                  <form className="file-manager-search__form" onSubmit={submitSearch}>
-                    <Search size={16} aria-hidden="true" />
-                    <input
-                      ref={searchInputRef}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") closeSearch();
-                      }}
-                      value={searchDraft}
-                      placeholder={
-                        searchFolder
-                          ? "在“" + searchFolder.name + "”及其子文件夹中搜索"
-                          : everythingReady
-                            ? "Everything 文件检索（Ctrl+K）"
-                            : "等待 Everything 就绪"
-                      }
-                      aria-label="文件名"
-                      disabled={!canSearch}
-                      onChange={(event) => {
-                        setSearchDraft(event.target.value);
-                        setSearchError(null);
-                        if (!event.target.value) {
-                          searchRequestSequenceRef.current += 1;
-                          setSearchResponse(null);
-                          setSearchLoading(false);
-                        }
-                      }}
-                    />
-                    {searchDraft && (
-                      <button
-                        className="file-search-clear"
-                        type="button"
-                        aria-label="清空搜索"
-                        onClick={() => {
-                          setSearchDraft("");
-                          searchRequestSequenceRef.current += 1;
-                          setSearchResponse(null);
-                          setSearchError(null);
-                          setSearchLoading(false);
+                  <form id="file-manager-search-form" className="file-manager-search__form" onSubmit={submitSearch}>
+                    <div className="navigation-path-input">
+                      <Search size={16} aria-hidden="true" />
+                      <input
+                        ref={searchInputRef}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") closeSearch();
                         }}
-                      >
-                        <X size={14} />
-                      </button>
-                    )}
+                        value={searchDraft}
+                        placeholder={
+                          searchFolder
+                            ? "在“" + searchFolder.name + "”及其子文件夹中搜索"
+                            : wslSearch
+                              ? "在 WSL 中搜索文件和文件夹"
+                              : everythingReady
+                                ? "Everything 文件检索（Ctrl+K）"
+                                : "等待 Everything 就绪"
+                        }
+                        aria-label="文件名"
+                        disabled={!canSearch}
+                        onChange={(event) => {
+                          setSearchDraft(event.target.value);
+                          setSearchError(null);
+                          if (!event.target.value) {
+                            searchRequestSequenceRef.current += 1;
+                            setSearchResponse(null);
+                            setSearchLoading(false);
+                          }
+                        }}
+                      />
+                      {searchDraft && (
+                        <button
+                          className="file-search-clear"
+                          type="button"
+                          aria-label="清空搜索"
+                          onClick={() => {
+                            setSearchDraft("");
+                            searchRequestSequenceRef.current += 1;
+                            setSearchResponse(null);
+                            setSearchError(null);
+                            setSearchLoading(false);
+                          }}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
                     <Select
                       value={searchFolder ? "folder" : searchScope}
                       onValueChange={(value) => {
@@ -769,15 +868,16 @@ export function FileManagerPage() {
                           {searchFolder
                             ? searchFolder.name
                             : searchScope === "all"
-                              ? "全部盘符"
-                              : disks.find((drive) => drive.id === searchScope)?.label}
+                              ? "全部 Windows 盘符"
+                              : (wslSearch ? "WSL · " : "") + (searchDrive?.label ?? "盘符不可用")}
                         </SelectValue>
                       </SelectTrigger>
                       <SelectContent className="file-manager-scroll-surface">
                         {searchFolder && <SelectItem value="folder">{searchFolder.name}</SelectItem>}
-                        <SelectItem value="all">全部盘符</SelectItem>
+                        <SelectItem value="all">全部 Windows 盘符</SelectItem>
                         {disks.map((drive) => (
                           <SelectItem value={drive.id} key={drive.id}>
+                            {drive.kind === "wsl" ? "WSL · " : ""}
                             {drive.label}
                           </SelectItem>
                         ))}
@@ -794,7 +894,9 @@ export function FileManagerPage() {
                           <Filter size={15} aria-hidden="true" />
                           <span>过滤</span>
                           {Number(searchRegex) + Number(searchMatchCase) + Number(Boolean(searchFileType)) > 0 && (
-                            <small>{Number(searchRegex) + Number(searchMatchCase) + Number(Boolean(searchFileType))}</small>
+                            <small>
+                              {Number(searchRegex) + Number(searchMatchCase) + Number(Boolean(searchFileType))}
+                            </small>
                           )}
                           <ChevronDown size={13} aria-hidden="true" />
                         </button>
@@ -841,10 +943,15 @@ export function FileManagerPage() {
                         </DropdownMenuRadioGroup>
                       </DropdownMenuContent>
                     </DropdownMenu>
-                    <button className="button button--primary file-search-submit" type="submit" disabled={!canSearch}>
-                      搜索
-                    </button>
                   </form>
+                  <button
+                    className="button button--primary file-search-submit"
+                    type="submit"
+                    form="file-manager-search-form"
+                    disabled={!canSearch || !searchDraft.trim() || searchLoading}
+                  >
+                    搜索
+                  </button>
                   <button className="icon-button" type="button" aria-label="关闭搜索" onClick={closeSearch}>
                     <X size={16} />
                   </button>
@@ -907,11 +1014,16 @@ export function FileManagerPage() {
                       onTree={switchTree}
                       onNext={(enabled) => {
                         if (!enabled && selectedEntry?.isDirectory) setSelectedEntry(column);
+                        if (!enabled && selection?.directoryRef === nextColumn?.entryRef) setSelection(null);
                         setShowNext(enabled);
                       }}
                       onSort={setSort}
                       onToggleHidden={() => {
-                        if (showHidden && selectedEntry && (selectedEntry.isHidden || hiddenParent || column?.isHidden)) {
+                        if (
+                          showHidden &&
+                          selectedEntry &&
+                          (selectedEntry.isHidden || hiddenParent || column?.isHidden)
+                        ) {
                           protect(() => {
                             setSelectedEntry(null);
                             setColumn(null);
@@ -935,8 +1047,8 @@ export function FileManagerPage() {
                     className="icon-button"
                     type="button"
                     aria-label="搜索文件"
-                    title="Everything 文件检索（Ctrl+K）"
-                    onClick={() => setSearchOpen(true)}
+                    title="搜索文件（Ctrl+K）"
+                    onClick={beginSearch}
                   >
                     <Search size={16} />
                   </button>
@@ -975,6 +1087,7 @@ export function FileManagerPage() {
                   </header>
                   <FileSearchResults
                     scoped={!!searchFolder}
+                    wsl={wslSearch}
                     response={searchResponse}
                     loading={searchLoading}
                     error={searchError}
@@ -1017,6 +1130,8 @@ export function FileManagerPage() {
                         loading={directoryQuery.isPending}
                         error={directoryQuery.isError ? fileErrorMessage(directoryQuery.error) : null}
                         selectedRef={nextColumn?.entryRef ?? selectedEntry?.entryRef ?? null}
+                        selection={selection?.directoryRef === activeDirectoryRef ? selection : null}
+                        onSelection={(next) => activeDirectoryRef && selectMany(activeDirectoryRef, next)}
                         currentDirectoryRef={location?.directoryRef ?? ""}
                         onSelect={(entry, hidden) => selectEntry(entry, false, hidden)}
                       />
@@ -1036,6 +1151,8 @@ export function FileManagerPage() {
                             loading={nextQuery.isPending}
                             error={nextQuery.isError ? fileErrorMessage(nextQuery.error) : null}
                             selectedRef={selectedEntry?.entryRef ?? null}
+                            selection={selection?.directoryRef === nextColumn.entryRef ? selection : null}
+                            onSelection={(next) => selectMany(nextColumn.entryRef, next)}
                             currentDirectoryRef={nextColumn.entryRef}
                             onSelect={(entry) => selectEntry(entry, true)}
                           />
@@ -1111,6 +1228,7 @@ export function FileManagerPage() {
         <DeleteEntryDialog
           open={Boolean(deleteEntry)}
           entryName={deleteEntry?.entry.name ?? ""}
+          count={deleteEntry?.entries.length ?? 0}
           permanent={!!deleteEntry?.permanent}
           entryPath={deleteEntry?.entry.displayPath ?? ""}
           pending={mutationPending}

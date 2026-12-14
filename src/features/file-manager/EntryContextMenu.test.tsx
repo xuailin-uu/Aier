@@ -74,7 +74,7 @@ describe("file and folder context menus", () => {
     expect(html).toContain("更多选项");
   });
 
-  it("offers child creation, search, archives and both paths only on folders", () => {
+  it("offers folder actions separately and both path styles on files and folders", () => {
     const folder = menu(true);
     const file = menu(false);
     for (const text of [
@@ -87,11 +87,13 @@ describe("file and folder context menus", () => {
       "zip",
       "rar",
       "tar",
-      "D:\\项目\\示例",
-      "D:\\项目</span>",
     ]) {
       expect(folder).toContain(text);
       expect(file).not.toContain(text);
+    }
+    for (const html of [file, folder]) {
+      for (const path of ["D:\\项目\\示例", "D:\\项目</span>", "D:/项目/示例", "D:/项目</span>", "D:/</span>"])
+        expect(html).toContain(path);
     }
     expect(file).toContain("复制路径");
     expect(file).toContain("在 Windows 文件资源管理器中显示");

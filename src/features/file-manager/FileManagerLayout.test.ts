@@ -16,6 +16,10 @@ const sharedTextEditorSource = readFileSync(
   new URL("../../components/editors/TextCodeEditor.tsx", import.meta.url),
   "utf8",
 );
+const sharedSearchSource = readFileSync(
+  new URL("../../components/editors/editor-search.tsx", import.meta.url),
+  "utf8",
+);
 const sharedTextEditorStyles = readFileSync(
   new URL("../../components/editors/editor-search.css", import.meta.url),
   "utf8",
@@ -71,8 +75,7 @@ describe("file manager layout integration", () => {
     expect(sharedTextEditorSource).toContain("toggleEditorSearch(view)");
     expect(textEditorSource).toContain("commands.saveTextFile");
     expect(sharedTextEditorSource).toContain("<ContextMenuItem disabled={!hasSelection}");
-    expect(sharedTextEditorSource).toContain("LanguageDescription.matchFilename");
-    expect(sharedTextEditorSource).toContain("syntaxHighlighting(editorHighlightStyle)");
+    expect(sharedTextEditorSource).toContain("fileSyntax(fileName)");
     expect(textEditorSource).not.toContain("MarkdownPreview");
     expect(textEditorSource).not.toContain("高亮预览");
     expect(textEditorSource).toContain("保存");
@@ -91,8 +94,11 @@ describe("file manager layout integration", () => {
     expect(sharedTextEditorSource).toContain('Find: "搜索"');
     expect(sharedTextEditorSource).toContain('previous: "上一个"');
     expect(sharedTextEditorSource).toContain('next: "下一个"');
-    expect(sharedTextEditorStyles).toContain('button[name="replaceAll"]');
-    expect(sharedTextEditorStyles).toContain('button[name="prev"]');
-    expect(sharedTextEditorStyles).toContain('button[name="next"]');
+    expect(sharedSearchSource).toContain('button("prev", "上一个（Shift+Enter）", ArrowUp)');
+    expect(sharedSearchSource).toContain('button("next", "下一个（Enter）", ArrowDown)');
+    expect(sharedSearchSource).toContain('button("replaceAll", "全部替换", ReplaceAll)');
+    expect(sharedSearchSource).toContain("replaceField.hidden = replacements.hidden = true");
+    expect(sharedTextEditorStyles).toContain('button[name="expand"][aria-expanded="true"]');
+    expect(sharedTextEditorStyles).toContain(".cm-search [hidden] { display: none; }");
   });
 });
