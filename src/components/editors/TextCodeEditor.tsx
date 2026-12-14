@@ -18,12 +18,7 @@ import {
   undo,
   undoDepth,
 } from "@codemirror/commands";
-import {
-  HighlightStyle,
-  LanguageDescription,
-  syntaxHighlighting,
-} from "@codemirror/language";
-import { languages } from "@codemirror/language-data";
+import { fileSyntax } from "./editor-language";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   findNext,
@@ -45,7 +40,6 @@ import {
   lineNumbers,
   placeholder as editorPlaceholder,
 } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
 import {
   Braces,
   ClipboardPaste,
@@ -159,27 +153,9 @@ const editorTheme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
 });
 
-const editorHighlightStyle = HighlightStyle.define([
-  { tag: [tags.keyword, tags.operatorKeyword], color: "var(--primary)" },
-  { tag: [tags.string, tags.inserted], color: "var(--success)" },
-  { tag: [tags.number, tags.bool, tags.atom, tags.url], color: "var(--info)" },
-  {
-    tag: [tags.typeName, tags.className, tags.namespace],
-    color: "color-mix(in oklab, var(--warning) 65%, var(--foreground))",
-  },
-  {
-    tag: [tags.comment, tags.meta],
-    color: "var(--muted-foreground)",
-    fontStyle: "italic",
-  },
-  { tag: [tags.heading, tags.strong], fontWeight: "bold" },
-  { tag: tags.emphasis, fontStyle: "italic" },
-  { tag: tags.invalid, color: "var(--destructive)" },
-]);
-
 const searchPhrases = EditorState.phrases.of({
   Find: "搜索",
-  Replace: "替换内容",
+  Replace: "替换",
   next: "下一个",
   previous: "上一个",
   replace: "替换",
@@ -259,7 +235,6 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
     useEffect(() => {
       const host = hostRef.current;
       if (!host) return;
-      const languageCompartment = new Compartment();
       const externalSearchCompartment = new Compartment();
       searchCompartment.current = externalSearchCompartment;
       const fontSizeCompartment = new Compartment();
@@ -307,9 +282,8 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           searchPhrases,
           externalSearchCompartment.of([]),
           ...(extensions ? [extensions] : []),
-          languageCompartment.of([]),
+          fileSyntax(fileName),
           fontSizeCompartment.of(editorFontSizeTheme(editorFontSize)),
-          syntaxHighlighting(editorHighlightStyle),
           editorTheme,
           ...(singleLine ? [] : [EditorView.lineWrapping]),
           EditorView.contentAttributes.of({ "aria-label": ariaLabel, spellcheck: "false", ...(readOnly ? { tabindex: "0" } : {}) }),
@@ -371,14 +345,6 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       onReadyChangeRef.current?.(true);
       onHistoryChangeRef.current?.(false, false);
       onMetricsChangeRef.current?.(editorMetrics(view));
-      const language = LanguageDescription.matchFilename(languages, fileName);
-      if (language) {
-        void language.load().then((support) => {
-          if (!disposed && viewRef.current === view) {
-            view.dispatch({ effects: languageCompartment.reconfigure(support) });
-          }
-        }).catch(() => undefined);
-      }
       return () => {
         disposed = true;
         view.destroy();

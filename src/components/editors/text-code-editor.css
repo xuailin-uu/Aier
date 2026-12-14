@@ -39,4 +39,4 @@
 
 .text-code-editor { position: relative; }
 .text-code-editor__search-toggle { position: absolute; top: var(--space-2); right: var(--space-2); z-index: 5; width: var(--control-height-sm); height: var(--control-height-sm); background: var(--code-background); }
-.text-code-editor[data-inline-search] .cm-editor-search.cm-editor > .cm-panels-top { top: calc(var(--space-2) + var(--control-height-sm) + var(--space-1)); }
+.text-code-editor[data-inline-search] .text-code-editor__search-toggle[aria-expanded="true"] { display: none; }
