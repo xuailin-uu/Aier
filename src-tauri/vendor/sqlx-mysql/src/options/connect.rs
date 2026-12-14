@@ -3,9 +3,9 @@ use crate::error::Error;
 use crate::executor::Executor;
 use crate::{MySqlConnectOptions, MySqlConnection};
 use log::LevelFilter;
-use sqlx_core::sql_str::AssertSqlSafe;
 use sqlx_core::Url;
-use std::time::Duration;
+use sqlx_core::sql_str::AssertSqlSafe;
+use std::{io, time::Duration};
 
 impl ConnectOptions for MySqlConnectOptions {
     type Connection = MySqlConnection;
@@ -22,7 +22,19 @@ impl ConnectOptions for MySqlConnectOptions {
     where
         Self::Connection: Sized,
     {
-        let mut conn = MySqlConnection::establish(self).await?;
+        let mut conn = MySqlConnection::establish(self)
+            .await
+            .map_err(|error| match error {
+                Error::Io(error)
+                    if !self.retry_connection_refused
+                        && error.kind() == io::ErrorKind::ConnectionRefused =>
+                {
+                    // SQLx retries ConnectionRefused inside pool acquisition. Keep the cause
+                    // while making this failure terminal for the current acquisition.
+                    Error::Io(io::Error::other(error))
+                }
+                error => error,
+            })?;
 
         // After the connection is established, we initialize by configuring a few
         // connection parameters

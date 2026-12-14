@@ -80,6 +80,7 @@ pub struct MySqlConnectOptions {
     pub(crate) no_engine_substitution: bool,
     pub(crate) timezone: Option<String>,
     pub(crate) set_names: bool,
+    pub(crate) retry_connection_refused: bool,
 }
 
 impl Default for MySqlConnectOptions {
@@ -111,7 +112,16 @@ impl MySqlConnectOptions {
             no_engine_substitution: true,
             timezone: Some(String::from("+00:00")),
             set_names: true,
+            retry_connection_refused: true,
         }
+    }
+
+    /// Controls whether a refused connection can be retried by a SQLx pool.
+    ///
+    /// The default preserves the pool's startup retry behavior.
+    pub fn retry_connection_refused(mut self, enabled: bool) -> Self {
+        self.retry_connection_refused = enabled;
+        self
     }
 
     /// Sets the name of the host to connect to.

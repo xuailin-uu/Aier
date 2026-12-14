@@ -403,6 +403,7 @@ impl ManagedDatabaseService {
         let mut options = MySqlConnectOptions::new()
             .host(&mysql_host)
             .port(mysql_port)
+            .retry_connection_refused(false)
             .username(&config.username)
             .ssl_mode(match config.tls_mode {
                 DatabaseTlsMode::Disabled => MySqlSslMode::Disabled,
@@ -1093,6 +1094,45 @@ mod tests {
         service.shutdown();
         service.wait_for_shutdown().await;
         persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn mysql_connection_refused_finishes_without_pool_retry() {
+        let (_dir, persistence, service) = service().await;
+        // Keep the port reserved without listening so local connects are refused.
+        let socket = tokio::net::TcpSocket::new_v4().expect("reserve socket");
+        socket
+            .bind("127.0.0.1:0".parse().unwrap())
+            .expect("reserve port");
+        let mut config = config();
+        config.host = "127.0.0.1".into();
+        config.port = socket.local_addr().expect("reserved address").port();
+        config.connect_timeout_seconds = 10;
+        let view = service
+            .save(
+                "main",
+                SaveDatabaseConnectionRequest {
+                    ssh_credentials: None,
+                    id: None,
+                    config,
+                    password: DatabasePasswordChange::Clear,
+                },
+            )
+            .await
+            .expect("save");
+        let attempt =
+            tokio::time::timeout(Duration::from_secs(3), service.connect("main", &view.id)).await;
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
+        assert_eq!(
+            attempt
+                .expect("refusal must end this attempt before the pool deadline")
+                .expect_err("local port is not listening")
+                .code,
+            "database.connection_failed"
+        );
+        assert!(service.0.connections.read().is_empty());
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ Changes relative to the published source (plus removal of two upstream trailing 
 
 - `connection/stream.rs`: reject payload lengths over 2 MiB immediately after the four-byte header, before reading/reserving the body. Every continuation marker is oversized, so no multipart accumulation remains. Bound skipped metadata count to 256.
 - `connection/executor.rs`: reject over 256 columns before allocating collections, over 512 KiB total column definitions, and over 1024 prepared parameters. Protocol limit errors carry only the fixed marker `toolbox_mysql_receive_limit`.
+- `options/{mod,connect}.rs`: the managed MySQL pool opts out of retrying refused connections. Preserve the original I/O cause and return a terminal error to the pool.
 - `type_info.rs`: expose the original unsigned flag, including TINYINT(1).
 - `value.rs`: expose `format()` and borrowed `wire_bytes()` so the application preserves exact wire values, including zero dates distinct from SQL NULL; no eager cell copy.
 
