@@ -40,12 +40,36 @@
   font-size: var(--text-xs);
   padding-block: var(--space-3) var(--space-2);
 }
-.settings-navigation .settings-navigation__items { gap: 2px; }
+.settings-navigation .settings-navigation__items {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
 .settings-page .settings-navigation .settings-navigation__item.el-button {
+  min-width: 0;
   height: 36px;
   border-radius: var(--radius-md);
 }
 .settings-page .settings-navigation .settings-navigation__item.el-button > span { gap: 10px; }
+.settings-page .settings-navigation .settings-navigation__item.el-button:has(small) {
+  height: auto;
+  padding-block: var(--space-2);
+}
+.settings-navigation__item > span > svg { flex: none; }
+.settings-navigation__item.is-active [data-workspace-path] small { color: var(--foreground); }
+.settings-navigation__item [data-workspace-path] {
+  min-width: 0;
+  text-align: left;
+}
+.settings-navigation__item [data-workspace-path] small {
+  display: block;
+  overflow: hidden;
+  margin-top: var(--space-1);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--settings-search-description);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
 .settings-page .settings-content {
   background: var(--card);
   border-top-left-radius: var(--radius-lg);

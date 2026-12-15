@@ -426,6 +426,7 @@
   --vertical-sidebar-menu-background: #ffffff;
   --vertical-sidebar-menu-foreground: #000000;
   --vertical-sidebar-menu-icon: #535457;
+  --settings-search-description: color-mix(in oklab, var(--muted-foreground) 75%, var(--foreground));
   --settings-navigation-background: #f4f2f5;
   --settings-content-width: 49rem;
   --settings-line: color-mix(in oklab, var(--border-subtle) 84%, var(--border));

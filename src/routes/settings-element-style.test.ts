@@ -15,6 +15,14 @@ const modelsSource = readFileSync(
   new URL("../features/ai-settings/AiModelsPage.tsx", import.meta.url),
   "utf8",
 );
+const modelFiltersSource = readFileSync(
+  new URL("../features/ai-settings/ModelFilters.tsx", import.meta.url),
+  "utf8",
+);
+const agentModelSource = readFileSync(
+  new URL("../features/ai-settings/AgentModelSelector.tsx", import.meta.url),
+  "utf8",
+);
 const webSearchSource = readFileSync(
   new URL("../features/ai-settings/WebSearchSettingsPage.tsx", import.meta.url),
   "utf8",
@@ -133,6 +141,19 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(aiGeneralSource).not.toContain(">保存</Button>");
   });
 
+  it("知识库分组收纳两项引擎，服务配置使用品牌图标并精简测试菜单", () => {
+    const navigation = settingsSource.slice(settingsSource.indexOf("const settingsNavigationGroups"), settingsSource.indexOf("export function SettingsPage"));
+    const [before, knowledge] = navigation.split('label: "知识库"');
+    expect(before).not.toMatch(/向量数据库引擎|解析引擎/);
+    expect(knowledge).toContain("向量数据库引擎");
+    expect(knowledge).toContain("解析引擎");
+    for (const source of [webSearchSource, translationSource]) {
+      expect(source).toContain('label: "测试调用"');
+      expect(source).not.toMatch(/测试已保存的配置（消耗额度）|已配置|后端仅返回掩码/);
+      expect(source).toContain("<SettingsServiceIcon");
+    }
+  });
+
   it("解析引擎设置使用懒加载路由并覆盖 MarkItDown 与 MinerU 双模式", () => {
     expect(settingsSource).toContain('label: "解析引擎"');
     expect(settingsSource).toContain('path: "/settings/ai/parser-engines"');
@@ -145,7 +166,7 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(parserEngineSource).toContain("commands.saveMineruConfig");
     expect(parserEngineSource).toContain("commands.testMineruConnection");
     expect(parserEngineSource).toContain('type: "mineru"');
-    expect(parserEngineSource).toContain("Windows DPAPI");
+    expect(parserEngineSource).toContain("保存后将清除已保护的 API Key");
     expect(parserEngineSource).toContain("<SettingsEntry");
   });
 
@@ -243,9 +264,9 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(modelsSource).not.toContain("button button--primary");
   });
 
-  it("设置导航直接过滤菜单项并保持简约返回入口", () => {
+  it("设置导航直接过滤设置项和说明并保持简约返回入口", () => {
     expect(settingsSource).toContain("filteredNavigationGroups.map");
-    expect(settingsSource).toContain('aria-label="搜索设置菜单"');
+    expect(settingsSource).toContain('aria-label="搜索设置项和说明"');
     expect(settingsSource).toContain('type="search"');
     expect(settingsSource).toContain("event.preventDefault()");
     expect(settingsSource).toContain("<ArrowLeft");
@@ -253,6 +274,8 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(settingsSource).toContain("navigate(lastWorkPath)");
     expect(settingsSource).toContain("protection.request");
     expect(settingsSource).toContain("筛选设置分类");
+    expect(settingsStyles).toMatch(/settings-navigation__items\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
+    expect(settingsStyles).toMatch(/settings-navigation__item \[data-workspace-path\] small\s*\{[^}]*text-overflow: ellipsis/);
     expect(settingsStyles).toContain("var(--settings-content-width)");
     expect(settingsStyles).toContain("var(--settings-navigation-hover)");
     expect(appStyles).toContain(".settings-navigation__item.el-button.is-active");
@@ -315,7 +338,9 @@ describe("设置页 Element 组件与视觉规范", () => {
   it("模型分类与能力标签在深色主题使用深色表面和明亮前景", () => {
     const darkTokens = tokens.slice(tokens.indexOf('[data-theme="dark"]'));
     expect(modelsSource).toContain("data-model-category={model.category}");
-    expect(modelsSource).toContain("data-model-capability={option.value}");
+    expect(modelsSource).toContain("<ModelCapabilityList");
+    expect(agentModelSource).toContain("<ModelCapabilityList");
+    expect(modelFiltersSource).toContain("data-model-capability={option.value}");
     expect(darkTokens).toContain("--model-tag-surface: var(--card);");
     expect(darkTokens).toContain("--model-tag-contrast-base: var(--foreground);");
     expect(darkTokens).not.toContain("--model-tag-surface: var(--foreground);");
@@ -328,12 +353,22 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(modelsSource).toContain("<SettingsEntry");
     expect(modelsSource).toContain("useSortableDrag(");
     expect(modelsSource).toContain("samePurposeCollisionDetection");
-    expect(modelsSource).toContain('aria-label="筛选模型"');
+    expect(modelsSource).toContain("<ModelFilterPopover");
+    expect(modelFiltersSource).toContain('aria-label="筛选模型"');
     expect(settingsControls).toContain("menu(ContextMenuItem, [editAction, ...actions])");
     expect(settingsControls).toContain("menu(DropdownMenuItem)");
     expect(settingsStyles).toContain(".settings-entry:hover .model-sort-handle");
     expect(settingsStyles).toContain(".model-sort-handle:focus-visible");
     expect(settingsStyles).toContain("text-overflow: ellipsis");
+  });
+
+  it("协作模型选择器保留搜索、供应商、类型、共享筛选和沿用主模型", () => {
+    expect(agentModelSource).toContain("<ModelSelectorInput");
+    expect(agentModelSource).toContain('aria-label="按供应商筛选"');
+    expect(agentModelSource).toContain('aria-label="按模型类型筛选"');
+    expect(agentModelSource).toContain("<ModelFilterPopover");
+    expect(agentModelSource).toContain("沿用主模型");
+    expect(agentModelSource).toContain("pageItems(filteredModels, page)");
   });
 
   it("供应商列表只使用密钥状态，显示或复制操作才读取凭据", () => {

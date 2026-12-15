@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { locateSetting, matchSettingsPage, type SettingsMatch } from "./settings-search";
+import { beginUiNavigation } from "../lib/ui-performance";
 
 import "element-theme-default/lib/button.css";
 import "../styles/settings.css";
@@ -132,14 +134,30 @@ export function SettingsPage() {
   useEffect(() => {
     content.current?.scrollTo(0, 0);
   }, [location.pathname]);
-  const normalizedMenuSearch = menuSearch.trim().toLocaleLowerCase();
+  useEffect(() => {
+    const target: unknown = location.state?.settingTarget;
+    if (content.current && typeof target === "string" && target) {
+      return locateSetting(content.current, target);
+    }
+  }, [location.key, location.state]);
+
+  const openSetting = (match: SettingsMatch) => {
+    void protection.request([location.pathname], () => {
+      beginUiNavigation(match.path.split("?")[0]!);
+      navigate(match.path, { state: { settingTarget: match.target } });
+    }, "navigate");
+  };
   const filteredNavigationGroups = settingsNavigationGroups
     .filter((group) => category === "全部" || group.label === category)
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => item.label.toLocaleLowerCase().includes(normalizedMenuSearch)),
+      items: group.items.flatMap((item) => {
+        const match = matchSettingsPage(group.label, item.label, item.path, menuSearch);
+        return match ? [{ ...item, match }] : [];
+      }).sort((a, b) => b.match.priority - a.match.priority),
     }))
-    .filter((group) => group.items.length > 0);
+    .filter((group) => group.items.length > 0)
+    .sort((a, b) => b.items[0]!.match.priority - a.items[0]!.match.priority);
 
   return (
     <div className="settings-page">
@@ -167,13 +185,19 @@ export function SettingsPage() {
             <label className="search-field settings-navigation__search-field">
               <Search size={15} aria-hidden="true" />
               <input
-                aria-label="搜索设置菜单"
+                aria-label="搜索设置项和说明"
                 autoComplete="off"
                 placeholder="搜索设置"
                 spellCheck={false}
                 type="search"
                 value={menuSearch}
                 onChange={(event) => setMenuSearch(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat) return;
+                  event.preventDefault();
+                  const first = filteredNavigationGroups[0]?.items[0];
+                  if (first && menuSearch.trim()) openSetting(first.match);
+                }}
               />
             </label>
             <DropdownMenu>
@@ -209,14 +233,15 @@ export function SettingsPage() {
                           isActive ? "settings-navigation__item is-active" : "settings-navigation__item"
                         }
                         key={item.path}
-                        data-workspace-path={item.path}
+                        aria-current={isActive ? "page" : undefined}
                         type="text"
-                        onClick={() =>
-                          void protection.request([location.pathname], () => navigate(item.path), "navigate")
-                        }
+                        onClick={() => openSetting(item.match)}
                       >
                         <item.icon size={16} aria-hidden="true" />
-                        {item.label}
+                        <span data-workspace-path={item.path}>
+                          {item.label}
+                          {item.match.excerpt && <small title={item.match.text}>{item.match.excerpt}</small>}
+                        </span>
                       </Button>
                     );
                   })}

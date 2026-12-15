@@ -3,11 +3,12 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 import { scopeCloudEditorStyles } from "./scripts/scope-cloud-editors.ts";
+import { settingsSearchIndex } from "./scripts/settings-search-index.ts";
 
 const tauriDevHost = process.env.TAURI_DEV_HOST;
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss(), {
+  plugins: [react(), tailwindcss(), settingsSearchIndex(), {
     name: "desktop-runtime-marker",
     apply: "build",
     transformIndexHtml: () => [{ tag: "meta", attrs: { name: "toolbox-ui-mode", content: "bundled" }, injectTo: "head" }],
