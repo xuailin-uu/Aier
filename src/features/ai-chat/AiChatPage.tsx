@@ -87,6 +87,7 @@ import {
 import { AgentMessageQueuePanel } from "./AgentMessageQueuePanel";
 import { agentMessageQueue, canSteerQueuedMessage } from "./agent-message-queue";
 import { ProjectEntry } from "./project-entry";
+import { AiSchedules, useSchedules } from "./AiSchedules";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { AgentScopePicker } from "./AgentScopePicker";
 import { ReplyContextMenu } from "./ReplyContextMenu";
@@ -582,7 +583,7 @@ export function AiChatPage() {
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [workspaceView, setWorkspaceView] = useState<"conversation" | "creations">(
+  const [workspaceView, setWorkspaceView] = useState<"conversation" | "creations" | "schedules">(
     "conversation",
   );
   const [input, setInput] = useState("");
@@ -994,6 +995,13 @@ export function AiChatPage() {
     setConversationNextCursor(page.nextCursor);
     setConversationHasMore(page.hasMore);
   }, []);
+
+  const onScheduleChanged = useCallback((id: string) => {
+    void refreshConversations().catch(error => setNotice(errorMessage(error)));
+    void queryClient.invalidateQueries({ queryKey: messageQueryKey(id) });
+    if (id === selectedIdRef.current) setSubscriptionRevision(revision => revision + 1);
+  }, [queryClient, refreshConversations]);
+  const schedules = useSchedules(onScheduleChanged);
 
   const loadMoreConversations = useCallback(async () => {
     if (
@@ -3114,7 +3122,10 @@ export function AiChatPage() {
       groups={groups}
       conversations={sessions}
       models={chatModels}
-      selectedId={selectedId}
+      selectedId={workspaceView === "conversation" ? selectedId : null}
+      schedulesActive={workspaceView === "schedules"}
+      schedulesRunning={!!schedules.data?.tasks.some(task => task.running)}
+      onOpenSchedules={() => setWorkspaceView("schedules")}
       activeConversationIds={new Set([
         ...Object.keys(activeTasks),
         ...startingIds,
@@ -3180,7 +3191,18 @@ export function AiChatPage() {
         </span>, statusTarget,
       )}
       <main className="ai-chat-main" ref={chatViewportRef}>
-        {workspaceView === "creations" ? (
+        {workspaceView === "schedules" ? (
+          <AiSchedules schedules={schedules} models={chatModels} model={model} parameters={extraBodySelectionState}
+            onOpen={async id => {
+              try {
+                const page = await commandData(commands.listAiChatConversations({ cursor: null, includeConversationId: id, limit: 1 }));
+                const session = [...page.items, page.included].find(item => item?.id === id);
+                if (!session) return toast.error("执行会话已删除");
+                showConversationWorkspace();
+                selectSession(session);
+              } catch (error) { toast.error(errorMessage(error)); }
+            }} />
+        ) : workspaceView === "creations" ? (
           <GeneratedImageHistory
             onOpenConversation={(conversation) => {
               showConversationWorkspace();

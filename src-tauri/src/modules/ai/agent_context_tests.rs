@@ -324,6 +324,7 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
                 &u.id,
                 &a.id,
                 &RunOptions {
+                    scheduled: None,
                     steering_closed: false,
                     command_permission: Default::default(),
                     model: model.into(),

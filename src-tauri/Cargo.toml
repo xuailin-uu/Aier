@@ -23,7 +23,7 @@ required-features = ["binding-export"]
 [features]
 default = ["desktop"]
 binding-export = ["tauri/test"]
-desktop = ["tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl", "dep:wry"]
+desktop = ["tauri/tray-icon", "tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl", "dep:wry"]
 
 [build-dependencies]
 tauri-build = { version = "=2.6.3", features = [] }

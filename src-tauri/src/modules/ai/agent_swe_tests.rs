@@ -355,6 +355,7 @@ async fn writeback_fixture() -> (tempfile::TempDir, Arc<ProjectRun>, AgentJourna
             &human.id,
             &assistant.id,
             &RunOptions {
+                scheduled: None,
                 steering_closed: false,
                 command_permission: Default::default(),
                 directories: None,

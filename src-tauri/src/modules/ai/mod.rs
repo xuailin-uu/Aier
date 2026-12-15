@@ -30,4 +30,5 @@ mod warm_agent;
 #[cfg(windows)]
 mod windows_command;
 
+pub use chat::schedules::{AiScheduleChange, AiSchedules};
 pub use service::{AiInvocationService, AiService};

@@ -79,6 +79,7 @@ export const configuration = z.strictObject({
   steering: z.boolean().optional(),
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
+  scheduledRun: z.boolean().optional(),
   delegationWebSearch: z.boolean().optional(),
   skillsEnabled: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),

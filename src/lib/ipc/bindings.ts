@@ -171,6 +171,9 @@ export const commands = {
 	updateAiModel: (request: UpdateAiModelRequest_Deserialize) => typedError<AiModel_Serialize, AppErrorDto>(__TAURI_INVOKE("update_ai_model", { request })),
 	deleteAiModel: (request: AiModelIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_model", { request })),
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
+	listAiSchedules: () => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("list_ai_schedules")),
+	changeAiSchedule: (change: AiScheduleChange) => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("change_ai_schedule", { change })),
+	hideForAiSchedules: () => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("hide_for_ai_schedules")),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
 	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
 	listAiProjectFiles: (request: AiProjectPathRequest) => typedError<AiProjectFileEntry[], AppErrorDto>(__TAURI_INVOKE("list_ai_project_files", { request })),
@@ -1118,6 +1121,36 @@ export type AiProviderTestResult = {
 	evidence: AiProviderTestEvidence,
 	latencyMs: number,
 	responseExcerpt: string,
+};
+
+export type AiScheduleChange = { action: "save"; id: string | null; input: AiScheduleInput } | { action: "pause"; id: string; paused: boolean } | { action: "remove"; id: string } | { action: "background"; enabled: boolean };
+
+export type AiScheduleInput = {
+	prompt: string,
+	rule: AiScheduleRule,
+	modelConfigId: string,
+	selections: ExtraBodySelection[],
+	generation: GenerationDefaults,
+	webSearch: boolean,
+};
+
+export type AiScheduleRule = { kind: "once"; date: string; time: string } | { kind: "hourly"; minute: number } | { kind: "daily"; time: string } | { kind: "workdays"; time: string } | { kind: "weekly"; weekdays: number[]; time: string } | { kind: "monthly"; day: number; time: string } | { kind: "yearly"; month: number; day: number; time: string };
+
+export type AiScheduledTask = {
+	id: string,
+	input: AiScheduleInput,
+	nextRun: string | null,
+	running: boolean,
+	paused: boolean,
+	conversationId: string | null,
+	lastResult: string | null,
+	taskId: string | null,
+	origin: string | null,
+};
+
+export type AiSchedules = {
+	background: boolean,
+	tasks: AiScheduledTask[],
 };
 
 export type AiTransientChatAttachment = {

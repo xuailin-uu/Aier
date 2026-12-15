@@ -9,7 +9,7 @@ use crate::modules::mcp_plugins::MAX_TOOL_ARGUMENT_BYTES;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-async fn fixture(
+pub(super) async fn fixture(
     base_url: &str,
 ) -> (
     tempfile::TempDir,
@@ -112,7 +112,7 @@ async fn project_model_fixture(
     (directory, chat, ai, first, second)
 }
 
-async fn conversation(
+pub(super) async fn conversation(
     chat: &AiChatService,
     agent_mode: bool,
     model_id: &str,
@@ -147,7 +147,7 @@ fn command_permission_defaults_to_confirmation_and_is_restored_from_run_options(
     assert!(!explicit.command_permission.requires_confirmation(false));
 }
 
-fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest {
+pub(super) fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest {
     StartAiChatGenerationRequest {
         model_config_id: None,
         conversation_id: conversation_id.into(),
@@ -164,7 +164,7 @@ fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest
     }
 }
 
-async fn terminal_message(chat: &AiChatService, task: &AiChatTask) -> AiChatMessage {
+pub(super) async fn terminal_message(chat: &AiChatService, task: &AiChatTask) -> AiChatMessage {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let message = chat
@@ -592,7 +592,8 @@ mod project_git;
 #[path = "agent_memory_tests.rs"]
 mod memory;
 
-async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+pub(super) async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>)
+{
     gated_provider(None).await
 }
 
@@ -1002,6 +1003,8 @@ async fn bounded_provider(
             {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
                     "name":"write_file","arguments":json!({"file_path":report_path,"content":"offline fixture"}).to_string()}}]})
+            } else if tool && last_prompt.contains("每天早上9点定时查询日期") {
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"schedule-1","type":"function","function":{"name":"create_scheduled_task","arguments":json!({"prompt":"query date","rule":{"kind":"daily","time":"09:00"}}).to_string()}}]})
             } else if tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})
             } else {
@@ -3321,6 +3324,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
         &uuid::Uuid::new_v4().to_string(),
     );
     let options = RunOptions {
+        scheduled: None,
         model: model.id,
         group: None,
         directories: None,
@@ -3483,6 +3487,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     };
     let journal = next();
     let options = RunOptions {
+        scheduled: None,
         steering_closed: false,
         command_permission: Default::default(),
         directories: None,

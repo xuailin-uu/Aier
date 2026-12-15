@@ -695,6 +695,7 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
+    pub ai: Option<&'a super::AiService>,
     pub(crate) chat: (
         &'a super::chat::AiChatService,
         &'a super::chat::ActiveChatTask,
@@ -1007,6 +1008,7 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
+        ai,
         chat,
         image_model,
         #[cfg(windows)]
@@ -1558,6 +1560,7 @@ where
                             || name == "ask_user_question"
                             || name == "manage_mcp" && mcp_manager.is_some()
                             || name == "current_datetime"
+                            || name == "create_scheduled_task"
                             || name == "read_evidence"
                             || matches!(name.as_str(), "render_chart" | "render_ui")
                                 && !security_review
@@ -1762,6 +1765,29 @@ where
                             )),
                         )
                         .await?;
+                        continue;
+                    }
+                    if name == "create_scheduled_task" {
+                        let result = if security_review
+                            || plan_mode
+                            || active.parent.is_some()
+                            || active.requests != 1
+                        {
+                            Err(AppErrorDto::new(
+                                "ai.agent_tool_not_allowed",
+                                "当前工具无权创建定时任务",
+                            ))
+                        } else {
+                            chat.0
+                                .schedule_tool(
+                                    ai.ok_or_else(invalid_tool_order)?,
+                                    chat.1,
+                                    &call_id,
+                                    arguments,
+                                )
+                                .await
+                        };
+                        send_sandbox_reply(&mut input, id, result).await?;
                         continue;
                     }
                     if name == "search_web" {

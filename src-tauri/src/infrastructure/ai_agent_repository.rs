@@ -15,6 +15,8 @@ use sqlx::{Row, SqlitePool};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<crate::modules::ai::domain::GenerationDefaults>,
     #[serde(default)]
     pub steering_closed: bool,
     pub model: String,

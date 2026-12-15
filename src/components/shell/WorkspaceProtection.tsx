@@ -79,7 +79,10 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     if (!isTauri()) return;
     setCloseReady(false);
     return attachWindowCloseGuard(
-      async (token) => { await request(paths(), async () => { data(await commands.requestApplicationClose(token)); }); },
+      async (token) => {
+        if (data(await commands.hideForAiSchedules())) return;
+        await request(paths(), async () => { data(await commands.requestApplicationClose(token)); });
+      },
       () => setCloseReady(true),
       (error) => { toast.error(message(error)); },
     );

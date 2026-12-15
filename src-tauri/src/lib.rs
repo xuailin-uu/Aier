@@ -32,19 +32,20 @@ use commands::ai::{
 };
 use commands::ai_chat::{
     append_ai_chat_message, cancel_ai_chat_task, cancel_ai_transient_chat, change_ai_memory,
-    control_ai_agent_task, create_ai_chat_conversation, create_ai_chat_group,
+    change_ai_schedule, control_ai_agent_task, create_ai_chat_conversation, create_ai_chat_group,
     delete_ai_chat_conversation, delete_ai_chat_group, detach_ai_project_directory,
     get_ai_agent_settings, list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
     list_ai_generated_images, list_ai_installed_skills, list_ai_memories, list_ai_project_files,
-    list_ai_settings_skills, move_ai_chat_conversation, open_ai_message_file, open_ai_message_link,
-    pick_ai_agent_scope, pick_ai_project_parent, prepare_ai_chat_project, read_ai_agent_diff_files,
-    read_ai_agent_diff_text, read_ai_agent_reply_screenshot, read_ai_chat_attachment,
-    read_ai_project_file, read_ai_tool_output_page, release_ai_chat_project,
-    remove_ai_chat_attachment, rename_ai_chat_conversation, rename_ai_chat_group,
-    save_ai_agent_settings, save_ai_generated_image, search_ai_chat_conversations,
-    set_ai_chat_conversation_mode, set_ai_chat_conversation_model, set_ai_chat_conversation_pinned,
-    set_ai_chat_work_directory, start_ai_chat_generation, start_ai_transient_chat,
-    subscribe_ai_chat_task, update_ai_side_browser, upload_ai_chat_attachment,
+    list_ai_schedules, list_ai_settings_skills, move_ai_chat_conversation, open_ai_message_file,
+    open_ai_message_link, pick_ai_agent_scope, pick_ai_project_parent, prepare_ai_chat_project,
+    read_ai_agent_diff_files, read_ai_agent_diff_text, read_ai_agent_reply_screenshot,
+    read_ai_chat_attachment, read_ai_project_file, read_ai_tool_output_page,
+    release_ai_chat_project, remove_ai_chat_attachment, rename_ai_chat_conversation,
+    rename_ai_chat_group, save_ai_agent_settings, save_ai_generated_image,
+    search_ai_chat_conversations, set_ai_chat_conversation_mode, set_ai_chat_conversation_model,
+    set_ai_chat_conversation_pinned, set_ai_chat_work_directory, start_ai_chat_generation,
+    start_ai_transient_chat, subscribe_ai_chat_task, update_ai_side_browser,
+    upload_ai_chat_attachment,
 };
 use commands::api_capture::{
     acknowledge_api_capture, clear_api_capture, disconnect_api_capture, export_api_capture_curl,
@@ -73,8 +74,8 @@ use commands::api_collections::{
     stop_api_collection_request, subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
-    record_frontend_performance, register_window_close_guard, release_window_close_guard,
-    request_application_close,
+    hide_for_ai_schedules, record_frontend_performance, register_window_close_guard,
+    release_window_close_guard, request_application_close,
 };
 use commands::cloud_documents::{
     batch_cloud_documents, change_cloud_document, choose_cloud_library, copy_cloud_document,
@@ -357,6 +358,9 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             update_ai_model,
             delete_ai_model,
             reorder_ai_models,
+            list_ai_schedules,
+            change_ai_schedule,
+            hide_for_ai_schedules::<CommandMetadataRuntime>,
             list_ai_chat_groups,
             prepare_ai_chat_project,
             list_ai_project_files::<CommandMetadataRuntime>,
@@ -672,6 +676,13 @@ pub fn run() -> tauri::Result<()> {
                 .start_initial_snapshot(state.tasks.clone());
             state.managed_databases.start_auto_connect("main".into());
             state.cloud_documents.start_auto_sync();
+            let app = handle.clone();
+            state
+                .ai_chat
+                .start_scheduler(state.ai.clone(), state.web_search.clone(), move || {
+                    use tauri::Emitter;
+                    let _ = app.emit_to("main", "ai-schedules-changed", ());
+                });
         }
         let should_shutdown = match &event {
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => true,

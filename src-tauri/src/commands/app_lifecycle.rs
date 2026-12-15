@@ -36,3 +36,22 @@ pub fn request_application_close<R: Runtime>(
 ) -> AppResult<()> {
     crate::app_lifecycle::request_close(window.app_handle(), window.label(), &id)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn hide_for_ai_schedules<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+) -> AppResult<bool> {
+    if window.label() != "main" || state.window_close_guard.consume_exit() {
+        return Ok(false);
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    if state.ai_chat.schedules().await.is_ok_and(|s| s.background) {
+        crate::app_lifecycle::hide_in_tray(&window).map_err(|_| {
+            crate::error::AppErrorDto::new("app.tray_failed", "无法创建托盘图标，窗口已保留")
+        })?;
+        return Ok(true);
+    }
+    Ok(false)
+}

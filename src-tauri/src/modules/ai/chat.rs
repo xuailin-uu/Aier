@@ -39,6 +39,9 @@ use crate::modules::web_search::domain::{
 };
 use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 
+#[path = "schedules.rs"]
+pub mod schedules;
+
 #[path = "chat_image_export.rs"]
 mod image_export;
 
@@ -892,6 +895,7 @@ struct ProjectDirectoryGrant {
 }
 
 struct AiChatInner {
+    scheduler: schedules::Scheduler,
     agent_settings: crate::infrastructure::ai_agent_settings::AgentSettingsFile,
     memory_worker: super::memory_worker::MemoryWorker,
     trace_exporter: super::agent_trace::Exporter,
@@ -915,6 +919,7 @@ struct AiChatInner {
 
 #[derive(Clone)]
 pub(crate) struct ActiveChatTask {
+    pub(super) scheduled: Option<super::domain::GenerationDefaults>,
     pub(super) agent_settings: Arc<super::agent_settings::AiAgentSettings>,
     reconnect_attempt: Arc<Mutex<u8>>,
     sequence: Arc<AtomicU32>,
@@ -992,6 +997,7 @@ impl ActiveChatTask {
         channel: Option<Channel<AiChatStreamEvent>>,
     ) -> Self {
         Self {
+            scheduled: None,
             agent_settings: Default::default(),
             reconnect_attempt: Default::default(),
             generation_kind: task.generation_kind,
@@ -1077,6 +1083,7 @@ impl AiChatService {
         Self {
             mcp_catalog: None,
             inner: Arc::new(AiChatInner {
+                scheduler: schedules::Scheduler::new(app_data, persistence.data_protector()),
                 agent_settings: crate::infrastructure::ai_agent_settings::AgentSettingsFile::new(
                     app_data,
                     persistence.data_protector(),
@@ -1150,6 +1157,7 @@ impl AiChatService {
         Ok(())
     }
     pub fn shutdown(&self) {
+        self.inner.scheduler.shutdown();
         self.inner.memory_worker.shutdown();
         self.inner.prewarm.shutdown();
         self.inner.shutting_down.store(true, Ordering::Release);
@@ -1163,6 +1171,7 @@ impl AiChatService {
     }
 
     pub async fn wait_for_shutdown(&self) {
+        self.inner.scheduler.join().await;
         self.inner.memory_worker.join().await;
         self.inner.prewarm.release(None).await;
         let starting: Vec<_> = self
@@ -1306,6 +1315,7 @@ impl AiChatService {
                         sequence: Arc::new(AtomicU32::new(
                             (row.get::<i32, _>("attempts") as u32) << 28,
                         )),
+                        scheduled: options.scheduled,
                         resume: true,
                         agent_mode: true,
                         project,
@@ -2999,7 +3009,7 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
-        self.start_generation_with_routing(ai, web_search, request, channel, true)
+        self.start_generation_with_routing(ai, web_search, request, Some(channel), true, None)
             .await
     }
 
@@ -3011,7 +3021,7 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
-        self.start_generation_with_routing(ai, web_search, request, channel, false)
+        self.start_generation_with_routing(ai, web_search, request, Some(channel), false, None)
             .await
     }
 
@@ -3020,8 +3030,9 @@ impl AiChatService {
         ai: Arc<AiService>,
         web_search: Option<Arc<WebSearchService>>,
         request: StartAiChatGenerationRequest,
-        channel: Channel<AiChatStreamEvent>,
+        channel: Option<Channel<AiChatStreamEvent>>,
         unified: bool,
+        scheduled: Option<super::domain::GenerationDefaults>,
     ) -> AppResult<AiChatTask> {
         crate::modules::mcp_plugins::validate_agent_plugin_ids(&request.mcp_plugin_ids)?;
         if request.generation_kind == AiChatGenerationKind::Translation {
@@ -3104,7 +3115,8 @@ impl AiChatService {
         let preflight = cancellable_chat_start(&startup_cancellation, async {
             let conversation = self.conversation(&request.conversation_id).await?;
             let agent_conversation = unified || conversation.agent_mode;
-            let agent_mode = agent_conversation && (!unified || uses_tool_workflow(&request));
+            let agent_mode = agent_conversation
+                && (scheduled.is_some() || !unified || uses_tool_workflow(&request));
             let agent_message = if agent_conversation
                 && request.generation_kind == AiChatGenerationKind::Chat
                 && !request.context_compression
@@ -3182,6 +3194,17 @@ impl AiChatService {
             } else {
                 None
             };
+            if scheduled.is_some()
+                && (conversation.group_id.is_some()
+                    || additional.is_some()
+                    || review.is_some()
+                    || plan.is_some())
+            {
+                return Err(AppErrorDto::new(
+                    "ai.schedule_scope",
+                    "定时任务仅使用独立的普通会话，请检查会话目录或任务描述",
+                ));
+            }
             if review.is_some() && project.is_none() && additional.is_none() {
                 return Err(AppErrorDto::new(
                     "ai.security_review_project_required",
@@ -3377,6 +3400,7 @@ impl AiChatService {
         if agent_mode && !request.context_compression {
             let journal = AgentJournal::new(self.pool()?, &task.conversation_id, &task.task_id);
             let options = RunOptions {
+                scheduled: scheduled.clone(),
                 steering_closed: false,
                 trace_order: trace.as_ref().map(|t| t.order().to_owned()),
                 recover_tool_traces: trace.is_some(),
@@ -3407,6 +3431,7 @@ impl AiChatService {
         }
         let active = ActiveChatTask {
             agent_settings,
+            scheduled,
             memory_only: collect
                 && attachments.is_empty()
                 && super::memory::pure_request(&user.content),
@@ -3425,7 +3450,7 @@ impl AiChatService {
             agent_mode,
             project,
             additional,
-            ..ActiveChatTask::new(task.clone(), registration.cancellation, Some(channel))
+            ..ActiveChatTask::new(task.clone(), registration.cancellation, channel)
         };
         self.activate_generation(ai, web_search, reservation, active, model.id, lease);
         Ok(task)
@@ -4558,6 +4583,9 @@ impl AiChatService {
         drop(running);
         self.inner.tasks.remove(&active.task.task_id);
         active.status.send_replace(status);
+        if active.scheduled.is_some() {
+            self.inner.scheduler.wake();
+        }
     }
 
     fn send_terminal_read_failure(&self, active: &ActiveChatTask, error: AppErrorDto) {
@@ -10045,6 +10073,7 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            scheduled: None,
             agent_settings: Default::default(),
             reconnect_attempt: Default::default(),
             sequence: Default::default(),

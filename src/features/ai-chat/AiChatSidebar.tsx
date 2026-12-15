@@ -15,6 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import Skeleton from "antd/es/skeleton";
 import {
+  CalendarClock,
   Check,
   ChevronRight,
   Folder,
@@ -168,6 +169,9 @@ export type AiChatSidebarProps = {
   onRenameGroup: (group: AiChatGroup, name: string) => Promise<void>;
   onDeleteGroup: (group: AiChatGroup) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onOpenSchedules: () => void;
+  schedulesActive: boolean;
+  schedulesRunning: boolean;
   onOpenCreations: () => void;
   creationsActive: boolean;
   onError: (error: unknown) => void;
@@ -258,6 +262,9 @@ export function AiChatSidebar({
   onRenameGroup,
   onDeleteGroup,
   onRefresh,
+  onOpenSchedules,
+  schedulesActive,
+  schedulesRunning,
   onOpenCreations,
   creationsActive,
   onError,
@@ -754,6 +761,11 @@ export function AiChatSidebar({
     }
   };
 
+  const schedulesButton = <button type="button" className={collapsed ? "icon-button ai-schedule-entry" : "ai-chat-sidebar-action ai-schedule-entry"}
+    aria-current={schedulesActive ? "page" : undefined} aria-label="定时任务" title={schedulesRunning ? "定时任务运行中" : "定时任务"} onClick={onOpenSchedules}>
+    {schedulesRunning ? <LoaderCircle className="is-spinning" size={16} aria-label="运行中" /> : <CalendarClock size={16} />}
+    {!collapsed && "定时任务"}
+  </button>;
   if (collapsed) {
     return (
       <aside className="ai-chat-sidebar ai-chat-sidebar--collapsed" aria-label="会话面板已折叠">
@@ -767,6 +779,7 @@ export function AiChatSidebar({
           <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
             <Search size={16} aria-hidden="true" />
           </button>
+          {schedulesButton}
         </div>
         <nav className="ai-chat-sidebar__collapsed-groups" aria-label="项目">
           {sortedGroups.map((group) => (
@@ -832,6 +845,7 @@ export function AiChatSidebar({
             {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
           </label>
         </div>
+        {schedulesButton}
         <GeneratedImageSidebarSection
           active={creationsActive}
           onOpen={onOpenCreations}

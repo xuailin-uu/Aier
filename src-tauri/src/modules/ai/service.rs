@@ -1122,6 +1122,7 @@ impl AiInvocationService {
             .provider_credentials(&model.provider_id)
             .await?;
         let options = TextInvocationOptions {
+            generation: image_chat.1.scheduled.clone().unwrap_or_default(),
             use_model_generation_defaults: true,
             use_model_semantic_defaults: true,
             ..TextInvocationOptions::default()
@@ -1306,6 +1307,7 @@ impl AiInvocationService {
         }
         if !read_only_command {
             configuration["skillsEnabled"] = json!(true);
+            configuration["scheduledRun"] = json!(image_chat.1.scheduled.is_some());
         }
         if security_review {
             configuration["securityReviewPrompt"] =
@@ -1391,6 +1393,7 @@ impl AiInvocationService {
             cancellation,
             control,
             super::agent::RuntimeLaunch {
+                ai: Some(self),
                 chat: image_chat,
                 image_model: image_enabled.then_some(&model),
                 #[cfg(windows)]

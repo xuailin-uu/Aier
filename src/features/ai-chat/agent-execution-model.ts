@@ -205,6 +205,7 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   image_generation: ["image-generation", "生成图片"],
   view_image: ["image-scanning", "查看图片"], analyze_image: ["image-scanning", "分析图片"],
   selected_mcp: ["mcp", "调用 MCP 工具"], manage_mcp: ["mcp", "管理 MCP 服务"],
+  create_scheduled_task: ["call-tool", "创建定时任务"],
   current_datetime: ["call-tool", "查询日期时间"], ask_user_question: ["call-tool", "询问用户问题"],
   render_chart: ["call-tool", "生成图表"],
   render_ui: ["call-tool", "生成交互界面"],

@@ -3,6 +3,7 @@ pub(crate) mod ai_agent_settings;
 pub(crate) mod ai_chat_branch_repository;
 pub(crate) mod ai_memory_repository;
 pub mod ai_repository;
+pub(crate) mod ai_schedule_file;
 pub(crate) mod ai_scope_repository;
 pub mod api_collection_repository;
 pub mod capture_history_repository;

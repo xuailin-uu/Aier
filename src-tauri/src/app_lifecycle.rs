@@ -13,9 +13,13 @@ struct Registration {
 // unable to remove a newer listener; no callbacks or unbounded registrations.
 #[derive(Default)]
 pub struct WindowCloseGuard {
+    exit: std::sync::atomic::AtomicBool,
     registration: Mutex<Option<Registration>>,
 }
 impl WindowCloseGuard {
+    pub fn consume_exit(&self) -> bool {
+        self.exit.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
     fn owner(owner: &str) -> AppResult<()> {
         if owner != "main" {
             return Err(AppErrorDto::new(
@@ -113,6 +117,77 @@ pub fn request_close<R: Runtime>(app: &AppHandle<R>, owner: &str, id: &str) -> A
         ));
     }
     Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub fn hide_in_tray<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    use tauri::{
+        menu::{Menu, MenuItem},
+        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    };
+    fn restore<R: Runtime>(app: &AppHandle<R>) {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+        }
+    }
+    let app = window.app_handle();
+    if app.tray_by_id("ai-schedules").is_none() {
+        let show = MenuItem::with_id(
+            app,
+            "schedules-show",
+            "打开开发者工具箱",
+            true,
+            None::<&str>,
+        )?;
+        let quit = MenuItem::with_id(
+            app,
+            "schedules-exit",
+            "退出并停止后台任务",
+            true,
+            None::<&str>,
+        )?;
+        let menu = Menu::with_items(app, &[&show, &quit])?;
+        let mut tray = TrayIconBuilder::with_id("ai-schedules")
+            .tooltip("开发者工具箱 · 定时任务")
+            .menu(&menu)
+            .show_menu_on_left_click(false);
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone())
+        }
+        tray.on_menu_event(|app, event| match event.id().as_ref() {
+            "schedules-show" => restore(app),
+            "schedules-exit" => {
+                restore(app);
+                if let Some(main) = app.get_webview_window("main") {
+                    let state = app.state::<AppState>();
+                    state
+                        .window_close_guard
+                        .exit
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    if main.close().is_err() {
+                        state.window_close_guard.consume_exit();
+                    }
+                }
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                restore(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    }
+    window.hide()
 }
 
 #[cfg(test)]

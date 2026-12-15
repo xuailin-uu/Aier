@@ -109,6 +109,9 @@
   --editor-search-button-hover: var(--split-pane-button-hover);
   --editor-search-button-active: var(--split-pane-item-selected);
   --cloud-batch-control-gap: var(--cloud-list-inner-gap);
+  --ai-schedule-add-background: var(--foreground);
+  --ai-schedule-add-foreground: var(--background);
+  --ai-schedule-row-height: 3.5rem;
   --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-compact-progress-gap: var(--space-1);
   --ai-chat-activity-icon-size: var(--space-4);

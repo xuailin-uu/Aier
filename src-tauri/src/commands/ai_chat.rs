@@ -4,6 +4,7 @@ use crate::error::AppResult;
 use crate::modules::ai::chat::*;
 use crate::modules::ai::memory::{AiMemoryChange, AiMemoryPage};
 use crate::modules::ai::transient_chat::*;
+use crate::modules::ai::{AiScheduleChange, AiSchedules};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -586,4 +587,19 @@ fn ensure_project_browser_window(label: &str) -> AppResult<()> {
             "当前窗口无权浏览项目目录",
         ))
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_schedules(state: State<'_, AppState>) -> AppResult<AiSchedules> {
+    state.ai_chat.schedules().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn change_ai_schedule(
+    state: State<'_, AppState>,
+    change: AiScheduleChange,
+) -> AppResult<AiSchedules> {
+    state.ai_chat.change_schedule(&state.ai, change).await
 }

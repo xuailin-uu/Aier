@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-ai-schedules"
+description = "Enables the list_ai_schedules command without any pre-configured scope."
+commands.allow = ["list_ai_schedules"]
+
+[[permission]]
+identifier = "deny-list-ai-schedules"
+description = "Denies the list_ai_schedules command without any pre-configured scope."
+commands.deny = ["list_ai_schedules"]

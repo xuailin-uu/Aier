@@ -1045,7 +1045,7 @@ fn has_text_generation_config(config: &AiModelConfig) -> bool {
         || !config.extra_body_parameters.is_empty()
 }
 
-fn validate_generation(
+pub(super) fn validate_generation(
     defaults: &GenerationDefaults,
     context_window: Option<u32>,
 ) -> AppResult<()> {
