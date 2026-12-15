@@ -100,7 +100,7 @@ describe("Agent 文本展示顺序", () => {
     const view = (status: "streaming" | "failed", attempt: number) =>
       renderToStaticMarkup(<AgentExecution calls={[]} content="" status={status} reconnectAttempt={attempt} />);
     for (const attempt of [1, 5]) {
-      expect(view("streaming", attempt)).toContain(`正在重连（${attempt}/5）`);
+      expect(view("streaming", attempt)).toContain(`正在重连（第 ${attempt} 次）`);
       expect(view("streaming", attempt)).toContain("lucide-wifi");
       expect(view("streaming", attempt)).not.toContain("正在思考");
     }

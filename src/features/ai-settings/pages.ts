@@ -2,6 +2,7 @@ import { lazy } from "react";
 
 // Public route entry: importing one setting must not evaluate every settings page.
 export const AiProvidersPage = lazy(() => import("./AiProvidersPage").then(module => ({ default: module.AiProvidersPage })));
+export const AiAgentSettingsPage = lazy(() => import("./AiAgentSettingsPage").then(module => ({ default: module.AiAgentSettingsPage })));
 export const AiGeneralSettingsPage = lazy(() => import("./AiGeneralSettingsPage").then(module => ({ default: module.AiGeneralSettingsPage })));
 export const McpMarketPage = lazy(() => import("./McpMarketPage").then(module => ({ default: module.McpMarketPage })));
 export const McpPluginsPage = lazy(() => import("./McpPluginsPage").then(module => ({ default: module.McpPluginsPage })));

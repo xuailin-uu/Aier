@@ -1,4 +1,5 @@
 pub(crate) mod ai_agent_repository;
+pub(crate) mod ai_agent_settings;
 pub(crate) mod ai_chat_branch_repository;
 pub(crate) mod ai_memory_repository;
 pub mod ai_repository;

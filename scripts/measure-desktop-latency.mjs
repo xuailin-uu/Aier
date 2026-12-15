@@ -104,16 +104,26 @@ try {
  if(!Number.isFinite(results.processToPresentedMs)||results.processToPresentedMs<0)throw Error('Invalid cross-process presentation timestamp');
  console.log(JSON.stringify({stage:'startup',label,debuggerObservedShellMs:results.processToShellMs,processToPresentedMs:results.processToPresentedMs,initial:results.initial}));
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
- for(const [path,expectedLabel] of (label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','端口与进程']]:label.includes('environment-first')?[['/system/environment','环境变量']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','端口与进程'],['/system/environment','环境变量'],['/system/network','网络']])){
+ const agentSettingsOnly = label.includes('agent-settings');
+ if (agentSettingsOnly) {
+  await ev(`document.querySelector('a[href="/settings"]')?.click()`);
+  await wait(`!!document.querySelector('[data-workspace-path="/settings/ai/agent"]')`,17000);
+ }
+ for(const [path,expectedLabel] of (agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
   const start=performance.now();
+  const surface=agentSettingsOnly ? '.ai-agent-settings' : '#workspace-content';
+  const element=`document.querySelector('${surface}')`;
+  const ready=agentSettingsOnly ? "e.querySelector('#ai-agent-heading') && e.querySelector('[aria-label=轻量模型]:enabled')"
+   : path.startsWith('/system/') ? `e.querySelector('.system-sidebar a[aria-current="page"][href="${path}"]')`
+   : `e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}`;
   await ev(`(()=>{
-   const a=document.querySelector('a[href="${path}"]');if(!a)throw Error('missing nav ${path}');
+   const a=document.querySelector('a[href="${path}"],[data-workspace-path="${path}"]');if(!a)throw Error('missing nav ${path}');
    window.__profileProbeCleanup?.();window.__profileVisibleMs=null;
    let ready=false,frame;const observer=new MutationObserver(()=>{if(ready){if(frame)cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(check);});}});
    const cleanup=()=>{observer.disconnect();window.removeEventListener('toolbox-ui-performance-sample',sample);clearTimeout(timeout);if(frame)cancelAnimationFrame(frame);delete window.__profileProbeCleanup;};
    const check=()=>{
-    const e=document.getElementById('workspace-content');
-    if(ready&&e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&e.children.length>0&&!e.querySelector('.route-loading,.terminal-loading,.ant-skeleton-active,[aria-busy="true"]')&&(${JSON.stringify(path)}!=='/system/environment'||e.querySelectorAll('.environment-table [data-row-id]').length>0)){
+    const e=${element};
+    if(ready&&e&&(${ready})&&e.getBoundingClientRect().width>0&&e.children.length>0&&!e.querySelector('.route-loading,.terminal-loading,.ant-skeleton-active,[aria-busy="true"]')&&(${JSON.stringify(path)}!=='/system/environment'||e.querySelectorAll('.environment-table [data-row-id]').length>0)){
      window.__profileVisibleMs=performance.now()-window.__profileClick;cleanup();
     }
    };
@@ -122,12 +132,12 @@ try {
    window.addEventListener('toolbox-ui-performance-sample',sample);observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','aria-busy','aria-label','hidden']});
    window.__profileClick=performance.now();a.click();
   })()`);
-  try {await wait(`(()=>{const e=document.getElementById('workspace-content');return e&&e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}&&e.getBoundingClientRect().width>0&&!e.querySelector('.route-loading')&&e.children.length>0})()`,120000);
-   results.measurements.push(await ev(`({path:${JSON.stringify(path)},commitMs:Math.round(performance.now()-window.__profileClick),metrics:window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)}),className:document.getElementById('workspace-content')?.firstElementChild?.className,loading:[...document.querySelectorAll('#workspace-content .ant-skeleton-active,#workspace-content [role=status]')].slice(0,8).map(x=>x.getAttribute('role')??'skeleton')})`));
+  try {await wait(`(()=>{const e=${element};return e&&(${ready})&&e.getBoundingClientRect().width>0&&!e.querySelector('.route-loading')&&e.children.length>0})()`,120000);
+   results.measurements.push(await ev(`({path:${JSON.stringify(path)},commitMs:Math.round(performance.now()-window.__profileClick),metrics:window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)}),className:${element}?.firstElementChild?.className,loading:[...document.querySelectorAll('${surface} .ant-skeleton-active,${surface} [role=status]')].slice(0,8).map(x=>x.getAttribute('role')??'skeleton')})`));
    try {await wait(`window.__toolboxUiPerformanceSamples?.().some(s=>s.route===${JSON.stringify(path)}&&(s.phase==='routeReady'||s.phase==='routeTimeout'))`,17000);} catch{};results.measurements[results.measurements.length-1].finalMetrics=await ev(`window.__toolboxUiPerformanceSamples?.().filter(s=>s.route===${JSON.stringify(path)})`);
-   await wait(`!document.querySelector('#workspace-content .route-loading, #workspace-content .terminal-loading, #workspace-content .ant-skeleton-active, #workspace-content [aria-busy="true"]')`,17000);
+   await wait(`!document.querySelector('${surface} .route-loading, ${surface} .terminal-loading, ${surface} .ant-skeleton-active, ${surface} [aria-busy="true"]')`,17000);
    await wait(`Number.isFinite(window.__profileVisibleMs)`,17000);
-   Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:window.__profileVisibleMs,debuggerObservedReadyMs:performance.now()-window.__profileClick,finalClassName:document.getElementById('workspace-content')?.firstElementChild?.className})`));
+   Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:window.__profileVisibleMs,debuggerObservedReadyMs:performance.now()-window.__profileClick,finalClassName:${element}?.firstElementChild?.className})`));
    if (path === '/system/environment' && await ev(`!!document.querySelector('.environment-tabs [role=tab]')`)) {
     const tabReadyMs = await ev(`new Promise((resolve,reject)=>{
      const tab=[...document.querySelectorAll('.environment-tabs [role=tab]')].find(e=>e.textContent==='PATH 管理');

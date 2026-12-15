@@ -892,6 +892,7 @@ struct ProjectDirectoryGrant {
 }
 
 struct AiChatInner {
+    agent_settings: crate::infrastructure::ai_agent_settings::AgentSettingsFile,
     memory_worker: super::memory_worker::MemoryWorker,
     trace_exporter: super::agent_trace::Exporter,
     prewarm: super::warm_agent::ProjectPrewarm,
@@ -914,6 +915,7 @@ struct AiChatInner {
 
 #[derive(Clone)]
 pub(crate) struct ActiveChatTask {
+    pub(super) agent_settings: Arc<super::agent_settings::AiAgentSettings>,
     reconnect_attempt: Arc<Mutex<u8>>,
     sequence: Arc<AtomicU32>,
     todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
@@ -990,6 +992,7 @@ impl ActiveChatTask {
         channel: Option<Channel<AiChatStreamEvent>>,
     ) -> Self {
         Self {
+            agent_settings: Default::default(),
             reconnect_attempt: Default::default(),
             generation_kind: task.generation_kind,
             task,
@@ -1074,6 +1077,10 @@ impl AiChatService {
         Self {
             mcp_catalog: None,
             inner: Arc::new(AiChatInner {
+                agent_settings: crate::infrastructure::ai_agent_settings::AgentSettingsFile::new(
+                    app_data,
+                    persistence.data_protector(),
+                ),
                 memory_worker: Default::default(),
                 trace_exporter: Default::default(),
                 prewarm: Default::default(),
@@ -1270,7 +1277,11 @@ impl AiChatService {
                         context_compression: false,
                         status: AiChatTaskStatus::Running,
                     };
-                    let trace = match options.trace_order {
+                    let agent_settings = Arc::new(self.agent_settings().await?);
+                    let trace = match options
+                        .trace_order
+                        .filter(|_| agent_settings.allow_tracing())
+                    {
                         Some(order) => {
                             self.inner
                                 .trace_exporter
@@ -1290,6 +1301,7 @@ impl AiChatService {
                         trace.restore_tool_history(&message.tool_calls);
                     }
                     let active = ActiveChatTask {
+                        agent_settings,
                         trace,
                         sequence: Arc::new(AtomicU32::new(
                             (row.get::<i32, _>("attempts") as u32) << 28,
@@ -1346,6 +1358,28 @@ impl AiChatService {
         .app_error("ai.chat_recovery_failed", "无法恢复中断的聊天任务")?;
         self.cleanup_expired_staged().await?;
         self.cleanup_orphan_files().await
+    }
+
+    pub async fn agent_settings(&self) -> AppResult<super::agent_settings::AiAgentSettings> {
+        let store = self.inner.agent_settings.clone();
+        projects::blocking(self.inner.blocking_slots.clone(), move || store.load()).await
+    }
+
+    pub async fn save_agent_settings(
+        &self,
+        ai: &AiService,
+        settings: super::agent_settings::AiAgentSettings,
+    ) -> AppResult<super::agent_settings::AiAgentSettings> {
+        settings.validate()?;
+        for (_, id) in settings.tiers() {
+            ai.resolve_chat_model(Some(id)).await?;
+        }
+        let store = self.inner.agent_settings.clone();
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            store.save(&settings)?;
+            Ok(settings)
+        })
+        .await
     }
 
     pub async fn groups(&self) -> AppResult<Vec<AiChatGroup>> {
@@ -3066,6 +3100,7 @@ impl AiChatService {
         let reservation = self.reserve_start(&request.conversation_id)?;
         let startup_cancellation = reservation.cancellation();
         let mut trace = None;
+        let mut agent_settings = Arc::<super::agent_settings::AiAgentSettings>::default();
         let preflight = cancellable_chat_start(&startup_cancellation, async {
             let conversation = self.conversation(&request.conversation_id).await?;
             let agent_conversation = unified || conversation.agent_mode;
@@ -3116,7 +3151,10 @@ impl AiChatService {
                     ));
                 }
             }
-            if agent_mode && review.is_none() {
+            if agent_mode && !request.context_compression {
+                agent_settings = Arc::new(self.agent_settings().await?);
+            }
+            if agent_mode && review.is_none() && agent_settings.allow_tracing() {
                 trace = self
                     .inner
                     .trace_exporter
@@ -3368,6 +3406,7 @@ impl AiChatService {
             self.inner.memory_worker.wake();
         }
         let active = ActiveChatTask {
+            agent_settings,
             memory_only: collect
                 && attachments.is_empty()
                 && super::memory::pure_request(&user.content),
@@ -3831,55 +3870,79 @@ impl AiChatService {
         // cancellation boundary covers preparation and persistence work as well, so an old
         // task cannot keep its conversation reservation after the user has stopped it.
         let mut outcome = if active.agent_mode {
-            self.execute_generation(&ai, web_search.as_deref(), &active, &model_id)
-                .await
+            async {
+                let params = active.agent_settings.host_parameters()?;
+                let mut attempt = active.clone();
+                // Use a child token so expiry is reported as a failure, while user cancellation
+                // still reaches every host operation. Drain before releasing the reservation.
+                attempt.cancellation = active.cancellation.child_token();
+                let execution = async {
+                    let mut recoveries = 0;
+                    let mut outcome = self
+                        .execute_generation(&ai, web_search.as_deref(), &attempt, &model_id)
+                        .await;
+                    while recoveries < params.max_recoveries
+                        && outcome.as_ref().is_err_and(|error| {
+                            matches!(
+                                error.code.as_str(),
+                                "ai.agent_process_lost" | "ai.agent_model_timeout"
+                            )
+                        })
+                        && !attempt.cancellation.is_cancelled()
+                    {
+                        let recovery = async {
+                            AgentJournal::new(
+                                self.pool()?,
+                                &active.task.conversation_id,
+                                &active.task.task_id,
+                            )
+                            .claim_worker_recovery()
+                            .await
+                        }
+                        .await;
+                        match recovery {
+                            Ok(resume) => {
+                                recoveries += 1;
+                                let mut next = attempt.clone();
+                                next.resume = resume;
+                                tracing::info!(target: "ai_agent::diagnostics", resume,
+                                    cause = outcome.as_ref().err().map(|e| e.code.as_str()),
+                                    "Recovering the same Agent task from the last committed step");
+                                outcome = self
+                                    .execute_generation(&ai, web_search.as_deref(), &next, &model_id)
+                                    .await;
+                            }
+                            Err(error) if error.code == "ai.agent_recovery_unavailable" => {
+                                tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
+                                    "Agent worker recovery could not claim a safe attempt");
+                                break;
+                            }
+                            Err(error) => {
+                                outcome = Err(error);
+                                break;
+                            }
+                        }
+                    }
+                    outcome
+                };
+                tokio::pin!(execution);
+                tokio::select! {
+                    biased;
+                    result = &mut execution => result,
+                    _ = tokio::time::sleep(Duration::from_secs(params.task_timeout_s.into())), if params.task_timeout_s > 0 => {
+                        attempt.cancellation.cancel();
+                        let _ = execution.await;
+                        Err(AppErrorDto::new("ai.agent_timeout", "Agent 已达到本轮执行时限，已停止后续操作"))
+                    }
+                }
+            }
+            .await
         } else {
             tokio::select! {
                 result = self.execute_generation(&ai, web_search.as_deref(), &active, &model_id) => result,
                 _ = active.cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
             }
         };
-        while active.agent_mode
-            && outcome.as_ref().is_err_and(|error| {
-                matches!(
-                    error.code.as_str(),
-                    "ai.agent_process_lost" | "ai.agent_model_timeout"
-                )
-            })
-            && !active.cancellation.is_cancelled()
-        {
-            let recovery = async {
-                AgentJournal::new(
-                    self.pool()?,
-                    &active.task.conversation_id,
-                    &active.task.task_id,
-                )
-                .claim_worker_recovery()
-                .await
-            }
-            .await;
-            match recovery {
-                Ok(resume) => {
-                    let mut next = active.clone();
-                    next.resume = resume;
-                    tracing::info!(target: "ai_agent::diagnostics", resume,
-                        cause = outcome.as_ref().err().map(|e| e.code.as_str()),
-                        "Recovering the same Agent task from the last committed step");
-                    outcome = self
-                        .execute_generation(&ai, web_search.as_deref(), &next, &model_id)
-                        .await;
-                }
-                Err(error) if error.code == "ai.agent_recovery_unavailable" => {
-                    tracing::warn!(target: "ai_agent::diagnostics", error_code = %error.code,
-                        "Agent worker recovery could not claim a safe attempt");
-                    break;
-                }
-                Err(error) => {
-                    outcome = Err(error);
-                    break;
-                }
-            }
-        }
         worker_stop.cancel();
         if active.cancellation.is_cancelled() {
             // The UI task is already cancelled. Do not wait for a slow WebView IPC callback
@@ -4857,6 +4920,7 @@ impl AiChatService {
                     };
                     if active.agent_mode {
                         super::agent_retry::read(
+                            active.agent_settings.host_parameters()?,
                             &active.cancellation,
                             |attempt| report_reconnecting(active, attempt),
                             |deadline| async move {
@@ -9981,6 +10045,7 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            agent_settings: Default::default(),
             reconnect_attempt: Default::default(),
             sequence: Default::default(),
             todos: Default::default(),

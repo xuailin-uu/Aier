@@ -118,3 +118,20 @@ for (const persistent of [false, true]) test("read-only HTTPS probe retries the 
   if (persistent) assert.match(JSON.stringify(server.requests.at(-1).body.messages.at(-1)), /ai.agent_probe_unreachable/);
   assert.equal(frames.filter(f => f.type === "tool" && f.call.status === "running").length, 1);
 });
+
+test("runtime preferences change the next request timeout and retry policy", async t => {
+  const server = await provider(async (_, n) => {
+    if (n === 1) return { status: 503, data: "{}" };
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    return sse("chatCompletions", { text: "on time" });
+  });
+  t.after(() => server.close());
+  const noRetry = await runSidecar(config(server.url, { runtimeParameters: { MODEL_RETRIES: 0 } }));
+  assert.equal(server.requests.length, 1);
+  assert.equal(noRetry.frames.at(-1).type, "error");
+  const limited = await runSidecar(config(server.url, { runtimeParameters: { MODEL_TIMEOUT_S: 1 } }));
+  assert.equal(limited.frames.at(-1).code, "ai.agent_model_timeout");
+  const next = await runSidecar(config(server.url, { runtimeParameters: { MODEL_TIMEOUT_S: 4 } }));
+  assert.equal(next.text, "on time");
+  assert.equal(server.requests.length, 3);
+});

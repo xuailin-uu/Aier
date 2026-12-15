@@ -509,6 +509,27 @@ pub async fn update_ai_side_browser<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_ai_agent_settings<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::modules::ai::agent_settings::AiAgentSettings> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.agent_settings().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_ai_agent_settings<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: crate::modules::ai::agent_settings::AiAgentSettings,
+) -> AppResult<crate::modules::ai::agent_settings::AiAgentSettings> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.save_agent_settings(&state.ai, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn open_ai_message_file<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,

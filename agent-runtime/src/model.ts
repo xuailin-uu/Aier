@@ -2,7 +2,7 @@ import type { Agent as HttpAgent } from "undici";
 import { ChatOpenAICompletions, ChatOpenAIResponses, type OpenAIClient } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { BaseCallbackHandler, type HandleLLMNewTokenCallbackFields, type NewTokenIndices } from "@langchain/core/callbacks/base";
-import { AIMessageChunk } from "@langchain/core/messages";
+import { AIMessage, AIMessageChunk } from "@langchain/core/messages";
 import { AgentFailure, errorCode, isControlFailure, type Configuration, type RunControl } from "./protocol.js";
 
 // Only source metadata belongs in a receipt. Anthropic result blocks also contain encrypted page data.
@@ -14,17 +14,19 @@ function sourceRows(value: unknown) {
   ));
 }
 
-// The serialized request is a diagnostic copy. Strip inline pixels in all
-// three wire formats without touching the SDK request or usage accounting.
-function omitTraceImages(value: unknown): unknown {
+// Only sanitize diagnostic copies. The provider needs the original reasoning
+// on later tool turns, and context accounting must see the actual wire body.
+function sanitizeTrace(value: unknown): unknown {
   if (typeof value === "string" && /^data:image\/[^,]+;base64,/i.test(value)) return "[image omitted]";
-  if (Array.isArray(value)) return value.map(omitTraceImages);
+  if (Array.isArray(value)) return value.map(sanitizeTrace);
   if (!value || typeof value !== "object") return value;
   const block = value as Record<string, unknown>;
   if (block.type === "base64" && String(block.media_type).startsWith("image/")) {
     return { ...block, data: "[image omitted]" };
   }
-  return Object.fromEntries(Object.entries(block).map(([key, item]) => [key, omitTraceImages(item)]));
+  return Object.fromEntries(Object.entries(block)
+    .filter(([key]) => key !== "reasoning_content")
+    .map(([key, item]) => [key, sanitizeTrace(item)]));
 }
 
 export class ModelStream extends BaseCallbackHandler {
@@ -57,7 +59,7 @@ export class ModelStream extends BaseCallbackHandler {
     await this.control.emit({ type: "textSnapshot", text });
   }
   async trace(field: "inputs" | "outputs", content: unknown) {
-    if (this.traceContents) await this.control.emit({ type: "modelTrace", step: this.step, field, content });
+    if (this.traceContents) await this.control.emit({ type: "modelTrace", step: this.step, field, content: sanitizeTrace(content) });
   }
   async providerActivity(id: unknown, name: "web_search" | "code_interpreter" | "image_generation", status: "running" | "completed" | "failed" | "interrupted",
     search?: { input?: unknown; results?: unknown; inputDelta?: string }) {
@@ -283,16 +285,81 @@ class AgentResponsesModel extends ChatOpenAIResponses {
   }
 }
 
-export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string, hostedTools?: Configuration["hostedTools"]) {
+// The pinned Completions adapter decodes reasoning_content into additional_kwargs,
+// but omits it when rebuilding assistant messages. Keep the originals scoped to
+// this one streaming call, including after checkpoint recovery.
+const assistantHistory = Symbol("deepseekAssistantHistory");
+type DeepSeekOptions = OpenAIClient.RequestOptions & {
+  [assistantHistory]?: AIMessage[];
+  desktopLengthCorrection?: boolean;
+};
+
+class DeepSeekChatModel extends ChatOpenAICompletions {
+  constructor(options: ConstructorParameters<typeof ChatOpenAICompletions>[0], private readonly correctionLimit: number) {
+    super(options);
+  }
+
+  override async *_streamResponseChunks(...args: Parameters<ChatOpenAICompletions["_streamResponseChunks"]>) {
+    const [messages, options, manager] = args;
+    const scoped = { ...options, [assistantHistory]: messages.filter(AIMessage.isInstance) };
+    yield* super._streamResponseChunks(messages, scoped, manager);
+  }
+
+  override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParamsStreaming, options?: DeepSeekOptions):
+    Promise<AsyncIterable<OpenAIClient.Chat.ChatCompletionChunk>>;
+  override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParamsNonStreaming, options?: DeepSeekOptions):
+    Promise<OpenAIClient.Chat.ChatCompletion>;
+  override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParams, options?: DeepSeekOptions) {
+    const { [assistantHistory]: history, desktopLengthCorrection, ...clientOptions } = options ?? {};
+    if (!request.stream) return super.completionWithRetry(request, clientOptions);
+    if (desktopLengthCorrection) request.max_tokens = this.correctionLimit;
+    const turns = request.messages.filter(message => message.role === "assistant");
+    if (history && turns.length === history.length) {
+      for (const [index, turn] of turns.entries()) {
+        const reasoning = history[index].additional_kwargs.reasoning_content;
+        if (typeof reasoning === "string") Object.assign(turn, { reasoning_content: reasoning });
+      }
+    }
+    return super.completionWithRetry(request, clientOptions);
+  }
+}
+
+export function isDeepSeekChat(config: Configuration) {
+  return config.format === "chatCompletions" && new URL(config.baseUrl).origin === "https://api.deepseek.com"
+    && /^deepseek-(?:flash|v4-(?:flash|pro))$/i.test(config.model);
+}
+
+export function modelOutputBudget(config: Configuration, fixedBudget = false) {
+  const params = config.parameters;
+  const deepSeek = isDeepSeekChat(config);
+  const configured = params.max_output_tokens ?? params.max_tokens ?? (deepSeek ? params.max_completion_tokens : undefined);
+  if (configured != null) {
+    if (typeof configured !== "number" || !Number.isSafeInteger(configured) || configured < 1) {
+      throw new AgentFailure("ai.agent_invalid_request");
+    }
+    return { initial: configured, reserve: configured, summary: configured };
+  }
+  const quarter = Math.max(1, Math.floor(config.contextLimit / 4));
+  const summary = Math.min(4096, quarter);
+  // DeepSeek thinking shares the output allowance with text and tool arguments.
+  // Reserve room for one length correction before compacting the input.
+  return deepSeek && !fixedBudget
+    ? { initial: Math.min(16384, quarter), reserve: Math.min(32768, quarter), summary }
+    : { initial: summary, reserve: summary, summary };
+}
+
+export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string,
+  hostedTools?: Configuration["hostedTools"], fixedBudget = false) {
   const timeout = config.modelTimeoutMs;
   const params = { ...config.parameters };
   for (const key of ["model", "messages", "input", "stream", "stream_options", "tools"]) delete params[key];
-  const output = params.max_output_tokens ?? params.max_tokens ?? Math.min(4096, Math.max(1, Math.floor(config.contextLimit / 4)));
-  if (typeof output !== "number" || !Number.isSafeInteger(output) || output < 1) throw new AgentFailure("ai.agent_invalid_request");
+  const deepSeek = isDeepSeekChat(config);
+  const { reserve: output, initial } = modelOutputBudget(config, fixedBudget);
+  if (deepSeek) delete params.max_completion_tokens;
   delete params.max_output_tokens;
   delete params.max_tokens;
   const common = { model: config.model, apiKey: config.apiKey, streaming: true, streamUsage: true,
-    maxRetries: 0, maxConcurrency: 1, maxTokens: output, callbacks: [stream] };
+    maxRetries: 0, maxConcurrency: 1, maxTokens: initial, callbacks: [stream] };
   const baseURL = config.baseUrl.replace(/\/+$/, "");
   const transport: typeof fetch = async (input, init) => {
     let url = input instanceof Request ? input.url : String(input);
@@ -306,7 +373,7 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
       if (body) {
         const payload = JSON.parse(body);
         await stream.measureContext?.(payload);
-        if (stream.traceContents) await stream.trace("inputs", body.includes("<desktop_preferences>") ? { redacted: "memory" } : omitTraceImages(payload));
+        if (stream.traceContents) await stream.trace("inputs", config.userInstructions || body.includes("<desktop_preferences>") ? { redacted: "user preferences" } : payload);
       }
     }
     const signals = [init?.signal, stream.requestSignal].filter((signal): signal is AbortSignal => !!signal);
@@ -335,5 +402,5 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
     return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream, hostedTools) };
   }
-  return { output, model: new ChatOpenAICompletions(options) };
+  return { output, model: deepSeek ? new DeepSeekChatModel(options, output) : new ChatOpenAICompletions(options) };
 }

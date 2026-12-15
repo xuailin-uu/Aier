@@ -1,3 +1,4 @@
+import { runtimeDefaults } from "./protocol.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { retryDelay } from "./network-retry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -37,6 +38,7 @@ const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: bo
 // The SDK owns the seven tools and their schemas. Each private backend request
 // stays bound to its originating desktop tool call.
 export class DesktopSandbox extends BaseSandbox {
+  params = runtimeDefaults;
   readonly id = "desktop-task";
   constructor(private readonly control: RunControl, private readonly project: boolean) { super(); }
 
@@ -64,13 +66,13 @@ export class DesktopSandbox extends BaseSandbox {
       }
       return result;
     };
-    const deadline = performance.now() + 75_000;
+    const deadline = performance.now() + this.params.PROBE_TIMEOUT_S * 1000;
     let attempt = 0;
     try {
       for (;;) {
         const result = await request();
         if (!result || typeof result !== "object" || !("retryableProbe" in result) || result.retryableProbe !== true) return result;
-        const delay = retryDelay(attempt + 1, null, deadline - performance.now() - 8000);
+        const delay = retryDelay(attempt + 1, null, deadline - performance.now() - 8000, Date.now(), this.params.PROBE_RETRIES, this.params.RETRY_BASE_MS);
         if (delay === null) return result;
         await this.control.emit({ type: "reconnecting", attempt: ++attempt });
         await sleep(delay, undefined, { signal: this.control.abort.signal });
@@ -111,7 +113,7 @@ export class DesktopSandbox extends BaseSandbox {
         description: z.string().trim().min(1).max(180).optional().describe("For Windows commands that need confirmation, describe the action, target and effect on the user in one plain Chinese sentence. Mention changes or interruptions and any uncertainty. Do not paste the command."),
         runtime: z.enum(["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]).optional(),
         cwd: z.string().max(512).optional().describe("Windows only: absolute local drive directory. Omit for direct diagnostic queries; other Windows commands default to the host user's profile."),
-        timeoutMs: z.int().min(1).max(60000).optional().describe("Execution time limit in milliseconds. Windows defaults to 10000. WSL uses at most 60000 in a project and 5000 without a project."),
+        timeoutMs: z.int().min(1).max(60000).optional().describe("Execution time limit in milliseconds. The system prompt specifies configured defaults and WSL limits."),
       }),
     });
   }

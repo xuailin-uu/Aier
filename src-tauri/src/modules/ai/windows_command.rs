@@ -256,6 +256,7 @@ fn io_failed() -> AppErrorDto {
 
 pub(super) async fn dispatch(
     scope: &Scope<'_>,
+    (environment, default_seconds): (&std::collections::BTreeMap<String, String>, u32),
     id: &str,
     arguments: &Value,
     user_message: &str,
@@ -263,7 +264,7 @@ pub(super) async fn dispatch(
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<Value> {
     let req: Request = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
-    let timeout = req.timeout_ms.unwrap_or(10_000);
+    let timeout = req.timeout_ms.unwrap_or(u64::from(default_seconds) * 1000);
     if req.operation != "runWindows"
         || !(1..=60_000).contains(&timeout)
         || req.command.trim().is_empty()
@@ -370,7 +371,7 @@ pub(super) async fn dispatch(
             Source::Shell(command)
         };
         scope.store.verify_owner(true).await?;
-        let receipt = run(program, cwd, runtime, source, timeout, scope.slots.clone(), scope.cancellation).await?;
+        let receipt = run(program, cwd, runtime, source, timeout, (scope.slots.clone(), scope.cancellation), environment.clone()).await?;
         let output = if receipt.stderr.is_empty() {
             receipt.stdout.clone()
         } else {
@@ -431,8 +432,8 @@ async fn run(
     runtime: Runtime,
     source: Source,
     timeout: u64,
-    slots: Arc<Semaphore>,
-    cancellation: &tokio_util::sync::CancellationToken,
+    (slots, cancellation): (Arc<Semaphore>, &tokio_util::sync::CancellationToken),
+    environment: std::collections::BTreeMap<String, String>,
 ) -> AppResult<Receipt> {
     let _permit = SLOTS
         .try_acquire()
@@ -503,6 +504,9 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
+        }
+        if !direct {
+            cmd.envs(environment);
         }
         if direct {
             // Start the interpreter and resolve modules from system directories.
@@ -688,8 +692,8 @@ mod tests {
                 Runtime::PowerShell,
                 Source::Shell(command.to_owned()),
                 timeout,
-                slots.clone(),
-                token,
+                (slots.clone(), token),
+                Default::default(),
             )
         };
         let token = CancellationToken::new();

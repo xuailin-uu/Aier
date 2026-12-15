@@ -26,6 +26,7 @@ pub(super) fn timeout() -> AppErrorDto {
 }
 
 pub(super) async fn read<T, F, Fut>(
+    params: super::agent_settings::HostParameters,
     cancellation: &CancellationToken,
     mut progress: impl FnMut(u8) -> AppResult<()>,
     mut request: F,
@@ -34,7 +35,7 @@ where
     F: FnMut(Instant) -> Fut,
     Fut: Future<Output = AppResult<T>>,
 {
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let deadline = Instant::now() + Duration::from_secs(params.dependency_timeout_s.into());
     let mut attempt = 0;
     let result = async {
         loop {
@@ -45,10 +46,10 @@ where
             // The owner enforces this deadline and waits for cleanup before returning.
             let result = request(deadline).await;
             let error = match result {
-                Err(error) if transient(&error.code) && attempt < 5 => error,
+                Err(error) if transient(&error.code) && u32::from(attempt) < params.dependency_retries => error,
                 other => return other,
             };
-            let delay = Duration::from_millis(500 << attempt);
+            let delay = Duration::from_millis(u64::from(params.retry_base_ms) << attempt);
             if Instant::now() + delay >= deadline {
                 return Err(error);
             }
@@ -78,6 +79,9 @@ mod tests {
             let mut deadlines = Vec::new();
             let mut events = Vec::new();
             let value = read(
+                super::super::agent_settings::AiAgentSettings::default()
+                    .host_parameters()
+                    .unwrap(),
                 &CancellationToken::new(),
                 |n| {
                     events.push(n);
@@ -106,6 +110,9 @@ mod tests {
             let token = CancellationToken::new();
             let mut calls = 0;
             let error = read(
+                super::super::agent_settings::AiAgentSettings::default()
+                    .host_parameters()
+                    .unwrap(),
                 &token,
                 |_| {
                     assert!(cancel);

@@ -120,6 +120,8 @@
   --ai-chat-chart-series-2: var(--decorative-green);
   --ai-chat-chart-series-3: var(--decorative-purple);
   --ai-chat-chart-series-4: var(--decorative-rose);
+  --settings-agent-parameter-width: 7rem;
+  --settings-agent-model-height: 34rem;
   --mcp-setup-gap: var(--space-3);
   --mcp-market-description-fade: 2.5em;
   --mcp-market-installed-background: var(--success);

@@ -5,6 +5,7 @@ pub mod agent_questions;
 mod agent_repair;
 pub(crate) mod agent_reply_ui;
 mod agent_retry;
+pub mod agent_settings;
 mod agent_trace;
 pub mod chat;
 mod chat_activity;

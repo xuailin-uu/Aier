@@ -145,6 +145,7 @@ enum Request {
 
 #[derive(Default)]
 pub(super) struct Session {
+    max_active: usize,
     registry: Registry,
     project: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -272,11 +273,13 @@ impl Session {
         scope: &Scope<'_>,
         user_message: &str,
         resume: bool,
+        max_active: usize,
         tools: BTreeSet<String>,
     ) -> AppResult<(Self, Value)> {
         let project = scope.project.map(|run| run.directory().to_path_buf());
         let (home, custom) = local_roots();
         let mut session = Self {
+            max_active: max_active.clamp(1, MAX_ACTIVE),
             project,
             home,
             custom,
@@ -414,10 +417,10 @@ impl Session {
         }) {
             return Ok(key);
         }
-        if self.active.len() >= MAX_ACTIVE && !self.active.contains_key(&key) {
+        if self.active.len() >= self.max_active && !self.active.contains_key(&key) {
             return Err(failure(
                 "ai.skill_activation_limit",
-                "当前任务已达到 4 个激活 Skill 的上限",
+                "当前任务已达到配置的激活 Skill 数量上限",
             ));
         }
         let id = format!("skill-activate-{}", hash(call.as_bytes()));

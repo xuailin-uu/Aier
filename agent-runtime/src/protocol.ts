@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
-// Matches the host ceiling. The private launch configuration may only shorten it.
-export const MODEL_TIMEOUT_MS = 6 * 60_000;
+import parameterCatalog from "./runtime-parameters.json" with { type: "json" };
+
+export const MODEL_TIMEOUT_MS = parameterCatalog.MODEL_TIMEOUT_S.default * 1000;
+const parameterKeys = Object.keys(parameterCatalog) as (keyof typeof parameterCatalog)[];
+export const runtimeParameters = z.strictObject(Object.fromEntries(parameterKeys.map(key => {
+  const spec = parameterCatalog[key];
+  return [key, z.int().min(spec.min).max(spec.max).default(spec.default)];
+})) as Record<keyof typeof parameterCatalog, z.ZodDefault<z.ZodInt>>)
+  .refine(values => values.STANDARD_TASK_CHARS <= values.ADVANCED_TASK_CHARS);
+export const runtimeDefaults = runtimeParameters.parse({});
 export const FRAME_LIMIT = 64 * 1024 * 1024;
 export const TOOL_ARGUMENT_LIMIT = 2 * 1024 * 1024;
 export const RESULT_LIMIT = 10 * 1024 * 1024;
@@ -40,13 +48,24 @@ const projectContext = z.strictObject({ context: z.string().max(17000), timezone
 const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)])).max(31).optional();
 export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional(), skillsEnabled: z.boolean().optional() });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
-export const configuration = z.strictObject({
-  project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
-  modelTimeoutMs: z.int().positive().max(MODEL_TIMEOUT_MS).default(MODEL_TIMEOUT_MS),
+const modelConnection = z.strictObject({
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
   parameters: z.record(z.string(), z.unknown()),
   supportsVision: z.boolean().optional(),
+  contextLimit: z.int().positive(),
+});
+export const configuration = z.strictObject({
+  project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
+  runtimeParameters: runtimeParameters.prefault({}),
+  modelTimeoutMs: z.int().positive().optional(),
+  ...modelConnection.shape,
+  userInstructions: z.string().max(8192).optional(),
+  delegationModels: z.strictObject({
+    light: modelConnection.optional(),
+    standard: modelConnection.optional(),
+    advanced: modelConnection.optional(),
+  }).optional(),
   hostedTools: z.array(z.looseObject({ type: z.enum(["image_generation", "web_search", "web_search_preview"]) })).max(32).optional(),
   session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean(), savedImages: z.uint32().optional() }).optional(),
   benchmarkBudget: z.strictObject({ modelCalls: z.int().min(0).max(24), toolDispatches: z.int().min(0).max(20),
@@ -54,7 +73,6 @@ export const configuration = z.strictObject({
   developmentUsage: z.strictObject({ modelCalls: z.int().nonnegative(), toolDispatches: z.int().nonnegative(),
     inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional(),
   traceContents: z.boolean().optional(),
-  contextLimit: z.int().positive(),
   hasConversationSummary: z.boolean().optional(),
   unavailableMcp,
   desktopMemory: z.boolean().optional(),
@@ -71,6 +89,13 @@ export const configuration = z.strictObject({
     content: z.union([z.string(), z.array(contentBlock)]),
   })).min(1),
   mcpTools,
+}).transform((config, ctx) => {
+  const timeout = config.runtimeParameters.MODEL_TIMEOUT_S * 1000;
+  if ((config.modelTimeoutMs ?? 0) > timeout) {
+    ctx.addIssue({ code: "custom", message: "Model timeout exceeds the configured limit" });
+    return z.NEVER;
+  }
+  return { ...config, modelTimeoutMs: config.modelTimeoutMs ?? timeout };
 });
 export type Configuration = z.infer<typeof configuration>;
 export type Emit = (frame: Record<string, unknown>) => Promise<void>;

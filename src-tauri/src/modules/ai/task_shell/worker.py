@@ -174,13 +174,17 @@ def command(request):
         node = ["--ro-bind", "/run/tools-desktop-node", "/usr/local/bin/node",
                 "--symlink", "node", "/usr/local/bin/nodejs",
                 "--ro-bind-try", "/usr/share/nodejs", "/usr/share/nodejs"]
+    # Apply user values after defaults. Skill-specific bindings below stay authoritative.
+    environment = []
+    for key, value in request.get("environment", {}).items():
+        environment.extend(["--setenv", key, value])
     args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
             "--cap-drop", "ALL", "--clearenv", *network, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/work", "--setenv", "LC_ALL", "C.UTF-8",
             "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
             "--setenv", "npm_config_cache", "/tmp/cache/npm",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-            "--setenv", "PYTEST_ADDOPTS", "-o cache_dir=/tmp/cache/pytest",
+            "--setenv", "PYTEST_ADDOPTS", "-o cache_dir=/tmp/cache/pytest", *environment,
             "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
             "--ro-bind-try", "/usr/lib64", "/usr/lib64", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",

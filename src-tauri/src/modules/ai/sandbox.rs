@@ -84,6 +84,7 @@ pub(super) struct Sandbox {
     partial: bool,
     listing_truncated: bool,
     shell: TaskShell,
+    command_timeouts: Option<(u64, u64)>,
 }
 pub(super) struct Scope<'a> {
     pub project: Option<&'a Arc<ProjectRun>>,
@@ -476,6 +477,17 @@ fn receipt(files: &Files) -> AppResult<Value> {
 }
 
 impl Sandbox {
+    pub(super) fn set_command_timeouts(&mut self, params: super::agent_settings::HostParameters) {
+        self.command_timeouts = Some((
+            u64::from(params.project_command_timeout_s) * 1000,
+            u64::from(params.sandbox_command_timeout_s) * 1000,
+        ));
+    }
+
+    pub(super) fn set_environment(&mut self, environment: BTreeMap<String, String>) {
+        self.shell.environment = environment;
+    }
+
     pub(super) fn is_staging(&self) -> bool {
         self.staging
     }
@@ -1402,10 +1414,13 @@ impl Sandbox {
             }
             _ => {}
         }
-        let max_timeout_ms = if is_execute && scope.project.is_some() {
-            60_000
-        } else {
+        let (project_ms, scratch_ms) = self.command_timeouts.unwrap_or((60_000, 5_000));
+        let max_timeout_ms = if !is_execute {
             5_000
+        } else if scope.project.is_some() {
+            project_ms
+        } else {
+            scratch_ms
         };
         let timeout_ms = match requested_timeout_ms {
             Some(ms) if (1..=60_000).contains(&ms) => ms.min(max_timeout_ms),

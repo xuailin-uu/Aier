@@ -42,6 +42,7 @@ describe("UI performance diagnostics", () => {
   it("removes queries/fragments and accepts only known application routes", async () => {
     const m = await import("./ui-performance");
     expect(m.performanceRoute("/api?token=private#secret")).toBe("/api");
+    expect(m.performanceRoute("/settings/ai/agent")).toBe("/settings/ai/agent");
     expect(m.performanceRoute("/settings/ai/general")).toBe("/settings/ai/general");
     expect(m.performanceRoute("https://private.invalid/api")).toBeNull();
     expect(m.performanceRoute("/unknown/private")).toBeNull();

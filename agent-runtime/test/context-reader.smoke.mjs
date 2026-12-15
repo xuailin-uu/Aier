@@ -393,3 +393,126 @@ for (const invalid of ["json", "scope", "tool", "size", "id"]) for (const correc
     assert.match(JSON.stringify(server.requests.at(-1).body.messages), /Independent evidence/);
   });
 }
+
+test("per-assignment routing uses the configured provider, protocol, budget and user instructions", async t => {
+  const child = await provider(() => sse("responses", { text: "verified by child" }));
+  t.after(() => child.close());
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] }, { text: "parent delivered" },
+  ], {
+    userInstructions: "USER_RULE_123",
+    delegationModels: {
+      light: { model: "small-reader", format: "responses", baseUrl: child.url, apiKey: "child-fixture",
+        parameters: { max_output_tokens: 300, instructions: "UNTRUSTED", previous_response_id: "private-id" },
+        contextLimit: 32000, supportsVision: false },
+    },
+  });
+  assert.equal(result.text, "parent delivered", JSON.stringify(result.frames.slice(-3)));
+  assert.equal(result.requests.length, 2);
+  assert.ok(result.requests.every(body => body.model === "fixture-model" && body.messages[0].content.includes("USER_RULE_123")));
+  assert.equal(child.requests.length, 1);
+  const { body } = child.requests[0];
+  assert.equal(body.model, "small-reader");
+  assert.equal(body.max_output_tokens, 300);
+  assert.match(body.instructions, /USER_RULE_123/);
+  assert.doesNotMatch(JSON.stringify(body), /UNTRUSTED|private-id|child-fixture/);
+  assert.doesNotMatch(JSON.stringify(result.frames), /child-fixture|USER_RULE_123/);
+});
+
+test("routing distinguishes role, effort and workload and leaves unconfigured tiers on the main model", async t => {
+  const { delegationTier } = await import("../dist/test-modules/context-reader.js");
+  assert.equal(delegationTier("context-reader", "读取一个文件"), "light");
+  assert.equal(delegationTier("researcher", "比较两个来源"), "standard");
+  assert.equal(delegationTier("context-reader", "分析死锁根因"), "advanced");
+  assert.equal(delegationTier("verifier", "验证所有模块"), "advanced");
+  assert.equal(delegationTier("context-reader", "查".repeat(1800)), "advanced");
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] }, { text: "main at work" }, { text: "done" },
+  ], { delegationModels: {} });
+  assert.equal(result.text, "done");
+  assert.equal(result.requests[1].model, "fixture-model");
+});
+
+test("parallel assignments select different tiers without changing the parent model or sharing history", async t => {
+  const standard = await provider(() => sse("chatCompletions", { text: "sources compared" }));
+  t.after(() => standard.close());
+  const advanced = await provider(() => sse("anthropicMessages", { text: "root cause checked" }));
+  t.after(() => advanced.close());
+  const result = await run(t, "responses", [
+    { calls: [
+      { id: "call_sources", name: "task", args: { subagent_type: "researcher", description: "比较两个来源 SOURCE_ONLY" } },
+      { id: "call_review", name: "task", args: { subagent_type: "verifier", description: "分析并发问题的根因 REVIEW_ONLY" } },
+    ] },
+    { text: "both reports received" },
+  ], {
+    userInstructions: "BOTH_READERS",
+    delegationModels: {
+      standard: { model: "research-medium", format: "chatCompletions", baseUrl: standard.url,
+        apiKey: "standard-key", parameters: { max_tokens: 450 }, contextLimit: 32000 },
+      advanced: { model: "review-large", format: "anthropicMessages", baseUrl: advanced.url,
+        apiKey: "advanced-key", parameters: { max_tokens: 900 }, contextLimit: 64000 },
+    },
+  });
+  assert.equal(result.text, "both reports received", JSON.stringify(result.frames.slice(-3)));
+  assert.deepEqual(result.requests.map(body => body.model), ["fixture-model", "fixture-model"]);
+  assert.deepEqual(standard.requests.map(({ body }) => [body.model, body.max_tokens]), [["research-medium", 450]]);
+  assert.deepEqual(advanced.requests.map(({ body }) => [body.model, body.max_tokens]), [["review-large", 900]]);
+  for (const [server, own, other] of [[standard, /SOURCE_ONLY/, /REVIEW_ONLY/], [advanced, /REVIEW_ONLY/, /SOURCE_ONLY/]]) {
+    const payload = JSON.stringify(server.requests[0].body);
+    assert.match(payload, own);
+    assert.match(payload, /BOTH_READERS/);
+    assert.doesNotMatch(payload, other);
+  }
+  const finalInput = JSON.stringify(result.requests[1].input);
+  assert.match(finalInput, /sources compared/);
+  assert.match(finalInput, /root cause checked/);
+  assert.doesNotMatch(JSON.stringify(result.frames), /standard-key|advanced-key|BOTH_READERS/);
+});
+
+test("runtime preferences disable delegation and cap the next run even for an explicit request", async t => {
+  const messages = [{ role: "user", content: "请使用两个子智能体分析" }];
+  const disabled = await run(t, "chatCompletions", [{ text: "solo" }],
+    { messages, runtimeParameters: { MAX_SUBAGENTS: 0 } });
+  assert.equal(disabled.text, "solo");
+  assert.ok(!disabled.requests[0].tools.some(tool => tool.function.name === "task"));
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] }, { text: "一".repeat(500) }, { text: "single report" },
+  ], { messages, runtimeParameters: { MAX_SUBAGENTS: 1, READER_REPORT_CHARS: 87 } });
+  assert.equal(result.text, "single report");
+  assert.deepEqual(result.requests[0].tools.map(tool => tool.function.name), ["task"]);
+  assert.ok(!result.requests.at(-1).tools.some(tool => tool.function.name === "task"));
+  assert.equal(result.frames.find(f => f.call?.name === "task" && f.call.status === "completed").call.output.length, 87);
+});
+
+test("a serial delegation preference queues two independent assignments", async t => {
+  let active = 0, peak = 0;
+  const child = await provider(async () => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    active--;
+    return sse("chatCompletions", { text: "verified" });
+  });
+  t.after(() => child.close());
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate, { ...delegate, id: "second", args: { ...delegate.args, description: "Read the project README." } }] },
+    { text: "joined" },
+  ], { runtimeParameters: { MAX_PARALLEL_SUBAGENTS: 1 },
+    delegationModels: { light: { model: "reader", format: "chatCompletions", baseUrl: child.url, apiKey: "test",
+      parameters: {}, contextLimit: 32000 } } });
+  assert.equal(result.text, "joined");
+  assert.equal(child.requests.length, 2);
+  assert.equal(peak, 1);
+});
+
+test("runtime preferences enforce model and tool budgets before dispatch", async t => {
+  const model = await run(t, "chatCompletions", [
+    { calls: [{ id: "clock", name: "current_datetime", args: {} }] }, { text: "over budget" },
+  ], { runtimeParameters: { MAX_MODEL_CALLS: 1 } });
+  assert.equal(model.requests.length, 1);
+  assert.equal(model.frames.at(-1).code, "ai.agent_step_limit");
+  const tools = await run(t, "chatCompletions", [
+    { calls: ["a", "b"].map(id => ({ id, name: "current_datetime", args: {} })) },
+  ], { runtimeParameters: { MAX_TOOL_CALLS: 1 } });
+  assert.equal(tools.frames.filter(f => f.call?.status === "running").length, 1);
+  assert.equal(tools.frames.at(-1).code, "ai.agent_step_limit");
+});

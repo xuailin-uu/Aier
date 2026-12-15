@@ -93,6 +93,7 @@ export const routeLabels = new Map<string, string>([
   ["/settings", "设置"],
   ["/settings/appearance", "外观设置"],
   ["/settings/sync", "同步设置"],
+  ["/settings/ai/agent", "智能体配置"],
   ["/settings/ai/providers", "模型供应商"],
   ["/settings/ai/models", "模型池"],
   ["/settings/ai/web-search", "联网搜索"],

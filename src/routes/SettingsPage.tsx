@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Bot,
   RefreshCw,
   Cpu,
   Database,
@@ -103,6 +104,7 @@ const settingsNavigationGroups = [
     label: "AI",
     items: [
       { icon: Settings2, label: "通用", path: "/settings/ai/general" },
+      { icon: Bot, label: "智能体配置", path: "/settings/ai/agent" },
       { icon: ServerCog, label: "模型供应商", path: "/settings/ai/providers" },
       { icon: Cpu, label: "模型池", path: "/settings/ai/models" },
       { icon: Puzzle, label: "插件", path: "/settings/ai/plugins" },

@@ -82,14 +82,18 @@ pub(crate) fn validate_path(path: &str) -> AppResult<()> {
 }
 #[derive(Default)]
 pub(super) struct TaskShell {
+    pub(super) environment: std::collections::BTreeMap<String, String>,
     child: Option<Child>,
 }
 impl TaskShell {
     pub(super) async fn exchange<T: serde::de::DeserializeOwned>(
         &mut self,
-        frame: Value,
+        mut frame: Value,
     ) -> AppResult<T> {
         let _permit = acquire_slot()?;
+        if !self.environment.is_empty() && !frame["command"].is_null() {
+            frame["environment"] = serde_json::json!(self.environment);
+        }
         // The worker enforces the command deadline. Leave time for WSL startup,
         // collection and receipt delivery before timing out the private pipe.
         let command_ms = frame["timeoutMs"]
@@ -100,7 +104,6 @@ impl TaskShell {
         // The live benchmark has an offline dependency set and no access to the host drives.
         #[cfg(test)]
         let frame = {
-            let mut frame = frame;
             if let Ok(deps) = std::env::var("TOOLBOX_T08_PYTHON_DEPS") {
                 frame["acceptancePython"] = serde_json::json!(deps);
                 frame["network"] = serde_json::json!(false);

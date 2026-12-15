@@ -419,6 +419,7 @@ pub enum DiagnosticOutcome {
 // must not shorten the other model's wait. The worker owns the hard deadline.
 #[derive(Default)]
 struct ProtocolWait {
+    model_timeout: Option<Duration>,
     models: HashSet<u32>,
     retrying: u8,
 }
@@ -450,7 +451,9 @@ impl ProtocolWait {
         if self.models.is_empty() && self.retrying == 0 {
             Duration::from_secs(90)
         } else {
-            super::service::AGENT_MODEL_TIMEOUT + Duration::from_secs(15)
+            self.model_timeout
+                .unwrap_or(super::service::AGENT_MODEL_TIMEOUT)
+                + Duration::from_secs(15)
         }
     }
 }
@@ -1021,6 +1024,7 @@ where
         plan_mode,
         delegation_web_search,
     } = launch;
+    let params = chat.1.agent_settings.host_parameters()?;
     let image_chat = image_model.map(|model| (chat.0, chat.1, model));
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
@@ -1042,6 +1046,9 @@ where
         }
     };
     let mut sandbox = super::sandbox::Sandbox::default();
+    let environment = chat.1.agent_settings.shell_environment();
+    sandbox.set_environment(environment.clone());
+    sandbox.set_command_timeouts(params);
     let mut skill_session = None;
     #[cfg(all(test, windows))]
     if let (Some(project), Some(store)) = (&project, journal)
@@ -1103,7 +1110,10 @@ where
         let mut next_trace_part = 0_u32;
         let mut failed_step: Option<AppErrorDto> = None;
         let mut mcp_request_ids = std::collections::HashSet::new();
-        let mut wait = ProtocolWait::default();
+        let mut wait = ProtocolWait {
+            model_timeout: Some(Duration::from_secs(params.model_timeout_s.into())),
+            ..Default::default()
+        };
         let mut idle_window = wait.window();
         let mut idle = tokio::time::Instant::now() + idle_window;
         let mut line = Vec::new();
@@ -1591,14 +1601,18 @@ where
                             "提问不属于当前工具调用",
                         ));
                     }
-                    let (output, is_error) = if question_batches >= 8 {
+                    let (output, is_error) = if question_batches >= params.max_question_batches {
                         (
                             "Question budget reached. Continue using available information."
                                 .to_string(),
                             true,
                         )
                     } else {
-                        match QuestionSession::new(id.to_string(), questions) {
+                        match QuestionSession::with_timeout(
+                            id.to_string(),
+                            questions,
+                            Duration::from_secs(params.question_timeout_s.into()),
+                        ) {
                             Ok(session) => {
                                 let session = Arc::new(session);
                                 question_batches += 1;
@@ -1691,6 +1705,7 @@ where
                             &scope,
                             launch.user_message,
                             launch.resume,
+                            params.max_active_skills as usize,
                             available,
                         )
                         .await;
@@ -1790,11 +1805,11 @@ where
                             continue;
                         };
                         reads.push(async move {
-                            let result = match tokio::time::timeout(Duration::from_secs(18), search.search(&query)).await {
-                                Ok(Ok(results)) => Ok(serde_json::json!(results.into_iter().take(5).map(|item| {
+                            let result = match tokio::time::timeout(Duration::from_secs(params.search_timeout_s.into()), search.search(&query)).await {
+                                Ok(Ok(results)) => Ok(serde_json::json!(results.into_iter().take(params.search_results as usize).map(|item| {
                                     serde_json::json!({
                                         "url": item.url, "title": item.title, "publishedAt": item.published_at,
-                                        "snippet": item.snippet.chars().take(400).collect::<String>(),
+                                        "snippet": item.snippet.chars().take(params.search_snippet_chars as usize).collect::<String>(),
                                     })
                                 }).collect::<Vec<_>>())),
                                 Ok(Err(error)) => Err(error),
@@ -1913,6 +1928,7 @@ where
                             managing.store(true, std::sync::atomic::Ordering::Release);
                             let result = super::windows_command::dispatch(
                                 &scope,
+                                (&environment, params.windows_command_timeout_s),
                                 &call_id,
                                 &arguments,
                                 user_message,
@@ -2211,7 +2227,9 @@ where
                             )?;
                         } else {
                             finish_tool(&mut active_tools, call)?;
-                            if call.output.as_ref().is_some_and(|text| text.len() > 4096) {
+                            if call.output.as_ref().is_some_and(|text| {
+                                text.len() > params.evidence_threshold_bytes as usize
+                            }) {
                                 completed_evidence.insert(call.id.clone());
                             }
                         }
@@ -2428,7 +2446,7 @@ fn runtime_error(code: &str) -> AppErrorDto {
         "ai.agent_timeout" => ("ai.agent_timeout", "Agent 响应超时"),
         "ai.agent_model_timeout" => (
             "ai.agent_model_timeout",
-            "等待模型响应超过 6 分钟，已保留确认的进度",
+            "模型请求达到设定的超时时限，已保留确认的进度",
         ),
         "ai.context_compression_invalid_output" => (
             "ai.context_compression_invalid_output",
@@ -2514,6 +2532,9 @@ mod runtime_path_tests {
         assert_eq!(wait.window(), Duration::from_secs(375));
         wait.reconnect(0);
         assert_eq!(wait.window(), Duration::from_secs(90));
+        wait.model_timeout = Some(Duration::from_secs(720));
+        wait.model(26, &Started).unwrap();
+        assert_eq!(wait.window(), Duration::from_secs(735));
         let error = super::runtime_error("ai.agent_model_timeout");
         assert!(error.retryable);
         assert_ne!(error.code, "ai.agent_operation_uncertain");

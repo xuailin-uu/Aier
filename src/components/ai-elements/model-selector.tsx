@@ -18,12 +18,16 @@ export function ModelSelectorTrigger(props: ModelSelectorTriggerProps) {
 
 export type ModelSelectorContentProps = ComponentProps<typeof Dialog.Content> & {
   title?: ReactNode;
+  shouldFilter?: boolean;
+  initialModelId?: string | null;
 };
 
 export function ModelSelectorContent({
   children,
   className,
   title = "选择模型",
+  shouldFilter = true,
+  initialModelId,
   ...props
 }: ModelSelectorContentProps) {
   return (
@@ -35,7 +39,8 @@ export function ModelSelectorContent({
         {...props}
       >
         <Dialog.Title className="sr-only">{title}</Dialog.Title>
-        <Command className="ai-element-model-selector__command" label="模型选择器">
+        <Command className="ai-element-model-selector__command" label="模型选择器"
+          defaultValue={initialModelId ?? ""} shouldFilter={shouldFilter}>
           {children}
         </Command>
         <Dialog.Close className="ai-element-model-selector__close" aria-label="关闭模型选择器">

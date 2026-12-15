@@ -1104,13 +1104,14 @@ impl AiInvocationService {
             blocking_slots,
         } = request;
         let read_only_command = security_review || plan_mode;
+        let params = image_chat.1.agent_settings.host_parameters()?;
         tracing::info!(target: "ai_agent::diagnostics", stage = "acquire_slots",
             selected_mcp_services = mcp_plugin_ids.len(), "Agent preparation");
         let _network_slot = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
             _ = self.shutdown.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "应用正在退出")),
-            result = tokio::time::timeout(Duration::from_secs(10), self.request_slots.acquire()) => result
+            result = tokio::time::timeout(Duration::from_secs(params.slot_timeout_s.into()), self.request_slots.acquire()) => result
                 .map_err(|_| AppErrorDto::new("ai.agent_busy", "等待模型并发槽超时").retryable())?
                 .map_err(|_| AppErrorDto::new("ai.cancelled", "AI 服务已关闭"))?,
         };
@@ -1195,14 +1196,17 @@ impl AiInvocationService {
                         .collect_page_tools(
                             mcp_plugin_ids,
                             cancellation,
-                            tokio::time::Instant::now() + Duration::from_secs(30),
+                            tokio::time::Instant::now()
+                                + Duration::from_secs(params.mcp_prepare_timeout_s.into()),
                             Some(&mut unavailable),
                         )
                         .await?,
                 )
             } else {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                let deadline = tokio::time::Instant::now()
+                    + Duration::from_secs(params.dependency_timeout_s.into());
                 match super::agent_retry::read(
+                    params,
                     cancellation,
                     |attempt| on_event(super::agent::AgentEvent::Reconnecting { attempt }),
                     |until| {
@@ -1266,7 +1270,8 @@ impl AiInvocationService {
             "format": credentials.provider.api_format,
             "parameters": body,
             "hostedTools": hosted_tools,
-            "modelTimeoutMs": AGENT_MODEL_TIMEOUT.as_millis(),
+            "modelTimeoutMs": u64::from(params.model_timeout_s) * 1000,
+            "runtimeParameters": &image_chat.1.agent_settings.parameters,
             "supportsVision": model.config.capabilities.supports_vision,
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
@@ -1285,7 +1290,9 @@ impl AiInvocationService {
         });
         #[cfg(test)]
         {
-            configuration["modelTimeoutMs"] = json!(self.agent_model_timeout.as_millis());
+            if self.agent_model_timeout != AGENT_MODEL_TIMEOUT {
+                configuration["modelTimeoutMs"] = json!(self.agent_model_timeout.as_millis());
+            }
         }
         if !unavailable.is_empty() {
             configuration["unavailableMcp"] = json!(unavailable);
@@ -1313,6 +1320,59 @@ impl AiInvocationService {
         }
         if let Some(context) = project_context {
             configuration["project"] = context;
+        }
+        let settings = &image_chat.1.agent_settings;
+        if !settings.instructions.trim().is_empty() {
+            configuration["userInstructions"] = json!(settings.instructions.trim());
+        }
+        if !read_only_command {
+            for (tier, id) in settings.tiers() {
+                // Deleting an optional model must not strand unrelated main conversations.
+                let child = match self.resolve_chat_model(Some(id)).await {
+                    Ok(child) => child,
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "ai.model_not_found" | "ai.model_category_mismatch"
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let provider = self
+                    .repository
+                    .provider_credentials(&child.provider_id)
+                    .await?;
+                let format = provider.provider.api_format;
+                let mut parameters =
+                    build_text_request_body(format, &child.model_id, "", &child.config, &options)?;
+                if let Some(fields) = parameters.as_object_mut() {
+                    fields.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "max_output_tokens"
+                                | "max_tokens"
+                                | "temperature"
+                                | "top_p"
+                                | "top_k"
+                                | "seed"
+                                | "reasoning_effort"
+                                | "thinking"
+                                | "reasoning"
+                        )
+                    });
+                }
+                configuration["delegationModels"][tier] = json!({
+                    "model": child.model_id,
+                    "baseUrl": provider.provider.base_url,
+                    "apiKey": provider.api_key.as_str(),
+                    "format": format,
+                    "contextLimit": child.config.effective_chat_context_window(),
+                    "supportsVision": child.config.capabilities.supports_vision,
+                    "parameters": parameters
+                });
+            }
         }
         // Never log configuration; credentials travel only over the inherited stdin pipe.
         let encoded =

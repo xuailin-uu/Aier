@@ -3,7 +3,7 @@ import { convertToOpenAITool } from "@langchain/core/utils/function_calling";
 import { Command } from "@langchain/langgraph";
 import { createMiddleware } from "langchain";
 import { z } from "zod";
-import { AgentFailure, errorCode, isControlFailure, TOOL_RETRY, type Configuration } from "./protocol.js";
+import { runtimeDefaults, AgentFailure, errorCode, isControlFailure, TOOL_RETRY, type Configuration } from "./protocol.js";
 import { contextMessageTokens } from "./context-usage.js";
 
 const summarySchema = z.object({ version: z.literal(1), through: z.int().positive(), lastId: z.string(), text: z.string() });
@@ -30,8 +30,10 @@ function retained(history: BaseMessage[], through: number, user: number) {
 }
 
 export function contextMiddleware(options: {
+  params?: typeof runtimeDefaults;
   systemText: string; limit: number; output: number; allowed: Set<string>;
   format: Configuration["format"];
+  includeReasoning?: boolean;
   signal: AbortSignal;
   replayable: boolean;
   optionalFailure: (error: unknown, source: string) => Promise<void>;
@@ -39,6 +41,7 @@ export function contextMiddleware(options: {
   skillContext?: (budget: number) => string;
   memorySnapshot?: () => Promise<string>;
 }) {
+  const params = options.params ?? runtimeDefaults;
   let baseBudget: number | undefined;
   let memoryAvailable = true;
   let summaryAvailable = true;
@@ -47,7 +50,7 @@ export function contextMiddleware(options: {
     for (const char of text) tokens += char.codePointAt(0)! < 128 ? 0.25 : 2;
     return Math.ceil(tokens);
   };
-  const messageTokens = (message: BaseMessage) => contextMessageTokens(message, options.format);
+  const messageTokens = (message: BaseMessage) => contextMessageTokens(message, options.format, options.includeReasoning);
   const tokens = (messages: BaseMessage[]) => Math.ceil(messages.reduce((size, m) => size + messageTokens(m), 0));
   const boundToolHistory = (messages: BaseMessage[], budget: number) => {
     const bounded = [...messages];
@@ -104,7 +107,7 @@ export function contextMiddleware(options: {
       if (baseBudget === undefined) {
         const declarations = original.tools.filter(t => "name" in t && options.allowed.has(t.name as string)).map(t => convertToOpenAITool(t));
         // Match the host estimate for predominantly ASCII schema/prompt text and CJK project rules.
-        baseBudget = options.limit - options.output - 1024 - fixedTokens(options.systemText + JSON.stringify(declarations));
+        baseBudget = options.limit - options.output - params.CONTEXT_RESERVE_TOKENS - fixedTokens(options.systemText + JSON.stringify(declarations));
       }
       const history = original.messages;
       const user = history.findLastIndex(m => HumanMessage.isInstance(m) && !m.id?.startsWith("steer:"));
@@ -124,7 +127,7 @@ export function contextMiddleware(options: {
       const memoryCost = fixedTokens(projection);
       const includeMemory = memoryCost <= baseBudget - tokens(essential);
       const remaining = baseBudget - (includeMemory ? memoryCost : 0);
-      const skills = options.skillContext?.(Math.min(16_384, Math.floor((remaining - tokens(essential)) * 0.9))) ?? "";
+      const skills = options.skillContext?.(Math.min(params.SKILL_CONTEXT_TOKENS, Math.floor((remaining - tokens(essential)) * 0.9))) ?? "";
       const includedMemory = includeMemory ? projection : "";
       const request = { ...original, modelSettings: { ...original.modelSettings, desktopMemory: includedMemory + skills, contextMemoryText: includedMemory } };
       const budget = remaining - Math.ceil(Buffer.byteLength(skills));
@@ -177,8 +180,8 @@ export function contextMiddleware(options: {
       try {
         for (let pass = 0; position < bytes.length; pass++) {
           const prefix = "Existing summary:\n" + text + "\nNew records:\n";
-          const available = 2 * (options.limit - options.output - 1024) - Buffer.byteLength(summaryInstruction + prefix);
-          if (available < 256 || pass >= 32) throw new AgentFailure("ai.context_length_exceeded");
+          const available = 2 * (options.limit - options.output - params.CONTEXT_RESERVE_TOKENS) - Buffer.byteLength(summaryInstruction + prefix);
+          if (available < 256 || pass >= params.SUMMARY_PASSES) throw new AgentFailure("ai.context_length_exceeded");
           let stop = Math.min(bytes.length, position + available);
           while (stop < bytes.length && (bytes[stop] & 0xc0) === 0x80) stop--;
           text = (await options.summarize(prefix + bytes.toString("utf8", position, stop), summaryInstruction)).trim();

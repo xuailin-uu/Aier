@@ -4096,3 +4096,94 @@ async fn agent_selected_hosted_images_roundtrip() {
 #[cfg(windows)]
 #[path = "mcp_live_tests.rs"]
 mod mcp_live_tests;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, isolated SQLite and local HTTP fixture"]
+async fn saved_runtime_parameters_apply_on_next_start_and_do_not_change_the_active_run() {
+    let (base, requests, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let mut settings = chat.agent_settings().await.unwrap();
+    settings.parameters.insert("MAX_SUBAGENTS".into(), 0);
+    settings.parameters.insert("MAX_MODEL_CALLS".into(), 1);
+    chat.save_agent_settings(&ai, settings.clone())
+        .await
+        .unwrap();
+    let start = |text: &str| {
+        chat.start_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, text),
+            Channel::new(|_| Ok(())),
+        )
+    };
+    let first = start("ask for the clock").await.unwrap();
+    settings.parameters.clear();
+    settings.parameters.insert("MAX_SUBAGENTS".into(), 3);
+    chat.save_agent_settings(&ai, settings).await.unwrap();
+    let limited = terminal_message(&chat, &first).await;
+    let next = start("plain benchmark fixture").await.unwrap();
+    let completed = terminal_message(&chat, &next).await;
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(limited.status, AiChatMessageStatus::Failed, "{limited:?}");
+    assert_eq!(
+        limited.agent_failure_code.as_deref(),
+        Some("ai.agent_step_limit")
+    );
+    assert_eq!(
+        completed.status,
+        AiChatMessageStatus::Completed,
+        "{completed:?}"
+    );
+    let captured = requests.lock();
+    assert_eq!(captured.len(), 2);
+    let delegated = |body: &Value| {
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "task")
+    };
+    assert!(!delegated(&captured[0]));
+    assert!(delegated(&captured[1]));
+    assert!(
+        captured[1]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("at most 3 subtask")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, isolated SQLite and local HTTP fixture"]
+async fn configured_agent_deadline_drains_the_worker_without_cancelling_the_conversation() {
+    let (base, _, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let mut settings = chat.agent_settings().await.unwrap();
+    settings.parameters.insert("TASK_TIMEOUT_S".into(), 1);
+    chat.save_agent_settings(&ai, settings).await.unwrap();
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "t11 offline fixture"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(message.status, AiChatMessageStatus::Failed, "{message:?}");
+    assert_eq!(
+        message.agent_failure_code.as_deref(),
+        Some("ai.agent_timeout"),
+        "{message:?}"
+    );
+}

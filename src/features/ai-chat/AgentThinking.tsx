@@ -459,7 +459,7 @@ export function AgentExecution({
   const trailingStatus = initialImage ? <ImageScanningStatus key="image" /> : reconnecting ? (
     <span key="reconnect" className="ai-chat-agent-current-stage" role="status">
       <Wifi aria-hidden="true" size={14} />
-      <span>正在重连（{reconnectAttempt}/5）</span>
+      <span>正在重连（第 {reconnectAttempt} 次）</span>
     </span>
   ) : null;
   const completed = status === "completed";

@@ -1,23 +1,23 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { AgentFailure, errorCode, type RunControl } from "./protocol.js";
+import { runtimeDefaults, AgentFailure, errorCode, type RunControl } from "./protocol.js";
 import type { ModelStream } from "./model.js";
 
 const transient = new Set(["ai.network_failed", "ai.model_dns_failed", "ai.agent_timeout", "ai.provider_unavailable", "ai.rate_limited"]);
 
-export function retryDelay(attempt: number, header: string | null, remaining: number, now = Date.now()) {
-  if (attempt > 5 || attempt < 1) return null;
+export function retryDelay(attempt: number, header: string | null, remaining: number, now = Date.now(), retries = runtimeDefaults.MODEL_RETRIES, baseMs = runtimeDefaults.RETRY_BASE_MS) {
+  if (attempt > retries || attempt < 1) return null;
   const value = header?.trim() ?? "";
   const seconds = /^\d+$/.test(value);
   const date = !seconds && /GMT$/.test(value) ? Date.parse(value) : NaN;
   const minimum = seconds ? Number(value) * 1000 : Number.isFinite(date) ? date - now : 0;
-  const delay = Math.max(500 * 2 ** (attempt - 1), minimum);
+  const delay = Math.max(baseMs * 2 ** (attempt - 1), minimum);
   return delay < remaining ? delay : null;
 }
 
 // Replay only this model invocation. A received chunk can contain partial tool arguments.
 export async function retryModelRequest<T>(
   control: RunControl, stream: ModelStream, budgetMs: number, invoke: () => Promise<T>,
-  beforeRetry: (error: unknown) => Promise<void>, allowLocalContinuation = false,
+  beforeRetry: (error: unknown) => Promise<void>, allowLocalContinuation = false, params = runtimeDefaults,
 ) {
   const deadline = performance.now() + budgetMs;
   const timeout = new AbortController();
@@ -45,7 +45,7 @@ export async function retryModelRequest<T>(
         if (!transient.has(code) || stream.receivedBytes !== initialBytes) throw error;
         const guarded = stream.nonReplayableRequests !== guardedAttempts;
         if (guarded && (!allowLocalContinuation || stream.continueFromLocalHistory)) throw error;
-        const delay = retryDelay(attempt + 1, stream.retryAfter, deadline - performance.now());
+        const delay = retryDelay(attempt + 1, stream.retryAfter, deadline - performance.now(), Date.now(), params.MODEL_RETRIES, params.RETRY_BASE_MS);
         if (delay === null) throw error;
         // Keep the original retry budget even when the next request must be
         // rebuilt without provider state or write-capable tools.

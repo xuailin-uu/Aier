@@ -221,6 +221,8 @@ export const commands = {
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent_Deserialize>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
 	controlAiAgentTask: (request: ControlAgentRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("control_ai_agent_task", { request })),
+	getAiAgentSettings: () => typedError<AiAgentSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_agent_settings")),
+	saveAiAgentSettings: (request: AiAgentSettings) => typedError<AiAgentSettings, AppErrorDto>(__TAURI_INVOKE("save_ai_agent_settings", { request })),
 	openAiMessageFile: (conversationId: string, path: string, target: ReplyFileTarget) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_ai_message_file", { conversationId, path, target })),
 	openAiMessageLink: (url: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_ai_message_link", { url })),
 	updateAiSideBrowser: (tabId: string, action: SideBrowserAction) => typedError<{
@@ -539,6 +541,12 @@ export type AgentDiffText = {
 	after: string,
 };
 
+export type AgentEnvironmentEntry = {
+	key: string,
+	value: string,
+	description: string,
+};
+
 export type AgentMcpToolName = {
 	serviceName: string,
 	toolName: string,
@@ -646,6 +654,15 @@ export type AgentToolCall_Serialize = {
 };
 
 export type AgentToolStatus = "running" | "completed" | "failed" | "interrupted";
+
+export type AiAgentSettings = {
+	instructions: string,
+	parameters?: { [key in string]: number },
+	environment: AgentEnvironmentEntry[],
+	lightModelId: string | null,
+	standardModelId: string | null,
+	advancedModelId: string | null,
+};
 
 export type AiApiFormat = "chatCompletions" | "responses" | "anthropicMessages";
 

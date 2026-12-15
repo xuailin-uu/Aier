@@ -225,3 +225,14 @@ test("parallel boundaries share one pause transition and resume or cancel togeth
     assert.deepEqual(states, cancel ? [true] : [true, false]);
   }
 });
+
+test("runtime parameter defaults, bounds and incompatible routing thresholds", async () => {
+  const { runtimeParameters } = await import("../dist/test-modules/protocol.js");
+  const defaults = runtimeParameters.parse({});
+  assert.equal(defaults.MAX_SUBAGENTS, 6);
+  assert.equal(defaults.MODEL_TIMEOUT_S, 360);
+  for (const patch of [{ NOT_SUPPORTED: 1 }, { MAX_SUBAGENTS: 7 }, { MAX_PARALLEL_READS: 0 },
+    { MODEL_TIMEOUT_S: "60" }, { MODEL_RETRIES: -1 }, { ADVANCED_TASK_CHARS: 32 }]) {
+    assert.equal(runtimeParameters.safeParse(patch).success, false);
+  }
+});

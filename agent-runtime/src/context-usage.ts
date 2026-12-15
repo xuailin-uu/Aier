@@ -33,9 +33,12 @@ function wireImageCount(messages: unknown): number {
 
 // The compactor keeps its existing text headroom and counts image blocks
 // without serializing their pixels into the text estimate.
-export function contextMessageTokens(message: BaseMessage, format: Configuration["format"]): number {
+export function contextMessageTokens(message: BaseMessage, format: Configuration["format"], includeReasoning = false): number {
   const assistant = AIMessage.isInstance(message);
   let textBytes = 12 + (assistant ? Buffer.byteLength(JSON.stringify(message.tool_calls ?? [])) : 0);
+  if (assistant && includeReasoning && typeof message.additional_kwargs.reasoning_content === "string") {
+    textBytes += Buffer.byteLength(message.additional_kwargs.reasoning_content);
+  }
   // The pinned Responses serializer drops image blocks from assistant messages.
   const sendsImages = !assistant || format !== "responses";
   const { content } = message;
@@ -78,6 +81,7 @@ export function contextUsage(body: Record<string, unknown>, history: BaseMessage
   if (Array.isArray(wireMessages)) {
     for (const message of wireMessages) {
       if (message?.role === "system" || message?.role === "developer") counts.system += jsonCost(message.content);
+      if (message?.role === "assistant") counts.chat += jsonCost(message.reasoning_content);
     }
   }
   // The selected memory projection lives inside instructions in all three

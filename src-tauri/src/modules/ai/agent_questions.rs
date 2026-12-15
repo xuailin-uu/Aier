@@ -108,6 +108,14 @@ pub(crate) fn stale() -> AppErrorDto {
 
 impl QuestionSession {
     pub fn new(id: String, questions: Vec<AgentQuestion>) -> AppResult<Self> {
+        Self::with_timeout(id, questions, WAIT)
+    }
+
+    pub(super) fn with_timeout(
+        id: String,
+        questions: Vec<AgentQuestion>,
+        wait: Duration,
+    ) -> AppResult<Self> {
         let mut titles = HashSet::new();
         if !(1..=4).contains(&questions.len())
             || !questions.iter().all(|q| {
@@ -135,9 +143,9 @@ impl QuestionSession {
                 questions,
                 command_details: None,
                 authorization_image: None,
-                expires_at_ms: chrono::Utc::now().timestamp_millis() + WAIT.as_millis() as i64,
+                expires_at_ms: chrono::Utc::now().timestamp_millis() + wait.as_millis() as i64,
             }),
-            deadline: Instant::now() + WAIT,
+            deadline: Instant::now() + wait,
             complete: Notify::new(),
         })
     }

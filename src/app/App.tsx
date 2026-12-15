@@ -9,7 +9,7 @@ import {
   workspaceNavigationItems,
 } from "../lib/workspace-navigation";
 import {
-  AiProvidersPage, AiGeneralSettingsPage, McpMarketPage, McpPluginsPage,
+  AiProvidersPage, AiGeneralSettingsPage, AiAgentSettingsPage, McpMarketPage, McpPluginsPage,
   AiModelsPage, WebSearchSettingsPage, TranslationSettingsPage,
   VectorDatabaseSettingsPage, ParserEngineSettingsPage,
 } from "../features/ai-settings/pages";
@@ -72,6 +72,14 @@ export function App() {
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
                   <RoutePerformance path="/settings/ai/general"><AiGeneralSettingsPage /></RoutePerformance>
+                </Suspense>
+              }
+            />
+            <Route
+              path="ai/agent"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <RoutePerformance path="/settings/ai/agent"><AiAgentSettingsPage /></RoutePerformance>
                 </Suspense>
               }
             />
