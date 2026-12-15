@@ -31,7 +31,7 @@ Rust 复用 `UserDataProtector`，只在内存中保存当前 Windows 用户 DPA
 - 远程 Streamable HTTP，作为首选；旧版两端点 SSE 仅作为显式兼容方案。
 - Windows Node 类型 MCPB，以及固定版本 npm 包；MCPB 会校验包内 `manifest.json`、Windows 兼容声明、`mcp_config`/`win32` 覆盖和 `user_config` 引用，下载后不得新增安装向导未展示的必填字段。安装前最多检测 PATH 中 64 个目录和一组本机 Node.js/npm（Node.js ≥22、npm ≥10，各探测最多 5 秒）；可用时以绝对路径调用该 npm CLI 自动安装。没有可用环境时，自动下载并校验隔离的 Node 24.20.0，使用其自带 npm。安装固定包版本到应用数据目录的独占插件目录，禁用生命周期脚本、审计与用户/全局 npm 配置，启用引擎检查；不执行全局安装、不读写仓库 `node_modules`。
 - 已安装 Docker Desktop 时可选择 digest 固定的 OCI/Docker 方案；未检测到 Docker 时不展示该选项。
-- 远程服务支持 OAuth 浏览器登录、Bearer/API Key 及清单声明的自定义机密请求头。密码、Token、OAuth client/token 数据只保存在 DPAPI 保护的字段中；前端只得到“是否已配置”，不接收明文。
+- 远程服务支持 OAuth 浏览器登录、Bearer/API Key 及清单声明的自定义机密请求头。已保存的密钥和 OAuth 令牌使用 DPAPI 保护。普通详情只含凭据配置状态和允许显示的掩码。OAuth 授权码、令牌和 PKCE 校验值由宿主处理。
 
 自动识别失败时，详情弹窗右侧的安装面板提供“手动配置安装”；没有支持方案时直接展开配置表单。安装期间左侧市场详情、仓库说明和版本信息保持可见并可切换，便于对照文档填写。用户可填写 npm 包名、固定版本、可选的包内启动入口、参数数组和环境变量名称，或 HTTPS Streamable HTTP/SSE 地址与请求头名称；下一步继续复用原安装、加密凭据与连接测试流程，不要求用户手动执行终端命令。npm 启动入口留空时依次读取 `package.json` 的 `bin` 和 `main`；存在多个 `bin` 时优先选择与包名一致的命令，仍无法识别时才要求填写包内相对文件路径。手动配置不依赖市场清单请求成功，不执行 Shell 字符串；参数/URL 中的变量和请求头值均在下一步作为机密字段填写。市场仍作为发现来源保存为 `lobeHub`，`manual/` 标识和安装向导区分手动配置，不修改既有数据库结构。
 
@@ -42,6 +42,36 @@ Firecrawl 的旧仓库 `mendableai/firecrawl-mcp-server` 精确映射到官方 `
 启用是持久选择，不等于常驻连接。启用前会创建一次临时连接，完成 MCP 初始化、兼容 ping、`tools/list`、`prompts/list`、`resources/list` 后立即关闭；停用不再发起连接。显式“测试连接”更新测试结果但不擅自改变启用选择；编辑使用候选配置先测试，失败时旧配置和凭据不变。卸载需一次性确认令牌，先取消并有界等待同插件操作，再删除数据库记录、DPAPI 凭据和独占安装目录。
 
 安装方案最多缓存 16 份并在 10 分钟后过期；最多同时执行 2 个安装/测试/授权/卸载生命周期操作。单次连接测试 30 秒，本地安装 10 分钟，OAuth 5 分钟；单进程内存上限 512 MiB，能力快照最多 512 项和 2 MiB，响应、stderr、参数、环境变量及配置字段均有硬上限。远程连接仅接受 HTTPS，禁用代理和重定向，并在连接前后拒绝私网、环回及保留地址；本地子进程清空环境后只注入 Windows 最小环境和清单声明字段，并纳入 Job Object 回收。
+
+### 安装后怎样继续连接
+
+| 场景 | 设置页操作 | 连接成功的依据 |
+| --- | --- | --- |
+| 本地 Node、MCPB 或容器 | 选择可用的安装方式，按清单填写必填项。手动添加 npm 包时先指定固定版本、环境变量名和启动参数，再填写变量值 | 本地进程通过 stdio 完成初始化并读取能力，不走远程 OAuth |
+| 公开远程服务 | 选择 Streamable HTTP 或旧版 SSE，访问方式选自动检测 | 服务在未携带凭据时完成握手 |
+| API Key 或自定义请求头 | 按提供商约定选择 X-API-Key、Bearer Token 或自定义请求头，下一步填写值。手动配置的 Authorization 自动补 Bearer，发布者声明原始 Authorization 字段时按说明填写完整值 | 使用实际请求头测试，失败保留插件，打开配置页修正。可选字段在高级配置内 |
+| 需要服务商网站 | 安装页点击带域名的“打开服务商说明”，从系统浏览器完成注册或申请密钥，再回到设置填写 | 只在清单有可用的 HTTPS 网站或仓库链接时提供。打开网页本身不算连接成功 |
+| 远程服务拒绝访问 | 安装记录先保持停用。支持 OAuth 时点击“登录并授权”，否则检查密钥、请求头及账号权限。没有声明 Authorization 的服务可补填 Bearer Token | 服务拒绝访问并不能证明支持 OAuth。授权发现、注册、回调、令牌交换、MCP 复测分别处理。复测通过后可在配置页点“启用服务” |
+
+若凭据放在 URL 中，请用占位符填写，例如 `https://example.com/mcp?api_key={API_KEY}`。下一步在密钥框中输入真实值。对于 api_key、access_token、client_secret 等常见凭据参数，解析器要求使用占位符，即使清单没有标注 isSecret，相关字段也按密钥处理。带机密变量的地址不作为 OAuth 浏览器登录入口。
+
+OAuth 默认尝试动态注册。提供商仅允许预注册时，需由其提供支持桌面环回地址和动态端口的公开客户端 ID。不要把 client secret、API Key 填进客户端 ID。若浏览器没有打开，在同一轮授权中点“重新打开浏览器”或“复制登录链接”，在本机浏览器完成同意。保持窗口打开，链接只供本人本次使用。取消、超时或关闭后需要重新发起。仅支持托管回调、固定地址、保密客户端或不支持 PKCE S256 的供应商可能需要其他接入方式。
+
+### 2026-12-15 实现和验证依据
+
+- [生产实践](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md) 第 1、2、4 节要求用户同意、凭据隔离、取消及重试有边界。文档的托管 Agent Auth 依赖已部署的回调端。桌面沿用 Rust 的 TaskRegistry、主窗口 IPC、凭据仓库和环回监听，登录会话独占插件操作。前端复用设置页 Select、ElementButton、SecretField、McpConfigFields 和现有主窗口外链命令。
+- [框架技术参考](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md) 第 4、6 节及[智能体异常处理](ts-agent/智能体异常处理.md) 第 2、7 节要求区分调用失败、连接失败和需要人介入。之前仅凭安装前的推荐标记决定是否自动授权，手动安装拿到 401 后没有继续入口，首次空连接也可结束回调。现在以保存后的实际测试结果引导配置，授权操作不重复安装。模型侧只收操作结果，不接收登录链接。
+- 对照 [MCP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) 与 [RFC 8252 第 7.3 节](https://datatracker.ietf.org/doc/html/rfc8252#section-7.3)，使用锁定的 rmcp 3.2.0 的 with_challenge、with_preregistered_client、handle_callback_url 和 PKCE。Streamable HTTP 保留本次测试的 Bearer challenge，用于资源元数据发现。SDK 的默认 HTTP 适配器会为部分请求单独建客户端，因此使用 new_with_oauth_http_client 让发现、注册、换令牌和刷新统一走禁用重定向和代理、校验目标、限制响应体的客户端。
+- Rust 只监听 127.0.0.1 临时端口，校验请求路径、Host、唯一 state 和结果参数。无关连接、错误 state、预连接断开不消耗授权机会。设置页通过一次性 Channel 接收登录链接与打开结果。新凭据复测通过后与能力快照一起写入。手填新 Authorization 时先在候选配置里移除旧 OAuth，避免旧令牌覆盖新值。安装限制与功能入口不变，见[后端规范](03-backend-standards.md)第 16.1、16.2 节。
+
+[逐项隔离测试结果](measurements/mcp-install-2026-12-15.csv)对应[注册表样本](../test/fixtures/mcp-registry-remotes.jsonl)和[自动化矩阵](../src-tauri/src/modules/mcp_plugins/install_matrix.rs)。从 [Official Registry](https://registry.modelcontextprotocol.io/v0.1/servers?limit=100&version=latest) 连续五页的 500 条记录中选取 120 个不同主机、不同服务名的 active 条目。优先覆盖 SSE 和请求头，保留名称、版本、单个 HTTPS 远程选项和相关请求头定义，不含账户数据。每个样本通过注册表和直接手动配置各安装一次，使用临时 SQLite、测试凭据保护器和本机 TLS 对端。验证初始化、ping、工具列表、启停状态、重复识别及卸载。27 个无声明请求头的 HTTP 样本由测试端注入 401，覆盖授权凭据拒绝、通过、手填错误令牌回滚及重新启用。另用模拟身份服务和真实环回端口验证登录。这些结果只证明客户端在隔离环境下的行为，不能推断各供应商线上可用性、特定账号权限或其实际授权方式。
+
+#### 复验范围
+
+- [手动安装界面验证脚本](../scripts/verify-mcp-manual-install.mjs)使用构建后的前端和隔离的 Chromium。所有请求由本机测试拦截，Tauri 接口由测试替身响应。120 个样本逐一选传输、填地址、选访问方式、验证密钥字段和最终请求。最后一项模拟浏览器未打开、重新打开、取消、重试、授权成功、启用。另在独立界面测试中检查复制登录链接、缺少必填值、禁用状态、键盘焦点、悬停、按下、选中与跟随系统切换明暗主题。
+- Rust 的 `registry_and_manual_install_matrix` 逐一执行安装，每个样本在单个环境下产生两次独立安装。临时 TLS 服务端只实现测试所需的 MCP 协议行为，响应中包含各自的服务名。测试校验服务身份和工具数量。仅测试构建使用任务局部的注册表响应和 TLS 对端，正式构建没有任何环回网络例外。
+- Windows 的 `offline_windows_manual_stdio_install` 使用临时目录内的离线测试包与真实 Node 运行时。缺少必填字段时检查数据库无新增记录。填写后执行安装、禁止生命周期脚本、注入指定环境变量、握手、读取工具、卸载，再检查数据库和独占目录。额外三个 Windows 用例检查服务选择、连接重用、停用、页面重开与进程清理。
+- 账号授权由隔离身份服务模拟。测试使用真实 TCP 环回端口，验证自动注册、预注册、PKCE、错误 state 后再收到正确回调、提前断开、拒绝、取消、端口回收和凭据切换。没有请求第三方生产服务、真实用户密钥或外部 AI，也没有在用户的默认浏览器里完成真实账号登录。
 
 ## 在 Agent 对话中管理 MCP
 

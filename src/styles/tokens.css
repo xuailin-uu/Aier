@@ -120,6 +120,10 @@
   --ai-chat-chart-series-2: var(--decorative-green);
   --ai-chat-chart-series-3: var(--decorative-purple);
   --ai-chat-chart-series-4: var(--decorative-rose);
+  --mcp-setup-gap: var(--space-3);
+  --mcp-market-description-fade: 2.5em;
+  --mcp-market-installed-background: var(--success);
+  --mcp-market-installed-foreground: var(--success-foreground);
   --settings-editor-hint: color-mix(in oklab, var(--muted-foreground) 96%, var(--card));
   --settings-parameter-track: color-mix(in oklab, var(--foreground) 13%, var(--card));
   --settings-parameter-input-width: 8rem;

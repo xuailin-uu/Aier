@@ -210,6 +210,7 @@ permissions = [
   "allow-read-ai-agent-diff-files",
   "allow-read-ai-agent-diff-text",
   "allow-list-ai-installed-skills",
+  "allow-list-ai-settings-skills",
   "allow-read-ai-agent-reply-screenshot",
   "allow-list-ai-generated-images",
   "allow-append-ai-chat-message",

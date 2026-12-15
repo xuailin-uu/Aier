@@ -150,7 +150,7 @@ export const commands = {
 	updateMcpPlugin: (request: UpdateMcpPluginRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("update_mcp_plugin", { request })),
 	setMcpPluginEnabled: (request: SetMcpPluginEnabledRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("set_mcp_plugin_enabled", { request })),
 	testMcpPluginConnection: (request: McpPluginOperationRequest) => typedError<McpPluginTestResult, AppErrorDto>(__TAURI_INVOKE("test_mcp_plugin_connection", { request })),
-	authorizeMcpPlugin: (request: AuthorizeMcpPluginRequest) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("authorize_mcp_plugin", { request })),
+	authorizeMcpPlugin: (request: AuthorizeMcpPluginRequest, onLink: Channel<McpAuthorizationLink>) => typedError<McpPluginDetail, AppErrorDto>(__TAURI_INVOKE("authorize_mcp_plugin", { request, onLink })),
 	selectMcpPluginPath: (request: SelectMcpPluginPathRequest) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("select_mcp_plugin_path", { request })),
 	previewUninstallMcpPlugin: (request: PreviewUninstallMcpPluginRequest) => typedError<McpPluginUninstallPreview, AppErrorDto>(__TAURI_INVOKE("preview_uninstall_mcp_plugin", { request })),
 	uninstallMcpPlugin: (request: UninstallMcpPluginRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("uninstall_mcp_plugin", { request })),
@@ -209,6 +209,7 @@ export const commands = {
 	after: string,
 } | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_diff_text", { conversationId, messageId, callId, path })),
 	listAiInstalledSkills: (conversationId: string) => typedError<InstalledSkill[], AppErrorDto>(__TAURI_INVOKE("list_ai_installed_skills", { conversationId })),
+	listAiSettingsSkills: (groupId: string | null) => typedError<InstalledSkill[], AppErrorDto>(__TAURI_INVOKE("list_ai_settings_skills", { groupId })),
 	readAiAgentReplyScreenshot: (conversationId: string, messageId: string, callId: string) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_reply_screenshot", { conversationId, messageId, callId })),
 	listAiGeneratedImages: (request: ListAiGeneratedImagesRequest) => typedError<AiGeneratedImagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_generated_images", { request })),
 	appendAiChatMessage: (request: AppendAiChatMessageRequest) => typedError<AiChatMessage_Serialize, AppErrorDto>(__TAURI_INVOKE("append_ai_chat_message", { request })),
@@ -1165,6 +1166,7 @@ export type ApplicationIcon = {
 export type AuthorizeMcpPluginRequest = {
 	ownerId: string,
 	pluginId: string,
+	clientId?: string | null,
 };
 
 export type BasicCreation = {
@@ -3142,6 +3144,11 @@ export type MarkItDownSettings = {
 	updatedAt: string,
 };
 
+export type McpAuthorizationLink = {
+	url: string,
+	opened: boolean,
+};
+
 export type McpCapabilityItem = {
 	name: string,
 	description: string | null,
@@ -3187,6 +3194,7 @@ export type McpInstallOption = {
 
 export type McpInstallPlan = {
 	planId: string,
+	websiteUrl?: string | null,
 	marketIdentifier: string,
 	canonicalName: string,
 	name: string,

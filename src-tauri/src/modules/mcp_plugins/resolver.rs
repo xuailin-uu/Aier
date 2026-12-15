@@ -410,6 +410,11 @@ impl McpInstallResolver {
         query: &[(&str, &str)],
         cancellation: &CancellationToken,
     ) -> AppResult<Value> {
+        #[cfg(test)]
+        if let Ok(entry) = super::install_matrix::REGISTRY.try_with(Clone::clone) {
+            assert_eq!(url.host_str(), Some("registry.modelcontextprotocol.io"));
+            return Ok(entry);
+        }
         let request = self.client.get(url).query(query);
         let response = tokio::select! {
             biased;
@@ -667,7 +672,7 @@ pub(crate) fn resolve_manual_install(
     )
 }
 
-fn manual_secret_field(id: &str, label: &str) -> McpConfigField {
+pub(super) fn manual_secret_field(id: &str, label: &str) -> McpConfigField {
     config_field(ConfigFieldDefinition {
         id: id.into(),
         label: label.into(),
@@ -927,7 +932,7 @@ fn parse_server_manifest(
             options.insert(option.public.id.clone(), option);
         }
     }
-    finish_plan(
+    let mut plan = finish_plan(
         PlanMetadata {
             market_identifier: market_identifier.into(),
             canonical_name,
@@ -938,7 +943,18 @@ fn parse_server_manifest(
             repository_url,
         },
         options,
-    )
+    )?;
+    plan.public.website_url = server
+        .get("websiteUrl")
+        .and_then(Value::as_str)
+        .filter(|url| {
+            url.len() <= 2048
+                && !url.contains('?')
+                && !url.chars().any(char::is_control)
+                && validate_download_url(url).is_ok()
+        })
+        .map(str::to_owned);
+    Ok(plan)
 }
 
 fn parse_official_remote(
@@ -1323,6 +1339,7 @@ fn finish_plan(
     let now = Utc::now();
     Ok(ResolvedInstallPlan {
         public: McpInstallPlan {
+            website_url: None,
             plan_id: uuid::Uuid::new_v4().to_string(),
             market_identifier: metadata.market_identifier,
             canonical_name: metadata.canonical_name,
@@ -1687,11 +1704,29 @@ fn field_from_manifest_value(
     })
 }
 
+pub(super) fn credential_name(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().replace(['-', '_'], "").as_str(),
+        "apikey" | "xapikey" | "token" | "accesstoken" | "authtoken" | "clientsecret" | "password"
+    )
+}
+
 fn url_template_fields(url: &str, variables: Option<&Value>) -> AppResult<Vec<McpConfigField>> {
+    let mut credentials = HashSet::new();
+    if let Ok(parsed) = Url::parse(url) {
+        for (key, value) in parsed.query_pairs() {
+            if credential_name(&key) {
+                credentials.extend(placeholders(&value)?);
+            }
+        }
+    }
     let definitions = variables.and_then(Value::as_object);
     placeholders(url)?
         .into_iter()
         .map(|id| {
+            if credential_name(&id) || credentials.contains(&id) {
+                return Ok(manual_secret_field(&id, &id));
+            }
             if let Some(definition) = definitions.and_then(|values| values.get(&id)) {
                 return Ok(field_from_manifest_value(id.clone(), &id, definition, true));
             }
@@ -2165,6 +2200,23 @@ fn validate_remote_template(value: &str) -> AppResult<()> {
     if value.len() > 4096 || value.chars().any(char::is_control) {
         return Err(resolver_error("remote_url_invalid", "远程 MCP 地址无效"));
     }
+    if let Ok(parsed) = Url::parse(value) {
+        for (key, query_value) in parsed.query_pairs() {
+            if credential_name(&key)
+                && !query_value.is_empty()
+                && !(value.contains(query_value.as_ref())
+                    && query_value
+                        .strip_prefix('{')
+                        .and_then(|v| v.strip_suffix('}'))
+                        .is_some_and(|id| validate_field_id(id).is_ok()))
+            {
+                return Err(resolver_error(
+                    "secret_in_url",
+                    "地址中的密钥请替换为 {API_KEY}，在下一步安全填写",
+                ));
+            }
+        }
+    }
     let sample = placeholders(value)?
         .into_iter()
         .fold(value.to_owned(), |url, field| {
@@ -2309,7 +2361,8 @@ fn validate_environment_name(value: &str) -> AppResult<()> {
 }
 
 fn validate_field_id(value: &str) -> AppResult<()> {
-    if value.is_empty()
+    if value.starts_with("__oauth_")
+        || value.is_empty()
         || value.len() > 128
         || !value.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
@@ -2595,6 +2648,19 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn credentials_in_remote_urls_require_secret_placeholders() {
+        let url = "https://example.org/mcp?api_key={credential}&region={region}";
+        validate_remote_template(url).unwrap();
+        let fields = url_template_fields(url, None).unwrap();
+        assert!(fields.iter().any(|f| f.id == "credential" && f.secret));
+        assert!(fields.iter().any(|f| f.id == "region" && !f.secret));
+        let err = validate_remote_template("https://example.org/mcp?access_token=unprotected")
+            .unwrap_err();
+        assert_eq!(err.code, "mcp_plugin.secret_in_url");
+        assert!(!err.message.contains("unprotected"));
     }
 
     #[test]

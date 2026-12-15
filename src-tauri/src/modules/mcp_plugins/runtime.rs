@@ -54,7 +54,9 @@ const TRANSPORT_CHANNEL_CAPACITY: usize = 16;
 const MAX_PROCESS_PARAMETER_UNITS: usize = 30_000;
 
 #[derive(Clone, Default)]
-pub(crate) struct McpRuntime;
+pub(crate) struct McpRuntime {
+    pub(super) challenge: std::sync::Arc<parking_lot::Mutex<Option<String>>>,
+}
 
 impl McpRuntime {
     pub async fn test(
@@ -85,6 +87,16 @@ impl McpRuntime {
                 )
             }
         };
+        // rmcp may report a closed transport instead of the original HTTP status.
+        let result =
+            if result.is_err() && self.challenge.lock().is_some() && !cancellation.is_cancelled() {
+                Err(runtime_error(
+                    "auth_required",
+                    "远程服务拒绝访问，请检查密钥、登录状态和账号权限",
+                ))
+            } else {
+                result
+            };
         let result = match cleanup_for_spec(spec).await {
             Ok(()) => result,
             Err(error) => Err(error),
@@ -145,8 +157,7 @@ impl McpRuntime {
             StoredLaunchSpec::Remote { url, headers } => {
                 let rendered_url = render_url_template(url, config, secrets)?;
                 let mut rendered_headers = render_headers(headers, config, secrets)?;
-                let url = guarded_remote_url(&rendered_url).await?;
-                let client = guarded_http_client(&url).await?;
+                let (url, client) = remote_connection(&rendered_url).await?;
                 let oauth_token = secrets.get("__oauth_access_token").cloned();
                 if oauth_token.is_some() {
                     rendered_headers.remove(&http::header::AUTHORIZATION);
@@ -182,10 +193,10 @@ impl McpRuntime {
                         if let Some(token) = oauth_token {
                             transport_config = transport_config.auth_header(token);
                         }
-                        let transport = StreamableHttpClientTransport::with_client(
-                            BoundedStreamableHttpClient::new(client, MAX_RESPONSE_BYTES),
-                            transport_config,
-                        );
+                        let mut http = BoundedStreamableHttpClient::new(client, MAX_RESPONSE_BYTES);
+                        http.challenge = self.challenge.clone();
+                        let transport =
+                            StreamableHttpClientTransport::with_client(http, transport_config);
                         let service = ()
                             .serve_with_ct(transport, cancellation.clone())
                             .await
@@ -858,7 +869,15 @@ fn render_headers(
         let name: HeaderName = name
             .parse()
             .map_err(|_| runtime_error("header_invalid", "MCP 请求头名称无效"))?;
-        let rendered = render_template(&header.value, config, secrets)?;
+        let mut rendered = render_template(&header.value, config, secrets)?;
+        if name == http::header::AUTHORIZATION
+            && header.value.starts_with("Bearer {")
+            && rendered
+                .get(..14)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Bearer Bearer "))
+        {
+            rendered.drain(..7);
+        }
         if rendered.is_empty() {
             continue;
         }
@@ -989,6 +1008,16 @@ fn percent_encode(value: &str) -> String {
             }
         })
         .collect()
+}
+
+async fn remote_connection(value: &str) -> AppResult<(Url, reqwest::Client)> {
+    #[cfg(test)]
+    if let Ok(pair) = super::install_matrix::REMOTE.try_with(|remote| remote.connect(value)) {
+        return Ok(pair);
+    }
+    let url = guarded_remote_url(value).await?;
+    let client = guarded_http_client(&url).await?;
+    Ok((url, client))
 }
 
 async fn guarded_remote_url(value: &str) -> AppResult<Url> {

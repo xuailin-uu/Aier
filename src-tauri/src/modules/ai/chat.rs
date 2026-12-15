@@ -2346,14 +2346,6 @@ impl AiChatService {
         &self,
         conversation_id: &str,
     ) -> AppResult<Vec<InstalledSkill>> {
-        let permit = self
-            .inner
-            .project_browser_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                AppErrorDto::new("ai.project_browser_busy", "正在读取项目，请稍后重试").retryable()
-            })?;
         let conversation = self.conversation(conversation_id).await?;
         if !conversation.agent_mode {
             return Ok(Vec::new());
@@ -2367,6 +2359,37 @@ impl AiChatService {
             Some(project) => Some(project),
             None => scopes.additional(conversation_id).await?,
         };
+        self.scan_installed_skills(project).await
+    }
+
+    // Settings can inspect a bound project without creating or activating a conversation.
+    pub async fn settings_skills(&self, group_id: Option<&str>) -> AppResult<Vec<InstalledSkill>> {
+        let project = match group_id {
+            Some(id) => Some(
+                AiScopeRepository(self.pool()?)
+                    .directory(id)
+                    .await?
+                    .ok_or_else(|| {
+                        AppErrorDto::new("ai.project_directory_unbound", "请先为项目选择目录")
+                    })?,
+            ),
+            None => None,
+        };
+        self.scan_installed_skills(project).await
+    }
+
+    async fn scan_installed_skills(
+        &self,
+        project: Option<BoundDirectory>,
+    ) -> AppResult<Vec<InstalledSkill>> {
+        let permit = self
+            .inner
+            .project_browser_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                AppErrorDto::new("ai.project_browser_busy", "正在读取项目，请稍后重试").retryable()
+            })?;
         projects::blocking(self.inner.blocking_slots.clone(), move || {
             let _permit = permit;
             if let Some(project) = &project {
@@ -9108,6 +9131,55 @@ mod tests {
         let error = trim_to_context(&mut messages, Some(100)).expect_err("must reject");
         assert_eq!(error.code, "ai.current_message_too_large");
         assert_eq!(messages.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn settings_skills_require_a_bound_project_and_only_expose_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let persistence = Persistence::for_test(
+            &root.path().join("skills.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let service = AiChatService::new(
+            &persistence,
+            root.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+            None,
+        );
+        let project = root.path().join("project");
+        let skill = project.join(".agents/skills/settings-example");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: settings-example\ndescription: Test the settings list\n---\nDo not return this body.",
+        )
+        .unwrap();
+        let group = service.bind_scope(project.clone()).await.unwrap();
+        let local = serde_json::to_value(service.settings_skills(None).await.unwrap()).unwrap();
+        assert!(
+            !local
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| skill["id"] == "project/settings-example")
+        );
+        let items =
+            serde_json::to_value(service.settings_skills(Some(&group.id)).await.unwrap()).unwrap();
+        assert!(items.as_array().unwrap().contains(&serde_json::json!({
+            "id":"project/settings-example", "name":"settings-example",
+            "description":"Test the settings list"
+        })));
+        let untrusted = project.to_str().unwrap();
+        assert!(
+            matches!(service.settings_skills(Some(untrusted)).await, Err(e) if e.code == "ai.chat_group_not_found")
+        );
+        service.detach_project_directory(&group.id).await.unwrap();
+        assert!(
+            matches!(service.settings_skills(Some(&group.id)).await, Err(e) if e.code == "ai.project_directory_unbound")
+        );
+        persistence.close().await;
     }
 
     #[tokio::test]

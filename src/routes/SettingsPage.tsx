@@ -15,7 +15,6 @@ import {
   Search,
   ScanText,
   ServerCog,
-  Store,
   Settings2,
   Sun,
   Languages,
@@ -106,12 +105,16 @@ const settingsNavigationGroups = [
       { icon: Settings2, label: "通用", path: "/settings/ai/general" },
       { icon: ServerCog, label: "模型供应商", path: "/settings/ai/providers" },
       { icon: Cpu, label: "模型池", path: "/settings/ai/models" },
-      { icon: Database, label: "向量数据库引擎", path: "/settings/ai/vector-databases" },
-      { icon: ScanText, label: "解析引擎", path: "/settings/ai/parser-engines" },
-      { icon: Store, label: "MCP 市场", path: "/settings/ai/mcp-market" },
       { icon: Puzzle, label: "插件", path: "/settings/ai/plugins" },
       { icon: Globe2, label: "联网搜索", path: "/settings/ai/web-search" },
       { icon: Languages, label: "翻译配置", path: "/settings/ai/translation" },
+    ],
+  },
+  {
+    label: "知识库",
+    items: [
+      { icon: Database, label: "向量数据库引擎", path: "/settings/ai/vector-databases" },
+      { icon: ScanText, label: "解析引擎", path: "/settings/ai/parser-engines" },
     ],
   },
 ] as const;
@@ -195,7 +198,8 @@ export function SettingsPage() {
                 <p className="settings-navigation__label">{group.label}</p>
                 <div className="settings-navigation__items">
                   {group.items.map((item) => {
-                    const isActive = location.pathname === item.path;
+                    const isActive = location.pathname === item.path ||
+                      (location.pathname === "/settings/ai/mcp-market" && item.path === "/settings/ai/plugins");
 
                     return (
                       <Button

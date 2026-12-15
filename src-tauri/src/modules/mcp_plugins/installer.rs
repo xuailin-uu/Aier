@@ -323,6 +323,8 @@ impl McpArtifactInstaller {
         recreate_directory(&staging).await?;
         let cache = staging.join(".npm-cache");
         let install_args = npm_install_arguments(&runtime, &staging, &cache, package, version);
+        #[cfg(all(test, windows))]
+        let install_args = tests::offline_install_args(install_args);
         let install_result = run_lifecycle_command(
             &runtime.node,
             &install_args,
@@ -1834,6 +1836,117 @@ mod tests {
     }
 
     #[cfg(windows)]
+    tokio::task_local! {
+        static OFFLINE_PACKAGE: PathBuf;
+    }
+
+    #[cfg(windows)]
+    pub(super) fn offline_install_args(mut args: Vec<String>) -> Vec<String> {
+        if let Ok(path) = OFFLINE_PACKAGE.try_with(Clone::clone) {
+            assert_eq!(args.pop().as_deref(), Some("offline-mcp@1.0.0"));
+            args.extend([
+                "--offline".into(),
+                "--install-links".into(),
+                path.to_string_lossy().into_owned(),
+            ]);
+        }
+        args
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "isolated local package requires Windows Node and its bundled package installer"]
+    async fn offline_windows_manual_stdio_install() {
+        use super::super::{McpPluginService, domain::*};
+        use crate::{
+            infrastructure::{
+                database::Persistence, mcp_plugin_repository::McpPluginRepository,
+                protection::TestDataProtector,
+            },
+            tasks::TaskRegistry,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("offline package");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(package.join("package.json"), r#"{"name":"offline-mcp","version":"1.0.0","bin":"server.cjs","scripts":{"postinstall":"exit 1"}}"#).unwrap();
+        let server = include_str!("../../../../test/fixtures/agent-mcp.cjs");
+        std::fs::write(
+            package.join("server.cjs"),
+            format!("if(process.env.SAMPLE_KEY!=='offline') process.exit(1);\n{server}"),
+        )
+        .unwrap();
+        assert!(
+            detect_system_node_runtime(&CancellationToken::new())
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let db = Persistence::for_test(
+            &dir.path().join("local.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let repo =
+            McpPluginRepository::from_persistence(&db, Arc::new(tokio::sync::Semaphore::new(4)));
+        let service =
+            McpPluginService::new(repo.clone(), TaskRegistry::default(), dir.path()).unwrap();
+        let plan = service
+            .prepare_install(PrepareMcpPluginInstallRequest {
+                owner_id: "local".into(),
+                target: McpInstallTarget::Direct {
+                    direct: ManualMcpInstallRequest {
+                        display_name: "Offline MCP".into(),
+                        config: ManualMcpInstallConfig::Npm {
+                            package: "offline-mcp".into(),
+                            version: "1.0.0".into(),
+                            entry: None,
+                            args: vec![],
+                            environment_names: vec!["SAMPLE_KEY".into()],
+                        },
+                    },
+                },
+            })
+            .await
+            .unwrap();
+        let mut install = InstallMcpPluginRequest {
+            owner_id: "local".into(),
+            plan_id: plan.plan_id,
+            option_id: plan.options[0].id.clone(),
+            values: BTreeMap::new(),
+        };
+        assert!(service.install(install.clone()).await.is_err());
+        assert_eq!(repo.count().await.unwrap(), 0);
+        install.values.insert("SAMPLE_KEY".into(), "offline".into());
+        let detail = OFFLINE_PACKAGE
+            .scope(package, service.install(install))
+            .await
+            .unwrap();
+        assert!(detail.summary.enabled && detail.artifact_installed && !detail.oauth_supported);
+        assert_eq!(detail.summary.tool_count, 1);
+        let id = detail.summary.id;
+        let entry = repo.get(&id).await.unwrap().artifact_path.unwrap();
+        let preview = service
+            .preview_uninstall(PreviewUninstallMcpPluginRequest {
+                plugin_id: id.clone(),
+            })
+            .await
+            .unwrap();
+        service
+            .uninstall(UninstallMcpPluginRequest {
+                owner_id: "local".into(),
+                plugin_id: id,
+                confirmation_token: preview.confirmation_token,
+            })
+            .await
+            .unwrap();
+        assert!(!Path::new(&entry).exists());
+        assert_eq!(repo.count().await.unwrap(), 0);
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        db.close().await;
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     #[ignore = "downloads pinned npm packages into a disposable Windows directory"]
     async fn live_npm_install_matrix_uses_detected_runtime_and_cleans_up() {
@@ -1905,7 +2018,7 @@ mod tests {
                             .map(|value| (field.id.clone(), value.clone()))
                     })
                     .collect();
-                let result = McpRuntime
+                let result = McpRuntime::default()
                     .test(&installed.spec, &config, &BTreeMap::new(), &cancellation)
                     .await;
                 assert_eq!(

@@ -67,9 +67,9 @@ export function McpConfigFields({
     const controlId = `${idPrefix}-${field.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
     const value = values[field.id] ?? "";
     const password = /password|passwd|passphrase|pwd|密码|口令/i.test(field.id + " " + field.label);
-    const hint = field.secret && secretConfigured[field.id]
-      ? "留空保留当前凭据。"
-      : field.description;
+    const saved = field.secret && secretConfigured[field.id];
+    const hint = saved ? "留空保留当前凭据。" : field.description;
+    const rawAuthorization = field.secret && field.id.toLowerCase() === "header.authorization";
 
     return (
       <div className="field-label settings-form-grid__wide" key={field.id}>
@@ -149,6 +149,9 @@ export function McpConfigFields({
           </div>
         )}
         {hint && <small>{hint}</small>}
+        {rawAuthorization && !saved && (
+          <small>请按服务商要求输入完整的 Authorization 值。使用 Bearer 时，在令牌前加上 Bearer 和一个空格。</small>
+        )}
       </div>
     );
   };

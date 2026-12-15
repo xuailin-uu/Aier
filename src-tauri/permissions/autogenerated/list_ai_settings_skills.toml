@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-ai-settings-skills"
+description = "Enables the list_ai_settings_skills command without any pre-configured scope."
+commands.allow = ["list_ai_settings_skills"]
+
+[[permission]]
+identifier = "deny-list-ai-settings-skills"
+description = "Denies the list_ai_settings_skills command without any pre-configured scope."
+commands.deny = ["list_ai_settings_skills"]

@@ -1,4 +1,5 @@
-import { SettingsEntry } from "../../components/ui";
+import { Channel } from "@tauri-apps/api/core";
+import { InstalledSkillsPanel } from "./InstalledSkillsPanel";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -25,6 +26,7 @@ import { toast } from "sonner";
 
 import {
   ElementButton as Button,
+  SettingsEntry,
   Select,
   SelectContent,
   SelectItem,
@@ -36,13 +38,14 @@ import {
 import {
   commands,
   type McpPluginDetail,
+  type McpAuthorizationLink,
   type McpInstallPlan,
   type McpPluginListFilter,
   type McpPluginSummary,
   type McpPluginTestStatus,
   type McpTransportKind,
 } from "../../lib/ipc/bindings";
-import { AiEntityIcon } from "./AiEntityIcon";
+import { AiEntityIcon, serviceBrand } from "./AiEntityIcon";
 import { McpRepositoryIcon } from "./McpRepositoryIcon";
 import { safeMarketUrl } from "./mcp-market-config";
 import { AiSettingsPagination } from "./AiSettingsPagination";
@@ -97,6 +100,7 @@ export function McpPluginsPage() {
   // Keep the selected plugin in one place: router updates may be deferred.
   // Mirroring it in local state can reopen the dialog while closing navigation commits.
   const detailId = searchParams.get("plugin");
+  const showSkills = !detailId && searchParams.get("tab") === "skills";
   const [editorTab, setEditorTab] = useState<PluginEditorTab>(
     searchParams.get("plugin") ? "configuration" : "overview",
   );
@@ -110,12 +114,14 @@ export function McpPluginsPage() {
   const [install, setInstall] = useState<"direct" | McpInstallPlan | null>(null);
   const pendingPlans = useQuery({
     queryKey: [...pluginQueryPrefix, "pending"],
+    enabled: !showSkills,
     queryFn: () => commandData(commands.listMcpAgentInstallPlans()),
     staleTime: 0,
   });
 
   const listQuery = useQuery({
     queryKey: [...pluginQueryPrefix, "list", query.trim(), filter, page],
+    enabled: !showSkills,
     queryFn: () => commandData(commands.listMcpPlugins({
       query: query.trim() || null,
       filter,
@@ -244,25 +250,8 @@ export function McpPluginsPage() {
     }
   };
 
-  return (
-    <section className="ai-settings mcp-plugins" aria-labelledby="mcp-plugins-heading">
-      <header className="settings-section-heading">
-        <div>
-          <h2 id="mcp-plugins-heading">插件</h2>
-          <p>管理已安装的 MCP 服务。启用是持久选择，服务仅在测试或使用时按需连接。</p>
-        </div>
-        <Button className="settings-action settings-action--primary" onClick={() => setInstall("direct")}>
-          添加 MCP 服务
-        </Button>
-        <Button
-          className="settings-action settings-action--quiet"
-          onClick={() => navigate("/settings/ai/mcp-market")}
-        >
-          <Store size={15} aria-hidden="true" />
-          浏览 MCP 市场
-        </Button>
-      </header>
-
+  const services = (
+    <>
       {pendingPlans.error && (
         <p className="settings-notice settings-notice--error" role="alert">
           {errorMessage(pendingPlans.error)}
@@ -293,6 +282,7 @@ export function McpPluginsPage() {
                 {...(install === "direct" ? {} : { preparedPlan: install })}
                 onInstalled={(plugin) => {
                   void refresh(plugin.id);
+                  if (!plugin.enabled) openEditor(plugin.id, "configuration");
                 }}
                 onManage={(id) => {
                   setInstall(null);
@@ -356,7 +346,7 @@ export function McpPluginsPage() {
         <div className="settings-state mcp-plugins__empty" role="status">
           <Boxes size={28} aria-hidden="true" />
           <h3>
-            {data.totalCount === 0 && !query && filter === "all" ? "还没有安装插件" : "没有符合条件的插件"}
+            {data.totalCount === 0 && !query && filter === "all" ? "还没有安装 MCP 服务" : "没有符合条件的 MCP 服务"}
           </h3>
           <p>
             {data.totalCount === 0 && !query && filter === "all"
@@ -374,6 +364,7 @@ export function McpPluginsPage() {
               icon={
                 <AiEntityIcon
                   icon={plugin.icon ? { source: "url", value: plugin.icon } : null}
+                  fallbackBrand={serviceBrand(plugin.name, true)}
                   kind="provider"
                   size={24}
                 />
@@ -415,6 +406,44 @@ export function McpPluginsPage() {
           />
         </>
       )}
+    </>
+  );
+
+  return (
+    <section className="ai-settings mcp-plugins" aria-labelledby="mcp-plugins-heading">
+      <header className="settings-section-heading">
+        <div>
+          <h2 id="mcp-plugins-heading">插件</h2>
+          <p>管理 MCP 服务，查看本机与项目中已安装的技能。</p>
+        </div>
+        {!showSkills && (
+          <Button className="settings-action settings-action--primary" onClick={() => setInstall("direct")}>
+            添加 MCP 服务
+          </Button>
+        )}
+        <Button
+          className="settings-action settings-action--quiet"
+          onClick={() => navigate("/settings/ai/mcp-market", { state: { fromSkills: showSkills } })}
+        >
+          <Store size={15} aria-hidden="true" />
+          浏览 MCP 市场
+        </Button>
+      </header>
+      <Tabs.Root
+        value={showSkills ? "skills" : "mcp"}
+        onValueChange={(tab) => setSearchParams(tab === "skills" ? { tab } : {}, { replace: true })}
+      >
+        <Tabs.List aria-label="插件类型" className="settings-inline-tabs">
+          <Tabs.Trigger value="mcp">MCP</Tabs.Trigger>
+          <Tabs.Trigger value="skills">已安装的 Skills</Tabs.Trigger>
+        </Tabs.List>
+        <Tabs.Content value="skills" className="settings-inline-panel">
+          <InstalledSkillsPanel />
+        </Tabs.Content>
+        <Tabs.Content value="mcp" className="settings-inline-panel">
+          {services}
+        </Tabs.Content>
+      </Tabs.Root>
 
       <PluginEditorDialog
         activeTab={editorTab}
@@ -424,13 +453,12 @@ export function McpPluginsPage() {
         loading={detailQuery.isLoading}
         open={detailId !== null}
         ownerId={ownerId}
-        onAuthorize={(plugin) =>
-          void withBusy(plugin.id, async () => {
-            const authorized = await commandData(commands.authorizeMcpPlugin({ ownerId, pluginId: plugin.id }));
-            await refresh(plugin.id);
-            if (authorized.testStatus === "healthy") toast.success("授权完成，连接正常");
-          })
-        }
+        onAuthorized={async (plugin) => {
+          queryClient.setQueryData([...pluginQueryPrefix, "detail", plugin.id], plugin);
+          await refresh(plugin.id);
+          toast.success(plugin.enabled ? "授权完成，连接正常" : "授权完成，连接正常，可启用服务");
+        }}
+        onEnable={(plugin) => void setEnabled(plugin, true)}
         onClose={closeDetail}
         onRetry={() => void detailQuery.refetch()}
         onSaved={async (plugin) => {
@@ -499,7 +527,8 @@ function PluginEditorDialog({
   loading,
   open,
   ownerId,
-  onAuthorize,
+  onAuthorized,
+  onEnable,
   onClose,
   onRetry,
   onSaved,
@@ -514,7 +543,8 @@ function PluginEditorDialog({
   loading: boolean;
   open: boolean;
   ownerId: string;
-  onAuthorize: (plugin: McpPluginDetail) => void;
+  onAuthorized: (plugin: McpPluginDetail) => Promise<void>;
+  onEnable: (plugin: McpPluginDetail) => void;
   onClose: () => void;
   onRetry: () => void;
   onSaved: (plugin: McpPluginDetail) => Promise<void>;
@@ -530,10 +560,72 @@ function PluginEditorDialog({
     setValues(open ? detail?.values ?? {} : {});
   }, [detail?.id, open]);
 
-  const activeBusy = busy || submitting;
+  const [clientId, setClientId] = useState("");
+  const [authorization, setAuthorization] = useState<"idle" | "starting" | McpAuthorizationLink>("idle");
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const loginAttempt = useRef(0);
+  const loginOwner = useRef<string | null>(null);
+  const authorizing = authorization !== "idle";
+  const activeBusy = busy || submitting || authorizing;
+  const link = typeof authorization === "object" ? authorization : null;
+  useEffect(() => {
+    setAuthorization("idle");
+    setLoginError(null);
+    setClientId("");
+    return () => {
+      loginAttempt.current += 1;
+      if (loginOwner.current) void commands.cancelMcpPluginOperation(loginOwner.current);
+      loginOwner.current = null;
+    };
+  }, [detail?.id, open]);
+
+  const copyLoginLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("登录链接已复制，请勿分享");
+    } catch {
+      setLoginError("无法复制登录链接，请检查剪贴板权限。");
+    }
+  };
+  const cancelLogin = () => {
+    loginAttempt.current += 1;
+    setLoginError(null);
+    setAuthorization("idle");
+    if (loginOwner.current) void commands.cancelMcpPluginOperation(loginOwner.current);
+    loginOwner.current = null;
+  };
+  const authorize = async (plugin: McpPluginDetail) => {
+    if (activeBusy || loginOwner.current) return;
+    const attempt = ++loginAttempt.current;
+    const authorizationOwner = `mcp-login-${crypto.randomUUID()}`;
+    loginOwner.current = authorizationOwner;
+    const channel = new Channel<McpAuthorizationLink>();
+    channel.onmessage = (event) => {
+      if (attempt === loginAttempt.current) setAuthorization(event);
+    };
+    setAuthorization("starting");
+    setLoginError(null);
+    try {
+      const authorized = await commandData(commands.authorizeMcpPlugin({
+        ownerId: authorizationOwner, pluginId: plugin.id, clientId: clientId.trim() || null,
+      }, channel));
+      if (attempt !== loginAttempt.current) return;
+      setValues(authorized.values);
+      await onAuthorized(authorized);
+    } catch (failure) {
+      if (attempt === loginAttempt.current) setLoginError(errorMessage(failure));
+    } finally {
+      if (attempt === loginAttempt.current) {
+        loginAttempt.current += 1;
+        loginOwner.current = null;
+        setAuthorization("idle");
+      }
+    }
+  };
   const repositoryUrl = safeMarketUrl(detail?.repositoryUrl);
   const close = (next: boolean) => {
-    if (!next && (activeBusy || submittingRef.current)) {
+    if (!next && authorizing) cancelLogin();
+    else if (!next && (activeBusy || submittingRef.current)) {
       void commands.cancelMcpPluginOperation(ownerId);
     }
     if (!next) onClose();
@@ -544,6 +636,7 @@ function PluginEditorDialog({
     if (!detail || activeBusy || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
+    setLoginError(null);
     try {
       const updated = await commandData(commands.updateMcpPlugin({
         ownerId,
@@ -592,6 +685,7 @@ function PluginEditorDialog({
                   <div className="mcp-market-detail__hero">
                     <AiEntityIcon
                       icon={detail.icon ? { source: "url", value: detail.icon } : null}
+                      fallbackBrand={serviceBrand(detail.name, true)}
                       kind="provider"
                       size={64}
                     />
@@ -702,19 +796,54 @@ function PluginEditorDialog({
                       noValidate
                       onSubmit={(event) => void submit(event)}
                     >
-                      {detail.oauthSupported && (
+                      {detail.testStatus !== "healthy" && !authorizing && (
+                        <p className="mcp-install-dialog__oauth settings-form-grid__wide">
+                          {detail.lastErrorMessage ?? (detail.transport === "stdio"
+                            ? "请检查本地运行环境、目录和密钥。"
+                            : "请核对服务地址、账号权限和请求头。")}
+                        </p>
+                      )}
+                      {detail.oauthSupported && detail.transport !== "stdio" && (
                         <div className="mcp-plugin-editor__oauth settings-form-grid__wide">
                           <div>
-                            <strong>OAuth 凭据</strong>
-                            <small>{detail.oauthConfigured ? "已授权，可按需重新授权。" : "尚未授权。"}</small>
+                            <strong>浏览器授权 · OAuth</strong>
+                            <small role="status">
+                              {authorization === "starting" ? "正在查找登录服务…"
+                                : link ? (link.opened ? "请在系统浏览器完成登录，返回后会自动验证连接。" : "系统浏览器未能打开。请重试或复制登录链接到本机浏览器，保持此窗口打开。")
+                                : detail.oauthConfigured ? "已授权，可重新登录。" : "仅适用于支持 OAuth 的服务。使用访问令牌或 API Key 时，请按服务商说明填写凭据。"}
+                            </small>
+                            {!authorizing && (
+                              <label className="field-label">
+                                <span className="field-label__text">公开客户端 ID（仅预注册时填写）</span>
+                                <input className="settings-field-control" autoComplete="off" maxLength={8192} disabled={activeBusy}
+                                  value={clientId} onKeyDown={event => {
+                                    if (event.key === "Enter") {
+                                      event.preventDefault();
+                                      void authorize(detail);
+                                    }
+                                  }}
+                                  onChange={event => setClientId(event.target.value)} placeholder="留空自动注册，请勿填写密钥" />
+                              </label>
+                            )}
+                            {link && (
+                              <>
+                                <small>登录网站 · {new URL(link.url).hostname}</small>
+                                <Button className="settings-action settings-action--quiet" nativeType="button"
+                                  onClick={() => void commandData(commands.openAiMessageLink(link.url))
+                                    .catch((failure: unknown) => setLoginError(errorMessage(failure)))}>
+                                  重新打开浏览器
+                                </Button>
+                                <Button className="settings-action settings-action--quiet" nativeType="button"
+                                  onClick={() => void copyLoginLink(link.url)}>
+                                  复制登录链接
+                                </Button>
+                              </>
+                            )}
+                            {loginError && <p role="alert" className="form-error">{loginError}</p>}
                           </div>
-                          <Button
-                            className="settings-action settings-action--quiet"
-                            disabled={activeBusy}
-                            nativeType="button"
-                            onClick={() => onAuthorize(detail)}
-                          >
-                            {detail.oauthConfigured ? "重新授权" : "登录并授权"}
+                          <Button className="settings-action settings-action--quiet" disabled={!authorizing && activeBusy}
+                            nativeType="button" onClick={() => authorizing ? cancelLogin() : void authorize(detail)}>
+                            {authorizing ? "取消授权" : detail.oauthConfigured ? "重新授权" : "登录并授权"}
                           </Button>
                         </div>
                       )}
@@ -750,6 +879,11 @@ function PluginEditorDialog({
                 onClick={() => onTest(detail)}
               >
                 {testing ? "测试中…" : "测试连接"}
+              </Button>
+            )}
+            {detail && !detail.enabled && detail.testStatus === "healthy" && (
+              <Button className="settings-action settings-action--quiet" disabled={activeBusy} onClick={() => onEnable(detail)}>
+                启用服务
               </Button>
             )}
             {detail && activeTab === "configuration" && detail.fields.length > 0 && (

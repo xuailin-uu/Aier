@@ -128,9 +128,16 @@ pub async fn authorize_mcp_plugin<R: tauri::Runtime>(
     window: Window<R>,
     state: State<'_, AppState>,
     request: AuthorizeMcpPluginRequest,
+    on_link: tauri::ipc::Channel<McpAuthorizationLink>,
 ) -> AppResult<McpPluginDetail> {
     authorize_window(&window)?;
-    state.mcp_plugins.authorize(request).await
+    state
+        .mcp_plugins
+        .authorize(
+            request,
+            Some(Box::new(move |link| on_link.send(link).is_ok())),
+        )
+        .await
 }
 
 #[tauri::command]

@@ -4,7 +4,7 @@ mod agent_tests;
 pub(crate) mod management;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     future::Future,
     path::Path,
     sync::Arc,
@@ -56,6 +56,7 @@ struct Inner {
     resolver: McpInstallResolver,
     installer: McpArtifactInstaller,
     runtime: McpRuntime,
+    challenges: Mutex<HashMap<String, String>>,
     plans: Mutex<HashMap<String, CachedPlan>>,
     uninstall_grants: Mutex<HashMap<String, UninstallGrant>>,
     path_grants: Mutex<VecDeque<PathGrant>>,
@@ -104,7 +105,8 @@ impl McpPluginService {
             repository,
             resolver: McpInstallResolver::new()?,
             installer: McpArtifactInstaller::new(app_data)?,
-            runtime: McpRuntime,
+            runtime: McpRuntime::default(),
+            challenges: Mutex::default(),
             plans: Mutex::new(HashMap::new()),
             uninstall_grants: Mutex::new(HashMap::new()),
             path_grants: Mutex::new(VecDeque::new()),
@@ -435,6 +437,9 @@ impl McpPluginService {
             self.test_operation_timeout(&plugin_id).await?,
             move |cancellation| async move {
                 let mut candidate = service.0.repository.get(&plugin_id).await?;
+                if !patch {
+                    offer_access_token(&mut candidate);
+                }
                 let values = if patch {
                     management::validate_plain_fields(
                         &candidate.install_spec.fields,
@@ -457,9 +462,28 @@ impl McpPluginService {
                     &config,
                     Some(&candidate.config),
                 )?;
+                let mut secrets = secrets;
+                if let StoredLaunchSpec::Remote { headers, .. } = &candidate.install_spec.launch
+                    && headers.iter().any(|(name, h)| {
+                        name.eq_ignore_ascii_case("authorization")
+                            && h.include_if
+                                .iter()
+                                .any(|id| secrets.get(id) != candidate.secrets.get(id))
+                    })
+                {
+                    secrets.retain(|id, _| !id.starts_with("__oauth_"));
+                }
                 candidate.config = config;
-                candidate.secrets = secrets;
-                let result = service.test_record(&candidate, &cancellation).await;
+                candidate.install_spec.validate(
+                    candidate.install_kind,
+                    candidate.transport,
+                    &candidate.config,
+                    &secrets,
+                )?;
+                // A failed edit must not persist a refreshed token or a different challenge.
+                let result = service
+                    .inspect_record(&candidate, &mut secrets, &cancellation, false)
+                    .await;
                 if cancellation.is_cancelled() || is_cancelled_result(&result) {
                     return Err(operation_cancelled());
                 }
@@ -474,11 +498,13 @@ impl McpPluginService {
                     .repository
                     .replace_configuration(
                         &plugin_id,
+                        &candidate.install_spec,
                         &candidate.config,
-                        &candidate.secrets,
+                        &secrets,
                         &result,
                     )
                     .await?;
+                service.0.challenges.lock().remove(&plugin_id);
                 record_detail(saved)
             },
         )
@@ -577,25 +603,10 @@ impl McpPluginService {
     pub async fn authorize(
         &self,
         request: AuthorizeMcpPluginRequest,
+        on_link: Option<Box<dyn FnOnce(McpAuthorizationLink) -> bool + Send>>,
     ) -> AppResult<McpPluginDetail> {
         validate_owner(&request.owner_id)?;
         validate_plugin_id(&request.plugin_id)?;
-        let record = self.0.repository.get(&request.plugin_id).await?;
-        if !record.install_spec.oauth_supported
-            && record.test_status != McpPluginTestStatus::AuthRequired
-        {
-            return Err(AppErrorDto::new(
-                "mcp_plugin.oauth_unsupported",
-                "该 MCP 插件未声明 OAuth 授权",
-            ));
-        }
-        let StoredLaunchSpec::Remote { url, .. } = &record.install_spec.launch else {
-            return Err(AppErrorDto::new(
-                "mcp_plugin.oauth_unsupported",
-                "本地 MCP 插件不支持内置 OAuth 授权",
-            ));
-        };
-        let endpoint = render_url_template(url, &record.config, &record.secrets)?;
         let service = self.clone();
         let plugin_id = request.plugin_id;
         let owner = request.owner_id;
@@ -605,34 +616,102 @@ impl McpPluginService {
             "mcp_plugin.oauth",
             OAUTH_TIMEOUT,
             move |cancellation| async move {
+                let record = service.0.repository.get(&plugin_id).await?;
+                if !record.install_spec.oauth_supported
+                    && record.test_status != McpPluginTestStatus::AuthRequired
+                {
+                    return Err(AppErrorDto::new(
+                        "mcp_plugin.oauth_unsupported",
+                        "该 MCP 插件未声明 OAuth 授权",
+                    ));
+                }
+                let StoredLaunchSpec::Remote { url, .. } = &record.install_spec.launch else {
+                    return Err(AppErrorDto::new(
+                        "mcp_plugin.oauth_unsupported",
+                        "本地 MCP 插件不支持内置 OAuth 授权",
+                    ));
+                };
+                if !oauth_eligible(&record) {
+                    return Err(AppErrorDto::new(
+                        "mcp_plugin.oauth_unsupported",
+                        "此地址包含密钥变量，请使用服务商指定的密钥连接",
+                    ));
+                }
+                let endpoint = render_url_template(url, &record.config, &record.secrets)?;
+                let challenge = service
+                    .0
+                    .challenges
+                    .lock()
+                    .get(&plugin_id)
+                    .filter(|value| value.to_ascii_lowercase().starts_with("bearer "))
+                    .cloned();
                 let secrets = oauth::authorize(
                     &endpoint,
                     &record.secrets,
-                    open_authorization_url,
+                    request.client_id.as_deref(),
+                    challenge.as_deref(),
+                    move |url| async move {
+                        let target = url.clone();
+                        let opened =
+                            tokio::task::spawn_blocking(move || open_authorization_url(&target))
+                                .await
+                                .is_ok_and(|result| result.is_ok());
+                        let delivered =
+                            on_link.is_some_and(|send| send(McpAuthorizationLink { url, opened }));
+                        if !opened && !delivered {
+                            return Err(oauth::browser_error());
+                        }
+                        Ok(())
+                    },
                     &cancellation,
                 )
                 .await?;
                 if cancellation.is_cancelled() {
                     return Err(operation_cancelled());
                 }
-                let authorized = service
-                    .0
-                    .repository
-                    .save_oauth(&plugin_id, &secrets)
-                    .await?;
-                let result = service.test_record(&authorized, &cancellation).await;
-                if cancellation.is_cancelled() || is_cancelled_result(&result) {
-                    return Err(operation_cancelled());
-                }
-                let saved = service
-                    .0
-                    .repository
-                    .save_test_result(&plugin_id, &result)
-                    .await?;
-                record_detail(saved)
+                service
+                    .verify_authorization(record, &secrets, &cancellation)
+                    .await
             },
         )
         .await
+    }
+
+    pub(super) async fn verify_authorization(
+        &self,
+        mut record: McpPluginRecord,
+        secrets: &BTreeMap<String, String>,
+        cancellation: &CancellationToken,
+    ) -> AppResult<McpPluginDetail> {
+        record.install_spec.oauth_supported = true;
+        record.install_spec.validate(
+            record.install_kind,
+            record.transport,
+            &record.config,
+            secrets,
+        )?;
+        let result = McpRuntime::default()
+            .test(&record.install_spec, &record.config, secrets, cancellation)
+            .await;
+        if cancellation.is_cancelled() || is_cancelled_result(&result) {
+            return Err(operation_cancelled());
+        }
+        if result.status != McpPluginTestStatus::Healthy {
+            return Err(test_result_error(&result, "授权后连接未通过，原凭据已保留"));
+        }
+        let saved = self
+            .0
+            .repository
+            .replace_configuration(
+                &record.id,
+                &record.install_spec,
+                &record.config,
+                secrets,
+                &result,
+            )
+            .await?;
+        self.0.challenges.lock().remove(&record.id);
+        record_detail(saved)
     }
 
     pub async fn select_path(
@@ -778,8 +857,8 @@ impl McpPluginService {
         &self,
         owner_id: &str,
         fields: &[McpConfigField],
-        values: &std::collections::BTreeMap<String, String>,
-        previous: Option<&std::collections::BTreeMap<String, String>>,
+        values: &BTreeMap<String, String>,
+        previous: Option<&BTreeMap<String, String>>,
     ) -> AppResult<()> {
         let now = Instant::now();
         let mut grants = self.0.path_grants.lock();
@@ -828,6 +907,7 @@ impl McpPluginService {
             }
             return Err(error);
         }
+        self.0.challenges.lock().remove(&record.id);
         if let Some(retired) = retired
             && let Err(error) = self.0.installer.remove_retired_artifact(retired).await
         {
@@ -858,6 +938,17 @@ impl McpPluginService {
         record: &McpPluginRecord,
         cancellation: &CancellationToken,
     ) -> McpPluginTestResult {
+        self.inspect_record(record, &mut record.secrets.clone(), cancellation, true)
+            .await
+    }
+
+    async fn inspect_record(
+        &self,
+        record: &McpPluginRecord,
+        secrets: &mut BTreeMap<String, String>,
+        cancellation: &CancellationToken,
+        persist: bool,
+    ) -> McpPluginTestResult {
         if record.install_kind == McpInstallKind::Npm
             && let Some(path) = &record.artifact_path
             && let Err(error) = self
@@ -868,19 +959,16 @@ impl McpPluginService {
         {
             return failed_result(error);
         }
-        let mut secrets = record.secrets.clone();
         if let StoredLaunchSpec::Remote { url, .. } = &record.install_spec.launch
             && secrets.contains_key("__oauth_token_response")
-            && let Ok(endpoint) = render_url_template(url, &record.config, &secrets)
+            && let Ok(endpoint) = render_url_template(url, &record.config, secrets)
         {
-            match oauth::refresh_if_available(&endpoint, &secrets, cancellation).await {
+            match oauth::refresh_if_available(&endpoint, secrets, cancellation).await {
                 Ok(Some(refreshed)) => {
-                    secrets = refreshed;
-                    if let Err(error) = self
-                        .0
-                        .repository
-                        .replace_secrets(&record.id, &secrets)
-                        .await
+                    *secrets = refreshed;
+                    if persist
+                        && let Err(error) =
+                            self.0.repository.replace_secrets(&record.id, secrets).await
                     {
                         tracing::warn!(error_code = %error.code, "failed to persist refreshed MCP OAuth token");
                         return failed_result(error);
@@ -890,10 +978,23 @@ impl McpPluginService {
                 Err(error) => return auth_failed_result(error),
             }
         }
-        self.0
-            .runtime
-            .test(&record.install_spec, &record.config, &secrets, cancellation)
-            .await
+        let runtime = McpRuntime::default();
+        let result = runtime
+            .test(&record.install_spec, &record.config, secrets, cancellation)
+            .await;
+        if !persist {
+            return result;
+        }
+        let mut challenges = self.0.challenges.lock();
+        if result.status == McpPluginTestStatus::Healthy {
+            challenges.remove(&record.id);
+        } else if let Some(header) = runtime.challenge.lock().take() {
+            if challenges.len() >= MAX_INSTALLED_PLUGINS {
+                challenges.clear();
+            }
+            challenges.insert(record.id.clone(), header);
+        }
+        result
     }
 
     async fn run_operation<T, F, Fut>(
@@ -1160,6 +1261,7 @@ fn path_is_reparse_point(metadata: &std::fs::Metadata) -> bool {
 
 fn existing_plan(record: &McpPluginRecord) -> McpInstallPlan {
     McpInstallPlan {
+        website_url: None,
         plan_id: uuid::Uuid::new_v4().to_string(),
         market_identifier: record.market_identifier.clone(),
         canonical_name: record.canonical_name.clone(),
@@ -1211,7 +1313,45 @@ fn is_password_field(field: &McpConfigField) -> bool {
         .any(|word| name.contains(word))
 }
 
-fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
+fn oauth_eligible(record: &McpPluginRecord) -> bool {
+    matches!(&record.install_spec.launch, StoredLaunchSpec::Remote { url, .. }
+        if !record.install_spec.fields.iter().any(|field| (field.secret || super::resolver::credential_name(&field.id))
+            && url.contains(&format!("{{{}}}",field.id)))
+        && !reqwest::Url::parse(url).is_ok_and(|parsed| parsed.query_pairs().any(|(name,_)| super::resolver::credential_name(&name))))
+}
+
+fn offer_access_token(record: &mut McpPluginRecord) {
+    let spec = &mut record.install_spec;
+    let StoredLaunchSpec::Remote { headers, .. } = &mut spec.launch else {
+        return;
+    };
+    const ID: &str = "header.bearer";
+    if (record.test_status != McpPluginTestStatus::AuthRequired && !spec.oauth_supported)
+        || headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"))
+        || headers.len() >= MAX_CONFIG_FIELDS
+        || spec.fields.len() >= MAX_CONFIG_FIELDS
+        || spec.fields.iter().any(|field| field.id == ID)
+    {
+        return;
+    }
+    let mut field = super::resolver::manual_secret_field(ID, "Bearer Token（可选）");
+    field.required = false;
+    field.description =
+        Some("仅在服务支持时填写。输入新令牌并验证通过后，将改用此令牌连接。".into());
+    spec.fields.push(field);
+    headers.insert(
+        "authorization".into(),
+        StoredHeader {
+            value: format!("Bearer {{{ID}}}"),
+            include_if: vec![ID.into()],
+        },
+    );
+}
+
+fn record_detail(mut record: McpPluginRecord) -> AppResult<McpPluginDetail> {
+    offer_access_token(&mut record);
     let values = record.config.clone();
     let secret_configured = record
         .install_spec
@@ -1252,9 +1392,9 @@ fn record_detail(record: McpPluginRecord) -> AppResult<McpPluginDetail> {
     let last_error_code = record.last_error_code.clone();
     let last_error_message = record.last_error_message.clone();
     let artifact_installed = record.artifact_path.is_some();
-    let oauth_supported = record.install_spec.oauth_supported
-        || (record.install_kind == McpInstallKind::Remote
-            && record.test_status == McpPluginTestStatus::AuthRequired);
+    let oauth_supported = oauth_eligible(&record)
+        && (record.install_spec.oauth_supported
+            || record.test_status == McpPluginTestStatus::AuthRequired);
     let fields = record.install_spec.fields.clone();
     let capabilities = record.capabilities.clone();
     Ok(McpPluginDetail {

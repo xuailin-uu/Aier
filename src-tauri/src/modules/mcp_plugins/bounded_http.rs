@@ -27,6 +27,7 @@ const HEADER_LAST_EVENT_ID: &str = "last-event-id";
 #[derive(Clone)]
 pub(crate) struct BoundedStreamableHttpClient {
     inner: reqwest::Client,
+    pub(super) challenge: Arc<parking_lot::Mutex<Option<String>>>,
     max_response_bytes: usize,
 }
 
@@ -34,6 +35,7 @@ impl BoundedStreamableHttpClient {
     pub(crate) fn new(inner: reqwest::Client, max_response_bytes: usize) -> Self {
         Self {
             inner,
+            challenge: Default::default(),
             max_response_bytes,
         }
     }
@@ -88,6 +90,18 @@ impl StreamableHttpClient for BoundedStreamableHttpClient {
             .await
             .map_err(StreamableHttpError::Client)?;
         let status = response.status();
+        if matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            let header = response
+                .headers()
+                .get(WWW_AUTHENTICATE)
+                .and_then(|header| header.to_str().ok())
+                .filter(|value| value.len() <= 8192)
+                .unwrap_or_default();
+            *self.challenge.lock() = Some(header.to_owned());
+        }
         if status == reqwest::StatusCode::UNAUTHORIZED
             && let Some(challenge) = response.headers().get(WWW_AUTHENTICATE)
         {

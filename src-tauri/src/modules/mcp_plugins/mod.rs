@@ -1,5 +1,7 @@
 mod bounded_http;
 pub mod domain;
+#[cfg(test)]
+mod install_matrix;
 mod installer;
 mod oauth;
 mod resolver;

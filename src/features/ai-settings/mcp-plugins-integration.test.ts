@@ -9,20 +9,44 @@ const app = read("../../app/App.tsx");
 const pages = read("./pages.ts");
 const settings = read("../../routes/SettingsPage.tsx");
 const market = read("./McpMarketPage.tsx");
+const marketStyles = read("./mcp-market.css");
 const installPanel = read("./McpInstallDialog.tsx");
 const plugins = read("./McpPluginsPage.tsx");
 const configFields = read("./McpConfigFields.tsx");
 const styles = read("./mcp-plugins.css");
 
 describe("MCP 插件安装与管理入口", () => {
-  it("在 MCP 市场之后提供独立的懒加载插件路由", () => {
-    const marketIndex = settings.indexOf('label: "MCP 市场"');
-    const pluginsIndex = settings.indexOf('label: "插件"');
-    expect(marketIndex).toBeGreaterThan(-1);
-    expect(pluginsIndex).toBeGreaterThan(marketIndex);
+  it("侧栏只保留插件，市场从插件页进入并可返回", () => {
+    expect(settings).not.toContain('label: "MCP 市场"');
+    expect(settings).toContain('label: "插件"');
+    expect(plugins).toContain("浏览 MCP 市场");
+    expect(market).toContain("返回插件");
+    expect(plugins).toContain('value="skills"');
+    expect(plugins).toContain('value="mcp"');
+    const skills = read("./InstalledSkillsPanel.tsx");
+    expect(skills).toContain("commands.listAiSettingsSkills(groupId)");
+    expect(skills).not.toContain("createAiChatConversation");
     expect(settings).toContain('path: "/settings/ai/plugins"');
     expect(pages).toContain("const McpPluginsPage = lazy");
     expect(app).toContain('path="ai/plugins"');
+  });
+
+  it("市场统计与日期共用网格行，单行描述仅从右端渐隐", () => {
+    expect(marketStyles).toMatch(/__card-button > \.mcp-market__card-main \{[^}]*grid-template-rows: subgrid/);
+    expect(marketStyles).toMatch(/__card-button > \.mcp-market__card-footer \{[^}]*grid-row: -3 \/ -1;[^}]*grid-template-rows: subgrid/);
+    expect(marketStyles).toContain("mask-image: linear-gradient(to right, currentColor");
+    expect(marketStyles).toContain("not scroll-state(scrollable: right)");
+    expect(marketStyles).not.toContain("mask-image: linear-gradient(to bottom");
+    expect(market).toContain('className="mcp-market__description" title={item.description}');
+  });
+
+  it("市场已安装徽章不受普通徽章的中性样式覆盖", () => {
+    expect(marketStyles).toContain("background: var(--mcp-market-installed-background)");
+    expect(marketStyles).toContain("color: var(--mcp-market-installed-foreground)");
+    expect(marketStyles).toContain(".mcp-market__badges > span:not(.mcp-market__installed)");
+    const tokens = read("../../styles/tokens.css");
+    expect(tokens).toContain("--mcp-market-installed-background: var(--success)");
+    expect(tokens).toContain("--mcp-market-installed-foreground: var(--success-foreground)");
   });
 
   it("市场安装完成后进入插件页，已安装服务直接进入管理", () => {
@@ -31,7 +55,11 @@ describe("MCP 插件安装与管理入口", () => {
     expect(market).toContain('navigate(`/settings/ai/plugins?plugin=');
     expect(installPanel).toContain("commands.prepareMcpPluginInstall");
     expect(installPanel).toContain("commands.installMcpPlugin");
-    expect(installPanel).toContain("commands.authorizeMcpPlugin");
+    expect(installPanel).not.toContain("commands.authorizeMcpPlugin");
+    expect(plugins).toContain("commands.authorizeMcpPlugin");
+    expect(plugins).toContain("new Channel<McpAuthorizationLink>");
+    expect(plugins).toContain("复制登录链接");
+    expect(plugins).toContain('openEditor(plugin.id, "configuration")');
   });
 
   it("管理页使用同一编辑窗口覆盖详情、配置、测试、启停和确认卸载", () => {

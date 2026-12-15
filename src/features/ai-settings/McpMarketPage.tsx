@@ -15,7 +15,7 @@ import ConfigProvider from "antd/es/config-provider";
 import InputNumber from "antd/es/input-number";
 import Skeleton from "antd/es/skeleton";
 import { Collapsible, Dialog, ScrollArea, Tabs } from "radix-ui";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Icon, type IconifyIcon } from "@iconify/react";
 import pythonIcon from "@iconify/icons-vscode-icons/file-type-python";
 import typescriptIcon from "@iconify/icons-vscode-icons/file-type-typescript";
@@ -27,6 +27,7 @@ import shellIcon from "@iconify/icons-vscode-icons/file-type-shell";
 import cppIcon from "@iconify/icons-vscode-icons/file-type-cpp";
 import csharpIcon from "@iconify/icons-vscode-icons/file-type-csharp";
 import {
+  ArrowLeft,
   BadgeCheck,
   BookOpenText,
   Check,
@@ -83,7 +84,7 @@ import type {
   McpPluginSummary,
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
-import { AiEntityIcon } from "./AiEntityIcon";
+import { AiEntityIcon, serviceBrand } from "./AiEntityIcon";
 import { McpRepositoryIcon } from "./McpRepositoryIcon";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
 import { McpInstallPanel } from "./McpInstallDialog";
@@ -195,6 +196,7 @@ function MarketIcon({ item, size = 44 }: { item: McpMarketItem; size?: number })
     <span className="mcp-market__service-icon" style={{ width: size, height: size }}>
       <AiEntityIcon
         icon={iconUrl ? { source: "url", value: iconUrl } : null}
+        fallbackBrand={serviceBrand(item.name, true)}
         kind="provider"
         size={size}
       />
@@ -760,6 +762,7 @@ export function MarketDetailPanels({ detail }: { detail: McpMarketDetail }) {
 
 export function McpMarketPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const prefix = marketQueryPrefix;
   const [requests] = useState(createMarketRequests);
@@ -1008,6 +1011,13 @@ export function McpMarketPage() {
           <h2 id="mcp-market-heading">MCP 市场</h2>
           <p>从 LobeHub 发现 MCP 服务，按分类、服务类型与真实市场数据筛选。</p>
         </div>
+        <Button
+          className="settings-action settings-action--quiet"
+          onClick={() => navigate(location.state?.fromSkills ? "/settings/ai/plugins?tab=skills" : "/settings/ai/plugins")}
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          返回插件
+        </Button>
       </header>
       <div className="model-pool-layout">
         <div className="model-pool-results">

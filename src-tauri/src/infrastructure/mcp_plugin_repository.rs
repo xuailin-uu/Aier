@@ -269,22 +269,26 @@ impl McpPluginRepository {
     pub(crate) async fn replace_configuration(
         &self,
         id: &str,
+        spec: &StoredInstallSpec,
         config: &BTreeMap<String, String>,
         secrets: &BTreeMap<String, String>,
         result: &McpPluginTestResult,
     ) -> AppResult<McpPluginRecord> {
         validate_test_result(result)?;
+        let encoded_spec = serde_json::to_string(spec)
+            .app_error("mcp_plugin.storage_serialize_failed", "无法保存 MCP 插件")?;
         let config = serde_json::to_string(config)
             .app_error("mcp_plugin.storage_serialize_failed", "无法保存 MCP 插件")?;
         let protected_secrets = self.protect_secrets(secrets).await?;
         let capabilities = serde_json::to_string(&result.capabilities)
             .app_error("mcp_plugin.storage_serialize_failed", "无法保存 MCP 插件")?;
         sqlx::query(
-            "UPDATE mcp_plugins SET config_json = ?, protected_secrets = ?, test_status = ?, \
+            "UPDATE mcp_plugins SET install_spec_json = ?, config_json = ?, protected_secrets = ?, test_status = ?, \
              last_tested_at = ?, last_latency_ms = ?, last_error_code = ?, last_error_message = ?, \
              server_name = ?, server_version = ?, protocol_version = ?, capability_snapshot_json = ?, \
              updated_at = ? WHERE id = ?",
         )
+        .bind(encoded_spec)
         .bind(config)
         .bind(protected_secrets)
         .bind(result.status.storage_key())
@@ -349,25 +353,6 @@ impl McpPluginRepository {
         if changed == 0 {
             return Err(AppErrorDto::new("mcp_plugin.not_found", "MCP 插件不存在"));
         }
-        self.get(id).await
-    }
-
-    pub(crate) async fn save_oauth(
-        &self,
-        id: &str,
-        secrets: &BTreeMap<String, String>,
-    ) -> AppResult<McpPluginRecord> {
-        let protected = self.protect_secrets(secrets).await?;
-        sqlx::query(
-            "UPDATE mcp_plugins SET protected_secrets = ?, install_spec_json = json_set(install_spec_json, '$.oauthSupported', json('true')), test_status = 'untested', \
-             last_error_code = NULL, last_error_message = NULL, updated_at = ? WHERE id = ?",
-        )
-        .bind(protected)
-        .bind(Utc::now().to_rfc3339())
-        .bind(id)
-        .execute(self.pool()?)
-        .await
-        .app_error("mcp_plugin.storage_write_failed", "无法保存 MCP 授权")?;
         self.get(id).await
     }
 

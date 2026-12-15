@@ -365,6 +365,7 @@ fn valid_docker_digest(value: &str) -> bool {
 
 fn validate_stored_field(field: &McpConfigField) -> AppResult<()> {
     if field.id.is_empty()
+        || field.id.starts_with("__oauth_")
         || field.id.len() > 128
         || !field.id.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
@@ -570,6 +571,8 @@ pub struct McpInstallOption {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpInstallPlan {
     pub plan_id: String,
+    #[serde(default)]
+    pub website_url: Option<String>,
     pub market_identifier: String,
     pub canonical_name: String,
     pub name: String,
@@ -866,6 +869,15 @@ pub struct SetMcpPluginEnabledRequest {
 pub struct AuthorizeMcpPluginRequest {
     pub owner_id: String,
     pub plugin_id: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
+}
+
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAuthorizationLink {
+    pub url: String,
+    pub opened: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Type)]

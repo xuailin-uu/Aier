@@ -152,6 +152,7 @@ fn main() {
         "read_ai_agent_diff_files",
         "read_ai_agent_diff_text",
         "list_ai_installed_skills",
+        "list_ai_settings_skills",
         "read_ai_agent_reply_screenshot",
         "list_ai_generated_images",
         "append_ai_chat_message",

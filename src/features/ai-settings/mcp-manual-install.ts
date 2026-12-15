@@ -2,9 +2,16 @@ import type { ManualMcpInstallRequest, McpConfigField } from "../../lib/ipc/bind
 
 export const manualNpmKind = "npm（自动安装）";
 
+export const remoteAuth = {
+  detect: "自动检测（无需凭据或浏览器授权）",
+  bearer: "Bearer Token",
+  apiKey: "API Key（X-API-Key）",
+  custom: "自定义请求头",
+} as const;
+
 export const manifestKind = "发布者 server.json";
 export const registryKind = "Official Registry";
-export function manualInstallFields(kind: string, standalone = false): McpConfigField[] {
+export function manualInstallFields(kind: string, standalone = false, auth: string = remoteAuth.detect): McpConfigField[] {
   const field = (
     id: string,
     label: string,
@@ -33,14 +40,20 @@ export function manualInstallFields(kind: string, standalone = false): McpConfig
   } else {
     fields.push(
       field("url", "MCP 服务地址", true, "使用 HTTPS；地址中的密钥请写成 {API_KEY}，在下一步填写。", "https://mcp.example.com/mcp"),
-      field("headers", "请求头名称", false, "多个名称用逗号分隔；下一步填写值。Authorization 自动使用 Bearer Token。", "Authorization"),
+      { ...field("auth", "访问方式", false, auth === remoteAuth.detect
+          ? "先匿名测试，服务需要登录时再打开浏览器。"
+          : "密钥在下一步填写，仅保存在本机加密凭据中。"),
+        kind: "choice", choices: Object.values(remoteAuth), defaultValue: remoteAuth.detect },
     );
+    if (auth === remoteAuth.custom) {
+      fields.push(field("headers", "请求头名称", true, "多个名称用逗号分隔。Authorization 自动添加 Bearer 前缀。", "X-API-Key, X-Account-ID"));
+    }
   }
   return fields;
 }
 
 export function manualInstallRequest(values: Record<string, string>): ManualMcpInstallRequest {
-  for (const field of manualInstallFields(values.kind ?? manualNpmKind)) {
+  for (const field of manualInstallFields(values.kind ?? manualNpmKind, false, values.auth)) {
     if (field.required && !values[field.id]?.trim()) throw new Error(`请填写“${field.label}”。`);
   }
   const names = (value: string | undefined) => (value ?? "").split(/[,，\n]/).map((name) => name.trim()).filter(Boolean);
@@ -64,9 +77,13 @@ export function manualInstallRequest(values: Record<string, string>): ManualMcpI
   if (values.kind !== "Streamable HTTP" && values.kind !== "SSE（兼容模式）") {
     throw new Error("请选择支持的安装方式。");
   }
+  const headerNames = values.auth === remoteAuth.apiKey ? ["X-API-Key"]
+    : values.auth === remoteAuth.bearer ? ["Authorization"]
+      : values.auth === remoteAuth.detect ? [] : names(values.headers);
+  if (values.auth === remoteAuth.custom && !headerNames.length) throw new Error("请填写请求头名称。");
   return { displayName, config: {
     type: "remote", url: (values.url ?? "").trim(),
     transport: values.kind === "Streamable HTTP" ? "streamableHttp" : "legacySse",
-    headerNames: names(values.headers),
+    headerNames,
   } };
 }

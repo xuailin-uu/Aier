@@ -17,8 +17,9 @@ import {
   type McpPluginDetail,
 } from "../../lib/ipc/bindings";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
+import { safeMarketUrl } from "./mcp-market-config";
 import { McpConfigFields } from "./McpConfigFields";
-import { manualInstallFields, manualInstallRequest, manualNpmKind, manifestKind, registryKind } from "./mcp-manual-install";
+import { manualInstallFields, manualInstallRequest, manualNpmKind, manifestKind, registryKind, remoteAuth } from "./mcp-manual-install";
 import "./mcp-plugins.css";
 
 type Props = {
@@ -57,6 +58,7 @@ export function McpInstallPanel({
   const [manualValues, setManualValues] = useState<Record<string, string>>({ kind: manualNpmKind });
   const generation = useRef(0);
   const options = plan?.options ?? [];
+  const setupUrl = safeMarketUrl(plan?.websiteUrl) ?? safeMarketUrl(plan?.repositoryUrl);
   const selected = useMemo(
     () => options.find((option) => option.id === selectedId) ?? options[0] ?? null,
     [options, selectedId],
@@ -67,6 +69,7 @@ export function McpInstallPanel({
     const prepareOwnerId = `${ownerId}-prepare-${crypto.randomUUID()}`;
     generation.current += 1;
     setManual(false);
+    setValues({});
     setManualValues({ kind: manualNpmKind, name: displayName ?? identifier ?? "" });
     setPlan(null);
     setSubmitting(false);
@@ -131,7 +134,9 @@ export function McpInstallPanel({
     setError(null);
   }, [selected]);
 
-  const backLabel = manual && plan ? "使用推荐配置" : identifier ? "返回详情" : "关闭";
+  const backLabel = manual && plan
+    ? selected?.id.startsWith("manual-") ? "返回上次配置" : "使用推荐配置"
+    : identifier ? "返回详情" : "关闭";
   const close = () => {
     generation.current += 1;
     setValues({});
@@ -188,9 +193,8 @@ export function McpInstallPanel({
     setSubmitting(true);
     setError(null);
     setPhase(selected.installKind === "remote" ? "正在连接并检查服务…" : "正在安装并检查服务…");
-    let installed: McpPluginDetail | null = null;
     try {
-      installed = await commandData(
+      const installed = await commandData(
         commands.installMcpPlugin({
           ownerId,
           planId: plan.planId,
@@ -199,41 +203,12 @@ export function McpInstallPanel({
         }),
       );
       if (generation.current !== currentGeneration) return;
-      if (selected.oauthSupported && installed.testStatus === "authRequired") {
-        setPhase("请在系统浏览器中完成登录授权…");
-        try {
-          installed = await commandData(
-            commands.authorizeMcpPlugin({ ownerId, pluginId: installed.id }),
-          );
-          if (generation.current !== currentGeneration) return;
-          if (installed.testStatus === "healthy" && !installed.enabled) {
-            installed = await commandData(
-              commands.setMcpPluginEnabled({
-                ownerId,
-                pluginId: installed.id,
-                enabled: true,
-              }),
-            );
-          }
-        } catch (oauthError) {
-          if (generation.current !== currentGeneration) return;
-          onInstalled(installed);
-          close();
-          toast.warning("插件已安装，等待授权", {
-            description: errorMessage(oauthError),
-          });
-          return;
-        }
-      }
-      if (generation.current !== currentGeneration) return;
       onInstalled(installed);
       close();
       if (installed.enabled) {
         showSaveSuccessToast(`${installed.name} 已安装并启用。`);
       } else {
-        toast.warning("插件已保留为停用状态", {
-          description: installed.lastErrorMessage ?? "连接测试未通过，可在插件页编辑后重试。",
-        });
+        toast.info(installed.testStatus === "authRequired" ? "已安装，请继续配置访问凭据" : "已安装，连接待检查");
       }
     } catch (failure) {
       if (generation.current === currentGeneration) setError(errorMessage(failure));
@@ -282,10 +257,10 @@ export function McpInstallPanel({
             </p>
             <McpConfigFields
               disabled={submitting}
-              fields={manualInstallFields(manualValues.kind ?? manualNpmKind, !identifier)}
+              fields={manualInstallFields(manualValues.kind ?? manualNpmKind, !identifier, manualValues.auth)}
               idPrefix="mcp-manual"
               ownerId={ownerId}
-              values={manualValues}
+              values={{ auth: remoteAuth.detect, ...manualValues }}
               onChange={(id, value) => setManualValues((current) => ({ ...current, [id]: value }))}
             />
           </div>
@@ -323,10 +298,21 @@ export function McpInstallPanel({
               values={values}
               onChange={(id, value) => setValues((current) => ({ ...current, [id]: value }))}
             />
-            {selected.oauthSupported && (
-              <p className="mcp-install-dialog__oauth settings-form-grid__wide">
-                安装后会打开系统浏览器完成 OAuth 登录；无需复制 Token。
-              </p>
+            <p className="mcp-install-dialog__oauth settings-form-grid__wide">
+              {selected.installKind === "remote"
+                ? selected.fields?.some(field => field.secret)
+                  ? "请按服务商要求填写凭据。安装后将检查远程连接及服务能力。"
+                  : "先测试远程连接。需要登录时，可在配置页打开系统浏览器授权或填写访问令牌。"
+                : "将安装本地服务并通过标准输入输出检查连接。请先填写所需密钥和启动参数。"}
+            </p>
+            {setupUrl && (
+              <div className="settings-form-grid__wide">
+                <Button className="settings-action settings-action--quiet" nativeType="button" disabled={submitting}
+                  title={setupUrl} onClick={() => void commandData(commands.openAiMessageLink(setupUrl))
+                    .catch((failure: unknown) => setError(errorMessage(failure)))}>
+                  打开服务商说明 · {new URL(setupUrl).hostname}
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -353,7 +339,7 @@ export function McpInstallPanel({
             }
           }}
         >
-          {manual && plan ? "使用推荐配置" : <><ChevronLeft size={18} aria-hidden="true" /><span className="sr-only">{backLabel}</span></>}
+          {manual && plan ? backLabel : <><ChevronLeft size={18} aria-hidden="true" /><span className="sr-only">{backLabel}</span></>}
         </button>
         {!loading && !submitting && !plan?.existingPluginId && !manual && !preparedPlan && (
           <Button
@@ -373,7 +359,7 @@ export function McpInstallPanel({
             {submitting
               ? <LoaderCircle className="is-spinning" size={14} />
               : <Download size={14} />}
-            {manual ? "下一步" : selected?.oauthSupported ? "安装并授权" : "安装并测试"}
+            {manual ? "下一步" : "安装并测试"}
           </Button>
         )}
       </div>

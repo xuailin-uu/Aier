@@ -277,6 +277,22 @@ pub async fn read_ai_tool_output_page(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_ai_settings_skills<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    group_id: Option<String>,
+) -> AppResult<Vec<InstalledSkill>> {
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "ai.project_forbidden",
+            "仅主窗口可查看已安装的技能",
+        ));
+    }
+    state.ai_chat.settings_skills(group_id.as_deref()).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_ai_installed_skills(
     state: State<'_, AppState>,
     conversation_id: String,

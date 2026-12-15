@@ -462,10 +462,14 @@ impl AgentMcpManager {
             ManagementRequest::Authorize { plugin_id } => {
                 self.close().await?;
                 let detail = service
-                    .authorize(AuthorizeMcpPluginRequest {
-                        owner_id,
-                        plugin_id,
-                    })
+                    .authorize(
+                        AuthorizeMcpPluginRequest {
+                            owner_id,
+                            plugin_id,
+                            client_id: None,
+                        },
+                        None,
+                    )
                     .await?;
                 inspection(&detail)
             }
