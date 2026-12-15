@@ -1,8 +1,9 @@
+import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { Fragment, useRef, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
-import { CircleAlert, Languages, LoaderCircle, RefreshCw, Save, SearchCheck } from "lucide-react";
+import { CircleAlert, LoaderCircle, RefreshCw, Save, SearchCheck } from "lucide-react";
 
 import "element-theme-default/lib/button.css";
 
@@ -270,7 +271,10 @@ export function TranslationSettingsPage() {
                   <SelectItem value={noDefaultProviderValue}>暂不选择</SelectItem>
                   {eligibleProviders.map((provider) => (
                     <SelectItem key={provider.provider} value={provider.provider}>
-                      {translationProviderLabel(provider.provider)}
+                      <span className="settings-service-label">
+                        <SettingsServiceIcon service={provider.provider} size={16} />
+                        {translationProviderLabel(provider.provider)}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -337,14 +341,14 @@ export function TranslationSettingsPage() {
                 <Fragment key={provider.provider}>
                   <SettingsEntry
                     name={name}
-                    icon={<Languages size={19} />}
+                    icon={<SettingsServiceIcon service={provider.provider} />}
                     disabled={!!busyAction}
                     isDefault={provider.provider === settings.defaultProvider}
                     detail={translationProviderDescription(provider.provider)}
                     onEdit={() => setEditor(provider.provider)}
                     actions={[
                       {
-                        label: "测试已保存的配置（消耗额度）",
+                        label: "测试调用",
                         icon: SearchCheck,
                         disabled: !provider.configured,
                         run: () => void testProvider(provider),
@@ -363,19 +367,22 @@ export function TranslationSettingsPage() {
                   </SettingsEntry>
                   {editor === provider.provider && (
                     <SettingsEditor
+                      icon={<SettingsServiceIcon service={provider.provider} size={20} />}
                       title={name}
                       busy={!!busyAction}
                       onClose={() => setEditor(null)}
                       description={
                         translationProviderDescription(provider.provider) +
-                        " 凭证由 Windows 加密保护。测试使用已保存的配置翻译 Hello.，会消耗一次额度。"
+                        "。测试调用会消耗一次翻译额度。"
                       }
                     >
                       <div className="web-search-status-row translation-status-row">
                         <span className={`web-search-status web-search-status--${statusTone}`}>
                           {translationTestStatusLabel(provider.testStatus)}
                         </span>
-                        <span>{translationConfigurationStatusLabel(provider.configurationStatus)}</span>
+                        {provider.configurationStatus !== "ready" && (
+                          <span>{translationConfigurationStatusLabel(provider.configurationStatus)}</span>
+                        )}
                         {provider.lastTestLatencyMs !== null && <span>{provider.lastTestLatencyMs}ms</span>}
                         {provider.lastTestedAt && <span>{testedAtLabel(provider.lastTestedAt)}</span>}
                       </div>

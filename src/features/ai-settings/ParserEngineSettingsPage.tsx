@@ -1,3 +1,4 @@
+import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,10 +8,8 @@ import {
   CircleX,
   FileScan,
   FlaskConical,
-  Image,
   LoaderCircle,
   Save,
-  ScanText,
   Server,
   Trash2,
 } from "lucide-react";
@@ -296,7 +295,7 @@ export function ParserEngineSettingsPage() {
         <SettingsGroup title="文档解析">
           <SettingsEntry
             name="MarkItDown"
-            icon={<ScanText size={19} />}
+            icon={<SettingsServiceIcon service="markItDown" />}
             detail={
               "通用文档 · " + markItDownDraft.executablePath + " · " + testLabel(markItDownDisplay.status)
             }
@@ -323,7 +322,7 @@ export function ParserEngineSettingsPage() {
           />
           <SettingsEntry
             name="MinerU"
-            icon={<Image size={19} />}
+            icon={<SettingsServiceIcon service="minerU" />}
             detail={
               "图片、扫描件与复杂 PDF · " +
               minerUModeLabels[minerUDraft.mode] +
@@ -345,6 +344,7 @@ export function ParserEngineSettingsPage() {
           />
           {editor === "markItDown" && (
             <SettingsEditor
+              icon={<SettingsServiceIcon service="markItDown" size={20} />}
               title="MarkItDown"
               busy={isBusy}
               onClose={closeEditor}
@@ -461,6 +461,7 @@ export function ParserEngineSettingsPage() {
           )}
           {editor === "minerU" && (
             <SettingsEditor
+              icon={<SettingsServiceIcon service="minerU" size={20} />}
               title="MinerU"
               busy={isBusy}
               onClose={closeEditor}
@@ -568,9 +569,6 @@ export function ParserEngineSettingsPage() {
                           setMinerUTest(null);
                         }}
                       />
-                      {minerUDraft.hasSavedApiKey && !minerUDraft.apiKeyDirty && (
-                        <small>API Key 已通过 Windows DPAPI 保护。</small>
-                      )}
                       {minerUDraft.hasSavedApiKey && minerUDraft.apiKeyDirty && !minerUDraft.apiKey && (
                         <small>保存后将清除已保护的 API Key。</small>
                       )}

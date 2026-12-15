@@ -34,7 +34,7 @@ import {
   type DeleteAiProviderPreview,
   type RemoteAiModel,
 } from "../../lib/ipc/bindings";
-import { AiEntityIcon, AiIconField, AiIconName } from "./AiEntityIcon";
+import { AiEntityIcon, AiIconField, AiIconName, serviceBrand } from "./AiEntityIcon";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
@@ -247,7 +247,7 @@ export function AiProvidersPage() {
                 <SettingsEntry
                   key={provider.id}
                   name={provider.name}
-                  icon={<AiEntityIcon icon={provider.icon} kind="provider" size={24} />}
+                  icon={<AiEntityIcon icon={provider.icon} fallbackBrand={serviceBrand(provider.name)} kind="provider" size={24} />}
                   detail={
                     <span title={provider.baseUrl}>
                       {providerApiFormatLabel(provider.apiFormat)} · {provider.modelCount} 个模型 ·{" "}

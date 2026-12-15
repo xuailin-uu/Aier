@@ -123,7 +123,6 @@
   --settings-editor-hint: color-mix(in oklab, var(--muted-foreground) 96%, var(--card));
   --settings-parameter-track: color-mix(in oklab, var(--foreground) 13%, var(--card));
   --settings-parameter-input-width: 8rem;
-  --extra-body-description-background: var(--settings-button);
   --extra-body-action-active-background: var(--settings-navigation-active);
   --ai-chat-subagent-avatar-color-1: var(--decorative-blue);
   --ai-chat-subagent-avatar-color-2: var(--decorative-green);
@@ -421,6 +420,7 @@
   --settings-button: color-mix(in oklab, var(--foreground) 6%, var(--card));
   --settings-preview-light: #fff;
   --settings-preview-dark: #24262a;
+  --settings-brand-light-surface: var(--settings-preview-light);
   --settings-brand-dark-surface: var(--settings-preview-dark);
   --settings-preview-gray: #ececef;
   --settings-preview-ink: #52565c;

@@ -447,6 +447,32 @@
 .settings-page .ui-switch[data-state="unchecked"]:hover:not(:disabled) { border-color: var(--muted-foreground); }
 .settings-page .settings-layout .settings-column .settings-filters .search-field { flex: 1; min-width: min(100%, 13rem); }
 .settings-editor .dialog-actions .el-button + .el-button { margin: 0; }
+.settings-editor .settings-editor__title,
+.settings-service-label,
+.settings-service-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.settings-service-icon {
+  flex: none;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+}
+.settings-service-label .settings-service-icon .ai-entity-icon { width: 1rem; height: 1rem; }
+.settings-editor__title .settings-service-icon .ai-entity-icon { width: 1.25rem; height: 1.25rem; }
+[data-theme="dark"] .settings-service-icon:is([data-service="elasticsearch"], [data-service="postgresql"], [data-service="exa"]) {
+  background: var(--settings-brand-light-surface);
+  padding: 2px;
+}
+.settings-entry__label:not(:disabled):hover .settings-entry__icon {
+  border-color: var(--border);
+  background: var(--settings-button);
+}
+.settings-entry__label:not(:disabled):active .settings-entry__icon {
+  background: var(--settings-navigation-active);
+}
+
 /* This Color variant has a white glyph and expects a dark surface in either theme. */
 .settings-entry__icon .ai-entity-icon { width: 24px; height: 24px; }
 .settings-entry__icon:has([data-brand="Kimi"]) { background: var(--settings-brand-dark-surface); }

@@ -67,6 +67,17 @@ export const lobeIconOptions = [...lobeIconLoaders.keys()].sort((left, right) =>
   left.localeCompare(right, "en", { numeric: true }),
 );
 
+function brandKey(name: string) {
+  return name.toLowerCase().replace(/[\s._-]+/g, "");
+}
+
+const brandsByName = new Map(lobeIconOptions.map((name) => [brandKey(name), name]));
+
+export function serviceBrand(name: string, mcp = false): string | undefined {
+  const label = mcp ? name.replace(/[\s._-]+mcp(?:[\s._-]+server)?$/i, "") : name;
+  return brandsByName.get(brandKey(label)) ?? (mcp ? "MCP" : undefined);
+}
+
 export function lobeIconVariant(name: string): "avatar" | "color" | null {
   if (lobeColorIconLoaders.has(name)) return "color";
   if (lobeAvatarIconLoaders.has(name)) return "avatar";
@@ -135,30 +146,36 @@ export function AiEntityIcon({
   icon,
   kind,
   size = 18,
+  fallbackBrand,
 }: {
   icon: AiIcon | null | undefined;
   kind: "provider" | "model";
   size?: number;
+  fallbackBrand?: string | undefined;
 }) {
-  const LobeIcon = useLobeIcon(icon?.source === "lobe" ? icon.value : null);
-  if (icon?.source === "lobe" && LobeIcon) {
+  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const image = icon && icon.source !== "lobe" && icon.value !== failedImage ? icon : null;
+  const brand = icon?.source === "lobe" && lobeIconLoaders.has(icon.value) ? icon.value : fallbackBrand;
+  const LobeIcon = useLobeIcon(image ? null : brand ?? null);
+  if (!image && brand && LobeIcon) {
     return (
       <LobeIcon
         aria-hidden={true}
         className="ai-entity-icon ai-entity-icon--brand"
-        data-brand={icon.value}
+        data-brand={brand}
         size={size}
       />
     );
   }
-  if (icon?.source === "url" || icon?.source === "svg") {
+  if (image) {
     return (
       <img
         alt=""
         aria-hidden="true"
         className="ai-entity-icon ai-entity-icon--image"
         height={size}
-        src={icon.source === "svg" ? svgDataUrl(icon.value) : icon.value}
+        src={image.source === "svg" ? svgDataUrl(image.value) : image.value}
+        onError={() => setFailedImage(image.value)}
         width={size}
       />
     );

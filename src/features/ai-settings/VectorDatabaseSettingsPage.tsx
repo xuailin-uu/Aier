@@ -1,18 +1,14 @@
+import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { useMemo, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Boxes,
   CheckCircle2,
   CircleAlert,
   CircleDashed,
   CircleX,
-  Database,
-  Layers3,
   LoaderCircle,
-  Network,
   Save,
-  Search,
   SearchCheck,
   Star,
   Trash2,
@@ -58,14 +54,6 @@ import {
 } from "./vector-database-form";
 
 const vectorDatabaseSettingsQueryKey = ["ai", "vector-databases"] as const;
-
-const engineIcons = {
-  postgresql: Database,
-  qdrant: Boxes,
-  milvus: Layers3,
-  weaviate: Network,
-  elasticsearch: Search,
-} satisfies Record<VectorDatabaseEngine, typeof Database>;
 
 const sslModeLabels: Record<PostgreSqlSslMode, string> = {
   disable: "禁用",
@@ -271,13 +259,12 @@ export function VectorDatabaseSettingsPage() {
         <>
           <SettingsGroup title="数据库连接">
             {vectorDatabaseEngines.map((engine) => {
-              const Icon = engineIcons[engine];
               const config = configs.get(engine);
               return (
                 <SettingsEntry
                   key={engine}
                   name={vectorDatabaseEngineLabels[engine]}
-                  icon={<Icon size={19} />}
+                  icon={<SettingsServiceIcon service={engine} />}
                   disabled={isBusy}
                   onEdit={() => openEditor(engine)}
                   detail={config ? config.name + " · " + testStatusLabel(config.testStatus) : "未配置"}
@@ -306,6 +293,7 @@ export function VectorDatabaseSettingsPage() {
           </SettingsGroup>
           {editing && (
             <SettingsEditor
+              icon={<SettingsServiceIcon service={activeEngine} size={20} />}
               title={vectorDatabaseEngineLabels[activeEngine] + " 连接"}
               description="测试只读取连接信息，不会创建表、扩展或 Collection。"
               busy={isBusy}

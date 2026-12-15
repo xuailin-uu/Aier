@@ -1,0 +1,35 @@
+Service marks identify the corresponding providers in the desktop settings.
+Each mark belongs to its respective owner.
+
+theSVG brand assets (https://thesvg.org/api/registry.json)
+  https://thesvg.org/icons/elasticsearch/default.svg   CC0-1.0
+  https://thesvg.org/icons/milvus/default.svg          CC0-1.0
+  https://thesvg.org/icons/qdrant/default.svg          MIT
+  https://thesvg.org/icons/serpapi/default.svg         SerpApi trademark, identification only
+
+Provider website icons
+  https://weaviate.io/img/favicon.ico
+  https://mineru.net/favicon-96x96.png
+  https://ai.youdao.com/new/icon.png
+
+MIT License
+
+Copyright (c) 2025 thesvg.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

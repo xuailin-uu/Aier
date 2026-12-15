@@ -1,7 +1,8 @@
+import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { Fragment, useRef, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, FileSearch, Globe2, LoaderCircle, Save, SearchCheck, Trash2 } from "lucide-react";
+import { CircleAlert, LoaderCircle, Save, SearchCheck, Trash2 } from "lucide-react";
 
 import "element-theme-default/lib/button.css";
 
@@ -367,7 +368,10 @@ export function WebSearchSettingsPage() {
                   <SelectItem value={noDefaultProviderValue}>暂不选择</SelectItem>
                   {eligibleProviders.map((provider) => (
                     <SelectItem key={provider.provider} value={provider.provider}>
-                      {providerLabel(provider.provider)}
+                      <span className="settings-service-label">
+                        <SettingsServiceIcon service={provider.provider} size={16} />
+                        {providerLabel(provider.provider)}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -404,14 +408,14 @@ export function WebSearchSettingsPage() {
                 <Fragment key={provider.provider}>
                   <SettingsEntry
                     name={metadata.label}
-                    icon={<Globe2 size={19} />}
+                    icon={<SettingsServiceIcon service={provider.provider} />}
                     disabled={!!busyAction}
                     detail={metadata.description}
                     isDefault={settings.defaultProvider === provider.provider}
                     onEdit={() => setEditor(provider.provider)}
                     actions={[
                       {
-                        label: "测试已保存的配置（消耗额度）",
+                        label: "测试调用",
                         icon: SearchCheck,
                         disabled: !provider.hasApiKey,
                         run: () => void testProvider(provider),
@@ -440,6 +444,7 @@ export function WebSearchSettingsPage() {
                   </SettingsEntry>
                   {editor === provider.provider && (
                     <SettingsEditor
+                      icon={<SettingsServiceIcon service={provider.provider} size={20} />}
                       title={metadata.label}
                       busy={!!busyAction}
                       onClose={closeEditor}
@@ -506,7 +511,7 @@ export function WebSearchSettingsPage() {
           <SettingsGroup title="正文解析">
             <SettingsEntry
               name="Firecrawl"
-              icon={<FileSearch size={19} />}
+              icon={<SettingsServiceIcon service="firecrawl" />}
               disabled={!!busyAction}
               detail={
                 settings.firecrawl.hasApiKey
@@ -516,7 +521,7 @@ export function WebSearchSettingsPage() {
               onEdit={() => setEditor("firecrawl")}
               actions={[
                 {
-                  label: "测试已保存的配置（消耗额度）",
+                  label: "测试调用",
                   icon: SearchCheck,
                   disabled: !settings.firecrawl.hasApiKey,
                   run: () => void testFirecrawl(),
@@ -548,6 +553,7 @@ export function WebSearchSettingsPage() {
           </SettingsGroup>
           {editor === "firecrawl" && (
             <SettingsEditor
+              icon={<SettingsServiceIcon service="firecrawl" size={20} />}
               title="Firecrawl 正文解析"
               description="测试使用已保存的配置。未启用或解析失败时继续使用搜索摘要。"
               busy={!!busyAction}

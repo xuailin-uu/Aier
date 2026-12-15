@@ -177,6 +177,7 @@ export function SettingsEntry({
 // The owning settings page retains the draft on failure and decides when to close.
 export function SettingsEditor({
   title,
+  icon,
   description,
   children,
   busy,
@@ -184,6 +185,7 @@ export function SettingsEditor({
   className = "",
 }: {
   title: string;
+  icon?: ReactNode;
   description?: ReactNode;
   children: ReactNode;
   busy: boolean;
@@ -204,7 +206,7 @@ export function SettingsEditor({
           onPointerDownOutside={(event) => event.preventDefault()}
         >
           <header>
-            <Dialog.Title>{title}</Dialog.Title>
+            <Dialog.Title className="settings-editor__title">{icon}{title}</Dialog.Title>
             <Dialog.Close disabled={busy} aria-label="关闭" className="settings-icon">
               <X size={18} />
             </Dialog.Close>
