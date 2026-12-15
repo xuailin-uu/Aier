@@ -24,6 +24,36 @@ use crate::infrastructure::{
 };
 use crate::tasks::{TaskRegistry, TaskState};
 
+#[derive(Clone)]
+pub(super) enum SqlOpen {
+    Session,
+    Tested(Vec<String>),
+}
+
+// Pool acquisition retries transient failures. A test must make one attempt
+// and list databases on the same socket, even if the server drops it.
+pub(super) async fn test_sql_once<O: ConnectOptions<Connection: Sized>>(
+    options: &O,
+    timeout: Duration,
+    latency: &RwLock<Option<u32>>,
+    map_error: fn(sqlx::Error) -> AppErrorDto,
+    list: impl AsyncFnOnce(&mut O::Connection) -> AppResult<Vec<String>>,
+) -> AppResult<SqlOpen> {
+    let started = Instant::now();
+    let mut connection = tokio::time::timeout(timeout, options.connect())
+        .await
+        .map_err(|_| AppErrorDto::new("database.timeout", "数据库连接超时").retryable())?
+        .map_err(map_error)?;
+    *latency.write() = Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32);
+    let result = tokio::time::timeout(Duration::from_secs(10), list(&mut connection))
+        .await
+        .map_err(|_| AppErrorDto::new("database.timeout", "读取数据库列表超时").retryable())?
+        .map(SqlOpen::Tested);
+    // Keep shutdown bounded even if the remote server stopped responding.
+    let _ = tokio::time::timeout(Duration::from_secs(1), sqlx::Connection::close(connection)).await;
+    result
+}
+
 pub(super) struct Connection {
     pub(super) owner: String,
     pub(super) metadata_slot: Arc<Semaphore>,
@@ -31,7 +61,7 @@ pub(super) struct Connection {
     pub(super) cancellation: CancellationToken,
     pub(super) ready: CancellationToken,
     pub(super) finished: CancellationToken,
-    pub(super) result: RwLock<Option<AppResult<()>>>,
+    pub(super) result: RwLock<Option<AppResult<SqlOpen>>>,
     pub(super) ssh_latency_ms: RwLock<Option<u32>>,
     pub(super) database_latency_ms: RwLock<Option<u32>>,
 }
@@ -521,6 +551,14 @@ impl ManagedDatabaseService {
                 // SQLx distinguishes no password from Some(""): an empty password
                 // must omit the auth response rather than hash an empty string.
                 let options = if secret.is_empty() { options } else { options.password(&secret) };
+                if key.starts_with("test:") {
+                    return tokio::select! {
+                        biased;
+                        _ = worker.cancellation.cancelled() => Err(cancelled()),
+                        _ = registration.cancellation.cancelled() => Err(cancelled()),
+                        result = test_sql_once(&options, timeout, &worker.database_latency_ms, driver_error, Self::mysql_names) => result,
+                    };
+                }
                 worker.pool.set_connect_options(options);
                 let database_started = Instant::now();
                 tokio::select! {
@@ -528,7 +566,7 @@ impl ManagedDatabaseService {
                     _ = worker.cancellation.cancelled() => Err(cancelled()),
                     _ = registration.cancellation.cancelled() => Err(cancelled()),
                     result = worker.pool.acquire() => {
-                        let result = result.map(drop).map_err(driver_error);
+                        let result = result.map(|_| SqlOpen::Session).map_err(driver_error);
                         if result.is_ok() {
                             *worker.database_latency_ms.write() = Some(
                                 database_started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
@@ -554,11 +592,10 @@ impl ManagedDatabaseService {
             } else { inner.errors.write().remove(&key); }
             *worker.result.write() = Some(result.clone());
             worker.ready.cancel();
-            if result.is_ok() {
+            if matches!(result, Ok(SqlOpen::Session)) {
                 tokio::select! {
                     _ = worker.cancellation.cancelled() => {},
                     _ = registration.cancellation.cancelled() => {},
-                    _ = tokio::time::sleep(Duration::from_secs(10)), if key.starts_with("test:") => {}
                 }
             }
             worker.cancellation.cancel();
@@ -617,7 +654,7 @@ impl ManagedDatabaseService {
         if result.is_err() {
             connection.finished.cancelled().await;
         }
-        result
+        result.map(drop)
     }
 
     pub async fn close(&self, owner: &str, id: &str) -> AppResult<()> {
@@ -731,22 +768,26 @@ impl ManagedDatabaseService {
         result
     }
 
+    async fn mysql_names(raw: &mut sqlx::MySqlConnection) -> AppResult<Vec<String>> {
+        let mut rows = sqlx::query_scalar::<_, String>("SHOW DATABASES").fetch(raw);
+        let mut databases = Vec::new();
+        while let Some(name) = rows.try_next().await.map_err(driver_error)? {
+            if databases.len() == 128 {
+                return Err(AppErrorDto::new(
+                    "database.limit_exceeded",
+                    "数据库列表超过 128 项，请缩小账号可见范围",
+                ));
+            }
+            databases.push(name);
+        }
+        Ok(databases)
+    }
+
     async fn read_databases(&self, connection: &Connection) -> AppResult<Vec<String>> {
         let _slot = connection.metadata_slot.try_acquire().map_err(|_| busy())?;
         let read = async {
-            let mut rows =
-                sqlx::query_scalar::<_, String>("SHOW DATABASES").fetch(&connection.pool);
-            let mut databases = Vec::new();
-            while let Some(name) = rows.try_next().await.map_err(driver_error)? {
-                if databases.len() == 128 {
-                    return Err(AppErrorDto::new(
-                        "database.limit_exceeded",
-                        "数据库列表超过 128 项，请缩小账号可见范围",
-                    ));
-                }
-                databases.push(name);
-            }
-            Ok(databases)
+            let mut raw = connection.pool.acquire().await.map_err(driver_error)?;
+            Self::mysql_names(&mut raw).await
         };
         tokio::select! {
             biased;
@@ -779,29 +820,20 @@ impl ManagedDatabaseService {
         let connection = self
             .start(
                 owner,
-                key.clone(),
+                key,
                 &request.config,
                 &request.password,
                 request.saved_connection_id.as_deref(),
             )
             .await?;
-        connection.ready.cancelled().await;
-        let connected = connection.result.read().clone().ok_or_else(cancelled)?;
-        let result = match connected {
-            Ok(()) => self.read_databases(&connection).await,
-            Err(error) => Err(error),
-        };
-        let databases = match result {
-            Ok(databases) => databases,
-            Err(error) => {
-                connection.cancellation.cancel();
-                connection.finished.cancelled().await;
-                return Err(error);
-            }
+        connection.finished.cancelled().await;
+        let SqlOpen::Tested(databases) =
+            connection.result.write().take().ok_or_else(cancelled)??
+        else {
+            return Err(cancelled());
         };
         let ssh_latency_ms = *connection.ssh_latency_ms.read();
         let database_latency_ms = connection.database_latency_ms.read().unwrap_or_default();
-        self.close_key(owner, &key).await?;
         Ok(DatabaseConnectionTestResult {
             latency_ms: start.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
             ssh_latency_ms,
@@ -1119,6 +1151,105 @@ mod tests {
             MAX_CONNECTION_OPERATIONS
         );
         assert!(service.0.connections.read().is_empty());
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn dropped_handshake_ends_the_test_without_reconnecting() {
+        let (_dir, persistence, service) = service().await;
+        for engine in [DatabaseEngine::MySql, DatabaseEngine::MongoDb] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("listen");
+            let mut config = config();
+            config.engine = engine;
+            config.port = listener.local_addr().expect("port").port();
+            let probe = service.test(
+                "main",
+                TestDatabaseConnectionRequest {
+                    operation_id: uuid::Uuid::new_v4().to_string(),
+                    saved_connection_id: None,
+                    config,
+                    password: DatabasePasswordChange::Clear,
+                    ssh_credentials: None,
+                },
+            );
+            tokio::pin!(probe);
+            let mut attempts = 0;
+            loop {
+                tokio::select! {
+                    result = &mut probe => {
+                        assert_eq!(result.expect_err("peer closed").code, "database.connection_failed");
+                        break;
+                    }
+                    socket = listener.accept() => {
+                        drop(socket.expect("accept"));
+                        attempts += 1;
+                    }
+                }
+            }
+            assert_eq!(attempts, 1);
+            assert_eq!(
+                service.0.physical_slots.available_permits(),
+                MAX_PHYSICAL_CONNECTIONS
+            );
+        }
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_test_connects_once_even_when_the_server_is_starting() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (_dir, persistence, service) = service().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let mut config = config();
+        config.engine = DatabaseEngine::PostgreSql;
+        config.host = "127.0.0.1".into();
+        config.port = listener.local_addr().expect("port").port();
+        config.postgres_database = Some("postgres".into());
+        let mut attempts = 0;
+        // SQLx pools normally retry 57P03 until the acquire deadline.
+        for expected in 1..=2 {
+            let probe = service.test(
+                "main",
+                TestDatabaseConnectionRequest {
+                    operation_id: uuid::Uuid::new_v4().to_string(),
+                    saved_connection_id: None,
+                    config: config.clone(),
+                    password: DatabasePasswordChange::Clear,
+                    ssh_credentials: None,
+                },
+            );
+            tokio::pin!(probe);
+            loop {
+                tokio::select! {
+                    result = &mut probe => {
+                        assert_eq!(result.expect_err("starting up").code, "database.connection_failed");
+                        break;
+                    }
+                    socket = listener.accept() => {
+                        attempts += 1;
+                        let (mut socket, _) = socket.expect("accept");
+                        let size = socket.read_u32().await.expect("startup length");
+                        assert!((8..4096).contains(&size));
+                        socket.read_exact(&mut vec![0; size as usize - 4]).await.expect("startup");
+                        let fields = b"SFATAL\0C57P03\0Mstarting up\0\0";
+                        socket.write_u8(b'E').await.expect("error response");
+                        socket.write_u32(fields.len() as u32 + 4).await.expect("length");
+                        socket.write_all(fields).await.expect("fields");
+                    }
+                }
+            }
+            assert_eq!(attempts, expected, "one socket per explicit test");
+            assert!(service.0.postgres.connections.read().is_empty());
+        }
         service.shutdown();
         service.wait_for_shutdown().await;
         persistence.close().await;

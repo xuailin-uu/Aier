@@ -86,7 +86,10 @@ export function ObjectBrowser(props: Props) {
   const connectionsRef = useRef(connections); connectionsRef.current = connections;
   const [search, setSearch] = useState("");
   const [favoritesExpanded, setFavoritesExpanded] = useState(false);
-  const [expanded, setExpanded] = useState<string[]>(selectedConnectionId ? [connectionKey(selectedConnectionId)] : []);
+  const [expanded, setExpanded] = useState<string[]>(() =>
+    selectedConnectionId && connections.some((entry) => entry.id === selectedConnectionId && entry.state === "connected")
+      ? [connectionKey(selectedConnectionId)] : [],
+  );
   const [loaded, setLoaded] = useState<string[]>([]);
   const [selectedKey, setSelectedKey] = useState(selectedConnectionId ? connectionKey(selectedConnectionId) : "");
   const viewport = useRef<HTMLDivElement>(null);
@@ -162,8 +165,9 @@ export function ObjectBrowser(props: Props) {
     const request = (async () => {
       if (entry.kind === "connection") {
         const connection = connections.find((value) => value.id === entry.target.connectionId);
-        if (!connection || connection.state === "closing") return;
+        if (!connection || connection.state === "closing" || connection.state === "connecting") return;
         if (connection.state !== "connected") await props.onConnect(connection.id);
+        if (!valid()) return;
         await client.fetchQuery({ queryKey: ["connection-databases", connection.id], queryFn: () => databaseData(commands.listConnectionDatabases(connection.id)), staleTime: 60_000, gcTime: 60_000, retry: false });
       } else if (entry.objectKind && (entry.kind === "tables" || entry.kind === "metadata" || entry.kind === "more" || entry.kind === "database")) {
         const result = await loadObjects(entry.target, entry.objectKind, more);
@@ -180,6 +184,18 @@ export function ObjectBrowser(props: Props) {
     })().catch((error: unknown) => { if (valid()) toast.error(databaseError(error)); throw error; }).finally(() => { requests.current.delete(requestId); if (alive.current) setLoadingKeys((current) => current.filter((key) => key !== requestId)); });
     requests.current.set(requestId, request); setLoadingKeys((current) => [...current, requestId]);
     return request;
+  }
+  // Tree retries rejected loadData calls while a node stays expanded. Only
+  // explicit actions may open a connection, including after a status refresh.
+  function loadTreeObjects(entry: Node) {
+    if (entry.kind !== "connection") return loadNode(entry);
+    // Reflect the pending action in the tree without starting another one.
+    return requests.current.get(entry.key)?.catch(() => undefined) ?? Promise.resolve();
+  }
+  function openConnection(entry: Node) {
+    void loadNode(entry).catch(() => {
+      if (alive.current) setExpanded((current) => current.filter((key) => key !== entry.key));
+    });
   }
   async function refreshConnection(id?: string) {
     if (id) connectionGenerations.current.set(id, (connectionGenerations.current.get(id) ?? 0) + 1);
@@ -277,7 +293,7 @@ export function ObjectBrowser(props: Props) {
       props.onDesignTable(entry.target.connectionId, entry.target.database, entry.target.table, entry.target.schema ?? undefined, entry.objectKind);
     } else if (entry.kind === "connection") {
       setExpanded((current) => [...new Set([...current, entry.key])]);
-      void loadNode(entry).then(() => { if (alive.current) setLoaded((current) => [...new Set([...current, entry.key])]); }).catch(() => undefined);
+      openConnection(entry);
     } else if (!entry.isLeaf) {
       const opening = !expanded.includes(entry.key);
       setExpanded((current) => opening ? [...new Set([...current, entry.key])] : current.filter((key) => key !== entry.key));
@@ -376,12 +392,13 @@ export function ObjectBrowser(props: Props) {
     return [...new Set([...current.filter((key) => key.endsWith(":favorite") !== favorite), ...keys])];
   }
   function renderTree(nodes: Node[], treeHeight: number, favorite: boolean) {
-    return <Tree<Node> aria-label={favorite ? "收藏数据库列表" : "数据库连接与对象树"} treeData={nodes} height={treeHeight} virtual blockNode motion={null} itemHeight={38} expandedKeys={expandedKeys.filter((key) => key.endsWith(":favorite") === favorite)} loadedKeys={loaded.filter((key) => key.endsWith(":favorite") === favorite)} selectedKeys={selectedKey ? [selectedKey] : []} loadData={loadNode} onLoad={(keys) => setLoaded((current) => mergeKeys(current, keys.map(String), favorite))} onExpand={(keys, info) => {
+    return <Tree<Node> aria-label={favorite ? "收藏数据库列表" : "数据库连接与对象树"} treeData={nodes} height={treeHeight} virtual blockNode motion={null} itemHeight={38} expandedKeys={expandedKeys.filter((key) => key.endsWith(":favorite") === favorite)} loadedKeys={loaded.filter((key) => key.endsWith(":favorite") === favorite)} selectedKeys={selectedKey ? [selectedKey] : []} loadData={loadTreeObjects} onLoad={(keys) => setLoaded((current) => mergeKeys(current, keys.map(String), favorite))} onExpand={(keys, info) => {
           const next = mergeKeys(expanded, keys.map(String), favorite);
           if (next.length > 256) { toast.warning("展开项达到 256 个上限，请先收起部分对象。"); return; }
           setExpanded(next);
           const cached = info.node.objectKind ? pagesRef.current[cacheId(info.node.target, info.node.objectKind)] : undefined;
-          if (info.expanded && (info.node.kind === "connection" || (cached && Date.now() - cached.loaded >= 60_000))) void loadNode(info.node).catch(() => undefined);
+          if (info.expanded && info.node.kind === "connection") openConnection(info.node);
+          else if (info.expanded && cached && Date.now() - cached.loaded >= 60_000) void loadNode(info.node).catch(() => undefined);
         }} onSelect={(_, info) => select(info.node)} onRightClick={({ node: entry }) => select(entry)} onDoubleClick={(_, entry) => open(entry)} onKeyDown={(event) => {
           if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
           const target = event.currentTarget.querySelector<HTMLElement>(".ant-tree-treenode-active .database-tree__title") ?? event.currentTarget.querySelector<HTMLElement>(".ant-tree-node-selected .database-tree__title");

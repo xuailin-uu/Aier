@@ -1,7 +1,7 @@
 //! One bounded, credential-free legacy handshake identifies servers too old for
 //! the driver before they reject OP_MSG and appear to be a generic I/O failure.
+use crate::error::{AppErrorDto, AppResult};
 use mongodb::bson::{Document, doc};
-use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -10,12 +10,19 @@ use tokio::{
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const MIN_WIRE_VERSION: i32 = 9; // mongodb 3.9.1: MongoDB 4.4.
 
-pub(super) async fn is_legacy_server(host: &str, port: u16) -> bool {
-    tokio::time::timeout(Duration::from_secs(2), wire_version(host, port))
+// open_mongo bounds the entire handshake by the configured timeout. A failed
+// probe must not fall through to a second attempt by the modern driver.
+pub(super) async fn is_legacy_server(host: &str, port: u16) -> AppResult<bool> {
+    wire_version(host, port)
         .await
-        .ok()
-        .flatten()
-        .is_some_and(|version| version < MIN_WIRE_VERSION)
+        .map(|version| version < MIN_WIRE_VERSION)
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "database.connection_failed",
+                "MongoDB 握手失败，请检查地址、端口与服务状态",
+            )
+            .retryable()
+        })
 }
 
 async fn wire_version(host: &str, port: u16) -> Option<i32> {
@@ -62,7 +69,7 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    async fn probe(max_wire: i32, oversized: bool) -> bool {
+    async fn probe(max_wire: i32, oversized: bool) -> AppResult<bool> {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let address = listener.local_addr().expect("address");
         let server = tokio::spawn(async move {
@@ -104,11 +111,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recognizes_old_wire_versions_without_classifying_modern_or_invalid_replies_as_legacy()
-    {
-        assert!(probe(3, false).await);
-        assert!(!probe(9, false).await);
-        assert!(!probe(25, false).await);
-        assert!(!probe(3, true).await);
+    async fn selects_a_driver_only_after_a_valid_handshake() {
+        assert!(probe(3, false).await.expect("legacy server"));
+        assert!(!probe(9, false).await.expect("modern server"));
+        assert!(!probe(25, false).await.expect("modern server"));
+        assert_eq!(
+            probe(3, true).await.expect_err("invalid reply").code,
+            "database.connection_failed"
+        );
     }
 }

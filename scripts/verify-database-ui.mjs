@@ -37,6 +37,7 @@ const columns=['id','name'].map((name,index)=>({name,dataType:index?'text':'inte
 const definition={totalRows:'3',database:'fixture_db',schema:null,table:'people',engine:'InnoDB',schemaHash:'a'.repeat(64),columns,keyColumns:['id'],editable:true,readOnlyReason:null};
 const design={engine:'InnoDB',characterSet:'utf8mb4',collation:'utf8mb4_0900_ai_ci',comment:'',columns:columns.map((c,i)=>({sourceName:c.name,name:c.name,dataType:i?'varchar':'int',enumValues:[],length:i?80:null,scale:null,unsigned:false,nullable:!!i,autoIncrement:false,primaryKeyOrder:i?null:1,default:{type:'none'},comment:'',generatedExpression:null,generatedStored:false})),indexes:[{name:'idx_name',kind:'normal',method:'BTREE',columns:[{column:'name',prefixLength:null}],comment:''},{name:'idx_id',kind:'normal',method:'BTREE',columns:[{column:'id',prefixLength:null}],comment:''}],foreignKeys:[{name:'fk_parent',columns:['id'],referencedDatabase:'fixture_db',referencedSchema:null,referencedTable:'parents',referencedColumns:['id'],onDelete:'RESTRICT',onUpdate:'RESTRICT'},{name:'fk_owner',columns:['id'],referencedDatabase:'fixture_db',referencedSchema:null,referencedTable:'owners',referencedColumns:['id'],onDelete:'RESTRICT',onUpdate:'RESTRICT'}]};
 window.fixture={starts:[],closes:[],writes:[],calls:[],sql:[],connections:[connection],clipboard:'',rendered:true};
+if(new URLSearchParams(location.search).has('attempts')) connection.state='disconnected';
 if(new URLSearchParams(location.search).has('sidebar')){
  window.fixture.connections=Array.from({length:40},(_,i)=>({...connection,id:'00000000-0000-4000-8000-'+(i+1).toString(16).padStart(12,'0'),config:{...config,name:'UI MySQL '+String(i+1).padStart(2,'0')}}));
  useDatabasePreferences.setState({favorites:window.fixture.connections.slice(0,30).map(c=>JSON.stringify([c.id,'fixture_db',null,null])),tableColors:{}});
@@ -49,6 +50,13 @@ mockWindows('main');
 mockIPC(async(command,args)=>{
  window.fixture.calls.push(command);
  if(command==='list_database_connections')return structuredClone(window.fixture.connections);
+ if(command==='connect_database'||command==='test_database_connection'){
+  await new Promise(resolve=>later(resolve));
+  if(window.fixture.allowTest && command==='test_database_connection')return {databases:['fixture_db'],databaseLatencyMs:1,sshLatencyMs:null,latencyMs:1};
+  if(command==='connect_database')connection.state='failed';
+  throw {code:'database.connection_failed',message:'fixture unavailable',requestId:'fixture'};
+ }
+ if(command==='cancel_database_connection_test')return null;
  if(command==='list_connection_databases')return ['fixture_db'];
  if(command==='load_database_objects')return {total:args.request.kind==='tables'?1:0,hasMore:false,objects:args.request.kind==='tables'?[{name:'people',details:[]}]:[]};
  if(command==='open_database_session')return {id:crypto.randomUUID(),connectionId:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',tabId:args.request.tabId,database:'fixture_db'};
@@ -138,6 +146,45 @@ async function assertNeutralPair(add,remove){
     await Promise.all(nodes.map(({nodeId})=>command('CSS.forcePseudoState',{nodeId,forcedPseudoClasses:[]})));
     await evaluate(`for(const selector of ${JSON.stringify([add,remove])})document.querySelector(selector).disabled=false`);
   }
+}
+
+async function verifyConnectionAttempts() {
+  const title = "document.querySelector('.database-tree--connections .database-tree__title[data-kind=connection]')";
+  const calls = name => `window.fixture.calls.filter(command=>command===${JSON.stringify(name)}).length`;
+  const tests = calls('test_database_connection');
+  const connects = calls('connect_database');
+  const tabs = '.database-connection-dialog [role=tab]';
+  const button = '.database-connection-test-button';
+  await wait('!!' + title, 60000);
+  await evaluate(title + ".dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
+  await wait(title + ".textContent.includes('连接失败')");
+  assert.equal(await evaluate(connects), 1);
+  await point(title + ".closest('.ant-tree-treenode').querySelector('.ant-tree-switcher_close')");
+  await wait(connects + '>=2');
+  await wait(title + ".closest('.ant-tree-treenode').querySelector('.ant-tree-switcher_close')!==null");
+  assert.equal(await evaluate(connects), 2);
+  pass('One connection on double click, no retry after status refresh, one new attempt on manual expand');
+
+  await point(title, 'right');
+  await textButton('[role=menuitem]', '编辑连接');
+  await textButton(tabs, '自定义数据库');
+  await wait("document.querySelector('.database-connection-dialog__database-table').textContent.includes('测试连接')");
+  assert.equal(await evaluate(tests), 0);
+  await click(button);
+  await wait("document.querySelector('.database-connection-dialog__database-table').textContent.includes('fixture unavailable')");
+  await textButton(tabs, '常规');
+  await textButton(tabs, '自定义数据库');
+  await wait("document.querySelector('.database-connection-dialog__database-table').textContent.includes('fixture unavailable')");
+  assert.equal(await evaluate(tests), 1);
+  pass('Editing and switching tabs do not test offline connections or replay failed tests');
+
+  await evaluate("window.fixture.allowTest=true");
+  await evaluate("(()=>{const button=document.querySelector('.database-connection-test-button');button.click();button.click();})()");
+  await wait("document.querySelector('.database-connection-dialog__database-table').textContent.includes('fixture_db')");
+  assert.equal(await evaluate(tests), 2);
+  assert.equal(await evaluate(calls('list_connection_databases')), 0);
+  assert.equal(await evaluate(connects), 2);
+  pass('Rapid clicks during a manual retry run one test and reuse its returned database list');
 }
 
 async function verifyRefinements(url) {
@@ -344,7 +391,7 @@ async function verifySearch(toggle) {
 
 try{
   await server.listen();webPort=server.httpServer.address().port;
-  const url=`http://127.0.0.1:${webPort}${htmlPath}${process.argv.includes('--sidebar-layout')?'?sidebar=1':''}`;
+  const url=`http://127.0.0.1:${webPort}${htmlPath}${process.argv.includes('--sidebar-layout')?'?sidebar=1':process.argv.includes('--connection-attempts')?'?attempts=1':''}`;
   browser=spawn(edge,['--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check','--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',`--user-data-dir=${join(folder,'edge')}`,url],{stdio:'ignore',windowsHide:true});
   browser.on('error',error=>runtimeErrors.push(error.message));
   let portText;for(let i=0;i<200&&!portText;i++){try{portText=await readFile(join(folder,'edge','DevToolsActivePort'),'utf8');}catch{await delay(50);}}
@@ -356,7 +403,10 @@ try{
   await command('Runtime.enable');await command('Page.enable');await command('DOM.enable');await command('CSS.enable');
   await command('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
 
-  if (process.argv.includes('--sidebar-layout')) {
+  if (process.argv.includes('--connection-attempts')) {
+    await verifyConnectionAttempts();
+    assert.deepEqual(runtimeErrors, []);
+  } else if (process.argv.includes('--sidebar-layout')) {
     await verifySidebarLayout();
   } else if (process.argv.includes('--refinements') || process.argv.includes('--query-refinements')) {
     await verifyRefinements(url);

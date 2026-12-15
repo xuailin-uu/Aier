@@ -453,7 +453,7 @@ impl ManagedDatabaseService {
                 let legacy = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => return Err(cancelled()),
-                    legacy = super::mongo_handshake::is_legacy_server(&host, port) => legacy,
+                    legacy = super::mongo_handshake::is_legacy_server(&host, port) => legacy?,
                 };
                 if legacy {
                     if config.mongo_authentication(!secret.is_empty()) == MongoAuthentication::Password {

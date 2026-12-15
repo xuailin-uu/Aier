@@ -39,12 +39,11 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
   const [sshPassphrase, setSshPassphrase] = useState("");
   const [sshCredentialsEdited, setSshCredentialsEdited] = useState(false);
   const listGeneration = useRef(0);
-  const directListLoading = useRef(false);
   const [databasesLoading, setDatabasesLoading] = useState(false);
   const [databasesLoaded, setDatabasesLoaded] = useState(false);
   const [databaseErrorMessage, setDatabaseErrorMessage] = useState("");
-  const [hostConfirmation, setHostConfirmation] = useState<{ fingerprint: string; config: DatabaseConnectionConfig; feedback: boolean } | null>(null);
-  const [pending, setPending] = useState<"load" | "test" | "save" | null>(null);
+  const [hostConfirmation, setHostConfirmation] = useState<{ fingerprint: string; config: DatabaseConnectionConfig } | null>(null);
+  const [pending, setPending] = useState<"test" | "save" | null>(null);
   const [feedback, setFeedback] = useState("");
   useDatabaseNotice(feedback);
   const [section, setSection] = useState("general");
@@ -58,14 +57,17 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
+    // Reuse a live session only. Opening an editor or changing tabs must
+    // never probe an offline server on the user's behalf.
     const preload = setTimeout(() => {
-    if (connection?.state === "connected") {
+      if (connection?.state !== "connected" || listGeneration.current !== 0) return;
       const generation = ++listGeneration.current;
-      directListLoading.current = true; setDatabasesLoading(true);
+      setDatabasesLoading(true);
       void databaseData(commands.listConnectionDatabases(connection.id)).then((names) => {
         if (mounted.current && generation === listGeneration.current) { setDatabases(names); setDatabasesLoaded(true); }
-      }).catch((error: unknown) => { if (mounted.current && generation === listGeneration.current) setDatabaseErrorMessage(databaseError(error)); }).finally(() => { directListLoading.current = false; if (mounted.current) setDatabasesLoading(false); });
-    } else if (connection && config.engine !== "sqlite") void test(false);
+      }).catch((error: unknown) => {
+        if (mounted.current && generation === listGeneration.current) setDatabaseErrorMessage(databaseError(error));
+      }).finally(() => { if (mounted.current) setDatabasesLoading(false); });
     }, 0);
     return () => {
       clearTimeout(preload);
@@ -77,11 +79,6 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
   useEffect(() => {
     if (invalidField.current) { invalidField.current.focus(); invalidField.current.reportValidity(); invalidField.current = null; }
   }, [section]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => { if (section === "databases" && !databasesLoaded && !pending && config.engine !== "sqlite") void test(false); }, 0);
-    return () => clearTimeout(timer);
-  }, [section, databasesLoaded, databasesLoading]);
 
   function invalidateDatabases() { listGeneration.current += 1; setDatabasesLoaded(false); setDatabaseErrorMessage(""); setDatabases([]); }
   function change<K extends keyof DatabaseConnectionConfig>(key: K, value: DatabaseConnectionConfig[K]) {
@@ -146,28 +143,27 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
       if (mounted.current) setPickingFile(false);
     }
   }
-  async function test(showFeedback = true, targetConfig = config) {
-    if (testId.current || directListLoading.current && !showFeedback || !targetConfig.name.trim() || targetConfig.engine === "sqlite" && !targetConfig.sqliteFileToken) return;
-    const id = crypto.randomUUID(); const generation = ++listGeneration.current; testId.current = id; setPending(showFeedback ? "test" : "load"); setFeedback(""); setDatabaseErrorMessage("");
+  async function test(targetConfig = config) {
+    if (testId.current || !targetConfig.name.trim() || targetConfig.engine === "sqlite" && !targetConfig.sqliteFileToken) return;
+    const id = crypto.randomUUID(); const generation = ++listGeneration.current; testId.current = id; setPending("test"); setFeedback(""); setDatabaseErrorMessage("");
     try {
       const request = { operationId: id, savedConnectionId: connection?.id ?? null, config: targetConfig, password: passwordChange(), sshCredentials: sshCredentials() };
       if (targetConfig.ssh && !targetConfig.ssh.hostKeyFingerprint) {
         const result = await databaseData(commands.probeDatabaseSsh(request));
         if (!mounted.current) return;
-        if (result.status === "hostVerificationRequired") { setHostConfirmation({ fingerprint: result.fingerprint, config: targetConfig, feedback: showFeedback }); return; }
+        if (result.status === "hostVerificationRequired") { setHostConfirmation({ fingerprint: result.fingerprint, config: targetConfig }); return; }
       }
       const result = await databaseData(commands.testDatabaseConnection(request));
       if (mounted.current) {
         if (generation === listGeneration.current) { setDatabases(result.databases); setDatabasesLoaded(true); }
-        if (showFeedback) toast.success("连接测试成功", { description: `耗时 ${result.databaseLatencyMs} ms${result.sshLatencyMs === null ? "" : ` · SSH ${result.sshLatencyMs} ms`}` });
+        toast.success("连接测试成功", { description: `耗时 ${result.databaseLatencyMs} ms${result.sshLatencyMs === null ? "" : ` · SSH ${result.sshLatencyMs} ms`}` });
       }
     } catch (error) {
       if (mounted.current) {
         setDatabaseErrorMessage(databaseError(error));
-        if (showFeedback) toast.error("连接测试失败", { description: databaseError(error) });
+        toast.error("连接测试失败", { description: databaseError(error) });
       }
     } finally {
-      await commands.cancelDatabaseConnectionTest(id).catch(() => undefined);
       if (testId.current === id) testId.current = null;
       if (mounted.current) setPending(null);
     }
@@ -286,18 +282,18 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
                 </>}
               </fieldset></Tabs.Content>
               <Tabs.Content value="databases" forceMount hidden={section !== "databases"}>
-                {config.engine === "sqlite" ? <p className="database-muted">SQLite 使用所选数据库文件。</p> : <div ref={databaseScroll} className="database-connection-dialog__database-table" aria-busy={databasesLoading || pending === "load" || pending === "test"}>
+                {config.engine === "sqlite" ? <p className="database-muted">SQLite 使用所选数据库文件。</p> : <div ref={databaseScroll} className="database-connection-dialog__database-table" aria-busy={databasesLoading || pending === "test"}>
                   <Table><TableHeader><TableRow><TableHead className="database-connection-dialog__check"><input type="checkbox" aria-label="选择全部数据库" checked={databases.length > 0 && databases.every((name) => !(config.databaseFilterEnabled ?? config.visibleDatabases.length > 0) || config.visibleDatabases.includes(name))} disabled={pending !== null || !databases.length} ref={(element) => { if (element) { const count = databases.filter((name) => !(config.databaseFilterEnabled ?? config.visibleDatabases.length > 0) || config.visibleDatabases.includes(name)).length; element.indeterminate = count > 0 && count < databases.length; } }} onChange={(event) => setConfig((current) => ({ ...current, databaseFilterEnabled: !event.target.checked, visibleDatabases: [] }))} /></TableHead><TableHead>数据库</TableHead></TableRow></TableHeader><TableBody>{databaseTop > 0 && <TableRow aria-hidden="true"><TableCell colSpan={2} style={{ height: databaseTop, padding: 0 }} /></TableRow>}{databaseRows.map(({ index }) => {
                     const name = databases[index]; if (name === undefined) return null;
                     const filterEnabled = config.databaseFilterEnabled ?? config.visibleDatabases.length > 0;
                     return <TableRow key={name}><TableCell className="database-connection-dialog__check"><input type="checkbox" aria-label={`显示数据库 ${name}`} checked={!filterEnabled || config.visibleDatabases.includes(name)} disabled={pending !== null} onChange={(event) => setConfig((current) => { const selected = (current.databaseFilterEnabled ?? current.visibleDatabases.length > 0) ? current.visibleDatabases : databases; return { ...current, databaseFilterEnabled: true, visibleDatabases: event.target.checked ? [...new Set([...selected, name])] : selected.filter((item) => item !== name) }; })} /></TableCell><TableCell>{config.engine === "redis" ? `逻辑库 ${name}` : name}</TableCell></TableRow>;
-                  })}{databaseBottom > 0 && <TableRow aria-hidden="true"><TableCell colSpan={2} style={{ height: databaseBottom, padding: 0 }} /></TableRow>}{!databases.length && <TableRow><TableCell colSpan={2}>{databasesLoading || pending === "load" || pending === "test" ? <span role="status"><LoaderCircle className="is-spinning" size={15} />正在读取数据库…</span> : databaseErrorMessage || (databasesLoaded ? "没有可用数据库" : "请先填写连接信息")}</TableCell></TableRow>}</TableBody></Table>
+                  })}{databaseBottom > 0 && <TableRow aria-hidden="true"><TableCell colSpan={2} style={{ height: databaseBottom, padding: 0 }} /></TableRow>}{!databases.length && <TableRow><TableCell colSpan={2}>{databasesLoading || pending === "test" ? <span role="status"><LoaderCircle className="is-spinning" size={15} />正在读取数据库…</span> : databaseErrorMessage || (databasesLoaded ? "没有可用数据库" : "填写连接信息后，点击“测试连接”读取数据库列表")}</TableCell></TableRow>}</TableBody></Table>
                 </div>}
               </Tabs.Content>
             </Tabs.Root>
-            <div className="dialog-actions database-connection-dialog__actions"><div className="database-connection-dialog__test-actions"><button className="button database-connection-test-button" type="button" disabled={pending !== null || config.engine === "sqlite" && !config.sqliteFileToken} onClick={() => { void test(); }}>{pending === "test" || pending === "load" ? <LoaderCircle className="is-spinning" size={14} aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}测试连接</button><label className="database-connection-dialog__toggle"><Switch checked={config.autoConnect} disabled={pending !== null} onCheckedChange={(value) => change("autoConnect", value)} />启动时自动连接</label>{(pending === "test" || pending === "load") && <button type="button" className="button button--secondary" onClick={() => { if (testId.current) void commands.cancelDatabaseConnectionTest(testId.current).catch(() => undefined); }}>停止测试</button>}</div><Dialog.Close className="button button--secondary" disabled={pending !== null}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={pending !== null || config.engine === "sqlite" && !config.sqliteFileToken}>{pending === "save" ? "保存中…" : "保存"}</button></div>
+            <div className="dialog-actions database-connection-dialog__actions"><div className="database-connection-dialog__test-actions"><button className="button database-connection-test-button" type="button" disabled={pending !== null || config.engine === "sqlite" && !config.sqliteFileToken} onClick={() => { void test(); }}>{pending === "test" ? <LoaderCircle className="is-spinning" size={14} aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}测试连接</button><label className="database-connection-dialog__toggle"><Switch checked={config.autoConnect} disabled={pending !== null} onCheckedChange={(value) => change("autoConnect", value)} />启动时自动连接</label>{pending === "test" && <button type="button" className="button button--secondary" onClick={() => { if (testId.current) void commands.cancelDatabaseConnectionTest(testId.current).catch(() => undefined); }}>停止测试</button>}</div><Dialog.Close className="button button--secondary" disabled={pending !== null}>取消</Dialog.Close><button className="button button--primary" type="submit" disabled={pending !== null || config.engine === "sqlite" && !config.sqliteFileToken}>{pending === "save" ? "保存中…" : "保存"}</button></div>
           </form>
-          <ConfirmDialog open={hostConfirmation !== null} pending={pending !== null} title="确认 SSH 主机指纹" description={`请核对 ${hostConfirmation?.config.ssh?.host ?? ""} 的主机指纹：${hostConfirmation?.fingerprint ?? ""}`} confirmLabel="信任并继续" confirmVariant="primary" onOpenChange={(open) => { if (!open) setHostConfirmation(null); }} onConfirm={async () => { const confirmation = hostConfirmation; if (!confirmation?.config.ssh) return; const next = { ...confirmation.config, ssh: { ...confirmation.config.ssh, hostKeyFingerprint: confirmation.fingerprint } }; setConfig(next); setHostConfirmation(null); await test(confirmation.feedback, next); }} />
+          <ConfirmDialog open={hostConfirmation !== null} pending={pending !== null} title="确认 SSH 主机指纹" description={`请核对 ${hostConfirmation?.config.ssh?.host ?? ""} 的主机指纹：${hostConfirmation?.fingerprint ?? ""}`} confirmLabel="信任并继续" confirmVariant="primary" onOpenChange={(open) => { if (!open) setHostConfirmation(null); }} onConfirm={async () => { const confirmation = hostConfirmation; if (!confirmation?.config.ssh) return; const next = { ...confirmation.config, ssh: { ...confirmation.config.ssh, hostKeyFingerprint: confirmation.fingerprint } }; setConfig(next); setHostConfirmation(null); await test(next); }} />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

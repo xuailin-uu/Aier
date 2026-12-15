@@ -1,6 +1,6 @@
 use super::{
     domain::*,
-    service::{ManagedDatabaseService, busy, cancelled},
+    service::{ManagedDatabaseService, SqlOpen, busy, cancelled, test_sql_once},
 };
 use crate::{
     error::{AppErrorDto, AppResult},
@@ -26,7 +26,7 @@ pub(super) struct PostgresConnection {
     pub(super) cancellation: CancellationToken,
     pub(super) ready: CancellationToken,
     pub(super) finished: CancellationToken,
-    pub(super) result: RwLock<Option<AppResult<()>>>,
+    pub(super) result: RwLock<Option<AppResult<SqlOpen>>>,
     pub(super) ssh_latency_ms: RwLock<Option<u32>>,
     pub(super) database_latency_ms: RwLock<Option<u32>>,
 }
@@ -97,6 +97,11 @@ pub(super) fn db_error(error: sqlx::Error) -> AppErrorDto {
         .and_then(|error| error.try_downcast_ref::<sqlx::postgres::PgDatabaseError>())
         .map(|error| error.code());
     match code {
+        Some("57P03" | "53300") => AppErrorDto::new(
+            "database.connection_failed",
+            "PostgreSQL 正在启动或连接数已满，请稍后手动重试",
+        )
+        .retryable(),
         Some("28P01" | "28000") => AppErrorDto::new(
             "database.auth_failed",
             "PostgreSQL 认证失败，请检查用户名与密码",
@@ -179,7 +184,7 @@ impl ManagedDatabaseService {
         }
         if connection.cancellation.is_cancelled()
             || !connection.ready.is_cancelled()
-            || !matches!(*connection.result.read(), Some(Ok(())))
+            || !matches!(*connection.result.read(), Some(Ok(SqlOpen::Session)))
         {
             return Err(AppErrorDto::new(
                 "database.stale_connection",
@@ -331,13 +336,21 @@ impl ManagedDatabaseService {
                 let secret = secret.map_err(|_| AppErrorDto::new("database.storage_failed", "无法读取连接凭据"))??;
                 let mut options = worker.pool.connect_options().as_ref().clone();
                 if !secret.is_empty() { options = options.password(secret.as_str()); }
+                if key.starts_with("test:") {
+                    return tokio::select! {
+                        biased;
+                        _ = worker.cancellation.cancelled() => Err(cancelled()),
+                        _ = registration.cancellation.cancelled() => Err(cancelled()),
+                        result = test_sql_once(&options, timeout, &worker.database_latency_ms, db_error, Self::postgres_names) => result,
+                    };
+                }
                 worker.pool.set_connect_options(options);
                 let started = Instant::now();
                 tokio::select! { biased;
                     _ = worker.cancellation.cancelled() => Err(cancelled()),
                     _ = registration.cancellation.cancelled() => Err(cancelled()),
                     result = worker.pool.acquire() => {
-                        let result = result.map(drop).map_err(db_error);
+                        let result = result.map(|_| SqlOpen::Session).map_err(db_error);
                         if result.is_ok() { *worker.database_latency_ms.write() = Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32); }
                         result
                     }
@@ -354,7 +367,7 @@ impl ManagedDatabaseService {
             }
             *worker.result.write() = Some(result.clone());
             worker.ready.cancel();
-            if result.is_ok() {
+            if matches!(result, Ok(SqlOpen::Session)) {
                 tokio::select! {
                     _ = worker.cancellation.cancelled() => {},
                     _ = registration.cancellation.cancelled() => {},
@@ -408,7 +421,7 @@ impl ManagedDatabaseService {
         if result.is_err() {
             connection.finished.cancelled().await;
         }
-        result
+        result.map(drop)
     }
 
     pub(super) async fn close_postgres(&self, owner: &str, id: &str) -> AppResult<()> {
@@ -442,24 +455,18 @@ impl ManagedDatabaseService {
         let connection = self
             .start_postgres(
                 owner,
-                key.clone(),
+                key,
                 &request.config,
                 &request.password,
                 request.saved_connection_id.as_deref(),
             )
             .await?;
-        connection.ready.cancelled().await;
-        let connected = connection.result.read().clone().ok_or_else(cancelled)?;
-        let outcome = match connected {
-            Ok(()) => self.read_postgres_databases(&connection).await,
-            Err(error) => Err(error),
-        };
-        if outcome.is_err() {
-            connection.cancellation.cancel();
-        }
-        connection.cancellation.cancel();
         connection.finished.cancelled().await;
-        let databases = outcome?;
+        let SqlOpen::Tested(databases) =
+            connection.result.write().take().ok_or_else(cancelled)??
+        else {
+            return Err(cancelled());
+        };
         Ok(DatabaseConnectionTestResult {
             latency_ms: started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
             ssh_latency_ms: *connection.ssh_latency_ms.read(),
@@ -473,22 +480,27 @@ impl ManagedDatabaseService {
         self.read_postgres_databases(&connection).await
     }
 
+    async fn postgres_names(raw: &mut PgConnection) -> AppResult<Vec<String>> {
+        let rows = sqlx::query("SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname LIMIT 129")
+                .fetch_all(raw).await.map_err(db_error)?;
+        if rows.len() > 128 {
+            return Err(AppErrorDto::new(
+                "database.result_too_large",
+                "可见数据库超过 128 个上限",
+            ));
+        }
+        rows.iter()
+            .map(|row| row.try_get::<String, _>("datname").map_err(db_error))
+            .collect()
+    }
+
     async fn read_postgres_databases(
         &self,
         connection: &PostgresConnection,
     ) -> AppResult<Vec<String>> {
         let read = async {
-            let rows = sqlx::query("SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname LIMIT 129")
-                .fetch_all(&connection.pool).await.map_err(db_error)?;
-            if rows.len() > 128 {
-                return Err(AppErrorDto::new(
-                    "database.result_too_large",
-                    "可见数据库超过 128 个上限",
-                ));
-            }
-            rows.iter()
-                .map(|row| row.try_get::<String, _>("datname").map_err(db_error))
-                .collect()
+            let mut raw = connection.pool.acquire().await.map_err(db_error)?;
+            Self::postgres_names(&mut raw).await
         };
         tokio::select! { biased;
             _ = connection.cancellation.cancelled() => Err(cancelled()),

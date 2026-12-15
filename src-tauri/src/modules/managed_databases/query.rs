@@ -1,7 +1,7 @@
 use super::{
     domain::*,
     query_plan, query_values,
-    service::{Connection, Inner, ManagedDatabaseService, busy, cancelled, driver_error},
+    service::{Connection, Inner, ManagedDatabaseService, SqlOpen, busy, cancelled, driver_error},
 };
 use crate::{
     error::{AppErrorDto, AppResult},
@@ -253,7 +253,7 @@ impl ManagedDatabaseService {
         }
         if connection.cancellation.is_cancelled()
             || !connection.ready.is_cancelled()
-            || !matches!(*connection.result.read(), Some(Ok(())))
+            || !matches!(*connection.result.read(), Some(Ok(SqlOpen::Session)))
         {
             return Err(stale());
         }
