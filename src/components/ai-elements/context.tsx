@@ -155,6 +155,9 @@ export function ContextContentHeader({
               {formatTokens(usedTokens)} / {maxTokens ? formatTokens(maxTokens) : "—"}
             </span>
           </div>
+          {maxTokens != null && maxTokens > 0 && (
+            <span>剩余 {formatTokens(Math.max(0, maxTokens - usedTokens))} Tokens</span>
+          )}
           {usedPercent !== null && (
             <div
               aria-label={`上下文已使用 ${displayPercent}`}

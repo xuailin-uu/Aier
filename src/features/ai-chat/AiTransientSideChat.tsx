@@ -73,6 +73,7 @@ import {
   pastedImageFiles,
 } from "./attachment-media-type";
 import { ComposerParameterControls } from "./ComposerParameterControls";
+import { isSendKey, useComposerPreferences } from "./composer-preferences";
 import { ContextUsagePopup } from "./ContextUsagePopup";
 import {
   activeExtraBodyControls,
@@ -516,8 +517,12 @@ export function AiTransientSideChat({
     }
   };
 
+  const composerPreferences = useComposerPreferences(messages,
+    active && !!model && !sending && !input && !attachments.length, setInput);
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey && !sending) {
+    if (event.nativeEvent.isComposing || composerPreferences.handleSuggestion(event)) return;
+    if (isSendKey(event, composerPreferences.sendKey) && !sending) {
       event.preventDefault();
       event.currentTarget.form?.requestSubmit();
     }
@@ -610,7 +615,7 @@ export function AiTransientSideChat({
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onPaste={(event) => void pasteAttachments(event)}
-            placeholder={model ? "输入消息，或输入 / 使用命令…" : "请先配置对话模型"}
+            placeholder={composerPreferences.placeholder ?? (model ? "输入消息，或输入 / 使用命令…" : "请先配置对话模型")}
             onKeyDown={handleKeyDown}
           />
         </div>
@@ -724,11 +729,11 @@ export function AiTransientSideChat({
             ))}
           </div>
           <div className="ai-chat-composer__actions">
-            <ContextUsagePopup
+            {composerPreferences.showContext && <ContextUsagePopup
               maxTokens={contextLimit}
               usage={usageMessage?.usage}
               usedTokens={used}
-            />
+            />}
             {sending ? (
               <button
                 className="ai-chat-send"

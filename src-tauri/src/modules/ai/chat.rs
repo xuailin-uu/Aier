@@ -1391,6 +1391,30 @@ impl AiChatService {
         .await
     }
 
+    pub async fn open_message_file(
+        &self,
+        conversation_id: String,
+        path: String,
+        target: super::message_links::ReplyFileTarget,
+    ) -> AppResult<()> {
+        let conversation = self.conversation(&conversation_id).await?;
+        let scopes = AiScopeRepository(self.pool()?);
+        let project = match conversation.group_id {
+            Some(group) => scopes.directory(&group).await?,
+            None => None,
+        };
+        let additional = scopes.additional(&conversation_id).await?;
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            let (root, parts) = super::message_links::reply_file_path(
+                project.as_ref(),
+                additional.as_ref(),
+                &path,
+            )?;
+            projects::browser::open_reply_file(root, &parts, target)
+        })
+        .await
+    }
+
     pub async fn list_project_files(
         &self,
         request: AiProjectPathRequest,

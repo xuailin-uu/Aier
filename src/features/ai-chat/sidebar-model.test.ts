@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AiChatConversation, AiChatGroup } from "../../lib/ipc/bindings";
 import {
+  conversationBatch,
   conversationContainerId,
   groupConversationDates,
   moveConversationInOrders,
@@ -47,6 +48,31 @@ function group(id: string, sortOrder: number): AiChatGroup {
 }
 
 describe("AI 会话侧栏模型", () => {
+  const sessions = Array.from({ length: 12 }, (_, i) => conversation(String(i + 1), "2026-01-01T00:00:00Z"));
+
+  it.each([0, 4, 5])("有 %i 条时全部显示且无需展开", (count) => {
+    const items = sessions.slice(0, count);
+    expect(conversationBatch(items, null)).toEqual({ visible: items, nextLimit: null });
+  });
+
+  it("每次按已有顺序追加五条，整批和不足五条的末批均结束", () => {
+    const first = conversationBatch(sessions, "other-group");
+    expect(first).toEqual({ visible: sessions.slice(0, 5), nextLimit: 10 });
+    const second = conversationBatch(sessions, null, first.nextLimit ?? undefined);
+    expect(second).toEqual({ visible: sessions.slice(0, 10), nextLimit: 15 });
+    expect(conversationBatch(sessions, null, second.nextLimit ?? undefined)).toEqual({
+      visible: sessions, nextLimit: null,
+    });
+    expect(conversationBatch(sessions.slice(0, 10), null, 10).nextLimit).toBeNull();
+  });
+
+  it("显示至选中会话所在批次，保留手动展开的范围", () => {
+    expect(conversationBatch(sessions, "5").visible).toHaveLength(5);
+    expect(conversationBatch(sessions, "6")).toEqual({ visible: sessions.slice(0, 10), nextLimit: 15 });
+    expect(conversationBatch(sessions, "12")).toEqual({ visible: sessions, nextLimit: null });
+    expect(conversationBatch(sessions, "1", 10).visible).toHaveLength(10);
+  });
+
   it("分别记住每个项目最后打开的会话，并在删除后清除", () => {
     const store = useAiChatSidebarStore.getState();
     store.setLastActiveConversationId("one", "p1");

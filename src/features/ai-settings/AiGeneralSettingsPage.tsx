@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { saveChatPreference, useChatPreferences, type ChatPreferences } from "../../stores/chat-preferences";
 import { MemorySettings } from "./MemorySettings";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   ElementButton as Button,
   Select,
+  Switch,
   SelectContent,
   SelectItem,
   SelectTrigger,
@@ -60,6 +62,8 @@ export function AiGeneralSettingsPage() {
   const [saving, setSaving] = useState(false);
   const display = useAgentProcessDisplay();
   const delivery = useAgentMessageDelivery();
+  const preferences = useChatPreferences();
+  const change = (patch: Partial<ChatPreferences>) => changePreference(() => saveChatPreference(patch));
   const [terminal, setTerminal] = useState(readProjectTerminalPreference);
   const popupStyle = useContextPopupStyle();
   const save = async (value: string) => {
@@ -104,6 +108,33 @@ export function AiGeneralSettingsPage() {
       </header>
 
       <SettingsGroup title="对话">
+        <SettingsRow title="发送消息" description={preferences.sendKey === "enter"
+          ? "按 Enter 发送，Shift + Enter 换行。" : "按 Ctrl + Enter 发送，Enter 换行。"}>
+          <Select value={preferences.sendKey} onValueChange={value => {
+            if (value === "enter" || value === "ctrlEnter") change({ sendKey: value });
+          }}>
+            <SelectTrigger aria-label="发送消息"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="enter">Enter</SelectItem>
+              <SelectItem value="ctrlEnter">Ctrl + Enter</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        <SettingsRow title="显示预测消息" description="根据当前对话在本机预测下一条消息。按 Tab 填入，按 Esc 忽略。">
+          <Switch aria-label="显示预测消息" checked={preferences.predictions}
+            onCheckedChange={predictions => change({ predictions })} />
+        </SettingsRow>
+        <SettingsRow title="打开回复中的文件" description="点击蓝色下划线文件名，用默认应用打开，或在文件资源管理器中定位。">
+          <Select value={preferences.fileTarget} onValueChange={value => {
+            if (value === "defaultApp" || value === "fileExplorer") change({ fileTarget: value });
+          }}>
+            <SelectTrigger aria-label="打开回复中的文件"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="defaultApp">Default app</SelectItem>
+              <SelectItem value="fileExplorer">File Explorer</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsRow>
         <SettingsRow title="对话过程展示方式" description="简洁模式折叠已完成的执行过程。">
           <Select
             value={display}
@@ -139,8 +170,13 @@ export function AiGeneralSettingsPage() {
         </SettingsRow>
       </SettingsGroup>
       <SettingsGroup title="上下文">
+        <SettingsRow title="显示上下文使用情况" description="在输入框旁查看当前聊天的用量和剩余空间。">
+          <Switch aria-label="显示上下文使用情况" checked={preferences.showContext}
+            onCheckedChange={showContext => change({ showContext })} />
+        </SettingsRow>
         <SettingsRow title="上下文窗口用量" description="选择用量详情弹窗的显示样式。">
           <Select
+            disabled={!preferences.showContext}
             value={popupStyle}
             onValueChange={(value) => {
               if (isContextPopupStyle(value)) changePreference(() => saveContextPopupStyle(value));

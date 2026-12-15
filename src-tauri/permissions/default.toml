@@ -222,6 +222,7 @@ permissions = [
   "allow-subscribe-ai-chat-task",
   "allow-cancel-ai-chat-task",
   "allow-control-ai-agent-task",
+  "allow-open-ai-message-file",
   "allow-open-ai-message-link",
   "allow-update-ai-side-browser",
   "allow-start-ai-transient-chat",

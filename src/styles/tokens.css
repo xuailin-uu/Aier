@@ -149,10 +149,13 @@
   --ai-chat-diff-removed-text-surface: color-mix(in oklab, var(--ai-chat-diff-removed) 26%, var(--code-background));
   --ai-chat-search-icon-size: var(--space-4);
   --ai-chat-conversation-title-inset: var(--space-3);
+  --ai-chat-show-more-foreground: var(--sidebar-muted);
   --ai-chat-row-action-size: calc(var(--space-4) + var(--space-2));
   --ai-chat-project-menu-swatch-outline-strength: 28%;
   --ai-chat-creation-thumbnail-size: 5rem;
   --ai-chat-todo-summary-max-width: 14rem;
+  --ai-chat-reply-file: var(--primary);
+  --ai-chat-reply-file-hover: var(--primary-hover);
   --ai-chat-composer-selector-height: var(--control-height-sm);
   --ai-chat-command-permission-padding: var(--space-1);
   --ai-chat-scope-picker-width: 16rem;
@@ -534,6 +537,8 @@
   --primary: oklch(0.5399 0.1906 257.48);
   --primary-hover: oklch(0.4509 0.1641 258.18);
   --primary-foreground: oklch(0.985 0 0);
+  --ai-chat-reply-file: color-mix(in oklab, var(--primary) 58%, var(--foreground));
+  --ai-chat-reply-file-hover: color-mix(in oklab, var(--primary) 40%, var(--foreground));
   --secondary: oklch(0.267 0.015 257);
   --secondary-foreground: var(--foreground);
   --muted: oklch(0.267 0.015 257);

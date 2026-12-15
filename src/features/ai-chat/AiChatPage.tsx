@@ -128,6 +128,7 @@ import {
 } from "../ai-settings/translation-form";
 import { CurrentResponseToc, UserMessageLineNav } from "./ConversationNavigation";
 import { ComposerParameterControls } from "./ComposerParameterControls";
+import { isSendKey, useComposerPreferences } from "./composer-preferences";
 import { ContextUsagePopup } from "./ContextUsagePopup";
 import {
   attachmentMediaKind,
@@ -2090,8 +2091,13 @@ export function AiChatPage() {
     pendingComposerFocusRef.current = activeComposerSurface;
   };
 
+  const composerPreferences = useComposerPreferences(selectedMessages,
+    !!model && !!selected && !input && !isGenerating && !translating && !translationMode
+    && !activeCommand && !attachments.length && !commandMenuOpen && !skillMenuOpen && !promptPickerOpen && !mcpPickerOpen,
+    setInput);
+
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || composerPreferences.handleSuggestion(event)) return;
     if (skillMenuOpen) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
@@ -2151,7 +2157,7 @@ export function AiChatPage() {
       setTranslationMode(false);
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && (!isGenerating || runningAgent) && !translating) {
+    if (isSendKey(event, composerPreferences.sendKey) && (!isGenerating || runningAgent) && !translating) {
       event.preventDefault();
       event.currentTarget.form?.requestSubmit();
     }
@@ -2481,6 +2487,7 @@ export function AiChatPage() {
   };
 
   const replyContextActions = {
+    fileConversationId: selected?.id ?? null,
     onAppendToComposer: appendSelectionToComposer,
     onOpenSideBrowser: (url: string) => openReplyCompanion("browser", url),
     onAskSideChat: (text: string) => openReplyCompanion("chat", text),
@@ -2736,7 +2743,7 @@ export function AiChatPage() {
                   event.currentTarget.scrollTop > 0,
                 );
               }}
-              placeholder={runningAgent ? (steerOnSubmit ? "输入给当前 Agent 的补充消息…" : "输入下一条排队消息…") : translationMode
+              placeholder={composerPreferences.placeholder ?? (runningAgent ? (steerOnSubmit ? "输入给当前 Agent 的补充消息…" : "输入下一条排队消息…") : translationMode
                 ? "输入需要翻译的原文…"
                 : activeCommand
                 ? isImageCommand && attachments.length > 0
@@ -2744,7 +2751,7 @@ export function AiChatPage() {
                   : activeCommand.promptPlaceholder
                 : model
                   ? selected?.agentMode ? "输入消息，或输入 / 使用命令、$ 选择 Skill…" : "输入消息，或输入 / 使用命令…"
-                  : "请先配置对话模型"}
+                  : "请先配置对话模型")}
               onKeyDown={handleComposerKeyDown}
             />
           </div>
@@ -3019,7 +3026,7 @@ export function AiChatPage() {
             )}
           </div>
           <div className="ai-chat-composer__actions">
-            {!translationMode && !isImageCommand && (
+            {composerPreferences.showContext && !translationMode && !isImageCommand && (
               <ContextUsagePopup
                 maxTokens={contextLimit}
                 retained={Boolean(usageMessage?.contextCompression)}

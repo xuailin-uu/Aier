@@ -79,6 +79,7 @@ import {
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
+  conversationBatch,
   conversationContainerId,
   groupConversationDates,
   localConversationMatches,
@@ -111,6 +112,7 @@ type SidebarRow =
       conversation: AiChatConversation;
       depth: 0 | 1;
     }
+  | { kind: "showMore"; id: string; label: string; depth: 0 | 1; nextLimit: number }
   | { kind: "ungroupedDrop"; id: string }
   | { kind: "empty"; id: string; message: string };
 
@@ -267,6 +269,7 @@ export function AiChatSidebar({
   const focusSearchOnExpandRef = useRef(false);
   const restoreSearchTriggerFocusRef = useRef(false);
   const expandedForSelectionRef = useRef<string | null>(null);
+  const [conversationLimits, setConversationLimits] = useState<Record<string, number>>({});
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -422,11 +425,18 @@ export function AiChatSidebar({
       result.push({ kind: "section", id, title, expanded, acceptsUngroupedDrop });
       return expanded;
     };
+    const appendBatch = (key: string, label: string, items: AiChatConversation[], depth: 0 | 1) => {
+      const id = `show-more:${key}`;
+      const { visible, nextLimit } = conversationBatch(items, selectedId, conversationLimits[id]);
+      appendConversations(visible, depth);
+      if (nextLimit !== null) result.push({ kind: "showMore", id, label, depth, nextLimit });
+    };
     const appendGroup = (group: AiChatGroup) => {
       const expanded = expandedGroups[group.id] ?? false;
       result.push({ kind: "group", id: `group:${group.id}`, group, expanded, searchContext: false });
       if (expanded) {
-        appendConversations(orderConversations(conversationBuckets.byGroup.get(group.id) ?? [], conversationOrders[group.id]), 1);
+        const items = orderConversations(conversationBuckets.byGroup.get(group.id) ?? [], conversationOrders[group.id]);
+        appendBatch(`group:${group.id}`, group.name, items, 1);
       }
     };
 
@@ -443,13 +453,13 @@ export function AiChatSidebar({
       const ungrouped = orderConversations(conversationBuckets.ungrouped, conversationOrders[ungroupedContainerId]);
       for (const section of groupConversationDates(ungrouped, new Date())) {
         if (appendSection(section.id, section.label, section.defaultExpanded, true)) {
-          appendConversations(section.sessions, 0);
+          appendBatch(section.id, section.label, section.sessions, 0);
         }
       }
       if (!conversations.length) result.push({ kind: "empty", id: "conversation-empty", message: "还没有会话" });
     }
     return result;
-  }, [backendSearch.isFetching, conversationBuckets, conversationOrders, conversations.length, draggedId, expandedDates, expandedGroups, pinnedGroupIds, searchMode, searchResults, sortedGroups]);
+  }, [backendSearch.isFetching, conversationBuckets, conversationLimits, conversationOrders, conversations.length, draggedId, expandedDates, expandedGroups, pinnedGroupIds, searchMode, searchResults, selectedId, sortedGroups]);
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -865,6 +875,17 @@ export function AiChatSidebar({
                           }} />
                         ) : row.kind === "conversation" ? (
                           <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
+                        ) : row.kind === "showMore" ? (
+                          <button
+                            className="ai-chat-sidebar__load-more ai-chat-sidebar__show-more"
+                            data-depth={row.depth}
+                            type="button"
+                            aria-label={`展开更多“${row.label}”会话`}
+                            disabled={dropBusy}
+                            onClick={() => setConversationLimits((limits) => ({ ...limits, [row.id]: row.nextLimit }))}
+                          >
+                            展开更多
+                          </button>
                         ) : row.kind === "ungroupedDrop" ? (
                           <UngroupedDropRow />
                         ) : (

@@ -30,6 +30,7 @@ export {
   MessageActions,
   MessageContent,
   MessageResponse,
+  ReplyFileContext,
   MessageToolbar,
 } from "./message";
 export { LineNav, type LineNavItem } from "./line-nav";

@@ -1,6 +1,22 @@
 import type { AiChatConversation, AiChatGroup, AiModel } from "../../lib/ipc/bindings";
 
 export const ungroupedContainerId = "__ungrouped__";
+const conversationBatchSize = 5;
+
+export function conversationBatch(
+  items: AiChatConversation[],
+  selectedId: string | null,
+  limit = conversationBatchSize,
+) {
+  // 恢复会话或退出搜索时，当前会话可能在尚未展开的批次里。
+  const selectedIndex = selectedId ? items.findIndex((item) => item.id === selectedId) : -1;
+  const selectedLimit = Math.ceil((selectedIndex + 1) / conversationBatchSize) * conversationBatchSize;
+  const visibleCount = Math.max(limit, selectedLimit);
+  return {
+    visible: items.slice(0, visibleCount),
+    nextLimit: items.length > visibleCount ? visibleCount + conversationBatchSize : null,
+  };
+}
 
 export type ConversationContainerId = string;
 

@@ -1,8 +1,117 @@
-//! User-requested reply links may only launch HTTP(S) in the system browser.
+//! HTTP(S) links and separately authorized files from a conversation directory.
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use crate::error::{AppErrorDto, AppResult};
+
+use crate::infrastructure::ai_scope_repository::BoundDirectory;
+
+#[derive(serde::Deserialize, specta::Type, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum ReplyFileTarget {
+    DefaultApp,
+    FileExplorer,
+}
+
+// Resolve only against the host's saved bindings. Never pass a WebView path to the OS.
+pub(super) fn reply_file_path<'a>(
+    project: Option<&'a BoundDirectory>,
+    additional: Option<&'a BoundDirectory>,
+    raw: &str,
+) -> AppResult<(&'a BoundDirectory, Vec<String>)> {
+    let invalid = || {
+        AppErrorDto::new(
+            "ai.reply_file_forbidden",
+            "仅可打开当前项目或会话操作目录中的文件",
+        )
+    };
+    if raw.len() > 4096 || raw.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let path = raw.replace('\\', "/");
+    let default = project.or(additional).ok_or_else(invalid)?;
+    let (root, relative) = if let Some(rest) = path.strip_prefix("/project/") {
+        (default, rest)
+    } else if let Some(rest) = path.strip_prefix("/external/") {
+        (additional.ok_or_else(invalid)?, rest)
+    } else if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
+        [project, additional]
+            .into_iter()
+            .flatten()
+            .find_map(|binding| {
+                let base = binding.path.replace('\\', "/");
+                let base = base.trim_end_matches('/');
+                let rest = path.get(base.len()..)?.strip_prefix('/')?;
+                path.get(..base.len())?
+                    .eq_ignore_ascii_case(base)
+                    .then_some((binding, rest))
+            })
+            .ok_or_else(invalid)?
+    } else {
+        (default, path.strip_prefix("./").unwrap_or(&path))
+    };
+    let parts: Vec<_> = relative.split('/').map(str::to_owned).collect();
+    super::projects::browser::validate_path(&parts)?;
+    Ok((root, parts))
+}
+
+// A file association can execute a program. Scripts and unrecognised formats may only be located.
+pub(super) fn preview_extension(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "md" | "mdx"
+            | "txt"
+            | "log"
+            | "json"
+            | "jsonl"
+            | "toml"
+            | "xml"
+            | "yaml"
+            | "yml"
+            | "ini"
+            | "csv"
+            | "tsv"
+            | "pdf"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "vue"
+            | "svelte"
+            | "tsx"
+            | "ts"
+            | "jsx"
+            | "rs"
+            | "go"
+            | "java"
+            | "kt"
+            | "swift"
+            | "c"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "cs"
+            | "sql"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "svg"
+            | "mp3"
+            | "wav"
+            | "mp4"
+            | "webm"
+            | "mov"
+    )
+}
 
 pub(crate) fn validate_link(value: &str) -> AppResult<reqwest::Url> {
     let invalid = || {
@@ -54,6 +163,51 @@ pub fn authorize_window(label: &str) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_resolved_only_within_the_bound_conversation() {
+        let root = BoundDirectory {
+            group_id: "group".into(),
+            path: r"D:\Projects\demo".into(),
+            identity: None,
+        };
+        for path in [
+            "src/a.ts",
+            "./src/a.ts",
+            "/project/src/a.ts",
+            "D:/Projects/demo/src/a.ts",
+        ] {
+            assert_eq!(
+                reply_file_path(Some(&root), None, path).unwrap().1,
+                ["src", "a.ts"]
+            );
+        }
+        for path in [
+            "",
+            "../secret.txt",
+            "D:/Projects/demo2/file",
+            "abc:secret",
+            "//server/a.txt",
+            "/external/file",
+            "a/../b",
+            "a.txt:script",
+            "nul.txt",
+        ] {
+            assert!(reply_file_path(Some(&root), None, path).is_err(), "{path}");
+        }
+        assert!(reply_file_path(None, None, "file.md").is_err());
+        assert!(preview_extension("file.MD"));
+        for name in [
+            "file.md.exe",
+            "run.cmd",
+            "page.lnk",
+            "install.ps1",
+            "test.js",
+            "script.py",
+        ] {
+            assert!(!preview_extension(name));
+        }
+    }
 
     #[test]
     fn validates_web_links_and_rejects_protocols_credentials_and_oversize() {

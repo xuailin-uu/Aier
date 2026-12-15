@@ -166,6 +166,43 @@ pub(in crate::modules::ai) fn list(
     Ok(entries)
 }
 
+pub(in crate::modules::ai) fn open_reply_file(
+    binding: &BoundDirectory,
+    parts: &[String],
+    target: crate::modules::ai::message_links::ReplyFileTarget,
+) -> AppResult<()> {
+    use crate::modules::ai::message_links::{ReplyFileTarget, preview_extension};
+    validate_path(parts)?;
+    let (name, parents) = parts.split_last().ok_or_else(invalid_directory)?;
+    let directory = open_directory(open_root(binding)?, parents)?;
+    let denied = || {
+        AppErrorDto::new(
+            "ai.reply_file_unavailable",
+            "文件不存在、已移动或不是可访问的普通文件",
+        )
+    };
+    let file = directory.open_input(name).map_err(|_| denied())?;
+    if !file.metadata().map_err(|_| denied())?.is_file() {
+        return Err(denied());
+    }
+    if matches!(target, ReplyFileTarget::DefaultApp) && !preview_extension(name) {
+        return Err(AppErrorDto::new(
+            "ai.reply_file_unsupported",
+            "此类型不能直接预览，请在 AI 通用设置中选择 File Explorer 定位文件",
+        ));
+    }
+    #[cfg(windows)]
+    return crate::infrastructure::platform::windows::file_shell::open_reply_file(
+        &directory.path.join(name),
+        matches!(target, ReplyFileTarget::FileExplorer),
+    );
+    #[cfg(not(windows))]
+    Err(AppErrorDto::new(
+        "ai.reply_file_unsupported",
+        "仅 Windows 桌面端支持打开文件",
+    ))
+}
+
 pub(in crate::modules::ai) fn read(
     binding: &BoundDirectory,
     parts: &[String],

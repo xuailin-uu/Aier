@@ -141,6 +141,7 @@ export function AiChatCompanionPanel({
   onAddTab,
   onCloseTab,
   onUpdateTab,
+  fileConversationId,
   onAppendToComposer,
   onOpenSideBrowser,
   onAskSideChat,
@@ -259,6 +260,7 @@ export function AiChatCompanionPanel({
               <AiTransientSideChat models={models} sessionId={tab.id}
                 active={visible && tab.id === activeTabId}
                 draftRequest={tab.draftRequest}
+                fileConversationId={fileConversationId}
                 onAppendToComposer={onAppendToComposer}
                 onOpenSideBrowser={onOpenSideBrowser}
                 onAskSideChat={onAskSideChat} />

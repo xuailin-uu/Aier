@@ -221,6 +221,7 @@ export const commands = {
 	subscribeAiChatTask: (request: SubscribeAiChatTaskRequest, onEvent: Channel<AiChatStreamEvent_Deserialize>) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_chat_task", { request, onEvent })),
 	cancelAiChatTask: (request: CancelAiChatTaskRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_chat_task", { request })),
 	controlAiAgentTask: (request: ControlAgentRequest) => typedError<AiChatTask, AppErrorDto>(__TAURI_INVOKE("control_ai_agent_task", { request })),
+	openAiMessageFile: (conversationId: string, path: string, target: ReplyFileTarget) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_ai_message_file", { conversationId, path, target })),
 	openAiMessageLink: (url: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_ai_message_link", { url })),
 	updateAiSideBrowser: (tabId: string, action: SideBrowserAction) => typedError<{
 	tabId: string,
@@ -4219,6 +4220,8 @@ export type ReorderAiModelsRequest = {
 export type ReorderPromptsRequest = {
 	promptIds: string[],
 };
+
+export type ReplyFileTarget = "defaultApp" | "fileExplorer";
 
 export type ReplySurface = ReplySurface_Serialize | ReplySurface_Deserialize;
 

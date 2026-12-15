@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-ai-message-file"
+description = "Enables the open_ai_message_file command without any pre-configured scope."
+commands.allow = ["open_ai_message_file"]
+
+[[permission]]
+identifier = "deny-open-ai-message-file"
+description = "Denies the open_ai_message_file command without any pre-configured scope."
+commands.deny = ["open_ai_message_file"]

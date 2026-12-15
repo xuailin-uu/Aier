@@ -46,6 +46,45 @@ fn shell_error(_: windows::core::Error) -> AppErrorDto {
     AppErrorDto::new("file.shell_unavailable", "无法访问 Windows 文件资源管理器")
 }
 
+pub(crate) fn open_reply_file(path: &Path, reveal: bool) -> AppResult<()> {
+    use windows::Win32::UI::Shell::{
+        ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{PCWSTR, w};
+    let _apartment = Apartment::open()?;
+    let path = HSTRING::from(path.as_os_str());
+    let failed = || {
+        AppErrorDto::new(
+            "ai.reply_file_open_failed",
+            "无法打开文件，请检查默认应用或文件资源管理器",
+        )
+    };
+    // SAFETY: caller pins the verified ancestry and file. The UTF-16 path lives through
+    // these synchronous calls. The single absolute PIDL is released even on failure.
+    unsafe {
+        if reveal {
+            let item = ILCreateFromPathW(&path);
+            if item.is_null() {
+                return Err(failed());
+            }
+            let result = SHOpenFolderAndSelectItems(item, None, 0);
+            ILFree(Some(item));
+            result.map_err(|_| failed())
+        } else {
+            let result = ShellExecuteW(
+                None,
+                w!("open"),
+                &path,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            (result.0 as isize > 32).then_some(()).ok_or_else(failed)
+        }
+    }
+}
+
 fn pinned(shell: &IShellDispatch) -> windows::core::Result<Vec<(PathBuf, FolderItem)>> {
     // SAFETY: all objects and VARIANT inputs are owned in this apartment.
     unsafe {

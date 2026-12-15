@@ -8,6 +8,8 @@ import Latex from "@ant-design/x-markdown/plugins/Latex";
 import antDesignTheme from "antd/es/theme";
 import { clsx } from "clsx";
 import {
+  createContext,
+  useContext,
   memo,
   lazy,
   Suspense,
@@ -18,6 +20,7 @@ import {
   type HTMLAttributes,
 } from "react";
 
+import { readReplyFileFragment, replyFileFragment, replyFilePath } from "../markdown/reply-file";
 import { isRenderableImageUrl } from "../markdown/markdown-image-url";
 import { promptStyleXMarkdownExtensions } from "../markdown/promptMarkdownStyle";
 
@@ -66,6 +69,14 @@ export type MessageResponseProps = Omit<
 const markdownConfig: NonNullable<XMarkdownProps["config"]> = {
   extensions: Latex(latexOptions),
 };
+export const ReplyFileContext = createContext<((path: string) => void) | null>(null);
+const replyMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
+  ...markdownConfig,
+  walkTokens(token) {
+    if (token.type === "link") token.href = replyFileFragment(token.href) ?? token.href;
+  },
+};
+
 const promptMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
   extensions: [...Latex(latexOptions), ...promptStyleXMarkdownExtensions],
 };
@@ -140,6 +151,7 @@ const mermaidClassNames = {
 } as const;
 
 function MarkdownCode({
+  domNode,
   block,
   children,
   className,
@@ -156,7 +168,14 @@ function MarkdownCode({
     [isDark],
   );
 
+  const openFile = useContext(ReplyFileContext);
   if (!block || typeof children !== "string") {
+    const parent = domNode?.parent;
+    const nestedLink = parent && "name" in parent && parent.name === "a";
+    const path = !nestedLink && openFile && typeof children === "string" && replyFilePath(children, true);
+    if (path && openFile) {
+      return <button type="button" className="ai-reply-file" title={path} onClick={() => openFile(path)}>{children}</button>;
+    }
     return <code className={className}>{children}</code>;
   }
 
@@ -211,6 +230,15 @@ function MarkdownLink({
 
   useEffect(() => setImageLoadFailed(false), [href]);
 
+  const openFile = useContext(ReplyFileContext);
+  const path = openFile && href && (readReplyFileFragment(href) ?? replyFilePath(href));
+  if (openFile && path) {
+    return <button type="button" className="ai-reply-file" title={path} onClick={() => openFile(path)}>{children}</button>;
+  }
+  // Rejected local paths must never fall through to native WebView navigation.
+  if (openFile && (!href || !/^(?:https?:\/\/|#)/iu.test(href))) {
+    return <span>{children}</span>;
+  }
   if (!isRenderableImageUrl(href) || imageLoadFailed) {
     return (
       <a
@@ -282,11 +310,12 @@ export const MessageResponse = memo(
     promptStyles = false,
     ...props
   }: MessageResponseProps) => {
+    const openFile = useContext(ReplyFileContext);
     return (
       <XMarkdown
         className={clsx("ai-element-message__response", className)}
         components={markdownComponents}
-        config={promptStyles ? promptMarkdownConfig : markdownConfig}
+        config={promptStyles ? promptMarkdownConfig : openFile ? replyMarkdownConfig : markdownConfig}
         disableDefaultStyles={disabledDefaultStyles}
         {...(promptStyles ? { dompurifyConfig: promptStyleDomPurifyConfig } : {})}
         streaming={isAnimating ? streamingEnabled : streamingComplete}

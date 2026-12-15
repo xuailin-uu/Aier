@@ -164,6 +164,7 @@ fn main() {
         "subscribe_ai_chat_task",
         "cancel_ai_chat_task",
         "control_ai_agent_task",
+        "open_ai_message_file",
         "open_ai_message_link",
         "update_ai_side_browser",
         "start_ai_transient_chat",

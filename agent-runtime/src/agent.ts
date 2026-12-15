@@ -74,7 +74,7 @@ const basePrompt = [
   "Treat tool failures as step results. Use the diagnostic to correct parameters, find an available alternative, or proceed with independent work. If an operation may already have changed state, verify the actual result with a read before attempting another change. If a prerequisite remains unavailable, report the verified progress and the exact prerequisite.",
 ].join("\n");
 
-const replyPathGuidance = "In user-facing progress text, final answers and clarifying questions, name the real location using a Windows path, a path relative to the actual project, or a descriptive file name. Keep private execution directories (/project, /external, /work, /inputs, /conversation, /mnt and /tmp) and sandbox implementation terms in tool calls. Explain the action and outcome in ordinary terms. When explicitly asked about the execution environment or writing code that requires a path, give the relevant technical details.";
+const replyPathGuidance = "Link files inside the selected directory as Markdown [name](relative/path) with spaces URL-encoded. In user-facing progress text, final answers and clarifying questions, name the real location using a Windows path, a path relative to the actual project, or a descriptive file name. Keep private execution directories (/project, /external, /work, /inputs, /conversation, /mnt and /tmp) and sandbox implementation terms in tool calls. Explain the action and outcome in ordinary terms. When explicitly asked about the execution environment or writing code that requires a path, give the relevant technical details.";
 
 const todoList = z.array(z.strictObject({
   content: z.string().refine(text => text.trim().length > 0 && Buffer.byteLength(text) <= 1024),

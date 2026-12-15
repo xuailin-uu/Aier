@@ -509,6 +509,22 @@ pub async fn update_ai_side_browser<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn open_ai_message_file<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    path: String,
+    target: crate::modules::ai::message_links::ReplyFileTarget,
+) -> AppResult<()> {
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_chat
+        .open_message_file(conversation_id, path, target)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn open_ai_message_link<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,
