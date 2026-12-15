@@ -4,10 +4,10 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::network::domain::{
-    DeleteNetworkLatencySiteRequest, DeleteSpeedTestSiteRequest, GetNetworkDetailsRequest,
-    NetworkDetailsSnapshot, NetworkLatencyResult, NetworkLatencySite, NetworkTrafficSnapshot,
-    RunNetworkLatencyTestsRequest, RunSpeedTestsRequest, SaveNetworkLatencySiteRequest,
-    SaveSpeedTestSiteRequest, SavedWifiProfile, ShowWifiPasswordRequest, SpeedTestResult,
+    CopyWifiPasswordRequest, DeleteNetworkLatencySiteRequest, DeleteSpeedTestSiteRequest,
+    GetNetworkDetailsRequest, NetworkDetailsSnapshot, NetworkLatencyResult, NetworkLatencySite,
+    NetworkTrafficSnapshot, RunNetworkLatencyTestsRequest, RunSpeedTestsRequest,
+    SaveNetworkLatencySiteRequest, SaveSpeedTestSiteRequest, SavedWifiProfile, SpeedTestResult,
     SpeedTestSite,
 };
 
@@ -104,9 +104,25 @@ pub async fn list_saved_wifi_profiles(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn show_saved_wifi_password(
+pub async fn copy_saved_wifi_password<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
     state: State<'_, AppState>,
-    request: ShowWifiPasswordRequest,
+    request: CopyWifiPasswordRequest,
 ) -> AppResult<EmptyResponse> {
-    state.network.show_wifi_password(request).await
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "network.window_denied",
+            "仅主窗口可以复制 Wi-Fi 密码",
+        ));
+    }
+    #[cfg(windows)]
+    let owner = window
+        .hwnd()
+        .map_err(|_| {
+            crate::error::AppErrorDto::new("network.clipboard_unavailable", "主窗口不可用")
+        })?
+        .0 as isize;
+    #[cfg(not(windows))]
+    let owner = 0;
+    state.network.copy_wifi_password(request, owner).await
 }

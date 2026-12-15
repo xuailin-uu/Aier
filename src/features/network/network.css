@@ -30,8 +30,7 @@
 .network-table__rate span,
 .network-speed-result,
 .network-row-actions,
-.network-site-main > div,
-.network-password-state {
+.network-site-main > div {
   display: flex;
   align-items: center;
 }
@@ -1081,10 +1080,11 @@
   overflow-wrap: anywhere;
 }
 
-.network-wifi-list {
-  display: flex;
-  flex-direction: column;
-}
+.dialog-content.network-wifi-dialog { width: min(34rem, 92vw); }
+.network-wifi-toolbar { display: flex; align-items: center; gap: var(--space-2); }
+.network-wifi-toolbar .search-field { min-width: 0; flex: 1; }
+.network-wifi-list { height: min(24rem, 48vh); overflow: auto; padding-inline-end: var(--ui-scrollbar-content-gap); }
+.network-wifi-row > div :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .network-wifi-row:last-child { border-bottom: 0; }
 .network-wifi-row:hover { background: var(--table-row-hover); }
@@ -1204,8 +1204,9 @@
 
 .network-wifi-row {
   display: grid;
-  min-height: 4rem;
-  grid-template-columns: 2.25rem minmax(12rem, 1fr) minmax(11rem, auto) auto;
+  position: absolute;
+  width: 100%;
+  grid-template-columns: 2.25rem minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
@@ -1228,11 +1229,6 @@
   font-size: var(--text-xs);
 }
 
-.network-password-state {
-  gap: var(--space-1);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
 
 .network-site-dialog {
   width: min(36rem, calc(100vw - var(--space-8)));
@@ -1369,13 +1365,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .network-wifi-row {
-    grid-template-columns: 2.25rem minmax(10rem, 1fr) auto;
-  }
-
-  .network-password-state {
-    display: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,6 @@
 import type {
   PortProcessRow,
+  PortProcessSnapshot,
   ProcessActions,
   StopMode,
   SystemSourceKind,
@@ -12,6 +13,7 @@ export type PortProcessFilters = {
   conflictsOnly: boolean;
   listeningOnly: boolean;
   query: string;
+  connections?: PortProcessSnapshot["tcpEndpoints"];
   sources: ReadonlySet<SystemSourceKind>;
 };
 
@@ -43,7 +45,8 @@ export function filterPortProcessRows(
     if (filters.category === "development" && !row.isDevelopment) return false;
     if (filters.category === "web" && row.serviceCategory !== "web") return false;
     if (filters.category === "database" && row.serviceCategory !== "database") return false;
-    return !query || searchableText(row).includes(query);
+    return !query || searchableText(row).includes(query)
+      || filters.connections?.[row.processFingerprint]?.some(address => address.toLocaleLowerCase().includes(query));
   });
 }
 
@@ -99,6 +102,7 @@ function searchableText(row: PortProcessRow): string {
     row.port,
     row.pid,
     row.parentPid,
+    row.applicationName,
     row.processName,
     row.command,
     row.executablePath,

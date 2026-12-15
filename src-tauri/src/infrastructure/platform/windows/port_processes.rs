@@ -10,17 +10,18 @@ mod implementation {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
+    use super::super::process_metrics::{self, GpuQuery, TcpUsage};
     use base64::Engine as _;
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
+    use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System, UpdateKind};
     use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
         DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
     };
     use windows::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
-        MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
-        UDP_TABLE_OWNER_PID,
+        GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN,
+        MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID,
+        TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
     };
     use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -40,8 +41,10 @@ mod implementation {
     use windows::core::{BOOL, PCWSTR, PWSTR};
 
     use super::{AppErrorDto, AppResult, SourceCollection};
-    use crate::modules::port_processes::domain::{SystemSourceKind, TransportProtocol};
-    use crate::modules::port_processes::model::{ListenerRecord, ProcessRecord};
+    use crate::modules::port_processes::domain::{
+        ProcessUsage, SystemSourceKind, TransportProtocol,
+    };
+    use crate::modules::port_processes::model::{ListenerRecord, ProcessCounters, ProcessRecord};
 
     const MAX_PROCESSES: usize = 16_384;
     const MAX_LISTENERS: usize = 4_096;
@@ -51,13 +54,18 @@ mod implementation {
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
     #[derive(Default)]
-    pub struct ApplicationIconCache {
+    pub struct ProcessSampleCache {
         entries: HashMap<String, Option<String>>,
+        names: HashMap<String, Option<String>>,
+        gpu: Option<GpuQuery>,
+        endpoints: HashMap<String, Vec<String>>,
+        sampled_at: Option<std::time::Instant>,
+        counters: HashMap<String, ProcessCounters>,
     }
 
-    impl ApplicationIconCache {
+    impl ProcessSampleCache {
         pub fn clear(&mut self) {
-            self.entries.clear();
+            *self = Self::default();
         }
 
         fn resolve(&mut self, path: &str) -> Option<(String, String)> {
@@ -74,16 +82,35 @@ mod implementation {
         }
     }
 
-    pub fn collect_windows(icon_cache: &mut ApplicationIconCache) -> AppResult<SourceCollection> {
+    pub fn collect_windows(icon_cache: &mut ProcessSampleCache) -> AppResult<SourceCollection> {
         let refresh = ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
             .with_cmd(UpdateKind::Always)
             .with_cwd(UpdateKind::Always)
             .with_exe(UpdateKind::Always)
             .without_tasks();
-        let system = System::new_with_specifics(RefreshKind::nothing().with_processes(refresh));
+        let system = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_processes(refresh)
+                .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+        );
         let mut processes = Vec::with_capacity(system.processes().len().min(MAX_PROCESSES));
         let mut truncated = false;
         let window_pids = top_level_window_pids();
+        let now = std::time::Instant::now();
+        let mut counters = HashMap::with_capacity(processes.capacity());
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut connections = HashMap::<u32, TcpUsage>::new();
+        let mut tcp_endpoints = HashMap::new();
+        if icon_cache.sampled_at.is_none() {
+            icon_cache.gpu = GpuQuery::open();
+        }
+        let gpu = icon_cache.gpu.as_mut().and_then(GpuQuery::sample);
+        let mut listeners = Vec::new();
+        truncated |= collect_tcp_v4(&mut listeners, &mut connections)?;
+        truncated |= collect_tcp_v6(&mut listeners, &mut connections)?;
+        let tcp_complete = !truncated;
 
         for process in system.processes().values() {
             if processes.len() >= MAX_PROCESSES {
@@ -106,11 +133,49 @@ mod implementation {
             let project_path = process.cwd().map(path_string);
             let project_path_source = project_path.as_ref().map(|_| "进程工作目录".to_string());
             let access_limited = command.is_empty() && project_path.is_none() && pid > 4;
+            let (created, io) = process_metrics::sample(pid);
+            let fingerprint = format!("windows:{pid}:{}", created.unwrap_or_default());
+            let tcp = connections.remove(&pid).unwrap_or_default();
+            let same_endpoints = tcp.count as usize == tcp.endpoints.len()
+                && icon_cache.endpoints.get(&fingerprint) == Some(&tcp.endpoints);
+            let sample = ProcessCounters {
+                cpu_ms: process.accumulated_cpu_time(),
+                read: io.map(|v| v.ReadTransferCount),
+                written: io.map(|v| v.WriteTransferCount),
+                io: io.map(|v| {
+                    v.ReadTransferCount
+                        .saturating_add(v.WriteTransferCount)
+                        .saturating_add(v.OtherTransferCount)
+                }),
+                network: tcp.bytes,
+            };
+            let mut rates = icon_cache
+                .counters
+                .get(&fingerprint)
+                .zip(icon_cache.sampled_at)
+                .map(|(before, at)| sample.rates(*before, now.saturating_duration_since(at), cores))
+                .unwrap_or_default();
+            if !same_endpoints || !tcp_complete {
+                rates.network_bytes_per_second = None;
+            }
+            if !tcp.endpoints.is_empty() {
+                tcp_endpoints.insert(fingerprint.clone(), tcp.endpoints);
+            }
+            if created.is_some() && pid > 0 {
+                counters.insert(fingerprint.clone(), sample);
+            }
             processes.push(ProcessRecord {
+                application_name: None,
+                usage: ProcessUsage {
+                    gpu_percent: gpu.as_ref().and_then(|values| values.get(&pid).copied()),
+                    memory_bytes: (process.memory() > 0).then(|| process.memory()),
+                    established_tcp: tcp_complete.then_some(tcp.count),
+                    ..rates
+                },
                 key: format!("windows:{pid}"),
                 source_kind: SystemSourceKind::Windows,
                 source_label: "Windows".to_string(),
-                fingerprint: format!("windows:{pid}:{}", process.start_time()),
+                fingerprint,
                 pid: Some(pid),
                 parent_pid: process.parent().map(Pid::as_u32),
                 container_id: None,
@@ -125,9 +190,9 @@ mod implementation {
             });
         }
 
-        let mut listeners = Vec::new();
-        truncated |= collect_tcp_v4(&mut listeners)?;
-        truncated |= collect_tcp_v6(&mut listeners)?;
+        icon_cache.endpoints.clone_from(&tcp_endpoints);
+        icon_cache.counters = counters;
+        icon_cache.sampled_at = Some(now);
         truncated |= collect_udp_v4(&mut listeners)?;
         truncated |= collect_udp_v6(&mut listeners)?;
         if listeners.len() > MAX_LISTENERS {
@@ -137,11 +202,57 @@ mod implementation {
         let application_icons = populate_application_icons(&mut processes, &listeners, icon_cache);
 
         Ok(SourceCollection {
+            memory_load_percent: (system.total_memory() > 0)
+                .then(|| system.used_memory() as f64 * 100.0 / system.total_memory() as f64),
+            tcp_endpoints,
             processes,
             listeners,
             application_icons,
             truncated,
         })
+    }
+
+    pub fn reveal_executable(pid: u32, fingerprint: &str, expected: &str) -> AppResult<()> {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+        use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+        let unavailable = || {
+            AppErrorDto::new(
+                "system.location_unavailable",
+                "进程已更改或文件位置不可访问",
+            )
+        };
+        let path = limited_executable_path(pid).ok_or_else(unavailable)?;
+        if !path.eq_ignore_ascii_case(expected)
+            || !matches!(Path::new(&path).components().next(),
+            Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+            || !Path::new(&path).is_absolute()
+            || !Path::new(&path).is_file()
+        {
+            return Err(unavailable());
+        }
+        if pid != std::process::id() {
+            validate_target(pid, fingerprint)?;
+        }
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        // SAFETY: a live process supplied the absolute local path. The PIDL belongs
+        // to this call, and an already initialized COM apartment remains owned by its caller.
+        unsafe {
+            let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let item = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+            let result = if item.is_null() {
+                Err(unavailable())
+            } else {
+                let result = SHOpenFolderAndSelectItems(item, None, 0).map_err(|_| unavailable());
+                ILFree(Some(item));
+                result
+            };
+            if init.is_ok() {
+                CoUninitialize();
+            }
+            result
+        }
     }
 
     pub fn request_close(pid: u32, fingerprint: &str) -> AppResult<()> {
@@ -182,7 +293,7 @@ mod implementation {
         let mut targets = if tree { process_tree(pid)? } else { vec![pid] };
         targets.reverse();
         for target in targets {
-            terminate_one(target)?;
+            terminate_one(target, (target == pid).then_some(fingerprint))?;
         }
         Ok(())
     }
@@ -213,10 +324,16 @@ mod implementation {
         Ok(())
     }
 
-    fn collect_tcp_v4(output: &mut Vec<ListenerRecord>) -> AppResult<bool> {
+    fn collect_tcp_v4(
+        output: &mut Vec<ListenerRecord>,
+        connections: &mut HashMap<u32, TcpUsage>,
+    ) -> AppResult<bool> {
         let buffer = tcp_table(AF_INET.0.into())?;
         let (rows, truncated) = rows::<MIB_TCPROW_OWNER_PID>(&buffer)?;
         for row in rows {
+            if row.dwState == MIB_TCP_STATE_ESTAB.0 as u32 {
+                connections.entry(row.dwOwningPid).or_default().ipv4(row);
+            }
             if row.dwState != MIB_TCP_STATE_LISTEN.0 as u32 {
                 continue;
             }
@@ -230,10 +347,16 @@ mod implementation {
         Ok(truncated)
     }
 
-    fn collect_tcp_v6(output: &mut Vec<ListenerRecord>) -> AppResult<bool> {
+    fn collect_tcp_v6(
+        output: &mut Vec<ListenerRecord>,
+        connections: &mut HashMap<u32, TcpUsage>,
+    ) -> AppResult<bool> {
         let buffer = tcp_table(AF_INET6.0.into())?;
         let (rows, truncated) = rows::<MIB_TCP6ROW_OWNER_PID>(&buffer)?;
         for row in rows {
+            if row.dwState == MIB_TCP_STATE_ESTAB.0 as u32 {
+                connections.entry(row.dwOwningPid).or_default().ipv6(row);
+            }
             if row.dwState != MIB_TCP_STATE_LISTEN.0 as u32 {
                 continue;
             }
@@ -443,20 +566,37 @@ mod implementation {
     fn populate_application_icons(
         processes: &mut [ProcessRecord],
         listeners: &[ListenerRecord],
-        cache: &mut ApplicationIconCache,
+        cache: &mut ProcessSampleCache,
     ) -> HashMap<String, String> {
         let listener_owners = listeners
             .iter()
             .map(|listener| listener.owner_key.as_str())
             .collect::<HashSet<_>>();
         let mut icons = HashMap::new();
+        processes.sort_by_key(|p| {
+            (
+                !listener_owners.contains(p.key.as_str()),
+                !p.has_top_level_window,
+                p.pid,
+            )
+        });
         for process in processes {
-            if !listener_owners.contains(process.key.as_str()) {
-                continue;
-            }
             let Some(path) = process.executable_path.as_deref() else {
                 continue;
             };
+            if !matches!(Path::new(path).components().next(),
+                Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+            {
+                continue;
+            }
+            if let Some(name) = cache.names.get(path) {
+                process.application_name.clone_from(name);
+            } else if cache.names.len() < MAX_APPLICATION_ICONS * 4 {
+                process.application_name = process_metrics::description(path);
+                cache
+                    .names
+                    .insert(path.to_string(), process.application_name.clone());
+            }
             let Some((key, data_url)) = cache.resolve(path) else {
                 continue;
             };
@@ -655,20 +795,15 @@ mod implementation {
                 "禁止结束系统关键进程或本应用",
             ));
         }
-        let refresh = ProcessRefreshKind::nothing()
-            .with_exe(UpdateKind::Always)
-            .without_tasks();
-        let mut system = System::new();
-        let target = Pid::from_u32(pid);
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, refresh);
-        let process = system
-            .process(target)
-            .ok_or_else(|| AppErrorDto::new("system.target_stale", "目标进程已经结束"))?;
-        let current = format!("windows:{pid}:{}", process.start_time());
-        if current != fingerprint {
+        let (created, _) = process_metrics::sample(pid);
+        validate_identity(pid, fingerprint, created)
+    }
+
+    fn validate_identity(pid: u32, fingerprint: &str, created: Option<u64>) -> AppResult<()> {
+        if created.is_none_or(|time| time == 0 || format!("windows:{pid}:{time}") != fingerprint) {
             return Err(AppErrorDto::new(
                 "system.target_stale",
-                "PID 已被其他进程复用，请刷新后重试",
+                "进程身份已变化或无法验证，请刷新后重试",
             ));
         }
         Ok(())
@@ -689,7 +824,7 @@ mod implementation {
         pids
     }
 
-    fn terminate_one(pid: u32) -> AppResult<()> {
+    fn terminate_one(pid: u32, fingerprint: Option<&str>) -> AppResult<()> {
         // SAFETY: access is limited to query, terminate and bounded wait for the selected PID.
         let handle = unsafe {
             OpenProcess(
@@ -702,6 +837,16 @@ mod implementation {
             tracing::warn!(%error, pid, "failed to open process for termination");
             AppErrorDto::new("system.access_denied", "没有权限结束该进程")
         })?;
+        // Recheck the exact termination handle. PID reuse after preview must never
+        // redirect a confirmed operation to a new process.
+        if let Some(expected) = fingerprint
+            && let Err(error) =
+                validate_identity(pid, expected, process_metrics::creation_time(handle))
+        {
+            // SAFETY: this function exclusively owns the handle.
+            let _ = unsafe { CloseHandle(handle) };
+            return Err(error);
+        }
         let mut critical = BOOL::default();
         // SAFETY: handle is valid and critical points to writable memory.
         let critical_result = unsafe { IsProcessCritical(handle, &mut critical) };
@@ -825,18 +970,18 @@ pub use implementation::*;
 
 #[cfg(not(windows))]
 #[derive(Default)]
-pub struct ApplicationIconCache;
+pub struct ProcessSampleCache;
 
 #[cfg(not(windows))]
-impl ApplicationIconCache {
+impl ProcessSampleCache {
     pub fn clear(&mut self) {}
 }
 
 #[cfg(not(windows))]
-pub fn collect_windows(_icon_cache: &mut ApplicationIconCache) -> AppResult<SourceCollection> {
+pub fn collect_windows(_icon_cache: &mut ProcessSampleCache) -> AppResult<SourceCollection> {
     Err(AppErrorDto::new(
         "platform.windows_required",
-        "端口与进程功能仅支持 Windows",
+        "进程与连接功能仅支持 Windows",
     ))
 }
 
@@ -844,7 +989,7 @@ pub fn collect_windows(_icon_cache: &mut ApplicationIconCache) -> AppResult<Sour
 pub fn request_close(_pid: u32, _fingerprint: &str) -> AppResult<()> {
     Err(AppErrorDto::new(
         "platform.windows_required",
-        "端口与进程功能仅支持 Windows",
+        "进程与连接功能仅支持 Windows",
     ))
 }
 
@@ -857,7 +1002,7 @@ pub fn descendant_count(_pid: u32) -> u32 {
 pub fn terminate(_pid: u32, _fingerprint: &str, _tree: bool) -> AppResult<()> {
     Err(AppErrorDto::new(
         "platform.windows_required",
-        "端口与进程功能仅支持 Windows",
+        "进程与连接功能仅支持 Windows",
     ))
 }
 
@@ -865,7 +1010,7 @@ pub fn terminate(_pid: u32, _fingerprint: &str, _tree: bool) -> AppResult<()> {
 pub fn validate_target(_pid: u32, _fingerprint: &str) -> AppResult<()> {
     Err(AppErrorDto::new(
         "platform.windows_required",
-        "端口与进程功能仅支持 Windows",
+        "进程与连接功能仅支持 Windows",
     ))
 }
 
@@ -873,6 +1018,14 @@ pub fn validate_target(_pid: u32, _fingerprint: &str) -> AppResult<()> {
 pub fn open_url(_url: &str) -> AppResult<()> {
     Err(AppErrorDto::new(
         "platform.windows_required",
-        "端口与进程功能仅支持 Windows",
+        "进程与连接功能仅支持 Windows",
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn reveal_executable(_pid: u32, _fingerprint: &str, _expected: &str) -> AppResult<()> {
+    Err(AppErrorDto::new(
+        "platform.windows_required",
+        "仅支持 Windows",
     ))
 }

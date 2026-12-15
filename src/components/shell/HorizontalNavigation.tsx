@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Settings } from "lucide-react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 
 import {
   NavigationMenu,
@@ -10,12 +10,13 @@ import {
   NavigationMenuList,
   NavigationMenuTrigger,
 } from "../ui";
-import { navigationGroups } from "../../lib/workspace-navigation";
+import { navigationGroups, workspaceTabPath } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 
 export function HorizontalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) {
   const queryClient = useQueryClient();
+  const activePath = workspaceTabPath(useLocation().pathname);
 
   return (
     <div className="horizontal-navigation">
@@ -35,7 +36,7 @@ export function HorizontalNavigation({ onOpenSettings }: { onOpenSettings: () =>
                 <NavigationMenuItem value={group.id} key={group.id}>
                   <NavigationMenuLink asChild>
                     <NavLink
-                      className="horizontal-navigation__item"
+                      className={activePath === directPath ? "horizontal-navigation__item active" : "horizontal-navigation__item"}
                       to={directPath}
                       viewTransition
                       onFocus={() => void preloadWorkspaceRoute(directPath, queryClient)}

@@ -1,3 +1,4 @@
+import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -20,7 +21,7 @@ import { EnvironmentPathManager } from "./EnvironmentPathManager";
 import "./environment-variables.css";
 
 const queryKey = ["environment-variables"] as const;
-const workspacePath = "/system/environment";
+
 export function EnvironmentVariablesPage() {
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey, queryFn: () => environmentCommandData(commands.listEnvironmentVariables()) });
@@ -36,7 +37,7 @@ export function EnvironmentVariablesPage() {
   const [pathStatus, setPathStatus] = useState("");
   const [deleting, setDeleting] = useState<EnvironmentVariableRow | null>(null);
   const [busy, setBusy] = useState(false);
-  const statusTargets = useStatusBarTargets(workspacePath);
+  const statusTargets = useStatusBarTargets("/system/environment");
   const snapshot = query.data;
   const variableRows = useMemo(() => filterEnvironmentRows(snapshot?.rows ?? [], deferredSearch, scope).filter(row => !row.isPath), [deferredSearch, scope, snapshot?.rows]);
   const totalRows = useMemo(() => snapshot?.rows.filter(row => (scope === "all" || row.scope === scope) && !row.isPath).length ?? 0, [scope, snapshot?.rows]);
@@ -45,7 +46,7 @@ export function EnvironmentVariablesPage() {
   const restoreFocus = () => (returnFocus.current?.isConnected ? returnFocus.current : searchInput.current)?.focus();
   const updateSnapshot = (next: EnvironmentVariableSnapshot) => queryClient.setQueryData(queryKey, next);
 
-  useProtectWorkspace(workspacePath, () => mutation.current ? {
+  useProtectWorkspace(systemWorkspacePath, () => mutation.current ? {
     description: "环境变量修改正在保存", preserveOnNavigate: true,
     save: async () => { await mutation.current; }, discard: () => {},
   } : null);
@@ -92,18 +93,7 @@ export function EnvironmentVariablesPage() {
       <Tabs.List className="environment-tabs" aria-label="管理类型">
         <Tabs.Trigger value="variables" disabled={busy || editing !== null || deleting !== null}>环境变量</Tabs.Trigger><Tabs.Trigger value="path" disabled={busy || editing !== null || deleting !== null}>PATH 管理</Tabs.Trigger>
       </Tabs.List>
-    </header>
-    <Tabs.Content value="variables" className="environment-tab-panel">
-    <div className="environment-variables-toolbar">
-      <div className="environment-toolbar-filter-row">
-        <label className="search-field environment-search"><Search size={16} aria-hidden="true" /><span className="sr-only">过滤环境变量</span>
-          <input ref={searchInput} type="search" value={search} placeholder="搜索变量或值" onChange={event => setSearch(event.target.value)} />
-          {search && <button className="icon-button environment-search-clear" type="button" aria-label="清除搜索" title="清除搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></button>}
-        </label>
-        <Select value={scope} onValueChange={next => { if (next === "all" || next === "windowsUser" || next === "windowsSystem") setScope(next); }}>
-          <SelectTrigger className="environment-scope-select" aria-label="环境变量来源"><SelectValue /></SelectTrigger>
-          <SelectContent className="environment-scroll-surface"><SelectItem value="all">全部</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent>
-        </Select>
+      {tab === "variables" && (
         <div className="environment-toolbar-actions">
           <button className="icon-button environment-toolbar-icon" type="button" aria-label="刷新环境变量" title="刷新" disabled={busy || query.isFetching} onClick={() => void refresh()}><RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={16} aria-hidden="true" /></button>
           <button className="icon-button environment-toolbar-icon" aria-label="新建变量" title="新建变量" type="button" disabled={busy || availableSources.length === 0} onClick={event => { returnFocus.current = event.currentTarget; setEditing("new"); }}><Plus size={16} aria-hidden="true" /></button>
@@ -114,7 +104,19 @@ export function EnvironmentVariablesPage() {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-
+      )}
+    </header>
+    <Tabs.Content value="variables" className="environment-tab-panel">
+    <div className="environment-variables-toolbar">
+      <div className="environment-toolbar-filter-row">
+        <label className="search-field environment-search"><Search size={16} aria-hidden="true" /><span className="sr-only">过滤环境变量</span>
+          <input ref={searchInput} type="search" value={search} placeholder="搜索变量名或值" onChange={event => setSearch(event.target.value)} />
+          {search && <button className="icon-button environment-search-clear" type="button" aria-label="清除搜索" title="清除搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></button>}
+        </label>
+        <Select value={scope} onValueChange={next => { if (next === "all" || next === "windowsUser" || next === "windowsSystem") setScope(next); }}>
+          <SelectTrigger className="environment-scope-select" aria-label="环境变量来源"><SelectValue /></SelectTrigger>
+          <SelectContent className="environment-scroll-surface"><SelectItem value="all">全部来源</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent>
+        </Select>
       </div>
     </div>
     {!snapshot ? query.isError ? <div className="environment-state environment-state--error" role="alert"><span>{environmentErrorMessage(query.error)}</span><button className="button button--secondary" type="button" disabled={query.isFetching} onClick={() => void refresh()}>重试</button></div> : <div className="environment-state" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在读取 Windows 环境变量…</div> : <>

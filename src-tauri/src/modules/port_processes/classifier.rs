@@ -95,6 +95,8 @@ mod tests {
 
     fn process(name: &str, command: &str, project_path: Option<&str>) -> ProcessRecord {
         ProcessRecord {
+            application_name: None,
+            usage: Default::default(),
             key: "windows:1".to_string(),
             source_kind: SystemSourceKind::Windows,
             source_label: "Windows".to_string(),

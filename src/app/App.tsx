@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "../components/shell";
 import { Toaster } from "../components/ui/Sonner";
 import {
+  systemSections,
   workspaceEmptyPath,
   workspaceNavigationItems,
 } from "../lib/workspace-navigation";
@@ -56,6 +57,9 @@ export function App() {
             path={workspaceEmptyPath}
             element={<WorkspaceRouteView path={workspaceEmptyPath} />}
           />
+          {systemSections.slice(1).map(({ path }) => (
+            <Route key={path} path={path} element={<WorkspaceRouteView path={path} />} />
+          ))}
           <Route path="/system/processes" element={<Navigate to="/system/ports" replace />} />
           <Route path="/terminal/ssh" element={<Navigate to="/terminal/local" replace />} />
           <Route path="/terminal" element={<Navigate to="/terminal/local" replace />} />

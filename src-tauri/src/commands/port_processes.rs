@@ -4,8 +4,9 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::port_processes::domain::{
-    ListPortProcessesRequest, OpenLocalServiceRequest, PortProcessSnapshot, ProcessStopPreview,
-    ProcessStopPreviewRequest, SetPortDevelopmentMarkerRequest, StopProcessRequest,
+    ListPortProcessesRequest, OpenLocalServiceRequest, OpenProcessLocationRequest,
+    PortProcessSnapshot, ProcessStopPreview, ProcessStopPreviewRequest,
+    SetPortDevelopmentMarkerRequest, StopProcessRequest,
 };
 
 #[tauri::command]
@@ -51,4 +52,13 @@ pub async fn open_local_service(
     request: OpenLocalServiceRequest,
 ) -> AppResult<EmptyResponse> {
     state.port_processes.open_local_service(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_process_location(
+    state: State<'_, AppState>,
+    request: OpenProcessLocationRequest,
+) -> AppResult<EmptyResponse> {
+    state.port_processes.open_process_location(request).await
 }

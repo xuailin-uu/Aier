@@ -249,10 +249,9 @@ pub struct SavedWifiProfile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ShowWifiPasswordRequest {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopyWifiPasswordRequest {
     pub profile_id: String,
-    pub acknowledged: bool,
 }
 
 pub(crate) fn validated_site_input(

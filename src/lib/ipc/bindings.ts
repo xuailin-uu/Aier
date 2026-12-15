@@ -450,6 +450,7 @@ export const commands = {
 	previewProcessStop: (request: ProcessStopPreviewRequest) => typedError<ProcessStopPreview, AppErrorDto>(__TAURI_INVOKE("preview_process_stop", { request })),
 	stopProcess: (request: StopProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_process", { request })),
 	openLocalService: (request: OpenLocalServiceRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_local_service", { request })),
+	openProcessLocation: (request: OpenProcessLocationRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("open_process_location", { request })),
 	getNetworkSnapshot: () => typedError<NetworkTrafficSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_snapshot")),
 	getNetworkDetails: (request: GetNetworkDetailsRequest) => typedError<NetworkDetailsSnapshot, AppErrorDto>(__TAURI_INVOKE("get_network_details", { request })),
 	listNetworkSpeedSites: () => typedError<SpeedTestSite[], AppErrorDto>(__TAURI_INVOKE("list_network_speed_sites")),
@@ -461,7 +462,7 @@ export const commands = {
 	saveNetworkLatencySite: (request: SaveNetworkLatencySiteRequest) => typedError<NetworkLatencySite[], AppErrorDto>(__TAURI_INVOKE("save_network_latency_site", { request })),
 	deleteNetworkLatencySite: (request: DeleteNetworkLatencySiteRequest) => typedError<NetworkLatencySite[], AppErrorDto>(__TAURI_INVOKE("delete_network_latency_site", { request })),
 	listSavedWifiProfiles: () => typedError<SavedWifiProfile[], AppErrorDto>(__TAURI_INVOKE("list_saved_wifi_profiles")),
-	showSavedWifiPassword: (request: ShowWifiPasswordRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("show_saved_wifi_password", { request })),
+	copySavedWifiPassword: (request: CopyWifiPasswordRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("copy_saved_wifi_password", { request })),
 	getWebSearchSettings: () => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("get_web_search_settings")),
 	updateWebSearchProvider: (request: UpdateWebSearchProviderRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_web_search_provider", { request })),
 	testWebSearchProvider: (request: TestWebSearchProviderRequest) => typedError<WebSearchProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_web_search_provider", { request })),
@@ -2035,6 +2036,10 @@ export type CopyCloudDocumentRequest = {
 	expectedRevision: string,
 	copyId: string,
 	parentId: string | null,
+};
+
+export type CopyWifiPasswordRequest = {
+	profileId: string,
 };
 
 export type CreateAiChatConversationRequest = {
@@ -3747,6 +3752,11 @@ export type OpenLocalServiceRequest = {
 	rowId: string,
 };
 
+export type OpenProcessLocationRequest = {
+	rowId: string,
+	processFingerprint: string,
+};
+
 export type ParserEngineKind = "markitdown" | "mineru";
 
 export type ParserEngineSettings = {
@@ -3788,6 +3798,8 @@ export type PortConflict = {
 };
 
 export type PortProcessRow = {
+	applicationName: string | null,
+	usage: ProcessUsage,
 	rowId: string,
 	sourceKind: SystemSourceKind,
 	sourceLabel: string,
@@ -3819,6 +3831,8 @@ export type PortProcessRow = {
 };
 
 export type PortProcessSnapshot = {
+	memoryLoadPercent: number | null,
+	tcpEndpoints: { [key in string]: string[] },
 	revision: number,
 	capturedAt: string,
 	sources: SourceHealth[],
@@ -3916,6 +3930,18 @@ export type ProcessStopPreview = {
 export type ProcessStopPreviewRequest = {
 	rowId: string,
 	mode: StopMode,
+};
+
+/**  Rates need a previous sample of the same process. Missing data is not zero. */
+export type ProcessUsage = {
+	readBytesPerSecond: number | null,
+	writeBytesPerSecond: number | null,
+	gpuPercent: number | null,
+	networkBytesPerSecond: number | null,
+	cpuPercent: number | null,
+	memoryBytes: number | null,
+	ioBytesPerSecond: number | null,
+	establishedTcp: number | null,
 };
 
 export type PromptCategory = {
@@ -4466,11 +4492,6 @@ export type ShellProfile = {
 	displayName: string,
 	available: boolean,
 	capabilities: ShellCapabilities,
-};
-
-export type ShowWifiPasswordRequest = {
-	profileId: string,
-	acknowledged: boolean,
 };
 
 export type SideBrowserAction = { kind: "show"; url: string; resumeUrl: string | null; revision: number; x: number; y: number; width: number; height: number } | { kind: "hide" } | { kind: "close" };

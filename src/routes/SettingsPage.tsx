@@ -32,6 +32,7 @@ import {
   ToggleGroupItem,
   SettingsRow,
   SettingsGroup,
+  Switch,
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
@@ -79,13 +80,13 @@ type NavigationLayoutOption = {
 const navigationLayoutOptions: readonly NavigationLayoutOption[] = [
   {
     value: "vertical",
-    label: "垂直功能区",
+    label: "垂直",
     description: "在窗口左侧完整显示功能分组与工具入口。",
     icon: PanelLeft,
   },
   {
     value: "horizontal",
-    label: "水平功能区",
+    label: "水平",
     description: "在窗口顶部排列一级功能，移入后展开对应工具菜单。",
     icon: PanelTop,
   },
@@ -239,12 +240,14 @@ export function AppearanceSettingsPage() {
   const setTheme = useUiStore((state) => state.setTheme);
   const navigationLayout = useUiStore((state) => state.navigationLayout);
   const setNavigationLayout = useUiStore((state) => state.setNavigationLayout);
+  const workspaceTabsEnabled = useUiStore((state) => state.workspaceTabsEnabled);
+  const setWorkspaceTabsEnabled = useUiStore((state) => state.setWorkspaceTabsEnabled);
 
   return (
     <section className="appearance-section" aria-labelledby="appearance-heading">
       <div className="setting-description">
         <h2 id="appearance-heading">外观</h2>
-        <p>主题与功能区布局会立即应用，并在下次启动时继续使用。</p>
+        <p>外观设置立即生效，下次启动时继续使用。</p>
       </div>
 
       <SettingsGroup title="主题">
@@ -298,6 +301,16 @@ export function AppearanceSettingsPage() {
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
+        </SettingsRow>
+        <SettingsRow
+          title="使用标签页"
+          description="关闭后，通过功能区切换页面，已打开的页面会保留。"
+        >
+          <Switch
+            aria-label="使用标签页"
+            checked={workspaceTabsEnabled}
+            onCheckedChange={setWorkspaceTabsEnabled}
+          />
         </SettingsRow>
       </SettingsGroup>
     </section>

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
-import { navigationGroups } from "../../lib/workspace-navigation";
+import { navigationGroups, workspaceTabPath } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useUiStore, type NavigationLayout } from "../../stores/ui-store";
 import {
@@ -72,7 +72,6 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     ai: true,
     files: true,
-    system: true,
   });
 
   const toggleGroup = (groupId: string) => {
@@ -96,7 +95,7 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
                   {navigationGroups.map((group) => {
                     const isExpanded = Boolean(expandedGroups[group.id]);
                     const directPath = group.path;
-                    const containsActiveRoute = directPath === location.pathname
+                    const containsActiveRoute = directPath === workspaceTabPath(location.pathname)
                       || group.children.some((item) => item.path === location.pathname);
 
                     if (directPath) {

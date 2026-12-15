@@ -13,6 +13,42 @@ pub struct WifiProfileRecord {
     pub profile_name: String,
 }
 
+#[cfg(any(windows, test))]
+fn validated_shared_key(xml: &str) -> AppResult<&str> {
+    // WLAN can succeed but return encrypted key material for a restricted account.
+    let key = xml
+        .split_once("<sharedKey>")
+        .and_then(|(_, rest)| rest.split_once("</sharedKey>"))
+        .map_or("", |(key, _)| key);
+    if xml.contains("<keyMaterial>") && !key.contains("<protected>false</protected>") {
+        return Err(AppErrorDto::new(
+            "network.wifi_password_denied",
+            "Windows 未授权当前账户读取该 Wi-Fi 密码",
+        ));
+    }
+    Ok(key)
+}
+
+#[cfg(test)]
+mod wifi_tests {
+    use super::validated_shared_key;
+
+    #[test]
+    fn encrypted_or_ambiguous_profiles_must_never_reach_the_clipboard() {
+        for fixture in [
+            "<sharedKey><protected>true</protected><keyMaterial>fixture</keyMaterial></sharedKey>",
+            "<sharedKey><keyMaterial>fixture</keyMaterial></sharedKey>",
+            "<protected>false</protected><sharedKey><protected>true</protected><keyMaterial>fixture</keyMaterial></sharedKey>",
+        ] {
+            assert!(validated_shared_key(fixture).is_err());
+        }
+        assert_eq!(validated_shared_key("<WLANProfile/>").ok(), Some(""));
+        let allowed =
+            "<sharedKey><protected>false</protected><keyMaterial>fixture</keyMaterial></sharedKey>";
+        assert!(validated_shared_key(allowed).is_ok_and(|key| key.contains("fixture")));
+    }
+}
+
 #[cfg(windows)]
 mod implementation {
     use std::collections::{HashMap, HashSet};
@@ -40,9 +76,6 @@ mod implementation {
     use windows::Win32::Networking::WinSock::{
         AF_INET, AF_INET6, AF_UNSPEC, IN6_ADDR, IN6_ADDR_0, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
         SOCKADDR_IN6_0, SOCKET_ADDRESS,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
     };
     use windows::core::{GUID, PCWSTR, PWSTR};
     use winreg::RegKey;
@@ -501,7 +534,7 @@ mod implementation {
         Ok(profiles)
     }
 
-    pub fn show_wifi_password(target: &WifiProfileRecord) -> AppResult<()> {
+    pub fn copy_wifi_password(target: &WifiProfileRecord, owner: isize) -> AppResult<()> {
         let client = WlanClient::open()?;
         let interfaces = enumerate_interfaces(&client)?;
         let interface = interfaces
@@ -550,35 +583,79 @@ mod implementation {
             tracing::warn!(%error, "Wi-Fi profile XML is invalid UTF-16");
             AppErrorDto::new("network.wifi_profile_invalid", "Wi-Fi 配置内容无效")
         })?);
-        let password = extract_key_material(&xml).ok_or_else(|| {
+        let key = super::validated_shared_key(&xml)?;
+        let password = extract_key_material(key).ok_or_else(|| {
             AppErrorDto::new(
                 "network.wifi_password_unavailable",
-                "该 Wi-Fi 配置没有可显示的已保存密码",
+                "该 Wi-Fi 没有可复制的已保存密码",
             )
         })?;
         xml.zeroize();
         drop(xml_memory);
 
-        let mut message_text = Zeroizing::new(String::with_capacity(
-            target.profile_name.len() + password.len() + 64,
-        ));
-        message_text.push_str("网络：");
-        message_text.push_str(&target.profile_name);
-        message_text.push_str("\r\n\r\n密码：");
-        message_text.push_str(password.as_str());
-        message_text.push_str("\r\n\r\n请勿在不受信任的屏幕共享中展示此窗口。");
-        let message = Zeroizing::new(wide_nul(message_text.as_str()));
-        message_text.zeroize();
-        let title = Zeroizing::new(wide_nul("已保存的 Wi-Fi 密码"));
+        copy_private_text(owner, &password)
+    }
+
+    fn copy_private_text(owner: isize, value: &str) -> AppResult<()> {
+        use windows::Win32::Foundation::{GlobalFree, HWND};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+            SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+        };
+        use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+        let unavailable = || {
+            AppErrorDto::new(
+                "network.clipboard_unavailable",
+                "无法写入剪贴板，请稍后重试",
+            )
+        };
+        let text = Zeroizing::new(wide_nul(value));
+        let publish = |format: u32, data: &[u16]| -> AppResult<()> {
+            // SAFETY: the allocation holds exactly the supplied UTF-16 slice. Windows owns
+            // the unlocked block only after SetClipboardData succeeds.
+            unsafe {
+                let block = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(data))
+                    .map_err(|_| unavailable())?;
+                let ptr = GlobalLock(block).cast::<u16>();
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(block));
+                    return Err(unavailable());
+                }
+                ptr.copy_from_nonoverlapping(data.as_ptr(), data.len());
+                let _ = GlobalUnlock(block);
+                if SetClipboardData(format, Some(HANDLE(block.0))).is_err() {
+                    let ptr = GlobalLock(block).cast::<u16>();
+                    if !ptr.is_null() {
+                        std::slice::from_raw_parts_mut(ptr, data.len()).zeroize();
+                        let _ = GlobalUnlock(block);
+                    }
+                    let _ = GlobalFree(Some(block));
+                    return Err(unavailable());
+                }
+            }
+            Ok(())
+        };
+        // SAFETY: owner comes exclusively from the main Tauri window. The exclusion
+        // marker must be accepted before publishing text. Always release the clipboard.
         unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(message.as_ptr()),
-                PCWSTR(title.as_ptr()),
-                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
-            );
+            let private = RegisterClipboardFormatW(windows::core::w!(
+                "ExcludeClipboardContentFromMonitorProcessing"
+            ));
+            if private == 0 || owner == 0 {
+                return Err(unavailable());
+            }
+            OpenClipboard(Some(HWND(owner as *mut _))).map_err(|_| unavailable())?;
+            let result = EmptyClipboard()
+                .map_err(|_| unavailable())
+                .and_then(|_| publish(private, &[0, 0]))
+                .and_then(|_| publish(CF_UNICODETEXT.0.into(), &text));
+            let _ = CloseClipboard();
+            result
         }
-        Ok(())
     }
 
     fn collect_adapter_config() -> AppResult<HashMap<String, AdapterConfig>> {
@@ -1123,14 +1200,14 @@ mod implementation {
     pub fn list_wifi_profiles() -> AppResult<Vec<WifiProfileRecord>> {
         Err(AppErrorDto::new(
             "network.windows_required",
-            "Wi-Fi 凭据查看当前仅支持 Windows",
+            "Wi-Fi 密码复制当前仅支持 Windows",
         ))
     }
 
-    pub fn show_wifi_password(_target: &WifiProfileRecord) -> AppResult<()> {
+    pub fn copy_wifi_password(_target: &WifiProfileRecord, _owner: isize) -> AppResult<()> {
         Err(AppErrorDto::new(
             "network.windows_required",
-            "Wi-Fi 凭据查看当前仅支持 Windows",
+            "Wi-Fi 密码复制当前仅支持 Windows",
         ))
     }
 

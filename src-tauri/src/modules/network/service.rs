@@ -17,16 +17,16 @@ use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::network_site_repository::NetworkSiteRepository;
 use crate::infrastructure::platform::windows::network::{
-    PlatformNetworkSampler, WifiProfileRecord, collect_proxy, list_wifi_profiles,
-    show_wifi_password,
+    PlatformNetworkSampler, WifiProfileRecord, collect_proxy, copy_wifi_password,
+    list_wifi_profiles,
 };
 
 use super::domain::{
-    DeleteNetworkLatencySiteRequest, DeleteSpeedTestSiteRequest, MAX_LATENCY_TEST_SITES,
-    MAX_SPEED_TEST_SITES, NetworkDetailsSnapshot, NetworkEgressSnapshot, NetworkEgressSource,
-    NetworkLatencyResult, NetworkLatencySite, NetworkProxySnapshot, NetworkTrafficSnapshot,
-    RunNetworkLatencyTestsRequest, RunSpeedTestsRequest, SaveNetworkLatencySiteRequest,
-    SaveSpeedTestSiteRequest, SavedWifiProfile, ShowWifiPasswordRequest, SpeedTestResult,
+    CopyWifiPasswordRequest, DeleteNetworkLatencySiteRequest, DeleteSpeedTestSiteRequest,
+    MAX_LATENCY_TEST_SITES, MAX_SPEED_TEST_SITES, NetworkDetailsSnapshot, NetworkEgressSnapshot,
+    NetworkEgressSource, NetworkLatencyResult, NetworkLatencySite, NetworkProxySnapshot,
+    NetworkTrafficSnapshot, RunNetworkLatencyTestsRequest, RunSpeedTestsRequest,
+    SaveNetworkLatencySiteRequest, SaveSpeedTestSiteRequest, SavedWifiProfile, SpeedTestResult,
     SpeedTestSite,
 };
 
@@ -406,18 +406,13 @@ impl NetworkService {
         Ok(profiles)
     }
 
-    pub async fn show_wifi_password(
+    pub async fn copy_wifi_password(
         &self,
-        request: ShowWifiPasswordRequest,
+        request: CopyWifiPasswordRequest,
+        owner: isize,
     ) -> AppResult<EmptyResponse> {
         self.ensure_running()?;
         let _operation = OperationGuard::new(&self.inner);
-        if !request.acknowledged {
-            return Err(AppErrorDto::new(
-                "network.wifi_confirmation_required",
-                "显示 Wi-Fi 密码前必须确认屏幕隐私风险",
-            ));
-        }
         let target = self
             .inner
             .wifi_targets
@@ -433,12 +428,12 @@ impl NetworkService {
         let permit = self.blocking_permit().await?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            show_wifi_password(&target)
+            copy_wifi_password(&target, owner)
         })
         .await
         .map_err(|error| {
-            tracing::error!(%error, "Wi-Fi password viewer failed");
-            AppErrorDto::new("network.wifi_failed", "Wi-Fi 密码查看线程异常退出")
+            tracing::error!(%error, "Wi-Fi clipboard worker failed");
+            AppErrorDto::new("network.wifi_failed", "Wi-Fi 密码复制线程异常退出")
         })??;
         Ok(EmptyResponse { ok: true })
     }

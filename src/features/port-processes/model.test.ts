@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PortProcessRow } from "../../lib/ipc/bindings";
+import { buildProcessView, bytes, heat, type ProcessSort } from "./process-view";
 import {
   filterPortProcessRows,
   isPortProcessPageVisible,
@@ -12,6 +13,8 @@ import {
 } from "./model";
 
 const row: PortProcessRow = {
+  applicationName: "Node.js",
+  usage: { readBytesPerSecond: 0, writeBytesPerSecond: 0, networkBytesPerSecond: null, gpuPercent: null, cpuPercent: 5, memoryBytes: 1024, ioBytesPerSecond: 0, establishedTcp: 2 },
   rowId: "windows:1:tcp:5173",
   sourceKind: "windows",
   sourceLabel: "Windows",
@@ -164,5 +167,84 @@ describe("port process filters", () => {
       ...row.actions,
       gracefulSupported: false,
     })).toBe("force");
+  });
+});
+
+describe("进程与连接的聚合与排序", () => {
+  const filters = { category: "all" as const, query: "", sources: new Set<never>(), conflictsOnly: false, listeningOnly: false };
+  const sort: ProcessSort = { key: "cpuPercent", descending: true };
+  const secondPort = { ...row, rowId: "extra", port: 8080 };
+  const sibling = { ...row, rowId: "sibling", pid: 200, processFingerprint: "w:200", port: null, protocol: null };
+  const rows = [row, secondPort, sibling];
+
+  it("同一进程的多个监听端口只统计一次资源、连接和结束目标", () => {
+    const app = buildProcessView(rows, filters, "application", sort, new Set());
+    expect(app).toHaveLength(1);
+    expect(app[0]?.usage).toMatchObject({ cpuPercent: 10, memoryBytes: 2048, establishedTcp: 4 });
+    expect(app[0]?.ports).toBe("TCP 5173, TCP 8080");
+    expect(app[0]?.members).toHaveLength(2);
+    const expanded = buildProcessView(rows, filters, "application", sort, new Set([app[0]!.id]));
+    expect(expanded.map(item => item.child)).toEqual([false, true, true]);
+    expect(buildProcessView(rows, filters, "list", sort, new Set())).toHaveLength(2);
+  });
+
+  it("同名不同路径、来源与受限进程不能混在一起结束", () => {
+    const separate = [
+      row, { ...sibling, executablePath: "D:\\other\\node.exe" },
+      { ...sibling, sourceKind: "wsl" as const, sourceLabel: "Ubuntu" },
+      { ...sibling, processFingerprint: "restricted", executablePath: null },
+      { ...sibling, processFingerprint: "restricted-two", executablePath: null },
+    ];
+    expect(buildProcessView(separate, filters, "application", sort, new Set())).toHaveLength(5);
+  });
+
+  it("按应用名、PID、端口组合过滤，隐藏成员不加入停止目标", () => {
+    const byApp = buildProcessView(rows, { ...filters, query: "node.js" }, "application", sort, new Set());
+    expect(byApp[0]?.members).toHaveLength(2);
+    const byPort = buildProcessView(rows, { ...filters, query: "8080" }, "application", sort, new Set());
+    expect(byPort[0]?.members).toHaveLength(1);
+    expect(byPort[0]?.ports).toContain("5173");
+    const byPid = buildProcessView(rows, { ...filters, query: "200", listeningOnly: true }, "list", sort, new Set());
+    expect(byPid).toHaveLength(0);
+  });
+
+  it("可以按 TCP 对端地址或端口搜索，已建立连接不算监听", () => {
+    const connections = { [sibling.processFingerprint]: ["55123 → [2001:db8::42]:443"] };
+    for (const query of ["55123", "2001:DB8", ":443"]) {
+      const matches = { ...filters, query, connections };
+      expect(buildProcessView(rows, matches, "list", sort, new Set()).map(item => item.row.pid)).toEqual([200]);
+      expect(buildProcessView(rows, { ...matches, listeningOnly: true }, "list", sort, new Set())).toHaveLength(0);
+    }
+  });
+
+  it("按宿主隔离 WebView2，同一宿主下的子进程可一起展开和筛选", () => {
+    const webview = { ...row, processName: "msedgewebview2.exe", executablePath: "C:/Edge/msedgewebview2.exe", applicationName: null };
+    const snapshot = [row, { ...sibling, applicationName: "另一个应用" },
+      { ...webview, pid: 42, parentPid: row.pid, processFingerprint: "wv42" },
+      { ...webview, pid: 43, parentPid: 42, processFingerprint: "wv43" },
+      { ...webview, pid: 44, parentPid: sibling.pid, processFingerprint: "wv44" }];
+    const byHost = buildProcessView(snapshot, { ...filters, query: "webview2：node.js" }, "application", sort, new Set());
+    expect(byHost).toHaveLength(1);
+    expect(byHost[0]?.members.map(member => member.pid)).toEqual([42, 43]);
+    expect(buildProcessView(snapshot, { ...filters, query: "webview2" }, "application", sort, new Set())).toHaveLength(2);
+  });
+
+  it("组内只汇总有采样的成员，全无采样则保留缺失状态", () => {
+    const app = buildProcessView([row, { ...sibling, usage: { ...row.usage, gpuPercent: 12 } }], filters, "application", sort, new Set());
+    expect(app[0]?.usage).toMatchObject({ gpuPercent: 12, networkBytesPerSecond: null });
+  });
+
+  it("数值正反排序，空值始终排在最后且保留真实零值", () => {
+    const items = [row, { ...sibling, usage: { ...row.usage, cpuPercent: 0 } },
+      { ...sibling, pid: 3, processFingerprint: "third", usage: { ...row.usage, cpuPercent: null } }];
+    const ordered = (descending: boolean) =>
+      buildProcessView(items, filters, "list", { ...sort, descending }, new Set()).map(item => item.usage.cpuPercent);
+    expect(ordered(false)).toEqual([0, 5, null]);
+    expect(ordered(true)).toEqual([5, 0, null]);
+    expect(bytes(null)).toBe("—");
+    expect(bytes(0, true)).toBe("0 B/s");
+    expect(heat(0, 100)).toBeUndefined();
+    expect(heat(1, 100)).toBe(1);
+    expect(heat(500, 100)).toBe(4);
   });
 });

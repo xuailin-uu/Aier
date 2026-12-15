@@ -41,7 +41,9 @@ describe("前台功能区弹窗操作按钮", () => {
     expect(environmentVariables).toContain('confirmLabel="确认删除"');
     expect(confirmDialog).toContain('confirmVariant = "destructive"');
     expect(confirmDialog).toContain('className={`button button--${confirmVariant}`}');
-    expect(networkPage).toContain('className="button button--primary" disabled={revealing}');
+    expect(networkPage).toContain('<Dialog.Close className="button button--secondary">关闭</Dialog.Close>');
+    expect(networkPage).toContain("commands.copySavedWifiPassword({ profileId })");
+    expect(networkPage).not.toContain("acknowledged");
     expect(networkPage).not.toContain('className="button button--warning"');
     expect(appStyles).not.toMatch(/workspace-dialog[^\n]*menu/i);
   });

@@ -22,5 +22,7 @@ pub(crate) mod file_shell;
 pub mod network;
 pub mod port_processes;
 #[cfg(windows)]
+mod process_metrics;
+#[cfg(windows)]
 pub(crate) mod recycle_bin;
 pub(crate) mod side_browser;

@@ -22,5 +22,5 @@ export async function commandData<T>(promise: Promise<CommandResult<T>>): Promis
 
 export function portProcessErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
-  return "端口与进程操作失败，请稍后重试";
+  return "进程与连接操作失败，请稍后重试";
 }

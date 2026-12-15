@@ -13,10 +13,10 @@ use tokio_util::sync::CancellationToken;
 use super::classifier::{classify_process, is_http_candidate, preferred_scheme};
 use super::domain::{
     ApplicationIcon, ConflictOwner, ListPortProcessesRequest, OpenLocalServiceRequest,
-    PortConflict, PortProcessRow, PortProcessSnapshot, PortProcessSummary, ProbeState,
-    ProcessActions, ProcessStopPreview, ProcessStopPreviewRequest, ServiceProbe,
-    SetPortDevelopmentMarkerRequest, SourceHealth, SourceHealthState, StopMode, StopProcessRequest,
-    SystemSourceKind, TransportProtocol,
+    OpenProcessLocationRequest, PortConflict, PortProcessRow, PortProcessSnapshot,
+    PortProcessSummary, ProbeState, ProcessActions, ProcessStopPreview, ProcessStopPreviewRequest,
+    ServiceProbe, SetPortDevelopmentMarkerRequest, SourceHealth, SourceHealthState, StopMode,
+    StopProcessRequest, SystemSourceKind, TransportProtocol,
 };
 use super::model::{CachedSource, ListenerRecord, ProcessRecord, SourceCollection};
 use crate::contracts::EmptyResponse;
@@ -59,7 +59,7 @@ pub struct PortProcessService {
 
 struct PortProcessServiceInner {
     cache: Mutex<ServiceCache>,
-    application_icon_cache: Mutex<windows_platform::ApplicationIconCache>,
+    process_sample_cache: Mutex<windows_platform::ProcessSampleCache>,
     refresh_lock: tokio::sync::Mutex<()>,
     terminal: TerminalService,
     markers: PortMarkerRepository,
@@ -102,13 +102,13 @@ impl PortProcessService {
         let cancellation = CancellationToken::new();
         let probes = ProbeCoordinator::new(cancellation.child_token())?;
         #[cfg(windows)]
-        let application_icon_cache = windows_platform::ApplicationIconCache::default();
+        let process_sample_cache = windows_platform::ProcessSampleCache::default();
         #[cfg(not(windows))]
-        let application_icon_cache = windows_platform::ApplicationIconCache;
+        let process_sample_cache = windows_platform::ProcessSampleCache;
         Ok(Self {
             inner: Arc::new(PortProcessServiceInner {
                 cache: Mutex::new(ServiceCache::default()),
-                application_icon_cache: Mutex::new(application_icon_cache),
+                process_sample_cache: Mutex::new(process_sample_cache),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 terminal,
                 markers,
@@ -174,6 +174,7 @@ impl PortProcessService {
         };
         if refresh_windows || refresh_external {
             let _refresh_guard = self.inner.refresh_lock.lock().await;
+            self.ensure_running()?;
             self.refresh_if_needed(request.force_refresh).await;
         }
         Ok(self.build_snapshot())
@@ -217,6 +218,7 @@ impl PortProcessService {
                     AppErrorDto::new("system.target_stale", "目标进程没有可用 PID")
                 })?;
                 let fingerprint = row.process_fingerprint.clone();
+                let tree = matches!(request.mode, StopMode::ForceTree);
                 let permit = self
                     .inner
                     .blocking_slots
@@ -227,7 +229,11 @@ impl PortProcessService {
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     windows_platform::validate_target(pid, &fingerprint)?;
-                    Ok::<u32, AppErrorDto>(windows_platform::descendant_count(pid))
+                    Ok::<u32, AppErrorDto>(if tree {
+                        windows_platform::descendant_count(pid)
+                    } else {
+                        0
+                    })
                 })
                 .await
                 .map_err(|error| {
@@ -315,6 +321,42 @@ impl PortProcessService {
         Ok(EmptyResponse { ok: true })
     }
 
+    pub async fn open_process_location(
+        &self,
+        request: OpenProcessLocationRequest,
+    ) -> AppResult<EmptyResponse> {
+        self.ensure_running()?;
+        let row = self.cached_row(&request.row_id)?;
+        if row.process_fingerprint != request.process_fingerprint {
+            return Err(AppErrorDto::new(
+                "system.target_stale",
+                "进程已变化，请刷新后重试",
+            ));
+        }
+        let (SystemSourceKind::Windows, Some(pid), Some(path)) =
+            (row.source_kind, row.pid, row.executable_path)
+        else {
+            return Err(AppErrorDto::new(
+                "system.location_unavailable",
+                "此进程没有可访问的本机文件位置",
+            ));
+        };
+        let permit = self
+            .inner
+            .blocking_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| AppErrorDto::new("system.shutting_down", "应用正在退出"))?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            windows_platform::reveal_executable(pid, &row.process_fingerprint, &path)
+        })
+        .await
+        .map_err(|_| AppErrorDto::new("system.location_failed", "打开文件位置失败"))??;
+        Ok(EmptyResponse { ok: true })
+    }
+
     pub async fn open_local_service(
         &self,
         request: OpenLocalServiceRequest,
@@ -351,7 +393,7 @@ impl PortProcessService {
         self.inner.cancellation.cancel();
         self.inner.external_slots.close();
         self.inner.probes.shutdown();
-        if let Some(mut cache) = self.inner.application_icon_cache.try_lock() {
+        if let Some(mut cache) = self.inner.process_sample_cache.try_lock() {
             cache.clear();
         }
     }
@@ -409,7 +451,17 @@ impl PortProcessService {
             let result = match permit {
                 Ok(permit) => tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    windows_platform::collect_windows(&mut inner.application_icon_cache.lock())
+                    let mut cache = inner.process_sample_cache.lock();
+                    if inner.shutting_down.load(Ordering::Acquire) {
+                        return Err(AppErrorDto::new("system.shutting_down", "应用正在退出"));
+                    }
+                    let result = windows_platform::collect_windows(&mut cache);
+                    // shutdown() cannot wait on a Win32 sample. If it could not take
+                    // this lock, release the PDH query on its owning worker instead.
+                    if inner.shutting_down.load(Ordering::Acquire) {
+                        cache.clear();
+                    }
+                    result
                 })
                 .await
                 .unwrap_or_else(|error| {
@@ -607,9 +659,6 @@ impl PortProcessService {
                 continue;
             }
             let classification = classify_process(process, None);
-            if !classification.is_development {
-                continue;
-            }
             rows.push(self.row_for(process, None, None, Vec::new(), Vec::new(), classification));
         }
 
@@ -637,6 +686,8 @@ impl PortProcessService {
             .map(|row| (row.row_id.clone(), row))
             .collect();
         PortProcessSnapshot {
+            memory_load_percent: cache.windows.collection.memory_load_percent,
+            tcp_endpoints: cache.windows.collection.tcp_endpoints.clone(),
             revision: cache.revision,
             captured_at: Utc::now().to_rfc3339(),
             sources,
@@ -673,6 +724,8 @@ impl PortProcessService {
                 .flatten()
         });
         PortProcessRow {
+            application_name: process.application_name.clone(),
+            usage: process.usage,
             row_id,
             source_kind: process.source_kind,
             source_label: process.source_label.clone(),
@@ -681,7 +734,12 @@ impl PortProcessService {
             parent_pid: process.parent_pid,
             container_id: process.container_id.clone(),
             process_name: process.name.clone(),
-            command: process.command.clone(),
+            // Keep the original command search scope. Enumerating every desktop
+            // process must not make unrelated launch arguments visible to WebView.
+            command: public_command(
+                process.command.as_deref(),
+                port.is_some() || classification.is_development,
+            ),
             executable_path: process.executable_path.clone(),
             application_icon_key: process.application_icon_key.clone(),
             project_path: process.project_path.clone(),
@@ -708,7 +766,8 @@ impl PortProcessService {
         match process.source_kind {
             SystemSourceKind::Windows => {
                 let pid = process.pid;
-                let protected = pid.is_none_or(|pid| pid <= 4 || pid == std::process::id());
+                let protected = pid.is_none_or(|pid| pid <= 4 || pid == std::process::id())
+                    || process.fingerprint.ends_with(":0");
                 let app_owned = pid.is_some_and(|pid| self.inner.terminal.owns_process(pid));
                 let has_window = process.has_top_level_window;
                 ProcessActions {
@@ -718,7 +777,7 @@ impl PortProcessService {
                     graceful_unavailable_reason: (!app_owned && !has_window)
                         .then(|| "外部 Windows 控制台进程没有通用且安全的优雅停止信号".to_string()),
                     force_unavailable_reason: protected
-                        .then(|| "系统关键进程和本应用不能被结束".to_string()),
+                        .then(|| "系统关键进程、本应用及无法验证身份的进程不能被结束".to_string()),
                 }
             }
             SystemSourceKind::Wsl => {
@@ -1270,6 +1329,8 @@ fn unknown_process(owner_key: &str) -> ProcessRecord {
         (SystemSourceKind::Windows, "Windows")
     };
     ProcessRecord {
+        application_name: None,
+        usage: Default::default(),
         key: owner_key.to_string(),
         source_kind: kind,
         source_label: label.to_string(),
@@ -1322,6 +1383,35 @@ fn populate_project_path(process: &mut ProcessRecord) {
         process.project_path = Some(parent);
         process.project_path_source = Some("入口脚本目录（推断）".to_string());
     }
+}
+
+fn public_command(command: Option<&str>, searchable: bool) -> Option<String> {
+    if !searchable {
+        return None;
+    }
+    let text = command?;
+    let lower = text.to_ascii_lowercase();
+    let sensitive = [
+        "password",
+        "passwd",
+        "token",
+        "secret",
+        "api_key",
+        "api-key",
+        "apikey",
+        "authorization",
+        "private_key",
+        "pwd=",
+        "bearer ",
+    ];
+    if sensitive.iter().any(|flag| lower.contains(flag))
+        || lower
+            .split_whitespace()
+            .any(|token| token.contains("://") && token.contains('@'))
+    {
+        return None;
+    }
+    Some(text.to_owned())
 }
 
 fn command_tokens(command: &str) -> Vec<String> {
@@ -2011,6 +2101,8 @@ fn parse_wsl_snapshot(distro: &str, bytes: &[u8]) -> SourceCollection {
         let command = truncate_text(fields[5].trim(), MAX_COMMAND_BYTES);
         let cwd = fields[6].trim();
         collection.processes.push(ProcessRecord {
+            application_name: None,
+            usage: Default::default(),
             key: format!("wsl:{distro}:{pid}"),
             source_kind: SystemSourceKind::Wsl,
             source_label: format!("WSL · {distro}"),
@@ -2057,6 +2149,8 @@ fn parse_wsl_snapshot(distro: &str, bytes: &[u8]) -> SourceCollection {
         if pids.is_empty() {
             let key = format!("wsl:{distro}:unknown:{:?}:{port}", protocol);
             collection.processes.push(ProcessRecord {
+                application_name: None,
+                usage: Default::default(),
                 key: key.clone(),
                 source_kind: SystemSourceKind::Wsl,
                 source_label: format!("WSL · {distro}"),
@@ -2152,6 +2246,8 @@ fn parse_docker_snapshot(bytes: &[u8]) -> SourceCollection {
             .map(|_| "Docker Compose 工作目录标签".to_string());
         let key = format!("docker:{id}");
         collection.processes.push(ProcessRecord {
+            application_name: None,
+            usage: Default::default(),
             key: key.clone(),
             source_kind: SystemSourceKind::Docker,
             source_label: "Docker".to_string(),
@@ -2291,6 +2387,22 @@ fn truncate_text(value: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_search_respects_original_scope_and_omits_sensitive_arguments() {
+        assert_eq!(public_command(Some("editor launch"), false), None);
+        assert_eq!(
+            public_command(Some("vite --port 8081"), true).as_deref(),
+            Some("vite --port 8081")
+        );
+        for input in [
+            "server --api-key=example",
+            "serve --Token example",
+            "service db://user:example@host",
+        ] {
+            assert!(public_command(Some(input), true).is_none());
+        }
+    }
 
     #[test]
     fn parses_wsl_process_and_listener() {

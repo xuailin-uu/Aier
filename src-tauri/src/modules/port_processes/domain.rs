@@ -140,6 +140,27 @@ pub struct ProcessActions {
     pub force_unavailable_reason: Option<String>,
 }
 
+/// Rates need a previous sample of the same process. Missing data is not zero.
+#[derive(Debug, Clone, Copy, Default, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessUsage {
+    pub read_bytes_per_second: Option<u64>,
+    pub write_bytes_per_second: Option<u64>,
+    pub gpu_percent: Option<f64>,
+    pub network_bytes_per_second: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub io_bytes_per_second: Option<u64>,
+    pub established_tcp: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenProcessLocationRequest {
+    pub row_id: String,
+    pub process_fingerprint: String,
+}
+
 /// A deduplicated, display-only application icon referenced by process rows.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -151,6 +172,8 @@ pub struct ApplicationIcon {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortProcessRow {
+    pub application_name: Option<String>,
+    pub usage: ProcessUsage,
     pub row_id: String,
     pub source_kind: SystemSourceKind,
     pub source_label: String,
@@ -184,6 +207,8 @@ pub struct PortProcessRow {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortProcessSnapshot {
+    pub memory_load_percent: Option<f64>,
+    pub tcp_endpoints: std::collections::HashMap<String, Vec<String>>,
     pub revision: u64,
     pub captured_at: String,
     pub sources: Vec<SourceHealth>,

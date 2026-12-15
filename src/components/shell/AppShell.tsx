@@ -12,6 +12,7 @@ import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { beginUiNavigation } from "../../lib/ui-performance";
 import { unhandledFileDropGuards } from "../../lib/native-drag";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
+import { workspaceTabPath } from "../../lib/workspace-navigation";
 import { useWindowTitlebar } from "./use-window-titlebar";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
@@ -63,7 +64,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
     const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href^="/"]') : null;
     const path = anchor?.getAttribute("href"); if (!anchor || !path) return;
     const splitPath = useWorkspaceTabsStore.getState().split?.path;
-    const hidden = protection.paths().filter((guarded) => guarded !== path && (path.startsWith("/settings") || splitPath !== guarded));
+    const hidden = protection.paths().filter((guarded) => guarded !== workspaceTabPath(path) && (path.startsWith("/settings") || splitPath !== guarded));
     if (approvedAnchor.current || !protection.wouldBlock(hidden, "navigate")) {
       // Start local snapshot reads while the lazy page is loading. The shared
       // preloader coalesces intent and keeps at most two routes in flight.

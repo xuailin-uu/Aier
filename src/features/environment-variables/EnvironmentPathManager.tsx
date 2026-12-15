@@ -1,3 +1,4 @@
+import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
@@ -36,7 +37,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
   const dirty = drafts.some(pathDraftDirty);
   const completed = useRef(false);
   useEffect(() => { setDrafts(current => reconcilePathDrafts(snapshot, current)); }, [snapshot]);
-  useProtectWorkspace("/system/environment", () => !completed.current && (dirty || pending.current) ? {
+  useProtectWorkspace(systemWorkspacePath, () => !completed.current && (dirty || pending.current) ? {
     description: "PATH 有未保存修改", preserveOnNavigate: true,
     save: async () => { await pending.current; },
     discard: () => { setDrafts(reconcilePathDrafts(snapshot, [])); setEditing(null); setError(null); },

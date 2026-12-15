@@ -143,18 +143,18 @@ use commands::mcp_plugins::{
     set_mcp_plugin_enabled, test_mcp_plugin_connection, uninstall_mcp_plugin, update_mcp_plugin,
 };
 use commands::network::{
-    delete_network_latency_site, delete_network_speed_site, get_network_details,
-    get_network_snapshot, list_network_latency_sites, list_network_speed_sites,
-    list_saved_wifi_profiles, run_network_latency_tests, run_network_speed_tests,
-    save_network_latency_site, save_network_speed_site, show_saved_wifi_password,
+    copy_saved_wifi_password, delete_network_latency_site, delete_network_speed_site,
+    get_network_details, get_network_snapshot, list_network_latency_sites,
+    list_network_speed_sites, list_saved_wifi_profiles, run_network_latency_tests,
+    run_network_speed_tests, save_network_latency_site, save_network_speed_site,
 };
 use commands::parser_engines::{
     get_parser_engine_settings, run_markitdown_sample_suite, save_markitdown_config,
     save_mineru_config, test_markitdown, test_mineru_connection,
 };
 use commands::port_processes::{
-    list_port_processes, open_local_service, preview_process_stop, set_port_development_marker,
-    stop_process,
+    list_port_processes, open_local_service, open_process_location, preview_process_stop,
+    set_port_development_marker, stop_process,
 };
 use commands::prompts::{
     clone_prompt, create_prompt, create_prompt_category, create_prompt_tag, delete_prompt,
@@ -550,6 +550,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             preview_process_stop,
             stop_process,
             open_local_service,
+            open_process_location,
             get_network_snapshot,
             get_network_details,
             list_network_speed_sites,
@@ -561,7 +562,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             save_network_latency_site,
             delete_network_latency_site,
             list_saved_wifi_profiles,
-            show_saved_wifi_password,
+            copy_saved_wifi_password::<CommandMetadataRuntime>,
             get_web_search_settings,
             update_web_search_provider,
             test_web_search_provider,

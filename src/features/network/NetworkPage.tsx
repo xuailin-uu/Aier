@@ -6,6 +6,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -14,9 +15,10 @@ import {
   ChevronDown,
   ChevronUp,
   CircleGauge,
-  Eye,
+  Copy,
   Globe2,
-  KeyRound,
+  Search,
+  X,
   LoaderCircle,
   MapPin,
   Network,
@@ -36,7 +38,6 @@ import type {
   NetworkEgressSource,
   NetworkLatencySite,
   NetworkTrafficSnapshot,
-  SavedWifiProfile,
   SpeedTestSite,
 } from "../../lib/ipc/bindings";
 import {
@@ -74,7 +75,7 @@ const sitesKey = ["network-speed-sites"] as const;
 const latencySitesKey = ["network-latency-sites"] as const;
 const wifiKey = ["saved-wifi-profiles"] as const;
 
-type NetworkSection = "monitor" | "proxy" | "wifi";
+type NetworkSection = "monitor" | "proxy";
 
 export function NetworkPage() {
   const pageRef = useRef<HTMLDivElement>(null);
@@ -149,7 +150,6 @@ export function NetworkPage() {
             [
               ["monitor", Activity, "流量与配置"],
               ["proxy", ShieldCheck, "代理检测"],
-              ["wifi", Wifi, "已保存 Wi-Fi"],
             ] as const
           ).map(([id, Icon, label]) => (
             <button
@@ -163,6 +163,22 @@ export function NetworkPage() {
               {label}
             </button>
           ))}
+          <Dialog.Root>
+            <Dialog.Trigger asChild>
+              <button type="button"><Wifi size={14} aria-hidden="true" />已保存 Wi-Fi</button>
+            </Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className="dialog-overlay" />
+              <Dialog.Content className="dialog-content workspace-dialog network-wifi-dialog system-scroll-surface">
+                <Dialog.Title>已保存的 Wi-Fi</Dialog.Title>
+                <Dialog.Description className="sr-only">搜索网络名称或网卡，复制所选网络的密码。</Dialog.Description>
+                <WifiPanel />
+                <div className="dialog-actions">
+                  <Dialog.Close className="button button--secondary">关闭</Dialog.Close>
+                </div>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
         </nav>
       </header>
 
@@ -189,7 +205,6 @@ export function NetworkPage() {
             onRefresh={() => void refresh()}
           />
         )}
-        {section === "wifi" && <WifiPanel />}
       </main>
     </div>
   );
@@ -951,82 +966,79 @@ function WifiPanel() {
     staleTime: 0,
     retry: false,
   });
-  const [target, setTarget] = useState<SavedWifiProfile | null>(null);
-  const [revealing, setRevealing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [copying, setCopying] = useState<string | null>(null);
+  const lock = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const keyword = search.trim().toLocaleLowerCase();
+  const profiles = (wifi.data ?? []).filter(profile =>
+    profile.name.toLocaleLowerCase().includes(keyword) || profile.adapterName.toLocaleLowerCase().includes(keyword));
+  const virtual = useVirtualizer({
+    count: profiles.length,
+    getScrollElement: () => list.current,
+    getItemKey: index => profiles[index]!.profileId,
+    estimateSize: () => 64,
+    overscan: 5,
+  });
 
-  const reveal = async () => {
-    if (!target) return;
-    setRevealing(true);
-    setError(null);
+  const copy = async (profileId: string) => {
+    if (lock.current) return;
+    lock.current = true;
+    setCopying(profileId);
     try {
-      await networkCommandData(
-        commands.showSavedWifiPassword({ profileId: target.profileId, acknowledged: true }),
-      );
-      setTarget(null);
-    } catch (revealError) {
-      setError(networkErrorMessage(revealError));
+      await networkCommandData(commands.copySavedWifiPassword({ profileId }));
+      toast.success("Wi-Fi 密码已复制");
+    } catch (error) {
+      toast.error("无法复制 Wi-Fi 密码", { description: networkErrorMessage(error) });
     } finally {
-      setRevealing(false);
+      lock.current = false;
+      setCopying(null);
     }
   };
-
-  if (wifi.isPending && !wifi.data) {
-    return <NetworkState icon={<LoaderCircle className="is-spinning" size={22} />}>正在读取 Windows WLAN 配置…</NetworkState>;
-  }
-  if (wifi.isError && !wifi.data) {
-    return (
-      <NetworkState icon={<Wifi size={24} />} title="无法读取已保存 Wi-Fi">
-        <span>{networkErrorMessage(wifi.error)}</span>
-        <button className="button button--primary" type="button" onClick={() => void wifi.refetch()}>重试</button>
-      </NetworkState>
-    );
+  function filter(value: string) {
+    setSearch(value);
+    if (list.current) list.current.scrollTop = 0;
   }
 
-  return (
-    <div className="network-section">
-      <div className="network-section-toolbar">
-        <h2>已保存的 Wi-Fi</h2>
-        <button className="button button--secondary" type="button" disabled={wifi.isFetching} onClick={() => void wifi.refetch()}>
-          <RefreshCw className={wifi.isFetching ? "is-spinning" : undefined} size={14} />刷新
-        </button>
-      </div>
-      <section className="network-panel network-wifi-list" aria-label="已保存 Wi-Fi 列表">
-        {(wifi.data ?? []).map((profile) => (
-          <div className="network-wifi-row" key={profile.profileId}>
-            <span className="network-wifi-icon"><Wifi size={17} aria-hidden="true" /></span>
-            <div><strong>{profile.name}</strong><span>{profile.adapterName}</span></div>
-            <span className="network-password-state"><KeyRound size={13} />密码受 Windows 保护</span>
-            <button className="button button--secondary" type="button" onClick={() => setTarget(profile)}>
-              <Eye size={14} />显示密码
-            </button>
-          </div>
-        ))}
-        {(wifi.data?.length ?? 0) === 0 && (
-          <div className="network-empty"><Router size={22} /><strong>没有已保存的 Wi-Fi</strong><span>Windows WLAN 服务未返回任何用户配置。</span></div>
-        )}
-      </section>
-
-      <AlertDialog.Root open={Boolean(target)} onOpenChange={(open) => !open && !revealing && setTarget(null)}>
-        <AlertDialog.Portal>
-          <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
-            <AlertDialog.Title>显示“{target?.name}”的密码</AlertDialog.Title>
-            <AlertDialog.Description>
-              密码将出现在 Windows 原生窗口中。请先停止不受信任的屏幕共享，并确认附近没有旁观者。
-            </AlertDialog.Description>
-            {error && <p className="form-error" role="alert">{error}</p>}
-            <div className="dialog-actions">
-              <AlertDialog.Cancel className="button button--secondary" disabled={revealing}>取消</AlertDialog.Cancel>
-              <AlertDialog.Action className="button button--primary" disabled={revealing} onClick={(event) => { event.preventDefault(); void reveal(); }}>
-                {revealing && <LoaderCircle className="is-spinning" size={14} />}{revealing ? "等待关闭密码窗口" : "确认显示"}
-              </AlertDialog.Action>
-            </div>
-          </AlertDialog.Content>
-        </AlertDialog.Portal>
-      </AlertDialog.Root>
+  return <>
+    <div className="network-wifi-toolbar">
+      <label className="search-field feature-sidebar-search">
+        <Search size={16} aria-hidden="true" />
+        <input ref={input} type="search" aria-label="搜索已保存的 Wi-Fi" placeholder="搜索网络名称或网卡"
+          value={search} onChange={event => filter(event.target.value)} />
+        {search && <button type="button" className="icon-button feature-sidebar-search__clear" aria-label="清空搜索"
+          onClick={() => { filter(""); input.current?.focus(); }}><X size={14} /></button>}
+      </label>
+      <button className="icon-button" type="button" aria-label="刷新 Wi-Fi 列表" title="刷新"
+        disabled={wifi.isFetching || !!copying} onClick={() => void wifi.refetch()}>
+        <RefreshCw className={wifi.isFetching ? "is-spinning" : undefined} size={16} />
+      </button>
     </div>
-  );
+    {wifi.isError && <div className="form-error" role="alert">{networkErrorMessage(wifi.error)}
+      <button type="button" className="button button--secondary" onClick={() => void wifi.refetch()}>重试</button>
+    </div>}
+    <div className="network-wifi-list" role="list" aria-label="已保存 Wi-Fi 列表" ref={list}>
+      {wifi.isPending && <div className="network-empty" role="status">正在读取已保存的 Wi-Fi…</div>}
+      {!wifi.isError && !wifi.isPending && profiles.length === 0 &&
+        <div className="network-empty" role="status">{keyword ? "没有匹配的网络" : "没有已保存的 Wi-Fi"}</div>}
+      <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
+        {virtual.getVirtualItems().map(item => {
+          const profile = profiles[item.index]!;
+          return <div role="listitem" className="network-wifi-row" key={profile.profileId}
+            aria-setsize={profiles.length} aria-posinset={item.index + 1}
+            style={{ top: item.start, height: item.size }}>
+            <span className="network-wifi-icon"><Wifi size={17} aria-hidden="true" /></span>
+            <div><strong title={profile.name}>{profile.name}</strong><span title={profile.adapterName}>{profile.adapterName}</span></div>
+            <button className="button button--secondary" type="button" disabled={!!copying || wifi.isFetching}
+              aria-label={`复制“${profile.name}”的密码`} onClick={() => void copy(profile.profileId)}>
+              {copying === profile.profileId ? <LoaderCircle size={14} className="is-spinning" /> : <Copy size={14} />}复制密码
+            </button>
+          </div>;
+        })}
+      </div>
+    </div>
+  </>;
 }
 
 function NetworkState({

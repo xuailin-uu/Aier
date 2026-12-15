@@ -1,3 +1,4 @@
+import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -11,7 +12,7 @@ import type { EnvironmentSource, EnvironmentValueKind, EnvironmentVariableRow, E
 import { environmentCommandData, environmentErrorMessage } from "./ipc";
 import { type WindowsEnvironmentScope } from "./model";
 
-const workspacePath = "/system/environment";
+
 const sourceKey = (source: Pick<EnvironmentSource, "scope" | "distribution">) => `${source.scope}:${source.distribution ?? "windows"}`;
 type DialogCallbacks = {
   onClose: () => void;
@@ -34,7 +35,7 @@ function useDraftProtection(dirty: boolean, description: string, callbacks: Dial
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  useProtectWorkspace(workspacePath, () => !completed.current && (dirty || pending.current) ? {
+  useProtectWorkspace(systemWorkspacePath, () => !completed.current && (dirty || pending.current) ? {
     description,
     preserveOnNavigate: true,
     // Do not implicitly write system environment variables when closing a tab.
@@ -43,7 +44,7 @@ function useDraftProtection(dirty: boolean, description: string, callbacks: Dial
   } : null);
 
   const close = (action = callbacks.onClose) => {
-    if (!pending.current) void request([workspacePath], action);
+    if (!pending.current) void request([systemWorkspacePath], action);
   };
   const save = (write: () => Promise<EnvironmentVariableSnapshot>, successMessage: string) => {
     if (pending.current) return;

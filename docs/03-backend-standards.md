@@ -288,8 +288,8 @@ TaskId
 | 工作线程回收 | 强制终止后总计最多等待 2s，超时报稳定错误并记录 | close/shutdown coordinator |
 | 同窗格重挂载 | 前端释放屏障与后端 registry notification 双重串行化，最多等待 3s；失联 Channel 只探测一次，不得并行创建第二组 PTY 或循环重试 | pane lifecycle coordinator |
 | 应用退出总时限 | 主窗口关闭起 3s；终端清理后以剩余时间关闭数据库池 | `AppState` |
-| 端口与进程缓存 | 最多 16,384 个进程、4,096 个展示行、8 个 WSL 发行版和 512 个 Docker 容器；命令行截断至 8KiB；Windows 监听进程图标按程序路径去重，最多缓存 128 个 32×32 图标（序列化上限约 0.7MiB），退出时释放 | `PortProcessService` cache |
-| 端口与进程采集 | Windows 最短间隔 2s，WSL/Docker 最短间隔 10s；外部采集最多并发 2 个，单命令 2s、单来源 5s；WSL/Docker 输出分别限制为 2MiB/1MiB | `PortProcessService` refresh coordinator |
+| 进程与连接缓存 | 最多 16,384 个进程、4,096 个展示行、8 个 WSL 发行版和 512 个 Docker 容器；命令行截断至 8KiB；Windows 应用图标按程序路径去重，最多缓存 128 个 32×32 图标（序列化上限约 0.7MiB）和 512 个程序描述。仅保留相邻两次采样所需的计数器，单进程最多展示 32 条 TCP 连接地址，单个 GPU 查询的采样缓冲上限为 4MiB，退出时释放 | `PortProcessService` cache |
+| 进程与连接采集 | Windows 最短间隔 2s，WSL/Docker 最短间隔 10s；外部采集最多并发 2 个，单命令 2s、单来源 5s；WSL/Docker 输出分别限制为 2MiB/1MiB | `PortProcessService` refresh coordinator |
 | 本地 HTTP/HTTPS 探测 | 所有 TCP 监听进入探测；队列最多 64 项、并发 4、单协议请求 800ms、单端点双协议总时限 2s；成功结果保留 5s、失败结果保留 30s、缓存最多 4,096 项（与展示行上限一致）；同一端点只允许一个在途探测 | `PortProcessService` probe registry |
 
 应用收到主窗口 `CloseRequested`、窗口销毁或 `ExitRequested` 时，必须幂等执行同一 shutdown：停止接收新会话，等待正在启动的会话完成或回滚，统一发送正常退出，强制终止剩余进程树，关闭 PTY/管道/Job 句柄，等待 reader/waiter/dispatcher，最后退出。
@@ -303,7 +303,7 @@ Windows 实机性能与泄漏验收必须保存原始 CSV/JSON 和以下上下�
 3. 单会话持续输出不少于 100MiB；记录吞吐、UI 输入反馈、队列背压、峰值内存和事件连续性，内存必须形成平台而非随输出线性增长。
 4. 连续 30 次创建/关闭；每次关闭后 3 秒内 Shell、ConPTY/conhost、子进程和两条会话线程回到创建前基线，最终句柄/Private Working Set 不得呈单调增长。
 5. 关闭主窗口和调用应用退出各 3 次；3 秒后应用创建的 Shell、conhost、子进程和任务数量必须为 0。
-6. 保持端口与进程页面可见并以 2 秒间隔刷新至少 30 分钟，重复 3 次；同时覆盖 Windows、WSL、Docker 来源可用与缺失场景，记录 CPU、内存、线程、句柄、GDI 对象、快照序列化大小、外部采集子进程和探测队列峰值。关闭页面与应用后确认采集进程、探测任务、图标缓存和句柄回到基线。
+6. 保持进程与连接页面可见并以 2 秒间隔刷新至少 30 分钟，重复 3 次；同时覆盖 Windows、WSL、Docker 来源可用与缺失场景，记录 CPU、内存、线程、句柄、GDI 对象、快照序列化大小、外部采集子进程和探测队列峰值。关闭页面与应用后确认采集进程、探测任务、图标缓存和句柄回到基线。
 
 在 Windows PowerShell 中使用仓库脚本采样应用进程树；测试者在采样窗口内按对应场景创建、运行或关闭终端，并保留脚本生成的 CSV 与 summary JSON：
 

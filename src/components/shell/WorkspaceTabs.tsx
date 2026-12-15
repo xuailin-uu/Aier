@@ -31,10 +31,12 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "../ui/ContextMenu";
+import { useUiStore } from "../../stores/ui-store";
 import { trackLayoutDrag } from "../../lib/layout-drag";
 import { useWorkspaceProtection } from "./WorkspaceProtection";
 import {
   workspaceEmptyPath,
+  workspaceTabPath,
   workspaceNavigationItem,
   type NavigationItem,
 } from "../../lib/workspace-navigation";
@@ -52,7 +54,8 @@ type WorkspaceTabsProps = {
 };
 
 export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: WorkspaceTabsProps) {
-  const location = useLocation();
+  const tabsEnabled = useUiStore((state) => state.workspaceTabsEnabled);
+  const workspacePath = workspaceTabPath(useLocation().pathname);
   const navigate = useNavigate();
   const split = useWorkspaceTabsStore((state) => state.split);
   const tabPaths = useWorkspaceTabsStore((state) => state.tabPaths);
@@ -60,19 +63,19 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
   const openTab = useWorkspaceTabsStore((state) => state.openTab);
   const setSplitRatio = useWorkspaceTabsStore((state) => state.setSplitRatio);
   const showEmptyWorkspace = useWorkspaceTabsStore((state) => state.showEmptyWorkspace);
-  const activeItem = workspaceNavigationItem(location.pathname);
-  const effectiveSplit = split?.path === location.pathname ? null : split;
-  const visibleTabPaths = activeItem && !tabPaths.includes(location.pathname)
-    ? [...tabPaths, location.pathname]
+  const activeItem = workspaceNavigationItem(workspacePath);
+  const effectiveSplit = split?.path === workspacePath ? null : split;
+  const visibleTabPaths = activeItem && !tabPaths.includes(workspacePath)
+    ? [...tabPaths, workspacePath]
     : tabPaths;
 
   useEffect(() => {
-    if (location.pathname === workspaceEmptyPath) {
+    if (workspacePath === workspaceEmptyPath) {
       showEmptyWorkspace();
       return;
     }
-    openTab(location.pathname);
-  }, [location.pathname, openTab, showEmptyWorkspace]);
+    openTab(workspacePath);
+  }, [workspacePath, openTab, showEmptyWorkspace]);
 
   const protection = useWorkspaceProtection();
   const handleTabChange = (path: string) => {
@@ -82,19 +85,22 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
 
   return (
     <Tabs.Root
-      className="workspace-shell"
+      className={tabsEnabled ? "workspace-shell" : "workspace-shell workspace-shell--without-tabs"}
       hidden={hidden}
-      value={activeItem ? location.pathname : ""}
+      value={activeItem ? workspacePath : ""}
       activationMode="manual"
       onValueChange={handleTabChange}
     >
-      <WorkspaceTabBar
-        activePath={location.pathname}
-        split={effectiveSplit}
-        tabPaths={visibleTabPaths}
-      />
+      {tabsEnabled && (
+        <WorkspaceTabBar
+          activePath={workspacePath}
+          split={effectiveSplit}
+          tabPaths={visibleTabPaths}
+        />
+      )}
       <WorkspaceView
-        activePath={location.pathname}
+        tabsEnabled={tabsEnabled}
+        activePath={workspacePath}
         hasActiveItem={Boolean(activeItem)}
         split={effectiveSplit}
         tabPaths={visibleTabPaths}
@@ -228,6 +234,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
 }
 
 type WorkspaceViewProps = {
+  tabsEnabled: boolean;
   activePath: string;
   hasActiveItem: boolean;
   onCloseSplit: () => void;
@@ -247,6 +254,7 @@ const WorkspaceView = memo(function WorkspaceView({
   onCloseSplit,
   onSplitRatioChange,
   renderWorkspaceRoute,
+  tabsEnabled,
   split,
   tabPaths,
 }: WorkspaceViewProps) {
@@ -273,7 +281,7 @@ const WorkspaceView = memo(function WorkspaceView({
                   : "content-area workspace-cached-page"
             }
             id={isPrimary ? "workspace-content" : undefined}
-            role="tabpanel"
+            role={tabsEnabled ? "tabpanel" : undefined}
             aria-label={workspaceNavigationItem(path)?.label}
             aria-hidden={!isPrimary && !isSplit}
             hidden={!isPrimary && !isSplit}

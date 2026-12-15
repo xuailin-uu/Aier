@@ -14,6 +14,7 @@
   --titlebar-control-width: 2.875rem;
   --titlebar-drag-min-width: var(--space-8);
   --workspace-chrome-background: var(--background);
+  --workspace-tab-bar-height: calc(var(--control-height) + var(--space-2));
   --workspace-tab-gap: 6px;
   --workspace-tab-hover-background: var(--split-pane-item-hover);
   --workspace-tab-selected-background: var(--split-pane-item-selected);
@@ -75,7 +76,17 @@
   --menu-color-default: var(--decorative-amber);
   --capture-highlight-cyan: var(--decorative-cyan);
   --feature-header-height: calc(var(--control-height-sm) + var(--space-3));
-  --environment-search-width: 22rem;
+  --process-row-height: 2.25rem;
+  --process-header-height: 3.75rem;
+  --process-table-width: 84rem;
+  --process-table-compact-width: 76rem;
+  --process-selection: color-mix(in oklab, var(--primary) 15%, var(--split-pane-content-background));
+  --process-heat: var(--decorative-amber);
+  --process-heat-1: color-mix(in oklab, var(--process-heat) 5%, transparent);
+  --process-heat-2: color-mix(in oklab, var(--process-heat) 12%, transparent);
+  --process-heat-3: color-mix(in oklab, var(--process-heat) 20%, transparent);
+  --process-heat-4: color-mix(in oklab, var(--process-heat) 30%, transparent);
+  --environment-search-width: 26rem;
   --environment-table-min-width: 45rem;
   --environment-table-row-height: 3rem;
   --environment-index-column-width: 3rem;

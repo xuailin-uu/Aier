@@ -6,12 +6,14 @@ export type NavigationLayout = "vertical" | "horizontal";
 type PersistedUiSettings = {
   version: 1;
   navigationLayout: NavigationLayout;
+  workspaceTabsEnabled: boolean;
   sidebarCollapsed: boolean;
   theme: ThemePreference;
 };
 
 type UiState = PersistedUiSettings & {
   setNavigationLayout: (layout: NavigationLayout) => void;
+  setWorkspaceTabsEnabled: (enabled: boolean) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   setTheme: (theme: ThemePreference) => void;
 };
@@ -21,6 +23,7 @@ const storageKey = "developer-toolbox.ui";
 const defaultSettings: PersistedUiSettings = {
   version: 1,
   navigationLayout: "vertical",
+  workspaceTabsEnabled: true,
   sidebarCollapsed: true,
   theme: "system",
 };
@@ -44,6 +47,10 @@ export function parseUiSettings(value: unknown): PersistedUiSettings {
     navigationLayout: isNavigationLayout(settings.navigationLayout)
       ? settings.navigationLayout
       : defaultSettings.navigationLayout,
+    workspaceTabsEnabled:
+      typeof settings.workspaceTabsEnabled === "boolean"
+        ? settings.workspaceTabsEnabled
+        : defaultSettings.workspaceTabsEnabled,
     sidebarCollapsed:
       typeof settings.sidebarCollapsed === "boolean"
         ? settings.sidebarCollapsed
@@ -69,44 +76,20 @@ function persistSettings(settings: PersistedUiSettings): void {
   }
 }
 
-const initialSettings = readSettings();
+export const useUiStore = create<UiState>((set) => {
+  const update = (patch: Partial<Omit<PersistedUiSettings, "version">>) => {
+    set((state) => {
+      const settings = parseUiSettings({ ...state, ...patch });
+      persistSettings(settings);
+      return settings;
+    });
+  };
 
-export const useUiStore = create<UiState>((set) => ({
-  ...initialSettings,
-  setNavigationLayout: (navigationLayout) => {
-    set((state) => {
-      const nextSettings: PersistedUiSettings = {
-        version: 1,
-        navigationLayout,
-        sidebarCollapsed: state.sidebarCollapsed,
-        theme: state.theme,
-      };
-      persistSettings(nextSettings);
-      return nextSettings;
-    });
-  },
-  setSidebarCollapsed: (sidebarCollapsed) => {
-    set((state) => {
-      const nextSettings: PersistedUiSettings = {
-        version: 1,
-        navigationLayout: state.navigationLayout,
-        sidebarCollapsed,
-        theme: state.theme,
-      };
-      persistSettings(nextSettings);
-      return nextSettings;
-    });
-  },
-  setTheme: (theme) => {
-    set((state) => {
-      const nextSettings: PersistedUiSettings = {
-        version: 1,
-        navigationLayout: state.navigationLayout,
-        sidebarCollapsed: state.sidebarCollapsed,
-        theme,
-      };
-      persistSettings(nextSettings);
-      return nextSettings;
-    });
-  },
-}));
+  return {
+    ...readSettings(),
+    setNavigationLayout: (navigationLayout) => update({ navigationLayout }),
+    setWorkspaceTabsEnabled: (workspaceTabsEnabled) => update({ workspaceTabsEnabled }),
+    setSidebarCollapsed: (sidebarCollapsed) => update({ sidebarCollapsed }),
+    setTheme: (theme) => update({ theme }),
+  };
+});

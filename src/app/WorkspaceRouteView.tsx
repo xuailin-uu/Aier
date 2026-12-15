@@ -14,9 +14,7 @@ const KnowledgeLibraryPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/know
 const PromptLibraryPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/prompt"], module => module.PromptLibraryPage);
 const FileManagerPage = lazyThemedFeature(workspaceFeatureLoaders["/files/explorer"], module => module.FileManagerPage);
 const QuickDraftPage = lazyThemedFeature(workspaceFeatureLoaders["/files/drafts"], module => module.CloudDocumentsEntry);
-const PortProcessesPage = lazyThemedFeature(workspaceFeatureLoaders["/system/ports"], module => module.PortProcessesPage);
-const NetworkPage = lazyThemedFeature(workspaceFeatureLoaders["/system/network"], module => module.NetworkPage);
-const EnvironmentVariablesPage = lazyThemedFeature(workspaceFeatureLoaders["/system/environment"], module => module.EnvironmentVariablesPage);
+const SystemWorkspace = lazyThemedFeature(() => import("./SystemWorkspace"), module => module.SystemWorkspace);
 
 function featureContent(path: string, content: ReactNode, loading: string) {
   return <Suspense fallback={<div className="route-loading">{loading}</div>}>
@@ -47,11 +45,9 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
     case "/files/drafts":
       return featureContent(path, <QuickDraftPage />, "正在加载云文档…");
     case "/system/ports":
-      return featureContent(path, <PortProcessesPage />, "正在加载端口与进程…");
     case "/system/network":
-      return featureContent(path, <NetworkPage />, "正在加载网络工具…");
     case "/system/environment":
-      return featureContent(path, <EnvironmentVariablesPage />, "正在加载环境变量…");
+      return <Suspense fallback={<div className="route-loading">正在加载系统工具…</div>}><SystemWorkspace /></Suspense>;
     case workspaceEmptyPath:
       return <RoutePerformance path={path}><WorkspaceEmptyPage /></RoutePerformance>;
     default:

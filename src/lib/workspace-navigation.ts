@@ -57,17 +57,22 @@ export const navigationGroups: readonly NavigationGroup[] = [
     path: "/terminal/local",
     children: [],
   },
-  {
-    id: "system",
-    label: "系统",
-    icon: Cpu,
-    children: [
-      { label: "端口与进程", path: "/system/ports", icon: Cable },
-      { label: "环境变量", path: "/system/environment", icon: Variable },
-      { label: "网络", path: "/system/network", icon: Network },
-    ],
-  },
+  { id: "system", label: "系统", icon: Cpu, path: "/system/ports", children: [] },
 ];
+
+export const systemSections = [
+  { label: "进程与连接", path: "/system/ports", icon: Cable },
+  { label: "环境变量", path: "/system/environment", icon: Variable },
+  { label: "网络", path: "/system/network", icon: Network },
+] as const;
+
+export const systemWorkspacePath = systemSections[0].path;
+
+// Deep links and route measurements keep their own paths. A workspace has one
+// lifetime for tab close, split view and unsaved PATH drafts.
+export function workspaceTabPath(path: string): string {
+  return systemSections.some(section => section.path === path) ? systemWorkspacePath : path;
+}
 
 export const workspaceEmptyPath = "/workspace/empty";
 
@@ -92,7 +97,7 @@ export const routeLabels = new Map<string, string>([
   ["/settings/ai/models", "模型池"],
   ["/settings/ai/web-search", "联网搜索"],
   ["/settings/ai/translation", "翻译配置"],
-  ["/system/processes", "端口与进程"],
+  ["/system/processes", "进程与连接"],
   ["/system/environment", "环境变量"],
   ["/system/network", "网络"],
 ]);

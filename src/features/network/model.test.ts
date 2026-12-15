@@ -18,6 +18,10 @@ import {
 } from "./model";
 
 describe("network model", () => {
+  it("keeps a valid byte unit on fractional chart ticks", () => {
+    expect(formatBytes(0.75)).toBe("1 B");
+  });
+
   it("keeps a bounded traffic history and ignores duplicate samples", () => {
     let points = appendTrafficPoint([], { sampledAt: "one", upload: 1, download: 2 }, 2);
     points = appendTrafficPoint(points, { sampledAt: "one", upload: 3, download: 4 }, 2);
