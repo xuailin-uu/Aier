@@ -1,5 +1,6 @@
 """Fixed-scope Cargo cleanup. Invoked by the Windows maintenance owner only."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -61,24 +62,29 @@ def maintain(apply=False):
     if build_busy():
         return {'status': 'busy', 'removedBytes': 0}
     removed = 0
-    for target in TARGETS:
-        assert_plain(target)
-        if not target.exists():
-            continue
-        # Cargo uses flock on Linux. Keep the original lock inode in place.
-        lock_path = target / 'debug/.cargo-lock'
-        if not lock_path.parent.exists():
-            continue
-        with lock_path.open('a') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return {'status': 'busy', 'removedBytes': removed}
-            if build_busy():
-                return {'status': 'busy', 'removedBytes': removed}
-            # Only development/test artifacts; release and business data survive.
-            for child in (target / 'debug').iterdir():
-                if child.name == '.cargo-lock':
+    locks = ('.cargo-lock', '.cargo-build-lock', '.cargo-artifact-lock')
+    profiles = []
+    with ExitStack() as stack:
+        for target in TARGETS:
+            assert_plain(target)
+            for profile in (target / 'debug', target / 'x86_64-pc-windows-gnu/debug'):
+                if not profile.exists():
+                    continue
+                profiles.append(profile)
+                for name in locks:
+                    file = profile / name
+                    if not file.exists() and (not apply or name != '.cargo-lock'):
+                        continue
+                    lock = stack.enter_context(file.open('ab' if apply else 'rb'))
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return {'status': 'busy', 'removedBytes': 0}
+        if build_busy():
+            return {'status': 'busy', 'removedBytes': 0}
+        for profile in profiles:
+            for child in profile.iterdir():
+                if child.name in locks:
                     continue
                 if child.is_dir():
                     size = sum(p.stat().st_size for p in child.rglob('*') if p.is_file())

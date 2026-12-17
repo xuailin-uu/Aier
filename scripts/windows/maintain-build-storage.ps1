@@ -1,4 +1,4 @@
-﻿param([ValidateSet('Inspect', 'Maintain', 'Clean', 'RequestCompact', 'ForceStopAndClean')][string]$Mode = 'Inspect', [switch]$Confirmed)
+﻿param([ValidateSet('Inspect', 'Maintain', 'Clean', 'RequestCompact', 'ForceStopAndClean')][string]$Mode = 'Inspect', [switch]$Confirmed, [switch]$WslOnly)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'build-storage-policy.ps1')
@@ -213,34 +213,60 @@ function Write-StorageManualOperation {
 }
 
 function Invoke-StorageForceStopAndClean {
-  param([bool]$HasConfirmation, $State)
+  param([bool]$HasConfirmation, $State, [bool]$SkipWindows = $false)
   if (-not $HasConfirmation) { throw 'Explicit saved-work confirmation is required before WSL shutdown.' }
   # All code and helpers run on Windows/D:, so stopping WSL cannot kill this owner.
   Write-StorageManualOperation 'Running' 'Preflight'
   try {
     $vhdPath = Get-StorageWslDiskPath
-    if (Test-StorageBuildBusy $p.Target) {
+    if (-not $SkipWindows -and (Test-StorageBuildBusy $p.Target)) {
       Write-StorageManualOperation 'Deferred' 'Preflight' 'DeferredBuildBusy'
       return 'DeferredBuildBusy'
     }
+    Write-StorageManualOperation 'Running' 'CleaningWslCache'
+    $argsWsl = "-d $($p.Distro) -u root --exec /usr/bin/python3 -I /mnt/d/DeveloperToolbox/storage-guard/wsl-build-storage.py --apply"
+    $report = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" $argsWsl $false 600 | ConvertFrom-Json
+    if ($report.status -eq 'busy') {
+      Write-StorageManualOperation 'Deferred' 'CleaningWslCache' 'DeferredBuildBusy'
+      return 'DeferredBuildBusy'
+    }
+    if ($report.status -ne 'cleaned') { throw 'WSL cache cleanup and trim not confirmed.' }
     Write-StorageManualOperation 'Running' 'StoppingWsl'
     $null = Invoke-StorageProcess "$env:SystemRoot\System32\wsl.exe" '--shutdown' $true 60
-    if (Test-AnyStorageWslRunning) { throw 'WSL is still running; cleanup refused.' }
-    # Read-only attachment prevents WSL from restarting into the disk being compacted.
-    Mount-VHD -Path $vhdPath -ReadOnly -NoDriveLetter
+    # A desktop client may reconnect before --shutdown returns. Keep the
+    # service stopped only for this confirmed operation, without changing startup.
+    $restoreService = $false
+    $mounted = $false
     try {
-      if (Test-AnyStorageWslRunning) { throw 'WSL restarted; cleanup refused.' }
-      Write-StorageManualOperation 'Running' 'CleaningWindowsCache'
-      $cleanResult = Clear-StorageCache $true
-      if ($cleanResult -eq 'BuildBusy') { throw 'A Windows build started; cleanup deferred.' }
+      if (Test-AnyStorageWslRunning) {
+        $service = Get-Service -Name WslService -ErrorAction Stop
+        if ($service.Status -ne 'Running') { throw 'Cannot verify WSL service state.' }
+        $restoreService = $true
+        Stop-Service -Name WslService -ErrorAction Stop
+        if ((Get-Service -Name WslService).Status -ne 'Stopped') { throw 'WSL did not stop.' }
+      }
+      Mount-VHD -Path $vhdPath -ReadOnly -NoDriveLetter
+      $mounted = $true
+      if ($restoreService) {
+        if ((Get-Service -Name WslService).Status -ne 'Stopped') { throw 'WSL service restarted.' }
+      } elseif (Test-AnyStorageWslRunning) { throw 'WSL restarted; cleanup refused.' }
+      if (-not $SkipWindows) {
+        Write-StorageManualOperation 'Running' 'CleaningWindowsCache'
+        $cleanResult = Clear-StorageCache $true
+        if ($cleanResult -eq 'BuildBusy') { throw 'A Windows build started; cleanup deferred.' }
+      }
       Write-StorageManualOperation 'Running' 'CompactingWsl'
       $before = (Get-Item -LiteralPath $vhdPath).Length
       Optimize-VHD -Path $vhdPath -Mode Full
-    } finally { Dismount-VHD -Path $vhdPath }
+    } finally {
+      try { if ($mounted) { Dismount-VHD -Path $vhdPath } }
+      finally { if ($restoreService) { Start-Service -Name WslService -ErrorAction Stop } }
+    }
     $State.LastCompactReleasedBytes = [Math]::Max([long]0, [long]($before - (Get-Item -LiteralPath $vhdPath).Length))
     $State.PendingCompact = $false
-    Write-StorageManualOperation 'Completed' 'Finished' 'ForcedWslStoppedAndCleaned' $State.LastCompactReleasedBytes
-    return 'ForcedWslStoppedAndCleaned'
+    $result = if ($SkipWindows) { 'WslCompacted' } else { 'ForcedWslStoppedAndCleaned' }
+    Write-StorageManualOperation 'Completed' 'Finished' $result $State.LastCompactReleasedBytes
+    return $result
   } catch {
     Write-StorageManualOperation 'Failed' 'Failed' $_.Exception.Message
     throw
@@ -261,7 +287,7 @@ function Request-StorageWslCompact {
 function Confirm-StorageWslCompact {
   $shell = New-Object -ComObject WScript.Shell
   try {
-    return 1 -eq $shell.Popup("已保存全部工作，并强制关闭所有 WSL 发行版后清理？`nWSL 中的终端、服务、Codex 和构建会立即中断。`n随后清理 Windows 编译产物并压缩 Ubuntu-22.04 磁盘。`n仅本次授权；取消或 60 秒未响应均不执行。", 60, '构建存储管理 — WSL 停止与压缩授权', 0x131)
+    return 1 -eq $shell.Popup("已保存工作，允许清理 WSL 项目调试缓存并关闭所有 WSL 发行版？`nWSL 中的终端、服务、Codex 和构建会立即中断。`n随后清理 Windows 编译产物并压缩 Ubuntu-22.04 磁盘。`n仅本次授权；取消或 60 秒未响应均不执行。", 60, '构建存储管理 — WSL 停止与压缩授权', 0x131)
   } finally { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null }
 }
 
@@ -285,7 +311,7 @@ try {
   Write-StorageJson $maintenancePath @{ Pid=$PID; StartedUtc=[DateTime]::UtcNow.ToString('o') }
   try {
     if ($Mode -eq 'ForceStopAndClean') {
-      $state.LastResult = Invoke-StorageForceStopAndClean ([bool]$Confirmed) $state
+      $state.LastResult = Invoke-StorageForceStopAndClean ([bool]$Confirmed) $state ([bool]$WslOnly)
       return
     }
     if (-not (Test-Path -LiteralPath (Join-Path $p.Root 'active.json')) -and (Test-Path -LiteralPath $p.Vhd)) {

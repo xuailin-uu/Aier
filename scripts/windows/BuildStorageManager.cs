@@ -143,12 +143,13 @@ internal sealed class BuildStorageManager : Form
                 wsl.Text = "WSL 目录：" + GiB(Number(data, "WslBytes")) + "　·　维护阈值：超过 300 GiB\r\n" + @"D:\WSL\Ubuntu-22.04";
                 var workload = (Dictionary<string, object>)data["Workload"];
                 bool busy = Convert.ToBoolean(workload["BuildBusy"]);
-                safety.Text = busy ? "Windows 构建或目标目录内程序正在运行：清理暂缓。" : "手动清理会先强制关闭所有 WSL 发行版，再清理 Windows 编译产物并压缩 Ubuntu-22.04 磁盘。\r\n请先保存全部工作；该操作会中断当前对话、WSL 终端、服务和构建。";
+                safety.Text = busy ? "Windows 构建或目标目录内程序正在运行：清理暂缓。" : "先清理 WSL 调试缓存，再关闭所有 WSL、清理 Windows 产物并压缩磁盘。\r\n请先保存全部工作；该操作会中断当前对话、WSL 终端、服务和构建。";
                 bool running = false;
                 var manual = data.ContainsKey("ManualOperation") ? data["ManualOperation"] as Dictionary<string, object> : null;
                 if (manual != null) {
                     running = Convert.ToString(manual["Status"]) == "Running";
                     operation.Text = "手动清理：" + TranslateStage(Convert.ToString(manual["Stage"])) +
+                        (Convert.ToString(manual["Status"]) == "Completed" ? " · 虚拟磁盘缩小 " + GiB(Number(manual, "ReleasedBytes")) : "") +
                         "\r\n" + Translate(Convert.ToString(manual["Result"])) + " · " + Convert.ToString(manual["UpdatedUtc"]);
                 }
                 clean.Enabled = installed && !busy && !running && !actionRunning;
@@ -169,7 +170,7 @@ internal sealed class BuildStorageManager : Form
         try
         {
             if (!setup && MessageBox.Show(this,
-                "确认已保存全部工作，并强制关闭所有 WSL 发行版后清理？\r\n\r\nWSL 终端、服务、Codex 和进行中的构建会立即中断，未保存内容可能丢失。\r\n随后清理 Windows Cargo 编译产物，并压缩 Ubuntu-22.04 磁盘。下次构建需要重新编译。\r\n源码、应用数据和独立发行副本会保留。",
+                "确认已保存工作，清理工具箱 WSL 调试缓存并关闭所有 WSL 发行版？\r\n\r\nWSL 终端、服务、Codex 和进行中的构建会立即中断，未保存内容可能丢失。\r\n随后清理 Windows Cargo 编译产物，并压缩 Ubuntu-22.04 磁盘。下次构建需要重新编译。\r\n源码、应用数据和独立发行副本会保留。",
                 "强制关闭 WSL 并清理", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) {
                 actionRunning = false; await RefreshUsage(); operation.Text = "手动清理：已取消，未关闭 WSL。"; return;
             }
@@ -178,7 +179,7 @@ internal sealed class BuildStorageManager : Form
             string args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + path + "\"" + (performInstall ? "" : " -Mode " + (setup ? "Maintain" : mode) + (setup ? "" : " -Confirmed"));
             using (var process = Process.Start(new ProcessStartInfo("powershell.exe", args) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden }))
             {
-                operation.Text = setup ? (performInstall ? "正在安装维护组件。" : "正在运行维护检查。") : "已提交：关闭 WSL → 清理编译产物 → 压缩磁盘。任务将在 Windows 后台继续。";
+                operation.Text = setup ? (performInstall ? "正在安装维护组件。" : "正在运行维护检查。") : "已提交：清理 WSL 缓存 → 关闭 WSL → 清理 Windows 产物 → 压缩磁盘。任务将在 Windows 后台继续。";
                 // The elevated owner continues safely even if the GUI is closed.
                 bool finished = await Task.Run(delegate { return process.WaitForExit(30000); });
                 if (finished && process.ExitCode != 0) throw new IOException("操作未完成，请查看手动清理结果。");
@@ -196,6 +197,7 @@ internal sealed class BuildStorageManager : Form
     {
         switch (value) {
             case "Preflight": return "检查中"; case "StoppingWsl": return "正在强制关闭 WSL";
+            case "CleaningWslCache": return "正在清理 WSL 调试缓存并回收空闲块";
             case "CleaningWindowsCache": return "正在清理 Windows 编译产物";
             case "CompactingWsl": return "正在压缩 WSL 磁盘";
             case "Finished": return "已完成"; case "Failed": return "失败";

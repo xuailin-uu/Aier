@@ -65,10 +65,21 @@ function Get-StorageWorkload { throw 'Codex/development workload must not be que
 function Invoke-StorageProcess {
   param($File, $Arguments)
   $script:nativeCalls++
+  if ($Arguments -like '*wsl-build-storage.py --apply') {
+    $script:events.Add('trim')
+    return $script:report
+  }
   if ($Arguments -ne '--shutdown') { throw "Unexpected subprocess: $Arguments" }
   $script:events.Add('shutdown')
   return ''
 }
+$script:serviceState='Running'
+$script:allowStop=$false
+function Get-Service { [pscustomobject]@{Status=$script:serviceState} }
+function Stop-Service {
+  if ($script:allowStop) { $script:serviceState='Stopped' }
+}
+function Start-Service { $script:serviceState='Running'; $script:events.Add('restore') }
 function Test-AnyStorageWslRunning { $script:events.Add('check-stopped'); return $script:stillRunning }
 function Mount-VHD { param($Path,[switch]$ReadOnly,[switch]$NoDriveLetter)
   if (-not $ReadOnly -or -not $NoDriveLetter) { throw 'Mount must be read-only without a drive letter.' }
@@ -103,6 +114,17 @@ try {
   $script:windowsBusy=$true
   Assert-StorageTest ((Invoke-StorageForceStopAndClean $true $state) -eq 'DeferredBuildBusy') 'Windows build retains its protection'
   Assert-StorageTest ($script:nativeCalls -eq 0 -and $script:operationStatus -eq 'Deferred') 'Build busy never stops WSL'
+  $script:report='{"status":"busy"}'
+  Assert-StorageTest ((Invoke-StorageForceStopAndClean $true $state $true) -eq 'DeferredBuildBusy' -and -not $script:events.Contains('shutdown')) 'WSL busy preserves session'
+  $script:report='{"status":"failed"}'
+  $thrown=$false
+  try { Invoke-StorageForceStopAndClean $true $state $true } catch { $thrown=$true }
+  Assert-StorageTest ($thrown -and -not $script:events.Contains('shutdown')) 'Trim failure prevents shutdown'
+  $script:report='{"status":"cleaned"}'
+  $script:events.Clear()
+  Assert-StorageTest ((Invoke-StorageForceStopAndClean $true $state $true) -eq 'WslCompacted' -and -not $script:events.Contains('clean')) 'WSL only preserves Windows build'
+  Assert-StorageTest ($script:events.Contains('trim') -and $script:events.IndexOf('trim') -lt $script:events.IndexOf('shutdown')) 'Trim before shutdown'
+  [IO.File]::WriteAllBytes($script:testDisk, (New-Object byte[] 100))
   $script:windowsBusy=$false; $script:events.Clear()
   Assert-StorageTest ((Invoke-StorageForceStopAndClean $true $state) -eq 'ForcedWslStoppedAndCleaned') 'Confirmed force workflow completes without querying Codex'
   Assert-StorageTest (($script:events.IndexOf('shutdown') -lt $script:events.IndexOf('clean')) -and ($script:events.IndexOf('check-stopped') -lt $script:events.IndexOf('clean'))) 'Shutdown and stopped verification precede deletion'
@@ -113,6 +135,8 @@ try {
   try { Invoke-StorageForceStopAndClean $true $state | Out-Null } catch { $thrown=$true }
   Assert-StorageTest ($thrown -and -not $script:events.Contains('clean') -and -not $script:events.Contains('mount')) 'Failed shutdown blocks all cleanup'
   Assert-StorageTest ($script:operationStatus -eq 'Failed') 'Shutdown failure is persisted'
+  $script:allowStop=$true; $script:events.Clear()
+  Assert-StorageTest ((Invoke-StorageForceStopAndClean $true $state $true) -eq 'WslCompacted' -and $script:events.IndexOf('restore') -gt $script:events.IndexOf('dismount')) 'Reconnect handled and service restored'
   $script:stillRunning=$false; $script:failClean=$true; $script:events.Clear(); $thrown=$false
   try { Invoke-StorageForceStopAndClean $true $state | Out-Null } catch { $thrown=$true }
   Assert-StorageTest ($thrown -and $script:events.Contains('dismount') -and -not $script:events.Contains('compact')) 'Cleanup failure detaches disk and prevents compaction'

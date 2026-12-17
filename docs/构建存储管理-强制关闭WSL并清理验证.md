@@ -2,7 +2,17 @@
 
 日期：2026-11-06。分支：develop。按用户最新要求替换原来的 Codex 进程终止入口，未提交或推送。
 
-## 当前行为
+## 2026-12-17 修复与实测
+
+上次仅回收 1 MiB。旧流程未调用已安装的 WSL 清理脚本，约 138 GiB 的调试产物仍在使用磁盘块。125 GiB 为 Windows 构建缓存的回收触发值，D 盘可用空间需独立测量。
+
+手动确认后，Windows 维护脚本先调用固定路径的 wsl-build-storage.py。它检查构建进程和 Cargo 锁，清理项目 target 和 src-tauri/target 中的 debug 与 x86_64-pc-windows-gnu/debug，保留锁文件及 release，再执行 sync、fstrim。忙碌时暂缓，清理或 trim 失败时停止。停机后若有客户端已重连，则临时停止 WslService，并在卸载后恢复。只读挂载及停机复核通过后才压缩。桌面按钮仍保护 Windows 占用并沿用 Windows 清理逻辑。仅维护脚本的 -Mode ForceStopAndClean -Confirmed -WslOnly 跳过 Windows 缓存。
+
+本次 Windows cargo run 正在托管工具箱，实测使用 WSL 单独清理路径。首次因后台重连安全退出，修正后 19:53 完成。ext4.vhdx 从 325.89 降至 180.66 GiB，释放 155937931264 字节。D 盘可用从 19.93 升至 165.16 GiB，Ubuntu 重启后 165.13 GiB，src-tauri/target 剩余 148 KiB。Windows 36 项、Python 7 项通过。已部署独立管理器并核对受保护脚本，未通过 GUI 点击执行双端清理，未修改旧限容迁移。
+
+对照 docs/ts-agent/ 下《Deep Agents 与 LangChain 技术参考》第 14 节和《Deep Agents 常见生产实践》第 3 节，宿主负责执行环境和写回范围。现有独立维护程序已负责授权和离线压缩，缺少停机前的 Linux 文件回收和结果检查。本次由 PowerShell 和 Python 完成并读回实际磁盘结果，不涉及 Agent SDK 或 Rust 沙盒。
+
+## 2026-11-06 历史行为
 
 操作栏改为“刷新”“启用自动维护／检查限容迁移”“强制关闭 WSL 并清理”。不再枚举 Codex 进程、不逐个终止 Codex、不用 Codex 的存在阻止关停。
 

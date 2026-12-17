@@ -58,6 +58,24 @@ class WslStorageTests(unittest.TestCase):
                 self.assertTrue((target / 'release/app').exists())
                 self.assertTrue((root / 'source.rs').exists())
 
+    def test_cross_target_lock_blocks_both_profiles_and_trim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            native = target / 'debug'
+            cross = target / 'x86_64-pc-windows-gnu/debug'
+            for profile in (native, cross):
+                profile.mkdir(parents=True)
+                (profile / 'cache').write_bytes(b'x')
+            lock_path = cross / '.cargo-build-lock'
+            with patch.object(storage, 'TARGETS', (target,)), patch.object(storage, 'build_busy', return_value=False), patch.object(storage.subprocess, 'run') as run:
+                with lock_path.open('a') as lock:
+                    storage.fcntl.flock(lock, storage.fcntl.LOCK_EX)
+                    self.assertEqual(storage.maintain(True)['status'], 'busy')
+                    run.assert_not_called()
+                self.assertEqual(storage.maintain(True)['removedBytes'], 2)
+                self.assertTrue(lock_path.exists())
+                self.assertEqual([c.args[0] for c in run.call_args_list], [['sync'], ['fstrim', '/']])
+
     def test_cargo_lock_prevents_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'target'
