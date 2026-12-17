@@ -24,7 +24,8 @@ describe("生成图片画廊", () => {
 
   it("只在主图保留一个加载动画且缩略图没有遮罩层", () => {
     expect(gallerySource.match(/<AgentActivityIcon name="image-generation" playing \/>/g)).toHaveLength(1);
-    expect(gallerySource).toContain('<img alt="" src={resource.url} />');
+    expect(gallerySource).toContain('<img draggable={false} alt="" src={resource.url} />');
+    expect(gallerySource).toContain("fileDrag(attachment.fileName, () => storedFile(attachment.id))");
     expect(gallerySource).toContain('aria-pressed={selected}');
     expect(gallerySource).not.toContain("ai-chat-generated-gallery__selected");
   });

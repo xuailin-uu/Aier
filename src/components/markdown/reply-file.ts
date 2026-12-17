@@ -13,7 +13,7 @@ export function replyFilePath(raw: string, inline = false): string | null {
   if (!value || value.startsWith("//") && !/^\/\/wsl(?:\$|\.localhost)\//iu.test(value)
     || /[:<>"|?*\u0000-\u001f]/u.test(value.replace(/^[a-z]:\//iu, ""))
     || value.split("/").includes("..")) return null;
-  if (inline && !/^(?:[^\s/]*\/)*[^\s/]+\.(?:mdx?|tsx?|jsx?|mjs|cjs|json|py|rs|go|java|kt|swift|cpp|c|h|hpp|cs|vue|svelte|toml|yaml|yml|ini|sql|sh|ps1|css|scss|html?|xml|log|txt|csv|xlsx|docx|pptx|pdf|png|jpe?g|gif|webp|svg)$/iu.test(value)) return null;
+  if (inline && !/^(?:[^\s/]*\/)*[^\s/]+\.(?:mdx?|tsx?|jsx?|mjs|cjs|json|py|rs|go|java|kt|swift|cpp|c|h|hpp|cs|vue|svelte|toml|yaml|yml|ini|sql|sh|ps1|css|scss|html?|xml|log|txt|csv|tsv|xlsx?|xlsm|xlsb|ods|docx|docm|dotx|pptx|pptm|ppsx|odt|odp|pdf|png|jpe?g|gif|webp|svg|avif|ico|bmp|aac|opus|ogv|mp3|wav|ogg|oga|m4a|flac|mp4|m4v|webm|mov|jsonc|jsonl|markdown)$/iu.test(value)) return null;
   return /(?:^|\/)[^/]+\.[a-z0-9_-]{1,16}$/iu.test(value) ? value : null;
 }
 

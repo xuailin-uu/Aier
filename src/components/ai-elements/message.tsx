@@ -1,3 +1,4 @@
+import { codeDrag } from "../../lib/chat-drag";
 import type { CodeHighlighterProps } from "@ant-design/x/es/code-highlighter";
 import type { MermaidProps } from "@ant-design/x/es/mermaid";
 import XMarkdown, {
@@ -20,6 +21,11 @@ import {
   type HTMLAttributes,
 } from "react";
 
+import { FileCode2 } from "lucide-react";
+import { Table } from "../ui/Table";
+import { languageIcon } from "./language-icon";
+import { codeLineTone } from "../../lib/code-line";
+import { ReplyLink, ReplySources, type LinkSource } from "./reply-link";
 import { readReplyFileFragment, replyFileFragment, replyFilePath } from "../markdown/reply-file";
 import { isRenderableImageUrl } from "../markdown/markdown-image-url";
 import { promptStyleXMarkdownExtensions } from "../markdown/promptMarkdownStyle";
@@ -27,6 +33,7 @@ import { promptStyleXMarkdownExtensions } from "../markdown/promptMarkdownStyle"
 // Empty conversations and ordinary text do not need either rendering engine.
 // Keep code readable while its optional highlighting/diagram module loads.
 const CodeHighlighter = lazy(() => import("@ant-design/x/es/code-highlighter"));
+const ActionsCopy = lazy(() => import("@ant-design/x/es/actions/ActionsCopy"));
 const Mermaid = lazy(() => import("@ant-design/x/es/mermaid"));
 
 const latexOptions = {
@@ -34,10 +41,13 @@ const latexOptions = {
 } as const;
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
+  sources?: readonly LinkSource[] | undefined;
   from: "user" | "assistant" | "system";
 };
 
-export function Message({ className, from, ...props }: MessageProps) {
+const noSources: readonly LinkSource[] = [];
+
+export function Message({ className, from, sources, children, ...props }: MessageProps) {
   return (
     <div
       className={clsx(
@@ -47,7 +57,11 @@ export function Message({ className, from, ...props }: MessageProps) {
       )}
       data-role={from}
       {...props}
-    />
+    >
+      <ReplySources.Provider value={from === "assistant" ? sources ?? noSources : null}>
+        {children}
+      </ReplySources.Provider>
+    </div>
   );
 }
 
@@ -69,12 +83,55 @@ export type MessageResponseProps = Omit<
 const markdownConfig: NonNullable<XMarkdownProps["config"]> = {
   extensions: Latex(latexOptions),
 };
-export const ReplyFileContext = createContext<((path: string) => void) | null>(null);
+export const ReplyFileContext = createContext<{
+  check: (path: string) => Promise<boolean>;
+  openFile: (path: string) => void;
+} | null>(null);
+
+function useReplyFile(path: string | null) {
+  const context = useContext(ReplyFileContext);
+  const check = context?.check;
+  const [verified, setVerified] = useState<{ path: string; check: typeof check }>();
+  useEffect(() => {
+    if (!check || !path) return;
+    let current = true;
+    void check(path).then(ok => {
+      if (current) setVerified(ok ? { path, check } : undefined);
+    });
+    return () => { current = false; };
+  }, [check, path]);
+  if (!context || !check || !path || verified?.path !== path || verified.check !== check) return;
+  return async () => {
+    // A file may have been removed since this reply was rendered.
+    if (await check(path)) context.openFile(path);
+    else setVerified(undefined);
+  };
+}
 const replyMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
   ...markdownConfig,
   walkTokens(token) {
     if (token.type === "link") token.href = replyFileFragment(token.href) ?? token.href;
   },
+};
+
+const citationConfig: NonNullable<XMarkdownProps["config"]> = {
+  ...replyMarkdownConfig,
+  extensions: [...Latex(latexOptions), {
+    name: "sourceNumber",
+    level: "inline",
+    start(source) {
+      const at = source.search(/\[\d/u);
+      return at < 0 ? undefined : at;
+    },
+    tokenizer(source) {
+      const match = /^\[(\d+(?:\s*[,，、]\s*\d+)*)\](?!\()/u.exec(source);
+      if (!match || this.lexer.state.inLink) return;
+      return { type: "sourceNumber", raw: match[0], text: match[1] };
+    },
+    renderer(token) {
+      return '<a href="#source-number">' + token.raw + '</a>';
+    },
+  }],
 };
 
 const promptMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
@@ -120,9 +177,9 @@ const syntaxHighlightStyle: NonNullable<
   comment: { color: "var(--muted-foreground)" },
   constant: { color: "var(--destructive)" },
   deleted: { color: "var(--destructive)" },
-  function: { color: "var(--primary)" },
+  function: { color: "var(--editor-code-call)" },
   inserted: { color: "var(--success)" },
-  keyword: { color: "var(--primary)" },
+  keyword: { color: "var(--editor-code-keyword)" },
   number: { color: "var(--primary)" },
   operator: { color: "var(--foreground)" },
   property: { color: "var(--code-foreground)" },
@@ -133,11 +190,15 @@ const syntaxHighlightStyle: NonNullable<
 };
 const codeHighlightProps: NonNullable<CodeHighlighterProps["highlightProps"]> = {
   style: syntaxHighlightStyle,
+  showLineNumbers: true,
+  wrapLines: true,
+  lineNumberStyle: { color: "var(--code-line-number)", minWidth: "var(--code-line-gutter-width)" },
+  lineProps: { className: "code-block-line" },
 };
 export function JsonCode({ children }: { children: string }) {
   return (
     <Suspense fallback={<pre>{children}</pre>}>
-      <CodeHighlighter lang="json" header={false} highlightProps={codeHighlightProps} prismLightMode={false}>
+      <CodeHighlighter lang="json" classNames={codeHighlighterClassNames} header={false} highlightProps={codeHighlightProps} prismLightMode={false}>
         {children}
       </CodeHighlighter>
     </Suspense>
@@ -168,13 +229,14 @@ function MarkdownCode({
     [isDark],
   );
 
-  const openFile = useContext(ReplyFileContext);
+  const assistant = useContext(ReplySources) !== null;
+  const parent = domNode?.parent;
+  const nestedLink = parent && "name" in parent && parent.name === "a";
+  const path = !block && !nestedLink && typeof children === "string" ? replyFilePath(children, true) : null;
+  const openFile = useReplyFile(path);
   if (!block || typeof children !== "string") {
-    const parent = domNode?.parent;
-    const nestedLink = parent && "name" in parent && parent.name === "a";
-    const path = !nestedLink && openFile && typeof children === "string" && replyFilePath(children, true);
     if (path && openFile) {
-      return <button type="button" className="ai-reply-file" title={path} onClick={() => openFile(path)}>{children}</button>;
+      return <button type="button" className="ai-reply-file" draggable data-reply-path={path} title={path} onClick={() => void openFile()}>{children}</button>;
     }
     return <code className={className}>{children}</code>;
   }
@@ -185,10 +247,6 @@ function MarkdownCode({
     .trim()
     .split(/\s+/, 1)[0]
     ?.toLowerCase() ?? "";
-
-  if (!language) {
-    return <code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>;
-  }
 
   if (language === "mermaid") {
     if (streamStatus === "done") {
@@ -204,12 +262,31 @@ function MarkdownCode({
     return <code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>;
   }
 
+  const icon = assistant ? languageIcon(language) : undefined;
+  const diff = language === "diff" || language === "patch";
+  const lines = children.split("\n");
   return (
     <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>}>
       <CodeHighlighter
         classNames={codeHighlighterClassNames}
-        highlightProps={codeHighlightProps}
-        lang={language}
+        {...(assistant ? { header: (
+          <div className="ai-markdown-code__header">
+            <span className="ai-markdown-code__language" title="拖到输入面板作为代码文件" {...codeDrag(language, children)}>
+              {icon ? <img draggable={false} src={icon} alt="" aria-hidden="true" data-language-icon={language} />
+                : <FileCode2 aria-hidden="true" />}
+              {language || "text"}
+            </span>
+            <ActionsCopy text={children} />
+          </div>
+        ) } : {})}
+        highlightProps={{
+          ...codeHighlightProps,
+          lineProps: (number: number) => ({
+            className: "code-block-line",
+            "data-code-tone": codeLineTone(lines[number - 1] ?? "", diff),
+          }),
+        }}
+        lang={language || "text"}
       >
         {children}
       </CodeHighlighter>
@@ -224,54 +301,58 @@ function MarkdownLink({
   streamStatus: _streamStatus,
   ...rawProps
 }: XMarkdownComponentProps) {
+  const sources = useContext(ReplySources);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
   const href = typeof rawProps.href === "string" ? rawProps.href : undefined;
   const title = typeof rawProps.title === "string" ? rawProps.title : undefined;
 
   useEffect(() => setImageLoadFailed(false), [href]);
 
-  const openFile = useContext(ReplyFileContext);
-  const path = openFile && href && (readReplyFileFragment(href) ?? replyFilePath(href));
+  const fileContext = useContext(ReplyFileContext);
+  const path = fileContext && href ? readReplyFileFragment(href) ?? replyFilePath(href) : null;
+  const openFile = useReplyFile(path);
+  const label = Array.isArray(children) ? children.join("") : String(children);
+  const numbers = href === "#source-number" ? label.slice(1, -1).split(/[,，、]/u)
+    : /^\[?\d+\]?$/u.test(label) ? [label.replace(/\D/gu, "")] : [];
+  if (numbers.length && sources?.length) {
+    const matched = numbers.map(n => sources.find(row => row.index === Number(n)
+      && (href === "#source-number" || href === row.url)));
+    if (matched.every(row => row !== undefined)) return <sup className="ai-chat-citation">
+      {matched.map((row, i) => <ReplyLink key={i} href={row.url} source={row}>
+        <a href={row.url} aria-label={"来源 " + row.index + " " + row.title} rel="noopener noreferrer" target="_blank">{row.index}</a>
+      </ReplyLink>)}
+    </sup>;
+  }
+  if (href === "#source-number") return <span>{children}</span>;
   if (openFile && path) {
-    return <button type="button" className="ai-reply-file" title={path} onClick={() => openFile(path)}>{children}</button>;
+    return <button type="button" className="ai-reply-file" draggable data-reply-path={path} title={path} onClick={() => void openFile()}>{children}</button>;
   }
   // Rejected local paths must never fall through to native WebView navigation.
-  if (openFile && (!href || !/^(?:https?:\/\/|#)/iu.test(href))) {
+  if ((fileContext || sources) && (path || !href || !/^(?:https?:\/\/|#)/iu.test(href))) {
     return <span>{children}</span>;
   }
-  if (!isRenderableImageUrl(href) || imageLoadFailed) {
-    return (
-      <a
-        className={className}
-        href={href}
-        rel="noopener noreferrer"
-        target="_blank"
-        title={title}
-      >
-        {children}
-      </a>
-    );
-  }
-
+  const preview = sources && href && /^https?:\/\//iu.test(href);
+  const image = isRenderableImageUrl(href) && !imageLoadFailed;
   const alt = typeof children === "string" && children.trim() ? children : title ?? "回复中的图片";
-  return (
+  const anchor = (
     <a
-      className={clsx(className, "ai-markdown-linked-image")}
+      className={clsx(className, image && "ai-markdown-linked-image")}
       href={href}
       rel="noopener noreferrer"
       target="_blank"
-      title={title}
+      title={preview ? undefined : title}
     >
-      <img
+      {image ? <img
         alt={alt}
         decoding="async"
         loading="lazy"
         onError={() => setImageLoadFailed(true)}
         referrerPolicy="no-referrer"
         src={href}
-      />
+      /> : children}
     </a>
   );
+  return preview && href ? <ReplyLink href={href} label={title}>{anchor}</ReplyLink> : anchor;
 }
 
 function MarkdownImage({
@@ -302,6 +383,15 @@ const markdownComponents: NonNullable<XMarkdownProps["components"]> = {
   img: MarkdownImage,
 };
 
+const replyComponents: NonNullable<XMarkdownProps["components"]> = {
+  ...markdownComponents,
+  table: ({ children }) => (
+    <div className="ai-reply-table" tabIndex={0} role="region" aria-label="回复表格">
+      <Table>{children}</Table>
+    </div>
+  ),
+};
+
 export const MessageResponse = memo(
   ({
     children = "",
@@ -311,11 +401,13 @@ export const MessageResponse = memo(
     ...props
   }: MessageResponseProps) => {
     const openFile = useContext(ReplyFileContext);
+    const sources = useContext(ReplySources);
+    const assistant = sources !== null;
     return (
       <XMarkdown
         className={clsx("ai-element-message__response", className)}
-        components={markdownComponents}
-        config={promptStyles ? promptMarkdownConfig : openFile ? replyMarkdownConfig : markdownConfig}
+        components={assistant ? replyComponents : markdownComponents}
+        config={promptStyles ? promptMarkdownConfig : sources?.length ? citationConfig : openFile ? replyMarkdownConfig : markdownConfig}
         disableDefaultStyles={disabledDefaultStyles}
         {...(promptStyles ? { dompurifyConfig: promptStyleDomPurifyConfig } : {})}
         streaming={isAnimating ? streamingEnabled : streamingComplete}

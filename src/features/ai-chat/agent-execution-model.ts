@@ -199,6 +199,7 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   read_memory: ["memory", "读取记忆"], use_memory: ["memory", "使用记忆"],
   search_memory: ["memory", "检索记忆"], write_memory: ["memory", "写入记忆"],
   web_search: ["web-search", "搜索网页"], web_search_call: ["web-search", "搜索网页"],
+  extract_archive: ["read-file", "解压附件"],
   search_web: ["web-search", "搜索网页"], web_search_preview: ["web-search", "搜索网页"],
   read_skill: ["read-skill", "阅读技能"], skill: ["read-skill", "调用技能"],
   invoke_skill: ["read-skill", "调用技能"], call_skill: ["read-skill", "调用技能"],
@@ -383,7 +384,7 @@ function describeTool(call: AgentToolCall): ToolStageModel {
       if (icon === "read-file" && /(?:^|[\\/])SKILL\.md$/i.test(path)) [icon, label] = ["read-skill", "阅读技能"];
       else if (/(?:^|[\\/])(?:MEMORY\.md$|memories[\\/])/i.test(path))
         [icon, label] = ["memory", icon === "read-file" ? "读取记忆" : "更新记忆"];
-      else if (icon === "read-file" && /\.(?:png|jpe?g|gif|webp|heic|heif)$/i.test(path))
+      else if (icon === "read-file" && /\.(?:png|jpe?g|gif|webp|heic|heif|avif|bmp|ico|svg)$/i.test(path))
         [icon, label] = ["image-scanning", "查看图片"];
       const filename = path.split(/[\\/]/).filter(Boolean).at(-1);
       if (filename) {

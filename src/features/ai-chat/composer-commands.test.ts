@@ -4,6 +4,7 @@ import {
   composerCommandQuery,
   composerSkillQuery,
   isComposerSkillInvocation,
+  messageCommand,
   matchingComposerCommands,
   planModeInput,
   securityReviewScope,
@@ -131,4 +132,13 @@ describe("composer commands", () => {
       webSearchEnabled: false,
     });
   });
+});
+
+it("retains command identity in sent messages without duplicating prefixes", () => {
+  expect(messageCommand("$project/report check", "chat", false)).toEqual({ skill: "$project/report", content: "check" });
+  expect(messageCommand("/计划模式\n调查", "chat", false).command?.id).toBe("planMode");
+  expect(messageCommand("/代码安全审查\nsrc", "chat", false).content).toBe("src");
+  expect(messageCommand("新闻", "chat", true).command?.id).toBe("webSearch");
+  expect(messageCommand("文本", "translation", false).command?.id).toBe("translation");
+  expect(messageCommand("普通提示词", "chat", false)).toEqual({ content: "普通提示词" });
 });

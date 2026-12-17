@@ -1,7 +1,9 @@
-import { externalFileDropHandlers } from "../../lib/native-drag";
+import { storedFile } from "./chat-drop-files";
+import { ListX } from "lucide-react";
+import { useWorkspaceLease } from "../../lib/workspace-resources";
+import { composerDropHandlers, type DroppedFiles, fileDrag } from "../../lib/chat-drag";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { Channel } from "@tauri-apps/api/core";
-import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
 import {
   useInfiniteQuery,
@@ -14,7 +16,6 @@ import {
   Check,
   ChevronDown,
   FileArchive,
-  ImagePlus,
   Languages,
   LoaderCircle,
   MessageSquareText,
@@ -30,7 +31,6 @@ import {
 import {
   type ChangeEvent,
   type ClipboardEvent,
-  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
@@ -95,9 +95,10 @@ import { appendReplySelection } from "./message-context-actions";
 import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { AgentTodoProgress } from "./AgentTodoProgress";
 import { isVisibleAgentTool } from "./agent-execution-model";
-import { ChatMessageToolbar } from "./ChatMessageToolbar";
+import { ChatMessageToolbar, renderMessageFailure } from "./ChatMessageToolbar";
 import { AgentExecution } from "./AgentThinking";
 import { AgentFileChanges } from "./AgentDiffPopover";
+import { ChatArtifactsButton } from "./ChatArtifactsButton";
 import { UserMessageContent } from "./UserMessageContent";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ChatStreamSequence } from "./chat-stream-sequence";
@@ -115,12 +116,12 @@ import {
   GeneratedImageHistory,
   generatedImageHistoryQueryKey,
 } from "./GeneratedImageHistory";
-import { WebSearchCitationLinks, WebSearchSources } from "./WebSearchSources";
+import { messageSources, WebSearchSources } from "./WebSearchSources";
 import {
   keepConversationAtBottomAfterSend,
   type ConversationScrollContext,
 } from "./conversation-scroll";
-import { AiEntityIcon, McpPicker, useAgentMessageDelivery } from "../ai-settings/chat";
+import { AiEntityIcon, McpPicker, useAgentMessageDelivery, eligibleDefaultProviders, parseBoundedInteger, providerLabel } from "../ai-settings/chat";
 import { PromptPicker } from "../prompts/picker";
 import {
   eligibleTranslationProviders,
@@ -133,11 +134,11 @@ import { isSendKey, useComposerPreferences } from "./composer-preferences";
 import { ContextUsagePopup } from "./ContextUsagePopup";
 import {
   attachmentMediaKind,
-  CHAT_ATTACHMENT_INPUT_ACCEPT,
-  IMAGE_ATTACHMENT_INPUT_ACCEPT,
+  attachmentUsage, chatAttachmentAccept, inputFile, EDIT_ATTACHMENT_INPUT_ACCEPT,
   inferAttachmentMediaType,
-  pastedImageFiles,
+  pastedAttachmentFiles,
 } from "./attachment-media-type";
+import { fileBase64 } from "./prepare-chat-files";
 import { messageAnchorId } from "./chat-navigation";
 import { observeElementNearViewport } from "./image-lazy-visibility";
 import {
@@ -150,11 +151,12 @@ import {
   upsertCachedMessage,
   type MessagePages,
 } from "./message-cache";
-import { formatMessageDateTime } from "./message-time";
 import {
   composerCommand,
   composerCommandQuery,
   composerSkillQuery,
+  skillPrefix,
+  messageCommand,
   matchingComposerCommands,
   planModeInput,
   planModeMarkdown,
@@ -181,7 +183,8 @@ import {
 } from "./model-options";
 import {
   defaultImageGenerationOptions,
-  imageGenerationControls,
+  imageControlsFor,
+  resolveImageModel,
   selectedImageGenerationOption,
   updateImageGenerationOption,
 } from "./image-generation-options";
@@ -226,6 +229,7 @@ type PendingMessage = {
   attachments: AiChatAttachment[];
   generationKind: AiChatGenerationKind;
   webSearchEnabled: boolean;
+  mcpSelected?: boolean;
   contextCompression: boolean;
   agentExecution: boolean;
 };
@@ -240,18 +244,12 @@ function applyPendingText(message: AiChatMessage, update?: PendingTextUpdate): A
 }
 
 type ComposerSurface = "primary" | "side";
-const maxChatAttachments = 8;
-const maxChatAttachmentBytes = 40 * 1024 * 1024;
-const maxImageEditAttachments = 4;
-const maxImageEditAttachmentBytes = 20 * 1024 * 1024;
 const messagePageSize = 30;
 const conversationPageSize = 50;
 const messageCacheTimeMs = 10 * 60 * 1_000;
 const maxCachedConversations = 5;
 const maxCachedPagesPerConversation = 5;
 
-const maxFileBytes = 5 * 1024 * 1024;
-const attachmentWarningRatio = 0.8;
 const maxExtraBodySelectionScopes = 64;
 
 function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
@@ -268,38 +266,6 @@ function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
       {value.icon}
     </ModelSelectorCapability>
   );
-}
-
-async function fileBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    let settled = false;
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      callback();
-    };
-    const timeout = setTimeout(() => {
-      finish(() => {
-        reader.abort();
-        reject(new Error("读取附件超时，请重试"));
-      });
-    }, 30_000);
-    reader.onerror = () => finish(() => reject(new Error("无法读取附件")));
-    reader.onabort = () => finish(() => reject(new Error("附件读取已取消")));
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const separator = result.indexOf(",");
-      if (separator < 0) finish(() => reject(new Error("附件编码失败")));
-      else finish(() => resolve(result.slice(separator + 1)));
-    };
-    try {
-      reader.readAsDataURL(file);
-    } catch (error) {
-      finish(() => reject(error instanceof Error ? error : new Error("无法读取附件")));
-    }
-  });
 }
 
 async function storedAttachmentImageData(attachmentId: string): Promise<AttachmentData> {
@@ -354,43 +320,6 @@ async function imageThumbnailDataUrl(source: string): Promise<string> {
   return thumbnail;
 }
 
-function isAgentScreenshotCall(call: AiChatMessage["toolCalls"][number]): boolean {
-  if (call.name !== "skills" || call.status !== "completed") return false;
-  try {
-    const { request } = JSON.parse(call.arguments);
-    return request?.action === "browse" && request.screenshot === true;
-  } catch {
-    return false;
-  }
-}
-
-function AgentReplyScreenshot({ conversationId, messageId, callId }: {
-  conversationId: string;
-  messageId: string;
-  callId: string;
-}) {
-  const container = useRef<HTMLDivElement>(null);
-  const [data, setData] = useState<string | null>(null);
-  useEffect(() => {
-    const element = container.current;
-    if (!element) return;
-    let cancelled = false;
-    setData(null);
-    const stop = observeElementNearViewport(element, () => {
-      void commandData(commands.readAiAgentReplyScreenshot(conversationId, messageId, callId))
-        .then(image => { if (!cancelled) setData(image ?? ""); })
-        .catch(() => { if (!cancelled) setData(""); });
-    });
-    return () => { cancelled = true; stop(); };
-  }, [conversationId, messageId, callId]);
-  return (
-    <div ref={container} className="ai-chat-reply-screenshot">
-      {data ? <AntImage alt="Agent 网页截图" src={`data:image/png;base64,${data}`} />
-        : data === "" ? <small>截图无法读取</small> : null}
-    </div>
-  );
-}
-
 function renderTaskQuestions(task: AiChatTask, batch: AgentQuestionBatch) {
   return <AgentQuestionPanel key={batch.id} batch={batch} onAnswer={async action => {
     await commandData(commands.controlAiAgentTask({
@@ -400,6 +329,7 @@ function renderTaskQuestions(task: AiChatTask, batch: AgentQuestionBatch) {
 }
 
 type StoredMessageAttachmentCardProps = {
+  fromAssistant: boolean;
   attachment: AiChatAttachment;
 };
 
@@ -409,6 +339,7 @@ const historyImageSkeletonStyles = {
 } as const;
 
 function StoredMessageAttachmentCard({
+  fromAssistant,
   attachment,
 }: StoredMessageAttachmentCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -476,6 +407,7 @@ function StoredMessageAttachmentCard({
     attachment.kind === "image" && thumbnailLoading && !thumbnailUrl;
   return (
     <Attachment
+      {...(fromAssistant || attachment.kind === "image" ? fileDrag(attachment.fileName, () => storedFile(attachment.id)) : {})}
       aria-busy={showImageSkeleton}
       data={data}
       ref={cardRef}
@@ -512,10 +444,12 @@ function usedMessageTokens(message: AiChatMessage): number | null {
 function renderContextCompressionStatus(message?: AiChatMessage) {
   return (
     <p className="ai-chat-compression-status" id={message ? messageAnchorId(message.id) : undefined} key={message?.id}>
-      <FileArchive aria-hidden="true" size={14} />
+      <span className="ai-chat-command-token"><FileArchive aria-hidden="true" size={14} />压缩</span>
       {!message || message.status === "streaming" ? (
         <Shimmer as="span" className="ai-chat-thinking">正在压缩上下文…</Shimmer>
-      ) : message.status === "completed" ? "上下文已压缩" : "上下文压缩未完成"}
+      ) : message.status === "failed" ? renderMessageFailure(message.agentFailureCode,
+        messageFailureReason(message.agentFailureCode, message.agentFailureMessage))
+        : message.status === "completed" ? "上下文已压缩" : "上下文压缩未完成"}
     </p>
   );
 }
@@ -640,7 +574,6 @@ export function AiChatPage() {
       }
     }
   }, []);
-  const [notice, setNotice] = useState<string | null>(null);
   const [activeComposerSurface, setActiveComposerSurface] =
     useState<ComposerSurface>("primary");
   const [modelMenuSurface, setModelMenuSurface] = useState<ComposerSurface | null>(null);
@@ -649,14 +582,17 @@ export function AiChatPage() {
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const {
     activeTabId: activeCompanionTabId,
+    replyDraft, projectDraft,
     closeTab: closeCompanionTab,
     openTab: openCompanionTab,
+    previewFile,
     setActiveTabId: setActiveCompanionTabId,
     tabs: companionTabs,
     updateTab: updateCompanionTab,
   } = useAiChatCompanionTabs();
   const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">("closed");
   const companionOpen = companionView !== "closed";
+  useWorkspaceLease("/ai/chat", !!input || attachments.length > 0 || companionOpen || replyDraft.dirty || projectDraft.dirty || queuedMessages.length > 0 || Object.keys(activeTasks).length > 0);
   const companionSplit = companionView === "split";
   const companionExpanded = companionView === "expanded";
   const chatViewportRef = useRef<HTMLElement>(null);
@@ -676,9 +612,8 @@ export function AiChatPage() {
       focusSidebarToggle.current = false;
     }
   }, [companionOpen]);
-  const [imageGenerationOptions, setImageGenerationOptions] = useState({
-    ...defaultImageGenerationOptions,
-  });
+  const [imageModelId, setImageModelId] = useState<string | null>(null);
+  const [imageOptionsByModel, setImageOptionsByModel] = useState<Record<string, typeof defaultImageGenerationOptions>>({});
   const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const conversationScrollContextRef = useRef<ConversationScrollContext>(null);
@@ -724,7 +659,8 @@ export function AiChatPage() {
     () => selectableChatModels(modelsQuery.data ?? []),
     [modelsQuery.data],
   );
-  const groupedModels = useMemo(() => groupModelsByProvider(chatModels), [chatModels]);
+  const imageModels = useMemo(() => (modelsQuery.data ?? []).filter(candidate =>
+    candidate.purpose === "imageGeneration"), [modelsQuery.data]);
   const eligibleTranslationProviderConfigs = useMemo(
     () => eligibleTranslationProviders(translationSettingsQuery.data?.providers ?? []),
     [translationSettingsQuery.data?.providers],
@@ -783,12 +719,12 @@ export function AiChatPage() {
     chatModels.find((candidate) => candidate.isDefault) ??
     chatModels[0] ??
     null;
-  const imageModel =
-    (modelsQuery.data ?? []).find(
-      (candidate) => candidate.purpose === "imageGeneration" && candidate.isDefault,
-    ) ??
-    (modelsQuery.data ?? []).find((candidate) => candidate.purpose === "imageGeneration") ??
-    null;
+  const imageModel = resolveImageModel(imageModels, imageModelId);
+  const imageProtocol = imageModel?.config.imageProtocol ?? "openAi";
+  const imageOptionKey = imageModel ? imageModel.id + ":" + imageProtocol : "";
+  const imageGenerationOptions = imageOptionsByModel[imageOptionKey] ?? defaultImageGenerationOptions;
+  const imageGenerationControls = imageControlsFor(imageProtocol,
+    (imageModel?.config.extraBodyParameters ?? []).map(item => item.key));
   const activeCommand = composerCommand(activeCommandId);
   const reviewScope = activeCommandId !== "planMode"
     ? activeCommandId === "securityReview" ? input : securityReviewScope(input)
@@ -797,6 +733,9 @@ export function AiChatPage() {
     ? activeCommandId === "planMode" ? input.trim() : planModeInput(input)
     : null;
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
+  const pickerModel = isImageCommand ? imageModel : model;
+  const pickerModels = isImageCommand ? imageModels : chatModels;
+  const groupedModels = useMemo(() => groupModelsByProvider(pickerModels), [pickerModels]);
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
     () => matchingComposerCommands(commandQuery ?? ""),
@@ -810,29 +749,16 @@ export function AiChatPage() {
     () => activeExtraBodyControls(model?.config.extraBodyParameters ?? [], extraBodySelectionState),
     [extraBodySelectionState, model?.config.extraBodyParameters],
   );
-  const maxAttachments = isImageCommand ? maxImageEditAttachments : maxChatAttachments;
-  const maxAttachmentBytes = isImageCommand
-    ? maxImageEditAttachmentBytes
-    : maxChatAttachmentBytes;
-  const attachmentBytes = attachments.reduce((sum, item) => sum + item.file.size, 0);
-  const attachmentLimitExceeded =
-    attachments.length > maxAttachments || attachmentBytes > maxAttachmentBytes;
-  const attachmentLimitNear =
-    attachmentLimitExceeded ||
-    attachments.length >= Math.ceil(maxAttachments * attachmentWarningRatio) ||
-    attachmentBytes >= maxAttachmentBytes * attachmentWarningRatio;
-  const isUploading = attachments.some((item) => item.uploading);
-  const hasInvalidImageEditAttachment =
-    isImageCommand &&
-    attachments.some(
-      (item) => attachmentMediaKind(item.file.name, item.file.type) !== "image",
-    );
-  const hasUnsupportedImage =
-    !isImageCommand &&
-    attachments.some((item) =>
-      attachmentMediaKind(item.file.name, item.file.type) === "image",
-    ) &&
-    !model?.config.capabilities.supportsVision;
+  const imageSelectionScope = selected && imageModel ? selected.id + ":" + imageModel.id : null;
+  const imageSelectionState = imageSelectionScope ? extraBodySelectionsByScope[imageSelectionScope] ?? {} : {};
+  const imageExtraControls = activeExtraBodyControls(imageModel?.config.extraBodyParameters ?? [], imageSelectionState);
+  const pickerScope = isImageCommand ? imageSelectionScope : extraBodySelectionScope;
+  const providers = useQuery({ queryKey: ["ai", "providers"], queryFn: () => commandData(commands.listAiProviders()) });
+  const format = providers.data?.find(provider => provider.id === model?.providerId)?.apiFormat;
+  const usageFor = (files: File[]) => attachmentUsage(files.map(inputFile), isImageCommand, format, model?.config.capabilities.supportsVision);
+  const attachmentStatus = usageFor(attachments.map(item => item.file));
+  const [preparing, setPreparing] = useState(false);
+  const isUploading = preparing || attachments.some((item) => item.uploading);
   const activeTask = selected ? activeTasks[selected.id] : undefined;
   const pendingTask = selected ? pendingRef.current[selected.id] : undefined;
   const runningAgent = activeTask?.agentExecution ?? pendingTask?.agentExecution ?? false;
@@ -845,6 +771,24 @@ export function AiChatPage() {
       { content: input, modelConfigId: queuedModelId },
       activeAgentModelId === undefined ? queuedModelId : activeAgentModelId,
     );
+  const skill = !activeCommand && !translationMode && /\s/u.test(input.trimStart()) ? skillPrefix(input) : "";
+  const searchMode = !translationMode && (activeCommandId === "webSearch"
+    || (!activeCommandId && !isGenerating && input.trimStart().startsWith("/") && webSearchCommandInput(input).webSearchEnabled));
+  const searchSettings = useQuery({
+    queryKey: ["ai", "web-search-settings"],
+    queryFn: () => commandData(commands.getWebSearchSettings()),
+    enabled: searchMode,
+  });
+  const [engine, setEngine] = useState("default");
+  const [limitDraft, setLimitDraft] = useState<string | null>(null);
+  useEffect(() => {
+    setEngine("default");
+    setLimitDraft(null);
+  }, [selected?.id, searchMode]);
+  const engines = eligibleDefaultProviders(searchSettings.data?.providers ?? []);
+  const defaultEngine = searchSettings.data?.defaultProvider;
+  const searchProvider = engines.find(item => item.provider === engine)?.provider;
+  const searchLimit = limitDraft === null ? undefined : parseBoundedInteger(limitDraft, 1, 20);
   const skillQuery = selected?.agentMode && !activeCommand && !translationMode ? composerSkillQuery(input) : null;
   const skillMenuOpen = skillQuery !== null && !commandMenuDismissed && (!isGenerating || runningAgent);
   const installedSkills = useQuery({
@@ -997,7 +941,7 @@ export function AiChatPage() {
   }, []);
 
   const onScheduleChanged = useCallback((id: string) => {
-    void refreshConversations().catch(error => setNotice(errorMessage(error)));
+    void refreshConversations().catch(error => toast.error(errorMessage(error)));
     void queryClient.invalidateQueries({ queryKey: messageQueryKey(id) });
     if (id === selectedIdRef.current) setSubscriptionRevision(revision => revision + 1);
   }, [queryClient, refreshConversations]);
@@ -1026,7 +970,7 @@ export function AiChatPage() {
       setConversationNextCursor(page.nextCursor);
       setConversationHasMore(page.hasMore);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       conversationPageLoadingRef.current = false;
       setLoadingMoreConversations(false);
@@ -1135,11 +1079,10 @@ export function AiChatPage() {
   const handleStreamEvent = useCallback((event: AiChatStreamEvent) => {
     const { conversationId, payload } = event;
     if (!mountedRef.current || (stoppedTaskIdsRef.current.has(event.taskId) && payload.type !== "titleUpdated")) return;
-    if (payload.type !== "titleUpdated") {
-      const action = streamSequence.accept(event.taskId, event.sequence, payload.type === "started");
-      if (action === "resubscribe") setSubscriptionRevision(value => value + 1);
-      if (action !== "deliver") return;
-    }
+    // Title events consume a sequence while streaming, and can also arrive after completion.
+    const action = streamSequence.accept(event.taskId, event.sequence, payload.type === "started");
+    if (action === "resubscribe") setSubscriptionRevision(value => value + 1);
+    if (action !== "deliver" && payload.type !== "titleUpdated") return;
     if (payload.type === "started") {
       activeTasksRef.current = {
         ...activeTasksRef.current,
@@ -1159,7 +1102,7 @@ export function AiChatPage() {
             }
           })
           .catch((error) => {
-            if (mountedRef.current) setNotice(errorMessage(error));
+            if (mountedRef.current) toast.error(errorMessage(error));
           });
       }
       const pending = pendingRef.current[conversationId];
@@ -1204,6 +1147,7 @@ export function AiChatPage() {
           content: "",
           attachments: [],
           toolCalls: [],
+          mcpSelected: !!pending?.mcpSelected,
           webSearch: pending?.webSearchEnabled
             ? { query: pending.content, status: "searching", results: [] }
             : null,
@@ -1292,13 +1236,13 @@ export function AiChatPage() {
     }
     if (payload.type === "contextTrimmed") {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
-      setNotice(`本次请求为适配上下文窗口，已裁剪较早的 ${payload.turns} 轮对话。`);
+      toast.info(`本次请求为适配上下文窗口，已裁剪较早的 ${payload.turns} 轮对话。`);
       return;
     }
     if (payload.type === "contextCompressed") {
       if (activeTasksRef.current[conversationId]?.taskId !== event.taskId) return;
       if (payload.automatic) {
-        setNotice(`上下文接近模型上限，已自动压缩 ${payload.messages} 条较早消息。`);
+        toast.info(`上下文接近模型上限，已自动压缩 ${payload.messages} 条较早消息。`);
       }
       return;
     }
@@ -1378,7 +1322,7 @@ export function AiChatPage() {
       if (failedTask.generationKind === "chat" && payload.code !== "ai.cancelled") {
         showAiTextGenerationFailureToast(payload);
       } else if (payload.code !== "ai.cancelled") {
-        setNotice(payload.message);
+        toast.error(payload.message);
       }
       const failedAssistantId = failedTask.assistantMessageId;
       if (failedAssistantId) {
@@ -1397,7 +1341,7 @@ export function AiChatPage() {
     if (payload.type === "titleUpdated") {
       setSessions((current) =>
         current.map((session) =>
-          session.id === conversationId ? { ...session, title: payload.title } : session,
+          session.id === conversationId && session.title === "新会话" ? { ...session, title: payload.title } : session,
         ),
       );
     }
@@ -1454,7 +1398,7 @@ export function AiChatPage() {
         setLastActiveConversationId(restored);
       })
       .catch((error) => {
-        if (!cancelled) setNotice(errorMessage(error));
+        if (!cancelled) toast.error(errorMessage(error));
       })
       .finally(() => {
         if (!cancelled) setLoadingConversations(false);
@@ -1523,7 +1467,6 @@ export function AiChatPage() {
     const finished = new Promise<void>(resolve => { finishCreation = resolve; });
     creatingSessionRef.current = { groupId, finished };
     setCreatingSession(true);
-    setNotice(null);
     try {
       const session = await commandData(
         commands.createAiChatConversation(branch ?? {
@@ -1534,8 +1477,11 @@ export function AiChatPage() {
             chatModels.find((candidate) => candidate.isDefault)?.id ?? chatModels[0]?.id ?? null,
         }),
       );
-      if (!branch) queryClient.setQueryData<MessagePages>(messageQueryKey(session.id), emptyMessagePages());
-      setSessions((current) => [session, ...current]);
+      if (selectedIdRef.current === session.id) return session;
+      if (!branch && !session.messageCount) {
+        queryClient.setQueryData<MessagePages>(messageQueryKey(session.id), current => current ?? emptyMessagePages());
+      }
+      setSessions((current) => [session, ...current.filter(item => item.id !== session.id)]);
       if (projectIntent.current !== intent) return null;
       clearDraftAttachments(true);
       selectedIdRef.current = session.id;
@@ -1544,7 +1490,7 @@ export function AiChatPage() {
       setInput("");
       return session;
     } catch (error) {
-      if (intent === projectIntent.current) setNotice(errorMessage(error));
+      if (intent === projectIntent.current) toast.error(errorMessage(error));
       return null;
     } finally {
       finishCreation();
@@ -1569,7 +1515,6 @@ export function AiChatPage() {
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
     setLastActiveConversationId(conversationId, conversation.groupId ?? ungroupedContainerId);
-    setNotice(null);
   };
 
   const showConversationWorkspace = () => {
@@ -1605,7 +1550,7 @@ export function AiChatPage() {
       if (entry.resume) selectSession(entry.resume, project);
       else await createSession(project.id, intent);
     } catch (error) {
-      if (intent === projectIntent.current) setNotice(errorMessage(error));
+      if (intent === projectIntent.current) toast.error(errorMessage(error));
     }
   };
   const changeAgentScope = async (value: string) => {
@@ -1634,7 +1579,7 @@ export function AiChatPage() {
       if (!project) return;
       await openProject(project);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     }
   };
   const restoreProjectOnLoad = useEffectEvent((project: AiChatGroup, preferred: string | null) => {
@@ -1647,7 +1592,7 @@ export function AiChatPage() {
     replaceConversation(
       await commandData(commands.renameAiChatConversation({ conversationId: session.id, title })),
     );
-    void refreshConversations().catch((error) => setNotice(errorMessage(error)));
+    void refreshConversations().catch((error) => toast.error(errorMessage(error)));
   };
 
   const deleteSession = async (session: AiChatConversation) => {
@@ -1697,7 +1642,7 @@ export function AiChatPage() {
       commands.setAiChatConversationPinned({ conversationId: session.id, isPinned }),
     );
     replaceConversation(updated);
-    void refreshConversations().catch((error) => setNotice(errorMessage(error)));
+    void refreshConversations().catch((error) => toast.error(errorMessage(error)));
     return updated;
   };
 
@@ -1709,12 +1654,12 @@ export function AiChatPage() {
       commands.moveAiChatConversation({ conversationId: session.id, groupId }),
     );
     replaceConversation(updated);
-    void refreshConversations().catch((error) => setNotice(errorMessage(error)));
+    void refreshConversations().catch((error) => toast.error(errorMessage(error)));
     return updated;
   };
 
   const reportSidebarError = useCallback((error: unknown) => {
-    setNotice(errorMessage(error));
+    toast.error(errorMessage(error));
   }, []);
 
   const selectModel = async (modelId: string) => {
@@ -1732,93 +1677,91 @@ export function AiChatPage() {
           }),
         ),
       );
-      void refreshConversations().catch((error) => setNotice(errorMessage(error)));
+      void refreshConversations().catch((error) => toast.error(errorMessage(error)));
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     } finally {
       selectingChatModelRef.current = false;
       setSelectingChatModel(false);
     }
   };
 
-  const uploadFiles = async (files: File[]) => {
-    if (isGenerating || isUploading) return;
-    if (reviewScope !== null && files.length > 0) {
-      setNotice("请在输入框中指定审查范围。");
+  const uploadFiles = async (source: DroppedFiles) => {
+    if (isGenerating || isUploading || translating) return;
+    if (translationMode || activeCommand?.id === "contextCompression") {
+      toast.warning(translationMode ? "翻译仅支持输入文本。" : "压缩上下文时不能附带文件。");
+      return;
+    }
+    if (reviewScope !== null && (typeof source === "function" || source.length > 0)) {
+      toast.warning("请在输入框中指定审查范围。");
       return;
     }
     let target = selected;
     if (!target) target = await createSession(null);
     if (!target) return;
-    let count = attachmentsRef.current.length;
-    let total = attachmentsRef.current.reduce((sum, item) => sum + item.file.size, 0);
-    for (const file of files) {
-      const mediaType = inferAttachmentMediaType(file.name, file.type);
-      const mediaKind = attachmentMediaKind(file.name, file.type);
-      const supported = isImageCommand ? mediaKind === "image" : mediaKind !== null;
-      if (!supported || file.size > maxFileBytes) {
-        setNotice(
-          isImageCommand
-            ? `“${file.name}”不是支持的图片，或超过 5MB。`
-            : `“${file.name}”不是支持的图片/文本文件，或超过 5MB。`,
-        );
-        continue;
-      }
-      if (count >= maxAttachments || total + file.size > maxAttachmentBytes) {
-        setNotice(
-          isImageCommand
-            ? "图片编辑最多上传 4 张参考图，总容量不能超过 20MB。"
-            : "附件最多 8 个，总容量不能超过 40MB。",
-        );
-        break;
-      }
-      count += 1;
-      total += file.size;
-      const draft: DraftAttachment = {
-        localId: crypto.randomUUID(),
-        file,
-        previewUrl: mediaKind === "image" ? URL.createObjectURL(file) : null,
-        remote: null,
-        uploading: true,
-      };
-      discardedDraftsRef.current.delete(draft.localId);
-      setAttachments((current) => [...current, draft]);
-      try {
-        const remote = await commandData(
-          commands.uploadAiChatAttachment({
-            conversationId: target.id,
-            fileName: file.name,
-            mediaType,
-            dataBase64: await fileBase64(file),
-          }),
-        );
-        if (
-          !mountedRef.current ||
-          discardedDraftsRef.current.has(draft.localId) ||
-          selectedIdRef.current !== target.id
-        ) {
-          await commandData(
-            commands.removeAiChatAttachment({ attachmentId: remote.id }),
-          ).catch(() => undefined);
-          if (mountedRef.current) {
-            setAttachments((current) =>
-              current.filter((item) => item.localId !== draft.localId),
-            );
-          }
+    const accepted = attachmentsRef.current.map(item => item.file);
+    setPreparing(true);
+    try {
+      const files = typeof source === "function" ? [await source()] : source;
+      for (const file of files) {
+        if (!mountedRef.current || selectedIdRef.current !== target.id) return;
+        const mediaType = inferAttachmentMediaType(file.name, file.type);
+        const mediaKind = attachmentMediaKind(file.name, file.type);
+        const { warning } = usageFor([...accepted, file]);
+        if (warning) {
+          toast.warning(warning);
           continue;
         }
-        setAttachments((current) =>
-          current.map((item) =>
-            item.localId === draft.localId ? { ...item, remote, uploading: false } : item,
-          ),
-        );
-      } catch (error) {
-        count -= 1;
-        total -= file.size;
-        if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
-        setAttachments((current) => current.filter((item) => item.localId !== draft.localId));
-        setNotice(errorMessage(error));
+        accepted.push(file);
+        const draft: DraftAttachment = {
+          localId: crypto.randomUUID(),
+          file,
+          previewUrl: mediaKind === "image" ? URL.createObjectURL(file) : null,
+          remote: null,
+          uploading: true,
+        };
+        discardedDraftsRef.current.delete(draft.localId);
+        setAttachments((current) => [...current, draft]);
+        try {
+          const remote = await commandData(
+            commands.uploadAiChatAttachment({
+              conversationId: target.id,
+              fileName: file.name,
+              mediaType,
+              dataBase64: await fileBase64(file),
+            }),
+          );
+          if (
+            !mountedRef.current ||
+            discardedDraftsRef.current.has(draft.localId) ||
+            selectedIdRef.current !== target.id
+          ) {
+            await commandData(
+              commands.removeAiChatAttachment({ attachmentId: remote.id }),
+            ).catch(() => undefined);
+            if (mountedRef.current) {
+              setAttachments((current) =>
+                current.filter((item) => item.localId !== draft.localId),
+              );
+            }
+            continue;
+          }
+          setAttachments((current) =>
+            current.map((item) =>
+              item.localId === draft.localId ? { ...item, remote, uploading: false } : item,
+            ),
+          );
+        } catch (error) {
+          accepted.pop();
+          if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+          setAttachments((current) => current.filter((item) => item.localId !== draft.localId));
+          toast.error(errorMessage(error));
+        }
       }
+    } catch (error) {
+      if (mountedRef.current) toast.error(errorMessage(error));
+    } finally {
+      if (mountedRef.current) setPreparing(false);
     }
   };
 
@@ -1830,7 +1773,7 @@ export function AiChatPage() {
 
   const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (
-      activeCommand?.allowsAttachments === false ||
+      activeCommand?.allowsAttachments === false || translationMode ||
       reviewScope !== null ||
       isGenerating ||
       translating ||
@@ -1838,7 +1781,7 @@ export function AiChatPage() {
     ) {
       return;
     }
-    const files = pastedImageFiles(event.clipboardData);
+    const files = pastedAttachmentFiles(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     await uploadFiles(files);
@@ -1854,7 +1797,17 @@ export function AiChatPage() {
       if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
       setAttachments((current) => current.filter((item) => item.localId !== attachment.localId));
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
+    }
+  };
+
+  const clearAttachments = async () => {
+    if (isUploading) return;
+    setPreparing(true);
+    try {
+      for (const item of attachments) await removeAttachment(item);
+    } finally {
+      if (mountedRef.current) setPreparing(false);
     }
   };
 
@@ -1868,7 +1821,7 @@ export function AiChatPage() {
         copyResetTimerRef.current = null;
       }, 1_500);
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     }
   };
 
@@ -1889,12 +1842,11 @@ export function AiChatPage() {
         settings?.defaultTargetLanguage ?? "",
       );
       if (!config) {
-        setNotice("没有可用的翻译供应商，请先完成配置、测试并启用供应商。");
+        toast.warning("没有可用的翻译供应商，请先完成配置、测试并启用供应商。");
         return;
       }
       setTranslating(true);
       setRegeneratingTranslationMessageId(message.id);
-      setNotice(null);
       try {
         const updated = await commandData(
           commands.regenerateAiChatTranslation({
@@ -1914,7 +1866,7 @@ export function AiChatPage() {
         );
         toast.success("已重新生成");
       } catch (error) {
-        setNotice(errorMessage(error));
+        toast.error(errorMessage(error));
       } finally {
         setTranslating(false);
         setRegeneratingTranslationMessageId(null);
@@ -1936,7 +1888,6 @@ export function AiChatPage() {
     const startedAt = Date.now();
     generationStartsRef.current.delete(message.id);
     markStarting(selected.id, true);
-    setNotice(null);
     mapCachedMessages(queryClient, selected.id, (candidate) =>
       candidate.id === message.id
         ? {
@@ -1963,14 +1914,16 @@ export function AiChatPage() {
         content: "",
         attachmentIds: [],
         regenerateAssistantMessageId: message.id,
+        modelConfigId: generationKind === "imageGeneration" ? imageModel?.id ?? null : null,
         webSearchEnabled: generationKind === "chat" && message.webSearch !== null,
+        ...(generationKind === "chat" && message.webSearch?.options ? { webSearchOptions: message.webSearch.options } : {}),
         generationKind,
         contextCompression: false,
         mcpPluginIds: generationKind === "chat" && !message.webSearch ? selectedMcpPluginIds : [],
         commandPermission,
         extraBodySelections: generationKind === "chat"
           ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState)
-          : [],
+          : buildExtraBodySelections(imageExtraControls, imageSelectionState),
         imageGenerationOptions: generationKind === "imageGeneration"
           ? imageGenerationOptions
           : null,
@@ -1991,7 +1944,7 @@ export function AiChatPage() {
             }
           })
           .catch((error) => {
-            if (mountedRef.current) setNotice(errorMessage(error));
+            if (mountedRef.current) toast.error(errorMessage(error));
           });
       }
     } catch (error) {
@@ -2014,7 +1967,7 @@ export function AiChatPage() {
               : { code: "ipc.unexpected_error", message, retryable: false },
           );
         } else {
-          setNotice(message);
+          toast.error(message);
         }
       }
     }
@@ -2035,9 +1988,7 @@ export function AiChatPage() {
     setTranslationProvider(preferred?.provider ?? null);
     setTranslationTargetLanguage(preferredTarget);
     if (eligibleTranslationProviderConfigs.length === 0) {
-      setNotice("请先在设置 > AI > 翻译配置中启用一个测试成功的供应商。");
-    } else {
-      setNotice(null);
+      toast.warning("请先在设置 > AI > 翻译配置中启用一个测试成功的供应商。");
     }
   };
 
@@ -2050,7 +2001,6 @@ export function AiChatPage() {
       setInput("");
       setPromptPickerOpen(false);
       setMcpPickerOpen(true);
-      setNotice(null);
       return;
     }
     setMcpPickerOpen(false);
@@ -2061,7 +2011,6 @@ export function AiChatPage() {
       setSelectedCommandId(null);
       setInput("");
       setPromptPickerOpen(true);
-      setNotice(null);
       return;
     }
     setPromptPickerOpen(false);
@@ -2073,7 +2022,6 @@ export function AiChatPage() {
     setTranslationMode(false);
     if (command.id === "securityReview" || command.id === "planMode") {
       pendingComposerFocusRef.current = activeComposerSurface;
-      setNotice(null);
     }
     setActiveCommandId(command.id);
     setCommandMenuDismissed(false);
@@ -2088,21 +2036,20 @@ export function AiChatPage() {
     setPromptPickerOpen(false);
     pendingComposerFocusRef.current = activeComposerSurface;
     setInput(prompt.content);
-    setNotice(null);
   };
 
   const selectSkill = (id: string) => {
     setCommandMenuDismissed(true);
     setSelectedSkillId(null);
     setInput("$" + id + " ");
-    setNotice(null);
     pendingComposerFocusRef.current = activeComposerSurface;
   };
 
   const composerPreferences = useComposerPreferences(selectedMessages,
-    !!model && !!selected && !input && !isGenerating && !translating && !translationMode
-    && !activeCommand && !attachments.length && !commandMenuOpen && !skillMenuOpen && !promptPickerOpen && !mcpPickerOpen,
-    setInput);
+    pathname === "/ai/chat" && workspaceView === "conversation" && !!model && !!selected
+    && !input && !isGenerating && !translating && !translationMode && !activeCommand
+    && !attachments.length && !commandMenuOpen && !skillMenuOpen && !promptPickerOpen && !mcpPickerOpen,
+    setInput, model?.id, selected?.id ?? null);
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || composerPreferences.handleSuggestion(event)) return;
@@ -2159,6 +2106,11 @@ export function AiChatPage() {
         return;
       }
     }
+    if (skill && event.key === "Backspace" && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
+      event.preventDefault();
+      setInput(input.slice(skill.length));
+      return;
+    }
     if ((activeCommand || translationMode) && !input && event.key === "Backspace") {
       event.preventDefault();
       setActiveCommandId(null);
@@ -2177,7 +2129,7 @@ export function AiChatPage() {
     channel.onmessage = handleStreamEvent;
     const pending: PendingMessage = {
       startedAt: Date.now(), content, modelConfigId: request.modelConfigId ?? null, attachments: remoteAttachments,
-      generationKind, webSearchEnabled, contextCompression, agentExecution,
+      generationKind, webSearchEnabled, contextCompression, agentExecution, mcpSelected: !!request.mcpPluginIds?.length,
     };
     pendingRef.current[conversationId] = pending;
     markStarting(conversationId, true);
@@ -2287,16 +2239,19 @@ export function AiChatPage() {
           extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
         });
         setInput("");
-        setNotice(null);
-      } catch (error) { setNotice(errorMessage(error)); }
+      } catch (error) { toast.error(errorMessage(error)); }
       return;
     }
     if (isGenerating) return;
     const forcedCompression = override?.forceContextCompression === true;
     if (translationMode && !forcedCompression) {
+      if (attachments.length) {
+        toast.warning("翻译仅支持输入文本，请先移除附件。");
+        return;
+      }
       if (!selected) {
         void createSession(null);
-        setNotice("正在创建会话，请稍后再次翻译。");
+        toast.warning("正在创建会话，请稍后再次翻译。");
         return;
       }
       const provider = eligibleTranslationProviderConfigs.find(
@@ -2304,22 +2259,21 @@ export function AiChatPage() {
       );
       const content = input.trim();
       if (!provider) {
-        setNotice("没有可用的翻译供应商，请先完成配置、测试并启用供应商。");
+        toast.warning("没有可用的翻译供应商，请先完成配置、测试并启用供应商。");
         return;
       }
       if (!translationTargetLanguage) {
-        setNotice("请选择目标语言。");
+        toast.warning("请选择目标语言。");
         return;
       }
       if (!content) return;
       if ([...content].length > provider.capabilities.maxTextLength) {
-        setNotice(
+        toast.warning(
           `原文超过${translationProviderLabel(provider.provider)}的单次最大长度 ${provider.capabilities.maxTextLength} 个字符。`,
         );
         return;
       }
       setTranslating(true);
-      setNotice(null);
       setInput("");
       keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
       let userMessageStored = false;
@@ -2355,7 +2309,7 @@ export function AiChatPage() {
         if (!userMessageStored) {
           setInput(content);
         }
-        setNotice(errorMessage(error));
+        toast.error(errorMessage(error));
       } finally {
         setTranslating(false);
       }
@@ -2372,44 +2326,27 @@ export function AiChatPage() {
     const securityReview = !contextCompression && reviewScope !== null;
     const planning = !contextCompression && planInput !== null;
     if (planning && !planInput) {
-      setNotice("请输入需要规划的目标或问题。");
+      toast.warning("请输入需要规划的目标或问题。");
       return;
     }
     if (securityReview && attachments.length > 0) {
-      setNotice("代码安全审查使用输入框中的文本，请先移除附件。");
+      toast.warning("代码安全审查使用输入框中的文本，请先移除附件。");
       return;
     }
     if (contextCompression && !forcedCompression && attachments.length > 0) {
-      setNotice("压缩上下文时不能附带文件，请先移除当前附件。");
+      toast.warning("压缩上下文时不能附带文件，请先移除当前附件。");
       return;
     }
     if (generationKind === "chat" && !model) {
-      setNotice("请先在模型池中配置一个对话模型。");
+      toast.warning("请先在模型池中配置一个对话模型。");
       return;
     }
     if (generationKind === "imageGeneration" && !imageModel) {
-      setNotice("请先在模型池中配置一个图像生成模型。");
+      toast.warning(imageModelId ? "已选生图模型不可用，请重新选择。" : "请先在模型池中配置一个图像生成模型。");
       return;
     }
-    if (!contextCompression && attachmentLimitExceeded) {
-      setNotice(
-        generationKind === "imageGeneration"
-          ? "图片编辑最多上传 4 张参考图，总容量不能超过 20MB。"
-          : "附件超过 8 个或 40MB，请移除附件后再发送。",
-      );
-      return;
-    }
-    if (
-      generationKind === "imageGeneration" &&
-      attachments.some(
-        (item) => attachmentMediaKind(item.file.name, item.file.type) !== "image",
-      )
-    ) {
-      setNotice("图片编辑仅支持 PNG、JPEG、WebP 或 GIF 图片。");
-      return;
-    }
-    if (!contextCompression && hasUnsupportedImage) {
-      setNotice("当前模型不支持图片，请更换多模态模型或移除图片附件。");
+    if (!contextCompression && attachmentStatus.warning) {
+      toast.warning(attachmentStatus.warning);
       return;
     }
     const commandInput = contextCompression
@@ -2425,8 +2362,20 @@ export function AiChatPage() {
       && (activeCommand?.id === "webSearch" || commandInput.webSearchEnabled);
     const content = commandInput.content;
     const remoteAttachments = contextCompression ? [] : attachments.flatMap((item) => (item.remote ? [item.remote] : []));
+    if (webSearchEnabled && remoteAttachments.some(file => file.mediaType === "application/x-toolbox-binary")) {
+      toast.warning("此二进制文件需要 Agent 工具读取，请退出联网搜索命令或移除附件。");
+      return;
+    }
+    if (webSearchEnabled && engine !== "default" && !searchProvider) {
+      toast.warning("所选搜索引擎不可用，请重新选择。");
+      return;
+    }
+    if (webSearchEnabled && searchLimit === null) {
+      toast.warning("来源保留条数须为 1 到 20 的整数。");
+      return;
+    }
     if (webSearchEnabled && !content) {
-      setNotice("请在网络搜索命令后补充问题。");
+      toast.warning("请在网络搜索命令后补充问题。");
       return;
     }
     if (!content && remoteAttachments.length === 0) return;
@@ -2434,29 +2383,35 @@ export function AiChatPage() {
       && !securityReview && !planning && !webSearchEnabled;
     const request: StartAiChatGenerationRequest = {
       conversationId: selected.id, content,
-      modelConfigId: agentExecution ? queuedModelId : null,
+      modelConfigId: generationKind === "imageGeneration" ? imageModel?.id ?? null : agentExecution ? queuedModelId : null,
       attachmentIds: remoteAttachments.map(attachment => attachment.id), regenerateAssistantMessageId: null,
       webSearchEnabled, generationKind, contextCompression,
+      ...(webSearchEnabled && (searchProvider || searchLimit != null) ? {
+        webSearchOptions: {
+          ...(searchProvider && { provider: searchProvider }),
+          ...(searchLimit != null && { resultLimit: searchLimit }),
+        },
+      } : {}),
       mcpPluginIds: agentExecution ? selectedMcpPluginIds : [],
       commandPermission,
-      extraBodySelections: generationKind === "chat" && !contextCompression
+      extraBodySelections: generationKind === "imageGeneration" ? buildExtraBodySelections(imageExtraControls, imageSelectionState)
+        : generationKind === "chat" && !contextCompression
         ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState) : [],
       imageGenerationOptions: generationKind === "imageGeneration" ? imageGenerationOptions : null,
     };
     if (!forcedCompression) {
       setInput("");
       clearDraftAttachments(false);
-      setActiveCommandId(null);
+      if (!isImageCommand) setActiveCommandId(null);
       setTranslationMode(false);
     }
-    setNotice(null);
     keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
     try {
       await startMessage(request, remoteAttachments, agentExecution);
     } catch (error) {
       if (!isCancellationError(error)) {
         if (generationKind === "chat") showStartFailure(error);
-        else setNotice(errorMessage(error));
+        else toast.error(errorMessage(error));
       }
     }
   };
@@ -2466,7 +2421,7 @@ export function AiChatPage() {
     setCommandMenuDismissed(true);
     setPromptPickerOpen(false);
     if (!openCompanionTab(kind, reuseExisting)) {
-      setNotice(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
+      toast.warning(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
       return;
     }
     setCompanionView((view) => view === "closed" ? "split" : view);
@@ -2494,9 +2449,17 @@ export function AiChatPage() {
     setCompanionView((view) => view === "closed" ? "split" : view);
   };
 
+  const previewReplyFile = useCallback((conversationId: string, path: string) => {
+    if (!previewFile(conversationId, path)) {
+      throw new Error(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
+    }
+    setCompanionView(view => view === "closed" ? "split" : view);
+  }, [previewFile]);
+
   const replyContextActions = {
     fileConversationId: selected?.id ?? null,
     onAppendToComposer: appendSelectionToComposer,
+    onPreviewFile: previewReplyFile,
     onOpenSideBrowser: (url: string) => openReplyCompanion("browser", url),
     onAskSideChat: (text: string) => openReplyCompanion("chat", text),
   };
@@ -2524,7 +2487,7 @@ export function AiChatPage() {
         settledTask?.taskId,
         settledTask?.assistantMessageId,
       );
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     }
   };
 
@@ -2567,7 +2530,7 @@ export function AiChatPage() {
       await messagesQuery.fetchPreviousPage();
     } catch (error) {
       pendingScrollAnchorRef.current = null;
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     }
   }, [
     conversationViewport,
@@ -2612,7 +2575,7 @@ export function AiChatPage() {
     ) ?? null;
     const translationTargetLanguages =
       selectedTranslationConfig?.capabilities.targetLanguages ?? [];
-    const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? null;
+    const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? (skill.trim() || null);
     const planMessage = selected && !startingIds.has(selected.id)
       && (!activeTask || activeTask.assistantMessageId === latestAssistantMessage?.id)
       ? latestAssistantMessage?.sourceReply ?? latestAssistantMessage : null;
@@ -2622,11 +2585,23 @@ export function AiChatPage() {
         ref={surface === "primary" ? primaryComposerRef : sideComposerRef}
         onSubmit={send}
         onFocusCapture={() => setActiveComposerSurface(surface)}
-        {...externalFileDropHandlers(uploadFiles, !isGenerating && !isUploading)}
+        {...composerDropHandlers(uploadFiles, text => {
+          try {
+            setInput(appendReplySelection(input, text));
+            pendingComposerFocusRef.current = surface;
+            setActiveComposerSurface(surface);
+          } catch (error) { toast.warning(errorMessage(error)); }
+        }, !isGenerating && !isUploading && !translating)}
       >
         {attachments.length > 0 && (
           <div className="ai-chat-composer__attachments">
             <Attachments variant="grid">
+              {attachments.length > 3 && (
+                <button type="button" className="ai-chat-clear-attachments" aria-label="清空附件" title="清空附件"
+                  disabled={isUploading} onClick={() => void clearAttachments()}>
+                  <ListX size={17} />
+                </button>
+              )}
               {attachments.map((attachment) => {
                 const data: AttachmentData = {
                   id: attachment.localId,
@@ -2640,7 +2615,7 @@ export function AiChatPage() {
                   ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),
                 };
                 const interactionProps = {
-                  ...(attachment.uploading
+                  ...(attachment.uploading || preparing
                     ? {}
                     : { onRemove: () => void removeAttachment(attachment) }),
                 };
@@ -2657,16 +2632,9 @@ export function AiChatPage() {
                 );
               })}
             </Attachments>
-            {attachmentLimitNear && (
-              <span
-                className={`ai-chat-attachment-size${attachmentLimitExceeded ? " is-exceeded" : ""}`}
-              >
-                附件 {attachments.length} / {maxAttachments} · {(attachmentBytes / 1024 / 1024).toFixed(1)} / {maxAttachmentBytes / 1024 / 1024} MB
-              </span>
-            )}
+            {attachmentStatus.near && <span className="ai-chat-attachment-size">{attachmentStatus.label}</span>}
           </div>
         )}
-        {notice && <p className="ai-chat-notice">{notice}</p>}
         <ComposerCommandMenu
           commands={commandMatches}
           skillPicker={surfaceSkillMenuOpen ? {
@@ -2688,7 +2656,7 @@ export function AiChatPage() {
           listId={commandMenuListId}
           matchComposerWidth={surfacePromptPickerOpen || surfaceMcpPickerOpen}
           composerAnchorRef={surface === "primary" ? primaryComposerRef : sideComposerRef}
-          anchorToComposer={surfaceMcpPickerOpen}
+          anchorToComposer={surfaceMcpPickerOpen || surfaceSkillMenuOpen}
           onOpenChange={(open) => {
             if (open) setActiveComposerSurface(surface);
             if (!open) {
@@ -2705,52 +2673,37 @@ export function AiChatPage() {
           <div
             className="ai-chat-composer__input"
             data-command={commandLabel ?? undefined}
-            style={commandLabel
-              ? {
-                  "--ai-chat-command-label-width": `${[...commandLabel].length}em`,
-                } as CSSProperties
-              : undefined}
           >
-            {(activeCommand || translationMode) && (
-              <span className="ai-chat-command-token">
-                {translationMode ? (
-                  <Languages aria-hidden="true" size={18} />
-                ) : activeCommand ? (
-                  <ComposerCommandIcon id={activeCommand.id} />
-                ) : null}
-                {commandLabel}
+            {(activeCommand || translationMode || skill) && (
+              <span className="ai-chat-command-token" title={commandLabel ?? undefined}>
+                {translationMode ? <Languages aria-hidden="true" size={18} />
+                  : activeCommand ? <ComposerCommandIcon id={activeCommand.id} /> : <Sparkles size={18} />}
+                <span>{commandLabel}</span>
               </span>
             )}
             <textarea
               ref={(node) => {
                 composerTextareaRefs.current[surface] = node;
-                node?.parentElement?.toggleAttribute("data-scrolled", node.scrollTop > 0);
               }}
               aria-autocomplete={surfaceComposerMenuOpen ? "list" : undefined}
               aria-controls={surfaceComposerMenuOpen ? commandMenuListId : undefined}
               aria-expanded={surfaceComposerMenuOpen}
               aria-haspopup={surfaceMcpPickerOpen ? "dialog" : "listbox"}
               role="combobox"
-              value={input}
+              value={input.slice(skill.length)}
               onChange={(event) => {
                 setActiveComposerSurface(surface);
-                if (/^\/mcp$/iu.test(event.target.value.trim()) && !isGenerating) {
+                if (!skill && /^\/mcp$/iu.test(event.target.value.trim()) && !isGenerating) {
                   const command = composerCommand("mcp");
                   if (command) selectComposerCommand(command);
                   return;
                 }
-                setInput(event.target.value);
+                setInput(skill + event.target.value);
                 setCommandMenuDismissed(false);
                 setPromptPickerOpen(false);
                 setMcpPickerOpen(false);
               }}
               onPaste={(event) => void pasteAttachments(event)}
-              onScroll={(event) => {
-                event.currentTarget.parentElement?.toggleAttribute(
-                  "data-scrolled",
-                  event.currentTarget.scrollTop > 0,
-                );
-              }}
               placeholder={composerPreferences.placeholder ?? (runningAgent ? (steerOnSubmit ? "输入给当前 Agent 的补充消息…" : "输入下一条排队消息…") : translationMode
                 ? "输入需要翻译的原文…"
                 : activeCommand
@@ -2775,13 +2728,12 @@ export function AiChatPage() {
                 reviewScope !== null ||
                 isGenerating ||
                 translating ||
-                isUploading ||
-                attachments.length >= maxAttachments ||
-                attachmentBytes >= maxAttachmentBytes
+                isUploading || translationMode
               }
-              aria-label="添加附件"
+              aria-label={preparing ? "正在处理附件" : "添加附件"}
+              aria-busy={preparing}
             >
-              <Paperclip size={16} />
+              {preparing ? <LoaderCircle className="is-spinning" size={16} /> : <Paperclip size={16} />}
             </button>
             <input
               ref={surfaceFileInputRef}
@@ -2789,8 +2741,8 @@ export function AiChatPage() {
               multiple
               hidden
               accept={isImageCommand
-                ? IMAGE_ATTACHMENT_INPUT_ACCEPT
-                : CHAT_ATTACHMENT_INPUT_ACCEPT}
+                ? EDIT_ATTACHMENT_INPUT_ACCEPT
+                : chatAttachmentAccept(format)}
               onChange={(event) => void changeAttachments(event)}
             />
             {selected?.agentMode && !translationMode && (
@@ -2886,27 +2838,6 @@ export function AiChatPage() {
                     </SelectContent>
                   </Select>
                 </>
-              ) : isImageCommand ? (
-                <button
-                  disabled
-                  type="button"
-                  title={imageModel
-                    ? `${imageModel.displayName}；生图命令使用图像生成模型池的默认模型`
-                    : "未配置生图模型；生图命令使用图像生成模型池的默认模型"}
-                >
-                  {imageModel ? (
-                    <AiEntityIcon
-                      icon={imageModel.icon ?? imageModel.providerIcon}
-                      kind="model"
-                      size={15}
-                    />
-                  ) : (
-                    <ImagePlus size={15} />
-                  )}
-                  <span className="ai-chat-model__name">
-                    {imageModel?.displayName ?? "未配置生图模型"}
-                  </span>
-                </button>
               ) : (
                 <ModelSelector
                   open={modelMenuSurface === surface}
@@ -2918,12 +2849,12 @@ export function AiChatPage() {
                   <ModelSelectorTrigger asChild>
                     <button
                       type="button"
-                      disabled={selectingChatModel || (isGenerating && !runningAgent) || !selected}
-                      title={runningAgent ? "选择下一条消息的模型" : model?.displayName ?? "选择模型"}
+                      disabled={isImageCommand ? isGenerating : selectingChatModel || (isGenerating && !runningAgent) || !selected}
+                      title={isImageCommand ? "选择生图模型" : runningAgent ? "选择下一条消息的模型" : pickerModel?.displayName ?? "选择模型"}
                     >
-                      {model ? (
+                      {pickerModel ? (
                         <AiEntityIcon
-                          icon={model.icon ?? model.providerIcon}
+                          icon={pickerModel.icon ?? pickerModel.providerIcon}
                           kind="model"
                           size={15}
                         />
@@ -2931,21 +2862,21 @@ export function AiChatPage() {
                         <Sparkles size={15} />
                       )}
                       <span className="ai-chat-model__name">
-                        {model?.displayName ?? "选择模型"}
+                        {pickerModel?.displayName ?? (isImageCommand ? "选择生图模型" : "选择模型")}
                       </span>
                       <ChevronDown size={14} />
                     </button>
                   </ModelSelectorTrigger>
-                  <ModelSelectorContent title="选择对话模型">
+                  <ModelSelectorContent title={isImageCommand ? "选择生图模型" : "选择对话模型"}>
                     <ModelSelectorInput placeholder="搜索供应商或模型…" />
                     <ModelSelectorList>
                       <ModelSelectorEmpty>
-                        {chatModels.length === 0 ? (
+                        {pickerModels.length === 0 ? (
                           <Link
                             to="/settings/ai/models"
                             onClick={() => setModelMenuSurface(null)}
                           >
-                            没有文本或多模态模型，前往模型池配置
+                            {isImageCommand ? "没有生图模型，前往模型池配置" : "没有文本或多模态模型，前往模型池配置"}
                           </Link>
                         ) : (
                           "没有匹配模型"
@@ -2961,7 +2892,12 @@ export function AiChatPage() {
                                 candidate.displayName,
                                 candidate.modelId,
                               ]}
-                              onSelect={() => void selectModel(candidate.id)}
+                              onSelect={() => {
+                                if (isImageCommand) {
+                                  setImageModelId(candidate.id);
+                                  setModelMenuSurface(null);
+                                } else void selectModel(candidate.id);
+                              }}
                               value={candidate.id}
                             >
                               <AiEntityIcon
@@ -2979,7 +2915,7 @@ export function AiChatPage() {
                                 className="ai-element-model-selector__selection"
                                 aria-hidden="true"
                               >
-                                {candidate.id === model?.id && <Check size={14} />}
+                                {candidate.id === pickerModel?.id && <Check size={14} />}
                               </span>
                             </ModelSelectorItem>
                           ))}
@@ -2990,7 +2926,38 @@ export function AiChatPage() {
                 </ModelSelector>
               )}
             </div>
-            {translationMode ? null : isImageCommand ? (
+            {searchMode && <>
+              <Select value={engine} onValueChange={setEngine} disabled={searchSettings.isPending || isGenerating}>
+                <SelectTrigger size="sm" className="ai-chat-command-permission" aria-label="搜索引擎"
+                  title={searchSettings.isError ? "搜索设置读取失败" : "本次搜索引擎"}>
+                  <SelectValue placeholder="选择搜索引擎" />
+                </SelectTrigger>
+                <SelectContent side="top" align="start">
+                  <SelectItem value="default">{defaultEngine ? providerLabel(defaultEngine) + "（默认）" : "请选择引擎"}</SelectItem>
+                  {engines.filter(item => item.provider !== defaultEngine).map(item => <SelectItem value={item.provider} key={item.provider}>
+                    {providerLabel(item.provider)}
+                  </SelectItem>)}
+                  {!engines.length && <SelectItem value="unavailable" disabled>请先在设置中启用搜索引擎</SelectItem>}
+                </SelectContent>
+              </Select>
+              <label className="ai-chat-search-limit" title="本次保留 1–20 条搜索结果，实际引用数量取决于可用来源和模型上下文">
+                来源
+                <input type="number" inputMode="numeric" min={1} max={20} step={1} required
+                  aria-label="来源保留条数" aria-invalid={searchLimit === null}
+                  disabled={!searchSettings.data || isGenerating}
+                  value={limitDraft ?? searchSettings.data?.resultLimit ?? ""}
+                  onChange={event => setLimitDraft(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === "Escape") setLimitDraft(null);
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      composerTextareaRefs.current[surface]?.focus();
+                    }
+                  }} />
+                条
+              </label>
+            </>}
+            {!translationMode && isImageCommand && (
               <ComposerParameterControls
                 controls={imageGenerationControls}
                 selectedItemIds={(control) => selectedImageGenerationOption(
@@ -2998,33 +2965,34 @@ export function AiChatPage() {
                   control.controlId,
                 )}
                 onChange={(controlId, selectedItemIds) => {
-                  setImageGenerationOptions((current) => updateImageGenerationOption(
-                    current,
-                    controlId,
-                    selectedItemIds[0],
-                  ));
+                  setImageOptionsByModel(current => ({
+                    ...current,
+                    [imageOptionKey]: updateImageGenerationOption(current[imageOptionKey] ?? defaultImageGenerationOptions,
+                      controlId, selectedItemIds[0]),
+                  }));
                 }}
               />
-            ) : (
+            )}
+            {!translationMode && (
               <ComposerParameterControls
-                controls={extraBodyControls}
+                controls={isImageCommand ? imageExtraControls : extraBodyControls}
                 selectedItemIds={(control) => effectiveExtraBodySelectedItemIds(
                   control,
-                  extraBodySelectionState[control.controlId],
+                  (isImageCommand ? imageSelectionState : extraBodySelectionState)[control.controlId],
                 )}
                 onChange={(controlId, selectedItemIds) => {
-                  if (!extraBodySelectionScope) return;
+                  if (!pickerScope) return;
                   setExtraBodySelectionsByScope((current) => {
                     const next = {
                       ...current,
-                      [extraBodySelectionScope]: {
-                        ...(current[extraBodySelectionScope] ?? {}),
+                      [pickerScope]: {
+                        ...(current[pickerScope] ?? {}),
                         [controlId]: selectedItemIds,
                       },
                     };
                     const scopes = Object.keys(next);
                     if (scopes.length > maxExtraBodySelectionScopes) {
-                      const oldest = scopes.find((scope) => scope !== extraBodySelectionScope);
+                      const oldest = scopes.find((scope) => scope !== pickerScope);
                       if (oldest) delete next[oldest];
                     }
                     return next;
@@ -3077,10 +3045,7 @@ export function AiChatPage() {
                     )) ||
                   isUploading ||
                   translating ||
-                  planInput === "" ||
-                  attachmentLimitExceeded ||
-                  hasInvalidImageEditAttachment ||
-                  hasUnsupportedImage
+                  planInput === ""
                 )}
               >
                 <SendHorizontal size={16} />
@@ -3192,7 +3157,7 @@ export function AiChatPage() {
       )}
       <main className="ai-chat-main" ref={chatViewportRef}>
         {workspaceView === "schedules" ? (
-          <AiSchedules schedules={schedules} models={chatModels} model={model} parameters={extraBodySelectionState}
+          <AiSchedules onClose={showConversationWorkspace} schedules={schedules} models={chatModels} model={model} parameters={extraBodySelectionState}
             onOpen={async id => {
               try {
                 const page = await commandData(commands.listAiChatConversations({ cursor: null, includeConversationId: id, limit: 1 }));
@@ -3204,6 +3169,7 @@ export function AiChatPage() {
             }} />
         ) : workspaceView === "creations" ? (
           <GeneratedImageHistory
+            onClose={showConversationWorkspace}
             onOpenConversation={(conversation) => {
               showConversationWorkspace();
               selectSession(conversation);
@@ -3223,6 +3189,10 @@ export function AiChatPage() {
                   <h1>{selected?.title ?? "选择或新建会话"}</h1>
                 </div>
                 <div className="ai-chat-main__header-actions">
+                  {pathname === "/ai/chat" && workspaceView === "conversation" && (
+                    <ChatArtifactsButton key={selected?.id} conversationId={selected?.id}
+                      pageSize={messagePageSize} latest={storedMessages.at(-1)} />
+                  )}
                   {!companionOpen && sidebarToggle}
                 </div>
               </header>
@@ -3242,6 +3212,7 @@ export function AiChatPage() {
           <Conversation
             key={selectedId ?? "empty"}
             className="ai-chat-conversation"
+            data-reply-preview-boundary
             contextRef={conversationScrollContextRef}
             initial="instant"
             resize="smooth"
@@ -3272,7 +3243,7 @@ export function AiChatPage() {
                 />
               ) : selectedMessages.length === 0 && !startingIds.has(selected.id) ? (
                 <ConversationEmptyState
-                  description="可上传图片、文本或代码文件，模型工具会按配置自动启用。"
+                  description="可上传图片、文档、表格或代码，支持的格式取决于当前模型和接口。"
                   icon={<Bot size={28} />}
                   title="有什么可以帮你？"
                 />
@@ -3286,10 +3257,11 @@ export function AiChatPage() {
                   if (message.beforeSteering && !message.content.trim() && !message.replySurfaces?.length
                     && !message.toolCalls.some(isVisibleAgentTool)) return null;
                   if (message.beforeSteering) return (
-                    <Message from="assistant" id={messageAnchorId(message.id)} key={message.id}>
+                    <Message from="assistant" sources={messageSources(message)} id={messageAnchorId(message.id)} key={message.id}>
                       <ReplyContextMenu {...replyContextActions} enabled>
                         <MessageContent>
-                          <AgentExecution segment="beforeSteering" display={processDisplay} calls={message.toolCalls}
+                          <AgentExecution imageOwner={{ conversationId: message.conversationId, messageId: message.sourceReply?.id ?? message.id }}
+                            segment="beforeSteering" display={processDisplay} calls={message.toolCalls}
                             replySurfaces={message.replySurfaces} onUiAction={appendSelectionToComposer}
                             content={message.content} status={message.status} />
                         </MessageContent>
@@ -3300,6 +3272,9 @@ export function AiChatPage() {
                     && activeTask.status !== "cancelling"
                     && questionPanels[activeTask.conversationId]?.taskId === activeTask.taskId
                     ? questionPanels[activeTask.conversationId]?.batch : undefined;
+                  const following = selectedMessages[index + 1];
+                  const answer = following?.role === "assistant" ? following : undefined;
+                  const sent = message.role === "user" ? messageCommand(message.content, message.generationKind, !!answer?.webSearch) : null;
                   const source = message.sourceReply ?? message;
                   const generatedImage =
                     message.role === "assistant" &&
@@ -3324,11 +3299,12 @@ export function AiChatPage() {
                     : undefined;
                   const scanningImage = inputMessage?.role === "user" && inputMessage.attachments.some(item => item.kind === "image");
                   return (
-                    <Message from={message.role} id={messageAnchorId(message.id)} key={message.id}>
+                    <Message from={message.role} sources={messageSources(message)} id={messageAnchorId(message.id)} key={message.id}>
                       {otherAttachments.length > 0 && (
                         <Attachments variant="grid">
                           {otherAttachments.map((attachment) => (
                             <StoredMessageAttachmentCard
+                              fromAssistant={message.role === "assistant"}
                               attachment={attachment}
                               key={attachment.id}
                             />
@@ -3345,11 +3321,12 @@ export function AiChatPage() {
                         <MessageContent>
                           {showAgentExecution ? (
                             <AgentExecution
+                              imageOwner={{ conversationId: message.conversationId, messageId: source.id }}
                               segment={message.sourceReply ? "afterSteering" : undefined}
                               display={processDisplay}
                               key={generationStartsRef.current.get(message.id) ?? message.id}
                               reconnectAttempt={activeTask?.assistantMessageId === message.id ? reconnections[selected.id] : undefined}
-                              failureCode={message.agentFailureCode}
+                              terminalStatusInToolbar
                               scanningImage={scanningImage}
                               webSearchStatus={message.webSearch?.status}
                               calls={message.toolCalls}
@@ -3362,16 +3339,14 @@ export function AiChatPage() {
                               createdAt={message.createdAt}
                               updatedAt={message.updatedAt}
                             />
-                          ) : message.generationKind === "imageGeneration" && message.role === "user" ? (
+                          ) : sent ? (
                             <div className="ai-chat-command-message">
-                              <span className="ai-chat-command-token">
-                                <ImagePlus aria-hidden="true" size={16} />
-                                生图
-                              </span>
-                              {message.content && <UserMessageContent content={message.content} />}
+                              <UserMessageContent content={sent.content} prefix={
+                                sent.command ? <span className="ai-chat-command-token"><ComposerCommandIcon id={sent.command.id} />{sent.command.label}</span>
+                                  : sent.skill ? <span className="ai-chat-command-token"><Sparkles size={18} />{sent.skill}</span>
+                                  : null
+                              } />
                             </div>
-                          ) : message.role === "user" && message.content ? (
-                            <UserMessageContent content={message.content} />
                           ) : message.content ? (
                             <MessageResponse isAnimating={message.status === "streaming"}>
                               {message.role === "assistant" ? planModeMarkdown(message.content) : message.content}
@@ -3382,44 +3357,20 @@ export function AiChatPage() {
                               正在思考…
                             </Shimmer>
                           ) : null}
-                        {message.role === "assistant" && message.webSearch && (
-                          <WebSearchCitationLinks search={message.webSearch} />
-                        )}
                         </MessageContent>
                       </ReplyContextMenu>
                       {activeTask && deviceQuestion?.authorizationImage && renderTaskQuestions(activeTask, deviceQuestion)}
-                      {message.role === "assistant" && message.toolCalls.filter(isAgentScreenshotCall).map(call => (
-                        <AgentReplyScreenshot
-                          key={call.id}
-                          conversationId={message.conversationId}
-                          messageId={source.id}
-                          callId={call.id}
-                        />
-                      ))}
                       {(resultImages.length > 0 || (generatedImage && message.status === "streaming")) && (
                         <GeneratedImageGallery
                           attachments={resultImages}
                           generating={generatedImage && message.status === "streaming"}
                         />
                       )}
-                      {(message.status === "failed" || message.status === "cancelled") && (
-                        <div className="ai-chat-message__terminal-meta">
-                          <small className={message.status === "cancelled"
-                            ? "ai-chat-message__status ai-chat-message__status--cancelled"
-                            : "ai-chat-message__status"}
-                          >
-                            {message.status === "cancelled" ? "本次回复已终止"
-                              : messageFailureReason(message.agentFailureCode, message.agentFailureMessage)}
-                          </small>
-                          <time dateTime={message.updatedAt}>
-                            {formatMessageDateTime(message.updatedAt)}
-                          </time>
-                        </div>
-                      )}
                       {message.contextCompressions?.map(renderContextCompressionStatus)}
                       {pendingCompression && message.id === latestAssistantMessage?.id
                         && renderContextCompressionStatus()}
                       <ChatMessageToolbar
+                        replyActions={replyContextActions}
                         message={source}
                         latest={message.id === latestAssistantMessage?.id}
                         busy={isGenerating || translating}
@@ -3474,7 +3425,7 @@ export function AiChatPage() {
                 </Message>
               )}
             </ConversationContent>
-            <ConversationScrollButton />
+            <ConversationScrollButton data-agent-running={activeTask?.agentExecution && activeTask.status === "running"} />
           </Conversation>
           )}
           <aside className="ai-chat-navigation-rail ai-chat-navigation-rail--toc">
@@ -3501,6 +3452,7 @@ export function AiChatPage() {
                   sidebarToggle={companionOpen && sidebarToggle}
                   activeTabId={activeCompanionTabId}
                   models={chatModels}
+                  replyDraft={replyDraft} projectDraft={projectDraft}
                   tabs={companionTabs}
                   onActiveTabChange={(tabId) => {
                     setModelMenuSurface(null);

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { CalendarClock, Ellipsis, ListFilter, LoaderCircle, Pause, Pencil, Play, Plus, Search, Trash2 } from "lucide-react";
+import { CalendarClock, Ellipsis, ListFilter, LoaderCircle, Pause, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -54,9 +54,10 @@ export function useSchedules(onConversationChange: (id: string) => void) {
   return schedules;
 }
 
-export function AiSchedules({ schedules, onOpen, ...defaults }: ScheduleDefaults & {
+export function AiSchedules({ schedules, onOpen, onClose, ...defaults }: ScheduleDefaults & {
   schedules: ReturnType<typeof useSchedules>;
   onOpen: (id: string) => void;
+  onClose: () => void;
 }) {
   const client = useQueryClient();
   const [query, setQuery] = useState("");
@@ -74,8 +75,8 @@ export function AiSchedules({ schedules, onOpen, ...defaults }: ScheduleDefaults
       }
       if (change.action === "remove") setDeleting(null);
       if (change.action === "background") toast.info(change.enabled
-        ? "已开启后台值守，关闭窗口后可从系统托盘打开或退出应用"
-        : "已关闭后台值守，关闭窗口将退出应用");
+        ? "已开启后台值守，窗口隐藏时仍会执行到期任务"
+        : "已关闭后台值守，窗口隐藏期间暂停派发新任务");
     },
     onError: error => toast.error("未能更新定时任务", { description: errorMessage(error) }),
   });
@@ -100,6 +101,7 @@ export function AiSchedules({ schedules, onOpen, ...defaults }: ScheduleDefaults
         <input type="search" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索定时任务" placeholder="搜索" />
       </label>
       <button className="button button--primary" type="button" disabled={!schedules.data || isPending} onClick={() => setEditing("new")}><Plus size={16} />添加</button>
+      <button type="button" className="icon-button" aria-label="关闭定时任务" title="关闭" onClick={onClose}><X size={16} /></button>
     </header>
     <div className="ai-schedules-list">
       <Table>
@@ -109,7 +111,6 @@ export function AiSchedules({ schedules, onOpen, ...defaults }: ScheduleDefaults
         <TableBody>{tasks.map(task => <TableRow key={task.id}>
           <TableCell>
             <div className="ai-schedule-name">
-              {task.running && <LoaderCircle className="is-spinning" aria-label="正在执行定时任务" size={16} />}
               <button title={task.input.prompt} disabled={task.running && !task.conversationId} onClick={() =>
                 task.conversationId ? onOpen(task.conversationId) : setEditing(task)}>{task.input.prompt}</button>
             </div>
@@ -118,17 +119,20 @@ export function AiSchedules({ schedules, onOpen, ...defaults }: ScheduleDefaults
           <TableCell>{task.running ? "运行中" : task.paused ? "已暂停" : task.nextRun ? nextLabel(task.nextRun) : "已结束"}</TableCell>
           <TableCell>{ruleLabel(task.input.rule)}</TableCell>
           <TableCell>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild><button type="button" className="icon-button" disabled={isPending} aria-label="任务操作"><Ellipsis size={16} /></button></DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {task.conversationId && <DropdownMenuItem onSelect={() => task.conversationId && onOpen(task.conversationId)}><CalendarClock size={14} />查看执行会话</DropdownMenuItem>}
-                <DropdownMenuItem disabled={task.running} className="ai-schedule-edit" onSelect={() => setEditing(task)}><Pencil size={14} />编辑</DropdownMenuItem>
-                {(task.nextRun || task.paused) && <DropdownMenuItem onSelect={() => mutate({ action: "pause", id: task.id, paused: !task.paused })}>
-                  {task.paused ? <Play size={14} /> : <Pause size={14} />}{task.paused ? "恢复" : "暂停后续执行"}
-                </DropdownMenuItem>}
-                <DropdownMenuItem disabled={task.running} variant="destructive" onSelect={() => setDeleting(task)}><Trash2 size={14} />删除</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <div className="ai-schedule-actions">
+              {task.running && <LoaderCircle className="is-spinning" aria-label="正在执行定时任务" size={16} />}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild><button type="button" className="icon-button" disabled={isPending} aria-label="任务操作"><Ellipsis size={16} /></button></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {task.conversationId && <DropdownMenuItem onSelect={() => task.conversationId && onOpen(task.conversationId)}><CalendarClock size={14} />查看执行会话</DropdownMenuItem>}
+                  <DropdownMenuItem disabled={task.running} className="ai-schedule-edit" onSelect={() => setEditing(task)}><Pencil size={14} />编辑</DropdownMenuItem>
+                  {(task.nextRun || task.paused) && <DropdownMenuItem onSelect={() => mutate({ action: "pause", id: task.id, paused: !task.paused })}>
+                    {task.paused ? <Play size={14} /> : <Pause size={14} />}{task.paused ? "恢复" : "暂停后续执行"}
+                  </DropdownMenuItem>}
+                  <DropdownMenuItem disabled={task.running} variant="destructive" onSelect={() => setDeleting(task)}><Trash2 size={14} />删除</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </TableCell>
         </TableRow>)}</TableBody>
       </Table>

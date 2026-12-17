@@ -1,9 +1,14 @@
 import { useSaveGeneratedImage } from "./save-generated-image";
-import { useQuery } from "@tanstack/react-query";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import DatePicker from "antd/es/date-picker";
+import zhCN from "antd/es/date-picker/locale/zh_CN";
+import dayjs from "dayjs";
+import "dayjs/locale/zh-cn";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
 import {
-  CalendarDays,
+  Search,
   ChevronRight,
   Download,
   ImageOff,
@@ -14,21 +19,19 @@ import {
   X,
 } from "lucide-react";
 import {
-  Suspense,
+  useLayoutEffect,
+  useMemo,
   useEffect,
   useRef,
   useState,
 } from "react";
 
-import "element-theme-default/lib/icon.css";
-import "element-theme-default/lib/pagination.css";
 
 import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuTrigger,
-  ElementPagination,
   Select,
   SelectContent,
   SelectItem,
@@ -39,6 +42,7 @@ import {
   commands,
   type AiChatConversation,
   type AiGeneratedImage,
+  type AiGeneratedImagePage,
   type AiImageGenerationFormat,
   type AiImageGenerationQuality,
 } from "../../lib/ipc/bindings";
@@ -201,7 +205,7 @@ function GeneratedImagePreview({
       setVisible(true);
       return;
     }
-    return observeElementNearViewport(root, () => setVisible(true));
+    return observeElementNearViewport(root, () => setVisible(true), { viewportSelector: ".ai-chat-creations__body" });
   }, [visible]);
 
   useEffect(() => {
@@ -250,8 +254,8 @@ function GeneratedImagePreview({
         alt={image.prompt || image.attachment.fileName}
         preview={{
           src: originalUrl || thumbnailUrl,
-          visible: previewVisible,
-          onVisibleChange: (open) => {
+          open: previewVisible,
+          onOpenChange: (open) => {
             setPreviewVisible(open);
             if (!open) setOriginalUrl("");
           },
@@ -298,6 +302,7 @@ export function GeneratedImageSidebarSection({
     queryFn: () => commandData(commands.listAiGeneratedImages({
       page: 1,
       pageSize: 3,
+      search: null,
       createdAtFrom: null,
       createdAtBefore: null,
       outputFormat: null,
@@ -406,132 +411,171 @@ export function creationDateLabel(value: string, now: Date = new Date()): string
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
+// Read the actual auto-fill grid so density, window and sidebar changes keep square cards aligned.
+function useCreationRows(count: number) {
+  const body = useRef<HTMLDivElement>(null);
+  const [grid, setGrid] = useState<HTMLDivElement | null>(null);
+  const [{ columns, stride }, setLayout] = useState({ columns: 1, stride: 0 });
+  const rows = useVirtualizer({
+    count: grid && stride ? Math.ceil(count / columns) : 0,
+    getScrollElement: () => body.current,
+    estimateSize: () => stride,
+    overscan: 1,
+  });
+  useLayoutEffect(() => {
+    if (!grid) return;
+    const measure = () => {
+      const style = getComputedStyle(grid);
+      const tracks = style.gridTemplateColumns.split(" ");
+      const gap = parseFloat(style.rowGap);
+      if (!grid.clientWidth || !tracks.length) return;
+      const size = (grid.clientWidth + gap) / tracks.length;
+      setLayout(old => old.columns === tracks.length && old.stride === size
+        ? old : { columns: tracks.length, stride: size });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, [grid]);
+  useLayoutEffect(() => { rows.measure(); }, [rows, stride, columns]);
+  const visible = rows.getVirtualItems();
+  const first = visible[0]?.index ?? 0;
+  const end = (visible.at(-1)?.index ?? -1) + 1;
+  return {
+    body, setGrid, start: first * columns, end: end * columns,
+    style: {
+      paddingTop: first * stride,
+      paddingBottom: Math.max(0, Math.ceil(count / columns) - end) * stride,
+    },
+  };
+}
+
 export function GeneratedImageHistory({
+  onClose,
   onOpenConversation,
 }: {
+  onClose: () => void;
   onOpenConversation: (conversation: AiChatConversation) => void;
 }) {
   const saveImage = useSaveGeneratedImage();
-  const [page, setPage] = useState(1);
+  const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [format, setFormat] = useState<FormatFilter>("all");
   const [quality, setQuality] = useState<QualityFilter>("all");
-  const invalidDateRange = Boolean(dateFrom && dateTo && dateFrom > dateTo);
-  const query = useQuery({
-    refetchOnMount: "always",
-    queryKey: [
-      ...generatedImageHistoryQueryKey,
-      "page",
-      page,
-      dateFrom,
-      dateTo,
-      format,
-      quality,
-    ],
-    enabled: !invalidDateRange,
-    queryFn: () => commandData(commands.listAiGeneratedImages({
-      page,
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(text.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [text]);
+  const query = useInfiniteQuery({
+    queryKey: [...generatedImageHistoryQueryKey, "history", search, dateFrom, dateTo, format, quality],
+    initialPageParam: 1,
+    gcTime: 0,
+    getNextPageParam: (page: AiGeneratedImagePage) => page.page < page.pageCount ? page.page + 1 : undefined,
+    queryFn: ({ pageParam }) => commandData(commands.listAiGeneratedImages({
+      page: pageParam,
       pageSize: generatedImagePageSize,
+      search: search || null,
       createdAtFrom: localDateBoundary(dateFrom),
       createdAtBefore: localDateBoundary(dateTo, true),
       outputFormat: format === "all" ? null : format,
       quality: quality === "all" ? null : quality,
     })),
   });
-  const filtersActive = Boolean(dateFrom || dateTo || format !== "all" || quality !== "all");
+  const images = useMemo(() => {
+    const byId = new Map<string, AiGeneratedImage>();
+    for (const page of query.data?.pages ?? []) {
+      for (const image of page.items) byId.set(image.attachment.id, image);
+    }
+    return [...byId.values()];
+  }, [query.data]);
+  const { body, setGrid, start, end, style } = useCreationRows(images.length);
+  const more = useRef<HTMLDivElement>(null);
+  const { fetchNextPage, hasNextPage, isFetching, isError } = query;
+  useLayoutEffect(() => {
+    body.current?.scrollTo(0, 0);
+  }, [body, search, dateFrom, dateTo, format, quality]);
+  useEffect(() => {
+    if (!more.current || !end || !hasNextPage || isFetching || isError) return;
+    return observeElementNearViewport(more.current, () => {
+      void fetchNextPage({ cancelRefetch: false });
+    }, { viewportSelector: ".ai-chat-creations__body", preloadMargin: 96 });
+  }, [end, images.length, hasNextPage, isFetching, isError, fetchNextPage]);
+  const filtersActive = Boolean(text || dateFrom || dateTo || format !== "all" || quality !== "all");
 
   const resetFilters = () => {
+    setText("");
+    setSearch("");
     setDateFrom("");
     setDateTo("");
     setFormat("all");
     setQuality("all");
-    setPage(1);
   };
 
   return (
     <section className="ai-chat-creations" aria-labelledby="ai-chat-creations-title">
       <header className="ai-chat-creations__header">
-        <div>
-          <h1 id="ai-chat-creations-title">我的创作</h1>
-          <p>浏览和筛选历史生成图片</p>
+        <h1 id="ai-chat-creations-title">我的创作
+          {query.data && <small>{query.data.pages[0]?.total} 张</small>}
+        </h1>
+        <div className="ai-chat-creations__filters" role="search" aria-label="生图历史筛选">
+          <DatePicker.RangePicker
+            className="ai-chat-creations__date"
+            locale={zhCN}
+            allowEmpty={[true, true]}
+            placeholder={["开始日期", "结束日期"]}
+            separator="至"
+            value={[dateFrom ? dayjs(dateFrom) : null, dateTo ? dayjs(dateTo) : null]}
+            onChange={(_, [from, to]) => {
+              setDateFrom(from);
+              setDateTo(to);
+            }}
+          />
+          <Select value={format} onValueChange={value => setFormat(value as FormatFilter)}>
+            <SelectTrigger aria-label="图片格式" className="ai-chat-creations__select" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部格式</SelectItem>
+              {Object.entries(formatLabels).map(([value, label]) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={quality} onValueChange={value => setQuality(value as QualityFilter)}>
+            <SelectTrigger aria-label="生成质量" className="ai-chat-creations__select" size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部质量</SelectItem>
+              {imageGenerationQualityOptions.map(({ id, label }) => (
+                <SelectItem key={id} value={id}>{label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <label className="search-field"><Search size={15} />
+            <input type="search" placeholder="搜索提示词或会话" aria-label="搜索提示词或会话"
+              value={text} onChange={e => setText(e.target.value)} />
+          </label>
+          {filtersActive && (
+            <button className="icon-button" aria-label="清除筛选" title="清除筛选" onClick={resetFilters} type="button">
+              <RotateCcw aria-hidden="true" size={15} />
+            </button>
+          )}
         </div>
-        <span>{query.data ? `${query.data.total} 张` : ""}</span>
+        <button type="button" className="icon-button" aria-label="关闭我的创作" title="关闭" onClick={onClose}>
+          <X size={16} />
+        </button>
       </header>
-      <div className="ai-chat-creations__filters" aria-label="生图历史筛选">
-        <label className="ai-chat-creations__date">
-          <CalendarDays aria-hidden="true" size={15} />
-          <span>从</span>
-          <input
-            aria-label="开始日期"
-            max={dateTo || undefined}
-            onChange={(event) => {
-              setDateFrom(event.target.value);
-              setPage(1);
-            }}
-            type="date"
-            value={dateFrom}
-          />
-        </label>
-        <label className="ai-chat-creations__date">
-          <span>至</span>
-          <input
-            aria-label="结束日期"
-            min={dateFrom || undefined}
-            onChange={(event) => {
-              setDateTo(event.target.value);
-              setPage(1);
-            }}
-            type="date"
-            value={dateTo}
-          />
-        </label>
-        <Select value={format} onValueChange={(value) => {
-          setFormat(value as FormatFilter);
-          setPage(1);
-        }}>
-          <SelectTrigger aria-label="图片格式" className="ai-chat-creations__select" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部格式</SelectItem>
-            {Object.entries(formatLabels).map(([value, label]) => (
-              <SelectItem key={value} value={value}>{label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={quality} onValueChange={(value) => {
-          setQuality(value as QualityFilter);
-          setPage(1);
-        }}>
-          <SelectTrigger aria-label="生成质量" className="ai-chat-creations__select" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部质量</SelectItem>
-            {imageGenerationQualityOptions.map(({ id, label }) => (
-              <SelectItem key={id} value={id}>{label}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {filtersActive && (
-          <button className="ai-chat-creations__clear" onClick={resetFilters} type="button">
-            <X aria-hidden="true" size={14} />
-            清除筛选
-          </button>
-        )}
-      </div>
-      <div className="ai-chat-creations__body">
-        {invalidDateRange ? (
-          <div className="ai-chat-creations__state" role="alert">
-            开始日期不能晚于结束日期
-          </div>
-        ) : query.isPending ? (
+      <div className="ai-chat-creations__body" ref={body}>
+        {query.isPending ? (
           <div className="ai-chat-creations__state" role="status">
             <LoaderCircle aria-hidden="true" className="is-spinning" size={18} />
             正在加载创作…
           </div>
-        ) : query.isError ? (
+        ) : query.isError && !query.data ? (
           <div className="ai-chat-creations__state" role="alert">
             <ImageOff aria-hidden="true" size={24} />
             <span>{errorMessage(query.error)}</span>
@@ -540,15 +584,15 @@ export function GeneratedImageHistory({
               重试
             </button>
           </div>
-        ) : query.data.items.length === 0 ? (
+        ) : images.length === 0 ? (
           <div className="ai-chat-creations__state">
             <Images aria-hidden="true" size={28} />
             <strong>{filtersActive ? "没有符合筛选条件的图片" : "还没有创作"}</strong>
-            <span>{filtersActive ? "调整日期、格式或质量后再试试。" : "在对话中使用 /生图 或模型的生图工具后，作品会显示在这里。"}</span>
+            <span>{filtersActive ? "调整关键词、日期、格式或质量后再试试。" : "在对话中使用 /生图 或模型的生图工具后，作品会显示在这里。"}</span>
           </div>
         ) : (
-          <div className="ai-chat-creations__grid">
-            {query.data.items.map((image) => (
+          <div className="ai-chat-creations__grid" ref={setGrid} style={style}>
+            {images.slice(start, end).map((image) => (
               <ContextMenu key={image.attachment.id}>
                 <ContextMenuTrigger asChild>
                   <article
@@ -586,20 +630,15 @@ export function GeneratedImageHistory({
             ))}
           </div>
         )}
+        {hasNextPage && <div ref={more} aria-hidden="true" />}
+        {query.isFetchingNextPage && <div role="status" className="ai-chat-creations__more">正在加载更多…</div>}
+        {query.isError && query.data && <div className="ai-chat-creations__more" role="alert">
+          {errorMessage(query.error)}
+          <button type="button" className="button" onClick={() => void (
+            query.isFetchNextPageError ? fetchNextPage() : query.refetch()
+          )}>重试</button>
+        </div>}
       </div>
-      {query.data && query.data.total > 0 && (
-        <nav className="ai-chat-creations__pagination" aria-label="创作分页">
-          <Suspense fallback={null}>
-            <ElementPagination
-              currentPage={query.data.page}
-              layout="prev, pager, next"
-              pageSize={generatedImagePageSize}
-              total={query.data.total}
-              onCurrentChange={setPage}
-            />
-          </Suspense>
-        </nav>
-      )}
     </section>
   );
 }

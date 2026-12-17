@@ -1,3 +1,4 @@
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { commands, type ShellKind, type TerminalPaneSnapshot } from "../../lib/ipc/bindings";
@@ -37,6 +38,7 @@ export function ProjectTerminalTab({ paneId, path, visible }: { paneId: string; 
 }
 
 function ProjectTerminal({ paneId, path, shellKind, visible }: { paneId: string; path: string; shellKind: ShellKind; visible: boolean }) {
+  useWorkspaceLease("/ai/chat", true);
   const [pane] = useState<TerminalPaneSnapshot>(() => ({
     id: paneId, shellKind, lastKnownCwd: path, terminalAssetId: null,
   }));

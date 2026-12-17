@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -354,10 +355,12 @@ describe("Agent 文本展示顺序", () => {
 });
 
 it("输入面板采用本轮最新宿主快照，包括撤销至零的情况", () => {
-  const first = { ...call, changeSummary: { files: 2, added: 4, removed: 1, uncounted: 0 } };
+  const first = { ...call, changeSummary: { files: 2, added: 4, removed: 1, uncounted: 0, imageCount: 0 } };
   const undone = { ...call, id: "undo", changeSummary: { files: 0, added: 0, removed: 0, uncounted: 0 } };
   const renderChanges = (calls: typeof call[]) =>
-    renderToStaticMarkup(<AgentFileChanges conversationId="chat" messageId="reply" calls={calls} />);
+    renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
+      <AgentFileChanges conversationId="chat" messageId="reply" calls={calls} />
+    </QueryClientProvider>);
   const html = renderChanges([first, call]);
   expect(html).toContain('aria-label="查看本轮代码差异，2 个文件已变更，新增 4 行，删除 1 行"');
   expect(html.replace(/<[^>]+>/g, "")).toBe("2 个文件已变更+4-1");
@@ -368,4 +371,5 @@ it("输入面板采用本轮最新宿主快照，包括撤销至零的情况", (
   expect(empty.replace(/<[^>]+>/g, "")).toBe("0 个文件已变更+0-0");
   expect(empty).not.toContain("<button");
   expect(renderChanges([call])).toBe("");
+  expect(renderChanges([{ ...call, changeSummary: { ...undone.changeSummary, imageCount: 2 } }])).toBe("");
 });

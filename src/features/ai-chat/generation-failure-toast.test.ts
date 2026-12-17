@@ -28,6 +28,9 @@ describe("AI 文本生成失败 Toast", () => {
   it("消息优先显示已保存的失败说明，并兼容只有错误码的历史记录", () => {
     expect(messageFailureReason("ai.insufficient_quota", "第 6 次模型调用失败：额度不足（HTTP 429）"))
       .toBe("第 6 次模型调用失败：额度不足（HTTP 429）");
+    expect(messageFailureReason("ai.agent_output_limit", null)).toBe("模型达到输出上限");
+    expect(messageFailureReason("ai.agent_missing_end", null)).toBe("模型响应缺少结束标记");
+    expect(messageFailureReason("ai.agent_continuation_mismatch", null)).toBe("模型续写未能衔接");
     expect(messageFailureReason("ai.agent_step_limit", null)).toBe("Agent 已达到执行步数上限");
     expect(messageFailureReason("ai.agent_tool_arguments_too_large", null)).toBe("工具调用参数超过 2 MiB");
     expect(messageFailureReason("ai.agent_generation_failed", null)).toContain("具体原因未知");
@@ -92,7 +95,25 @@ describe("AI 文本生成失败 Toast", () => {
     expect(warning).not.toHaveBeenCalled();
   });
 
-  it("仅在文本对话发送或重新生成失败时接入 Toast", () => {
+  it.each([
+    ["ai.attachment_total_limit", "附件总大小超过请求上限"],
+    ["ai.attachment_count_limit", "图片数量超过请求上限"],
+    ["ai.model_no_vision", "当前模型不支持视觉输入"],
+    ["ai.image_edit_attachments_invalid", "图片编辑参考图格式不受支持"],
+  ])("附件失败 %s 显示具体的 Toast", (code, title) => {
+    showAiTextGenerationFailureToast({ code, message: "请调整附件后重试", retryable: true });
+    expect(warning).toHaveBeenCalledWith(title, { description: "请调整附件后重试" });
+  });
+
+  it("主面板和临时对话都通过 Toast 提醒，不保留输入框警告条", () => {
+    const side = readFileSync(new URL("./AiTransientSideChat.tsx", import.meta.url), "utf8");
+    for (const source of [pageSource, side]) {
+      expect(source).not.toMatch(/ai-chat-notice|setNotice\(/u);
+      expect(source).toContain("toast.warning(");
+    }
+  });
+
+  it("文本对话发送或重新生成失败时接入 Toast", () => {
     expect(pageSource).toContain(
       'failedTask.generationKind === "chat" && payload.code !== "ai.cancelled"',
     );

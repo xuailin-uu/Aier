@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { Check, ChevronDown, Folder } from "lucide-react";
+import { Check, ChevronDown, Folder, FolderOpen, FolderMinus, Monitor, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import {
@@ -15,7 +15,7 @@ type ScopeOption = {
   value: string;
   label: string;
   directory?: string | null;
-  project?: boolean;
+  icon: LucideIcon;
 };
 
 export function AgentScopePicker({
@@ -39,24 +39,26 @@ export function AgentScopePicker({
 
   const value = additionalDirectory ? "current-directory" : groupId ?? "machine";
   const options: ScopeOption[] = [
-    { value: "machine", label: "本机" },
+    { value: "machine", label: "本机", icon: Monitor },
     ...groups.map((group) => ({
-      value: group.id, label: group.name, directory: group.projectDirectory, project: true,
+      value: group.id, label: group.name, directory: group.projectDirectory, icon: Folder,
     })),
   ];
   if (additionalDirectory) {
     const name = additionalDirectory.split(/[\\/]/).filter(Boolean).at(-1) ?? additionalDirectory;
     const project = groups.find((group) => group.id === groupId);
     options.push({
-      value: "current-directory",
+      value: "current-directory", icon: FolderOpen,
       label: project ? `${project.name} · ${name}` : name,
       directory: additionalDirectory,
     });
   }
-  options.push({ value: "pick", label: additionalDirectory ? "更换操作目录…" : "选择其他操作目录…" });
-  if (additionalDirectory) options.push({ value: "clear-directory", label: "移除操作目录" });
+  options.push({ value: "pick", label: "自定义路径", icon: FolderOpen });
+  if (additionalDirectory) options.push({ value: "clear-directory", label: "移除操作目录", icon: FolderMinus });
 
   const selected = options.find((option) => option.value === value);
+  const selectedIcon = selected?.icon ?? Folder;
+  const ScopeIcon = open && !disabled && selectedIcon === Folder ? FolderOpen : selectedIcon;
   return (
     <Popover open={open && !disabled} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -67,8 +69,9 @@ export function AgentScopePicker({
           disabled={disabled}
           type="button"
         >
-          <span id={selectedLabelId}>{selected?.label ?? "工作范围"}</span>
-          <ChevronDown aria-hidden="true" size={16} />
+          <ScopeIcon aria-hidden="true" size={15} />
+          <span id={selectedLabelId} title={selected?.directory ?? selected?.label}>{selected?.label ?? "工作范围"}</span>
+          <ChevronDown aria-hidden="true" size={13} />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="选择 Agent 工作范围" className="ai-chat-scope-picker" side="top">
@@ -93,7 +96,7 @@ export function AgentScopePicker({
                 title={option.directory ?? option.label}
                 value={option.value}
               >
-                {option.project && <Folder className="ai-chat-project-icon" aria-hidden="true" size={16} />}
+                <option.icon aria-hidden="true" size={15} />
                 <span>{option.label}</span>
                 {value === option.value && <Check role="img" aria-label="当前工作范围" size={14} />}
               </ModelSelectorItem>

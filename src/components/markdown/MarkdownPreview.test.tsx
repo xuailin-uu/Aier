@@ -77,9 +77,9 @@ describe("MarkdownPreview", () => {
     );
   });
 
-  it("aligns highlighted code content with the code block title", () => {
+  it("lets highlighted rows extend across the line number gutter", () => {
     expect(appStyles).toMatch(
-      /\.ai-markdown-code__body pre \{[\s\S]*?padding: var\(--space-3\) !important;[\s\S]*?\}/,
+      /\.ai-markdown-code__body pre \{[\s\S]*?padding: var\(--space-2\) 0 !important;[\s\S]*?\}/,
     );
   });
 });

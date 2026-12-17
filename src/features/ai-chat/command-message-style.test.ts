@@ -17,18 +17,9 @@ describe("AI 命令消息样式", () => {
     );
   });
 
-  it("输入面板仅在第一行给命令标识预留空间", () => {
+  it("命令标识固定在文本滚动区外", () => {
     expect(pageSource).toContain('data-command={commandLabel ?? undefined}');
-    expect(pageSource).toContain('"--ai-chat-command-label-width"');
-    expect(appCss).toMatch(
-      /\.ai-chat-composer__input\[data-command\] textarea\s*\{[^}]*text-indent:\s*calc\(/s,
-    );
-    expect(appCss).toMatch(
-      /\.ai-chat-composer__input\[data-command\] > \.ai-chat-command-token\s*\{[^}]*position:\s*absolute;/s,
-    );
-    expect(pageSource).toContain('toggleAttribute("data-scrolled"');
-    expect(appCss).toMatch(
-      /\.ai-chat-composer__input\[data-command\]\[data-scrolled\] > \.ai-chat-command-token\s*\{[^}]*visibility:\s*hidden;/s,
-    );
+    expect(pageSource).not.toContain('toggleAttribute("data-scrolled"');
+    expect(appCss).toMatch(/\.ai-chat-composer__input\[data-command\]\s*\{[^}]*display:\s*flex;/s);
   });
 });

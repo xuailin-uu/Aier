@@ -1,3 +1,5 @@
+import { fileDrag } from "../../lib/chat-drag";
+import { storedFile } from "./chat-drop-files";
 import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
 import { Download, ImageOff } from "lucide-react";
@@ -185,6 +187,7 @@ function GeneratedImageThumbnail({
     <button
       aria-label={ariaLabel}
       aria-pressed={selected}
+      {...fileDrag(attachment.fileName, () => storedFile(attachment.id))}
       className="ai-chat-generated-gallery__thumbnail"
       disabled={disabled}
       onClick={() => {
@@ -195,7 +198,7 @@ function GeneratedImageThumbnail({
       type="button"
     >
       {resource.url ? (
-        <img alt="" src={resource.url} />
+        <img draggable={false} alt="" src={resource.url} />
       ) : (
         <ImageOff aria-hidden="true" size={18} />
       )}
@@ -301,7 +304,9 @@ export function GeneratedImageGallery({
       ref={galleryRef}
       role="group"
     >
-      <div className="ai-chat-generated-gallery__main">
+      <div className="ai-chat-generated-gallery__main"
+        {...(selectedImage && !generating ? fileDrag(selectedImage.attachment.fileName,
+          () => storedFile(selectedImage.attachment.id)) : {})}>
         {generating ? (
           <div className="ai-chat-generated-gallery__progress" role="status" aria-label="正在生成图片">
             <AgentActivityIcon name="image-generation" playing />
@@ -333,6 +338,7 @@ export function GeneratedImageGallery({
             }}
           >
             <AntImage
+              draggable={false}
               alt={selectedImage.attachment.fileName}
               src={selectedImage.url}
             />

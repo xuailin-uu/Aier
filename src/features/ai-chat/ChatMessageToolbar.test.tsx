@@ -1,8 +1,14 @@
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToStaticMarkup as render } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it } from "vitest";
 import { conversationDisplayOrder, emptyMessagePages } from "./message-cache";
+import { AgentFileChanges } from "./AgentDiffPopover";
 import { ChatMessageToolbar } from "./ChatMessageToolbar";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
+
+function renderToStaticMarkup(node: React.ReactElement) {
+  return render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+}
 
 const message: AiChatMessage = {
   id: "reply", conversationId: "chat", sequence: 2, role: "assistant", generationKind: "chat",
@@ -37,7 +43,7 @@ it("有本轮净差异时只在回复终态显示差异入口", () => {
   const change = {
     id: "change", name: "edit_file", arguments: "{}", status: "completed" as const,
     output: null, textOffsetUtf16: 0, durationMs: null, startedAtMs: null,
-    changeSummary: { files: 1, added: 1, removed: 1, uncounted: 0 },
+    changeSummary: { files: 1, added: 1, removed: 1, uncounted: 0, imageCount: 0 },
   };
   expect(renderToStaticMarkup(
     <ChatMessageToolbar {...props} message={{ ...message, status: "streaming", toolCalls: [change] }} />,
@@ -46,6 +52,9 @@ it("有本轮净差异时只在回复终态显示差异入口", () => {
     const html = renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status, toolCalls: [change] }} />);
     expect(html).toContain('aria-label="代码差异"');
     expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain('aria-haspopup="dialog"');
+    expect(html).toMatch(/ai-element-message__toolbar.*<div[^>]*class="ai-chat-message__diff-panel"[^>]*>/s);
+    expect(html).toMatch(/<div(?=[^>]*ai-chat-message__diff-panel)[^>]*hidden/);
     expect(html).not.toContain("正在加载变更文件");
   }
   const undo = { ...change, id: "undo", changeSummary: { files: 0, added: 0, removed: 0, uncounted: 0 } };
@@ -67,4 +76,58 @@ it("手动压缩在同一条回复尾部显示，重生成按钮保留并在压�
     expect(button).toBeDefined();
     expect(button?.includes("disabled")).toBe(status === "streaming");
   }
+});
+
+it("只有图片产物时不展示代码差异入口", () => {
+  const html = renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status: "completed",
+    content: "图片已生成", toolCalls: [{ id: "call", name: "execute", arguments: "{}", output: null,
+      status: "completed", startedAtMs: 0, durationMs: 4, textOffsetUtf16: 0,
+      changeSummary: { files: 0, imageCount: 2, uncounted: 0, added: 0, removed: 0 } }] }} />);
+  expect(html).not.toContain("代码差异");
+});
+
+it("历史纯图片回执按宿主快照纠正统计，工具栏不重复展示图片", () => {
+  const old: AiChatMessage = { ...message, status: "completed", content: "已完成", toolCalls: [{
+    id: "saved", name: "execute", arguments: "{}", output: null, status: "completed",
+    startedAtMs: 0, durationMs: 4, textOffsetUtf16: 0, changeSummary: { files: 2, added: 0, removed: 0, uncounted: 2 },
+  }] };
+  const client = new QueryClient();
+  client.setQueryData(["ai-agent-artifacts", "chat", "reply", "saved"], {
+    images: ["/work/first.png", "/work/second.jpg"],
+    summary: { imageCount: 2, files: 0, uncounted: 0, added: 0, removed: 0 },
+  });
+  const html = render(<QueryClientProvider client={client}>
+    <AgentFileChanges conversationId="chat" messageId="reply" calls={old.toolCalls} />
+    <ChatMessageToolbar {...props} message={old} />
+  </QueryClientProvider>);
+  expect(html).not.toContain("ai-chat-agent-pictures");
+  expect(html).not.toContain("代码差异");
+  expect(html).not.toContain("个文件已变更");
+});
+
+it("在时间前展示实际引用的网页数量，同站点只展示一个图标", () => {
+  const reply: AiChatMessage = { ...message, status: "completed", content: "数据[1]", webSearch: {
+    status: "completed", query: "数据",
+    results: [1, 2, 3].map(index => ({ index, title: "标题", url: "https://example.org/" + index,
+      snippet: "", publishedAt: null, provider: "tavily", parseStatus: "notRequested", includedInSummary: index !== 2 })),
+  } };
+  const html = renderToStaticMarkup(<ChatMessageToolbar {...props} message={reply} />);
+  expect(html).toContain("查看 2 条来源");
+  expect(html.indexOf("ai-chat-source-pill")).toBeLessThan(html.indexOf("<time"));
+  expect(html.split("ai-chat-source-pill")[1]?.split("</button>")[0]?.match(/<svg/g)).toHaveLength(1);
+});
+
+it.each(["chat", "imageGeneration", "translation"] as const)("%s 失败原因紧随摘要，时间只出现在工具栏", generationKind => {
+  const html = renderToStaticMarkup(<ChatMessageToolbar {...props}
+    message={{ ...message, generationKind, agentFailureMessage: "连接超时，请稍后重试" }} />);
+  expect(html).toMatch(/模型服务连接失败.*lucide-info.*连接超时，请稍后重试.*ai-element-message__toolbar.*<time/s);
+  expect(html.match(/<time/g)).toHaveLength(1);
+});
+
+it("没有额外原因时不重复摘要，取消时不显示错误", () => {
+  const html = renderToStaticMarkup(<ChatMessageToolbar {...props} />);
+  expect(html.match(/模型服务连接失败/g)).toHaveLength(1);
+  const cancelled = renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status: "cancelled" }} />);
+  expect(cancelled).toMatch(/本次回复已终止.*ai-element-message__toolbar.*<time/s);
+  expect(cancelled).not.toContain("ai-chat-message__failure");
 });

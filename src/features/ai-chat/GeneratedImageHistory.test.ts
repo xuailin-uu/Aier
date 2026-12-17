@@ -43,19 +43,18 @@ describe("我的创作", () => {
     expect(sidebarSource).toContain("onOpenConversation={onSelect}");
   });
 
-  it("使用真实分页查询并支持日期、格式和质量筛选", () => {
+  it("按滚动位置加载作品并支持关键词、日期、格式和质量组合筛选", () => {
     expect(generatedImageHistoryQueryKey).toEqual(["ai", "chat", "generated-images"]);
     expect(generatedImagePageSize).toBe(15);
     expect(historySource).toContain("commands.listAiGeneratedImages");
-    expect(historySource).toContain('type="date"');
+    expect(historySource).toContain("<DatePicker.RangePicker");
+    expect(historySource).toContain("search: search || null");
     expect(historySource).toContain('aria-label="图片格式"');
     expect(historySource).toContain('aria-label="生成质量"');
-    expect(historySource).toContain("<ElementPagination");
-    expect(historySource).toContain('layout="prev, pager, next"');
-    expect(historySource).not.toContain('layout="prev, pager, next, total"');
-    expect(appCss).not.toContain(
-      ".ai-chat-creations__pagination .el-pagination__total",
-    );
+    expect(historySource).toContain("useInfiniteQuery");
+    expect(historySource).toContain("fetchNextPage({ cancelRefetch: false })");
+    expect(historySource).not.toContain("<ElementPagination");
+    expect(appCss).not.toContain(".ai-chat-creations__pagination");
   });
 
   it("卡片和筛选器只使用生图质量选择器中的质量", () => {

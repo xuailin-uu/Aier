@@ -7,11 +7,14 @@ import type { AgentTodo } from "../../lib/ipc/bindings";
 const statusLabels = { pending: "待处理", in_progress: "进行中", completed: "已完成" };
 
 function TodoIcon({ status, running }: { status: AgentTodo["status"]; running: boolean }) {
-  if (status === "completed") return <AgentActivityIcon name="approved" />;
   const Icon = status === "in_progress" ? LoaderCircle : Circle;
   return (
-    <Icon aria-hidden="true" size={14} data-status={status}
-      className={running && status === "in_progress" ? "is-spinning" : undefined} />
+    <span className="ai-chat-todo-icon" aria-hidden="true">
+      {status === "completed" ? <AgentActivityIcon name="approved" /> : (
+        <Icon size={14} data-status={status}
+          className={running && status === "in_progress" ? "is-spinning" : undefined} />
+      )}
+    </span>
   );
 }
 

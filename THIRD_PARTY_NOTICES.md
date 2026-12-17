@@ -1,8 +1,12 @@
 # Third-party notices
 
+## Kibo UI Tree
+
+The project file browser adapts [Kibo UI Tree](https://www.kibo-ui.com/components/tree) by Hayden Bleasel. The [registry source](https://www.kibo-ui.com/r/tree.json) was adapted for controlled expansion, single-row interaction, virtualization and local theme tokens.
+
 ## VSCode Icons
 
-File and folder artwork displayed by the terminal file tree and file manager comes from
+File artwork in the terminal and file manager, and folder artwork in the file manager, come from
 [vscode-icons](https://github.com/vscode-icons/vscode-icons), accessed through the
 `@iconify/icons-vscode-icons` package for offline rendering.
 
@@ -87,7 +91,8 @@ reqwest/rustls stack with `tokio-rustls` (MIT OR Apache-2.0), and
 [rcgen](https://github.com/rustls/rcgen) (MIT OR Apache-2.0) for local debug
 certificate generation. Versions and transitive dependencies are recorded in
 `src-tauri/Cargo.lock`. The inspector reuses the project's Radix, shadcn Table,
-CodeMirror and Ant Design Tree components.
+CodeMirror and Ant Design Tree components. The collection HTTP response tree uses
+[@uiw/react-json-view](https://uiwjs.github.io/react-json-view/) (MIT).
 
 
 ## TypeScript Deep Agents desktop runtime
@@ -191,3 +196,8 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+
+## theSVG · AI 回复代码语言图标
+
+`src/components/ai-elements/language-icons/` 使用 [theSVG](https://thesvg.org/docs/api) 的默认 SVG 图标，来源为 `https://thesvg.org/icons/{文件名去掉扩展名}/default.svg`。品牌图形与商标归各自权利人所有，仅用于识别代码语言和工具。

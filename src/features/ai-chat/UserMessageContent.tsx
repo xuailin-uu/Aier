@@ -1,8 +1,8 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { MessageResponse } from "../../components/ai-elements";
 
-export function UserMessageContent({ content }: { content: string }) {
+export function UserMessageContent({ content, prefix }: { content: string; prefix?: ReactNode }) {
   const contentId = useId();
   const viewport = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -32,7 +32,8 @@ export function UserMessageContent({ content }: { content: string }) {
           }
         }}>
         <div className="ai-chat-user-message__body" ref={body}>
-          <MessageResponse>{content}</MessageResponse>
+          {prefix}
+          {content && <MessageResponse>{content}</MessageResponse>}
         </div>
       </div>
       {(hasOverflow || expanded) && (

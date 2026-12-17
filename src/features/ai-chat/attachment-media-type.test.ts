@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  attachmentMediaKind,
+  attachmentMediaKind, attachmentUsage, chatAttachmentAccept,
   CHAT_ATTACHMENT_INPUT_ACCEPT,
   IMAGE_ATTACHMENT_INPUT_ACCEPT,
   inferAttachmentMediaType,
-  pastedImageFiles,
+  inputFile,
+  pastedAttachmentFiles,
 } from "./attachment-media-type";
 
 const supportedExtensions = [
@@ -31,6 +32,24 @@ const supportedExtensions = [
 ] as const;
 
 describe("inferAttachmentMediaType", () => {
+  it("offers local archives on every chat interface and keeps them out of image editing", () => {
+    for (const ext of [".zip", ".tar", ".gz", ".tgz"]) {
+      const fileName = "upload" + ext;
+      const mediaType = inferAttachmentMediaType(fileName, "application/octet-stream");
+      expect(attachmentMediaKind(fileName, mediaType)).toBe("file");
+      expect(attachmentUsage([{ fileName, mediaType, byteSize: 123 }], false, "anthropicMessages", false).warning).toBeFalsy();
+      for (const format of ["anthropicMessages", "chatCompletions", "responses"] as const) {
+        expect(chatAttachmentAccept(format).split(",")).toContain(ext);
+      }
+      expect(IMAGE_ATTACHMENT_INPUT_ACCEPT.split(",")).not.toContain(ext);
+    }
+  });
+
+  it.each(["App.vue", "notes.mdx", "ui.svelte", "project__Dockerfile", "Makefile", "file.hpp", "query.graphql",
+    "types.mts", "app.cjs", "demo.ipynb", "tsconfig.jsonc", "icon.svg", "rpc.proto"])("treats %s as source text", name => {
+    expect(attachmentMediaKind(name, "")).toBe("text");
+  });
+
   it("normalizes TypeScript's Windows MPEG-TS MIME", () => {
     expect(inferAttachmentMediaType("message.ts", "video/mp2t")).toBe(
       "application/typescript",
@@ -71,8 +90,8 @@ describe("inferAttachmentMediaType", () => {
   });
 });
 
-describe("pastedImageFiles", () => {
-  it("keeps supported images, ignores text files, and names clipboard screenshots", () => {
+describe("pastedAttachmentFiles", () => {
+  it("keeps text files alongside unnamed clipboard screenshots", () => {
     const image = new File(["image"], "", { type: "image/png" });
     const text = new File(["text"], "notes.txt", { type: "text/plain" });
     const clipboardData = {
@@ -84,25 +103,74 @@ describe("pastedImageFiles", () => {
       } as unknown as DataTransferItemList,
     };
 
-    const files = pastedImageFiles(clipboardData, 1234);
+    const files = pastedAttachmentFiles(clipboardData, 1234);
 
-    expect(files).toHaveLength(1);
+    expect(files).toHaveLength(2);
+    expect(files[1]).toBe(text);
     expect(files[0]?.name).toBe("clipboard-1234.png");
     expect(files[0]?.type).toBe("image/png");
   });
 
-  it("falls back to clipboard files when items do not contain files", () => {
-    const image = new File(["image"], "capture.webp", { type: "image/webp" });
-    const clipboardData = {
-      files: {
-        0: image,
-        length: 1,
-      } as unknown as FileList,
-      items: {
-        length: 0,
-      } as unknown as DataTransferItemList,
-    };
+  it("uses the full file list once, preserving order and picker validation", () => {
+    const files = ["报告.pdf", "data.xlsx", "readme.md", "main.ts", "archive.exe"]
+      .map(name => new File(["data"], name));
+    const pasted = pastedAttachmentFiles({
+      files: files as unknown as FileList,
+      items: [{ kind: "file", getAsFile: () => files[0] }] as unknown as DataTransferItemList,
+    });
+    expect(pasted.map(file => file.name)).toEqual(files.map(file => file.name));
+    const inputs = pasted.map(inputFile);
+    expect(attachmentUsage(inputs.slice(0, 4), false, "responses").warning).toBe("");
+    expect(attachmentUsage(inputs, false, "responses").warning).toContain("archive.exe");
+    expect(attachmentUsage(inputs, false, "chatCompletions").warning).toContain("data.xlsx");
+  });
 
-    expect(pastedImageFiles(clipboardData)).toEqual([image]);
+  it("leaves ordinary text and inaccessible items to native paste", () => {
+    expect(pastedAttachmentFiles({
+      files: [] as unknown as FileList,
+      items: [{ kind: "string" }, { kind: "file", getAsFile: () => null }] as unknown as DataTransferItemList,
+    })).toEqual([]);
+  });
+
+  it("names unnamed documents using their own media type", () => {
+    const pdf = new File(["pdf"], "", { type: "application/pdf" });
+    const files = pastedAttachmentFiles({
+      files: [pdf, pdf] as unknown as FileList,
+      items: [] as unknown as DataTransferItemList,
+    }, 1234);
+    expect(files.map(file => file.name)).toEqual(["clipboard-1234.pdf", "clipboard-1234-2.pdf"]);
+  });
+});
+
+describe("OpenAI 附件预算", () => {
+  const file = (mediaType: string, byteSize: number) => ({ fileName: "fixture", mediaType, byteSize });
+  const mb = 1024 * 1024;
+  const image = file("image/jpeg", 1024);
+  const pdf = file("application/pdf", 25 * mb);
+  it("区分 Responses 文件、Chat Completions PDF 和视觉能力", () => {
+    for (const ext of ["pdf", "doc", "docx", "xlsx", "xls", "ppt", "pptx", "odt", "rtf", "csv", "tsv", "iif"]) {
+      expect(attachmentMediaKind("a." + ext, "")).toBe("file");
+      expect(chatAttachmentAccept("responses").split(",")).toContain("." + ext);
+      expect(chatAttachmentAccept("chatCompletions").split(",").includes("." + ext)).toBe(ext === "pdf");
+    }
+    expect(attachmentUsage([pdf], false, "chatCompletions", false).warning).toContain("视觉");
+    expect(attachmentUsage([file("text/csv", 1)], false, "chatCompletions").warning).toContain("Responses");
+    expect(attachmentUsage([pdf], false, "anthropicMessages").warning).toBeTruthy();
+    expect(attachmentUsage([pdf], false, "responses").warning).toBe("");
+  });
+  it("文件单个严格小于 50 MB、合计可等于 50 MB，图片独立计算", () => {
+    expect(attachmentUsage([file("text/plain", 50 * mb)]).warning).toBeTruthy();
+    expect(attachmentUsage([file("text/plain", 50 * mb - 1)]).warning).toBe("");
+    expect(attachmentUsage([pdf, pdf, image]).warning).toBe("");
+    expect(attachmentUsage([pdf, pdf, file("text/plain", 1)]).warning).toBeTruthy();
+    expect(attachmentUsage(Array(100).fill(file("text/plain", 8))).warning).toBe("");
+  });
+  it("分别验证图片载荷、数量及编辑接口", () => {
+    expect(attachmentUsage(Array(1500).fill(image)).warning).toBe("");
+    expect(attachmentUsage(Array(1501).fill(image)).warning).toContain("1500");
+    expect(attachmentUsage([file("image/png", 384 * mb)]).warning).toContain("512");
+    expect(attachmentUsage(Array(16).fill(image), true).warning).toBe("");
+    expect(attachmentUsage(Array(17).fill(image), true).warning).toContain("16");
+    expect(attachmentUsage([file("image/gif", 3)], true).warning).toBeTruthy();
   });
 });

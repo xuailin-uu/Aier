@@ -1,9 +1,9 @@
+import { AgentImageOwner, AgentImageStrip, toolPictures, type AgentPicture, type ImageOwner } from "./AgentImageStrip";
 import { AgentActivityIcon, ImageScanningStatus } from "./AgentActivityIcon";
 import {
   ChevronLeft,
   ChevronRight,
   RotateCw,
-  Download,
   CirclePause,
   CircleStop,
   CircleX,
@@ -15,10 +15,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
-import { aiTextGenerationFailurePresentation } from "./generation-failure-toast";
 import { agentFileIcon } from "./agent-file-icons";
 import { planModeMarkdown } from "./composer-commands";
-import { Attachment, AttachmentInfo, Attachments, JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
+import { JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { commands, type AgentReplySurface, type AgentOutputRef, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
 import {
@@ -37,10 +36,11 @@ import {
 } from "./message-time";
 
 type AgentExecutionProps = {
+  imageOwner?: ImageOwner;
   segment?: "beforeSteering" | "afterSteering" | undefined;
   display?: AgentProcessDisplay;
+  terminalStatusInToolbar?: boolean;
   reconnectAttempt?: number | undefined;
-  failureCode?: string | null | undefined;
   scanningImage?: boolean;
   webSearchStatus?: AiChatWebSearchStatus | undefined;
   calls: AgentToolCall[];
@@ -90,8 +90,8 @@ function ProcessingDuration({ duration }: { duration: string | null }) {
   );
 }
 
-function ToolPayload({ label, value, meta, children }: {
-  label: string; value: string; meta?: ReactNode; children?: ReactNode;
+function ToolPayload({ label, value, meta }: {
+  label: string; value: string; meta?: ReactNode;
 }) {
   const payload = useMemo(() => formatToolPayload(value), [value]);
   return (
@@ -100,13 +100,12 @@ function ToolPayload({ label, value, meta, children }: {
         <span>{label}</span>{meta}
       </div>
       {payload.language === "json" ? <JsonCode>{payload.content}</JsonCode> : <pre>{payload.content}</pre>}
-      {children}
     </section>
   );
 }
 
-function PagedToolOutput({ reference, meta, children }: {
-  reference: AgentOutputRef; meta: ReactNode; children?: ReactNode;
+function PagedToolOutput({ reference, meta }: {
+  reference: AgentOutputRef; meta: ReactNode;
 }) {
   const [page, setPage] = useState(0);
   const result = useQuery({
@@ -130,39 +129,13 @@ function PagedToolOutput({ reference, meta, children }: {
         <p role="alert">{errorMessage(result.error)}</p>
         <MessageAction tooltip="重新读取" onClick={() => void result.refetch()}><RotateCw aria-hidden="true" size={14} /></MessageAction>
       </> : reference.isJson && result.data !== undefined ? <JsonCode>{result.data}</JsonCode> : <pre aria-busy={result.isPending}>{result.data ?? "正在读取…"}</pre>}
-      {children}
     </section>
   );
 }
 
-function ShellArtifacts({ call }: { call: AgentToolCall }) {
-  if (!["execute", "run_script", "write_file", "edit_file", "mcp__task_bash"].includes(call.name) || call.status !== "completed" || !call.output) return null;
-  try {
-    const result: unknown = JSON.parse(call.output);
-    if (!result || typeof result !== "object" || !("artifacts" in result) || !Array.isArray(result.artifacts)
-      || !("exitCode" in result) || result.exitCode !== 0 || !("error" in result) || result.error !== null) return null;
-    const links = result.artifacts.slice(0, 16).flatMap((file: unknown) => {
-      if (!file || typeof file !== "object" || !("path" in file) || typeof file.path !== "string"
-        || !("text" in file) || typeof file.text !== "string" || file.text.length > 32768
-        || !("role" in file) || !["script", "deliverable"].includes(String(file.role))) return [];
-      const filename = file.path.split("/").at(-1);
-      if (!filename) return [];
-      const url = "data:application/octet-stream;charset=utf-8," + encodeURIComponent(file.text);
-      const label = `下载${file.role === "script" ? "脚本" : "交付文件"} ${file.path}`;
-      return [<Attachment key={file.path} data={{ type: "file", id: file.path, filename: file.path, mediaType: "text/plain", url }}>
-        <AttachmentInfo />
-        <a aria-label={label} className="ai-element-message__action" download={filename} href={url} title={label}>
-          <Download aria-hidden="true" size={14} />
-        </a>
-      </Attachment>];
-    });
-    return links.length > 0 ? <Attachments variant="list">{links}</Attachments> : null;
-  } catch {
-    return null;
-  }
-}
-
 function ToolDetails({ tool, now }: { tool: ToolStageModel; now: number }) {
+  const pictures = toolPictures(tool);
+  if (pictures.length) return <AgentImageStrip items={pictures} />;
   const { call, displayArguments } = tool;
   const durationMs = resolveToolDurationMs({
     startedAtMs: call.startedAtMs,
@@ -185,13 +158,12 @@ function ToolDetails({ tool, now }: { tool: ToolStageModel; now: number }) {
   const output = call.output ?? (providerSearch && call.status !== "running" ? "供应商未返回搜索结果明细。" : null);
   const args = providerSearch && call.arguments === "{}" ? "尚无搜索参数记录。" : displayArguments ?? call.arguments;
   const hasResult = call.outputRef != null || output !== null;
-  const artifacts = <ShellArtifacts call={call} />;
   return (
     <>
       <ToolPayload label="参数" value={args} meta={!hasResult && meta} />
       {call.outputRef
-        ? <PagedToolOutput key={JSON.stringify(call.outputRef)} reference={call.outputRef} meta={meta}>{artifacts}</PagedToolOutput>
-        : output !== null && <ToolPayload label="结果" value={output} meta={meta}>{artifacts}</ToolPayload>}
+        ? <PagedToolOutput key={JSON.stringify(call.outputRef)} reference={call.outputRef} meta={meta} />
+        : output !== null && <ToolPayload label="结果" value={output} meta={meta} />}
     </>
   );
 }
@@ -258,6 +230,29 @@ function toolPulse({ call }: ToolStageModel, live: boolean) {
   return call.status === "running" || recent ? call.id : undefined;
 }
 
+// Preserve operation order, including failures and nested calls, grouping only adjacent pictures.
+function ToolRows({ tools, live, now, nested = false }: {
+  tools: ToolStageModel[]; live: boolean; now: number; nested?: boolean;
+}) {
+  const rows: ReactNode[] = [];
+  let pictures: AgentPicture[] = [];
+  const flush = () => {
+    if (pictures.length) rows.push(<AgentImageStrip key={"images-" + pictures[0]?.id} items={pictures} />);
+    pictures = [];
+  };
+  for (const tool of tools) {
+    const items = toolPictures(tool);
+    if (items.length) pictures.push(...items);
+    else {
+      flush();
+      rows.push(<ToolStage key={tool.call.id} stage={tool} live={live} now={now} isGroupItem={nested}
+        groupItemLabel={nested ? tool.mcpNames?.tool : undefined} />);
+    }
+  }
+  flush();
+  return rows;
+}
+
 function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
   stage: ToolStageModel | OperationGroup; now: number; live: boolean; isGroupItem?: boolean; groupItemLabel?: string | undefined;
 }) {
@@ -272,16 +267,17 @@ function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
     if (tools.some(tool => tool.call.status === "interrupted")) label += " · 有中断记录";
   }
   return (
-    <Collapsible.Root className="ai-chat-agent-tool">
+    <Collapsible.Root className="ai-chat-agent-tool"
+      {...(displayed.icon === "image-scanning" && displayed.call.name !== "analyze_image" ? { defaultOpen: true } : {})}>
       <ToolTrigger icon={displayed.icon} label={label} running={!!active} pulse={toolPulse(displayed, live)}
         command={displayed.command} file={isGroupItem ? displayed.file : undefined} isGroupItem={isGroupItem}
         subagent={delegation ? { id: displayed.call.id, status: displayed.call.status } : undefined} />
       <Collapsible.Content className={stage.kind === "operations" ? "ai-chat-agent-tool__children" : "ai-chat-agent-tool__content"}>
         {stage.kind === "operations"
-          ? stage.tools.map(tool => <ToolStage key={tool.call.id} stage={tool} live={live} now={now} isGroupItem groupItemLabel={tool.mcpNames?.tool} />)
+          ? <ToolRows tools={stage.tools} live={live} now={now} nested />
           : <>
               {!!delegation?.tools.length && <div className="ai-chat-agent-tool__children">
-                {delegation.tools.map(tool => <ToolStage key={tool.call.id} stage={tool} live={live} now={now} isGroupItem />)}
+                {<ToolRows tools={delegation.tools} live={live} now={now} nested />}
               </div>}
               <ToolDetails tool={stage} now={now} />
             </>}
@@ -319,18 +315,16 @@ function CompactToolRun({ tools, live, now }: {
         subagent={tool.delegation ? { id: tool.call.id, status: tool.call.status } : undefined} />
       <Collapsible.Content className={directDetails ? "ai-chat-agent-tool__content" : "ai-chat-agent-tool__children"}>
         {directDetails ? <ToolDetails tool={latest} now={now} />
-          : tools.map(item => <ToolStage key={item.call.id} stage={item} live={live} now={now} />)}
+          : <ToolRows tools={tools} live={live} now={now} />}
       </Collapsible.Content>
     </Collapsible.Root>
   );
 }
 
-function CurrentStage({ stage, failureCode }: {
-  failureCode?: string | null | undefined;
+function CurrentStage({ stage }: {
   stage: Extract<AgentExecutionStage, { kind: "current" }>;
 }) {
-  const label = stage.state === "failed" && failureCode
-    ? aiTextGenerationFailurePresentation({ code: failureCode, message: "", retryable: false }).title : currentStageLabel(stage);
+  const label = currentStageLabel(stage);
   const pending = stage.state === "starting" || stage.state === "thinking" || stage.state === "pausing" || stage.state === "cancelling";
   const StatusIcon = stage.state === "paused" ? CirclePause
     : stage.state === "cancelled" ? CircleStop : CircleX;
@@ -348,8 +342,7 @@ function CurrentStage({ stage, failureCode }: {
   );
 }
 
-function ExecutionStages({ stages, streaming, animateText, now, failureCode, compact, onUiAction }: {
-  failureCode?: string | null | undefined;
+function ExecutionStages({ stages, streaming, animateText, now, compact, onUiAction }: {
   stages: AgentExecutionStage[];
   streaming: boolean;
   animateText: boolean;
@@ -388,7 +381,7 @@ function ExecutionStages({ stages, streaming, animateText, now, failureCode, com
       </ReplySurfaceBoundary>);
     } else if (stage.kind === "current") {
       finishRun();
-      rows.push(<CurrentStage key="current" failureCode={failureCode} stage={stage} />);
+      rows.push(<CurrentStage key="current" stage={stage} />);
     } else if (compact) {
       if (stage.kind === "tool") tools.push(stage);
       else tools.push(...stage.tools);
@@ -412,6 +405,7 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
 }
 
 export function AgentExecution({
+  imageOwner,
   segment,
   display = "detailed",
   reconnectAttempt,
@@ -420,7 +414,7 @@ export function AgentExecution({
   calls,
   replySurfaces,
   onUiAction,
-  failureCode,
+  terminalStatusInToolbar = false,
   content,
   status,
   taskStatus,
@@ -450,6 +444,7 @@ export function AgentExecution({
   const visibleStages = stages.flatMap((stage): AgentExecutionStage[] => {
     if (stage.kind !== "current") return [stage];
     if (beforeSteering || reconnecting) return [];
+    if (terminalStatusInToolbar && (stage.state === "failed" || stage.state === "cancelled")) return [];
     if ((searchingWeb || initialImage) && (stage.state === "starting" || stage.state === "thinking")) return [];
     if (stage.state === "starting" && (webSearchStatus || segment === "afterSteering")) return [{ kind: "current", state: "thinking" }];
     return [stage];
@@ -466,10 +461,11 @@ export function AgentExecution({
   const hasReplySurfaces = !!replySurfaces?.length;
   const isReplyPart = (stage: AgentExecutionStage) => stage.kind === "surface" || stage.kind === "text";
   const foldedStages = hasReplySurfaces ? visibleStages.filter(stage => !isReplyPart(stage)) : visibleStages;
-  const execution = <ExecutionStages failureCode={failureCode} now={now}
+  const execution = <ExecutionStages now={now}
     stages={completed ? visibleStages.filter(isReplyPart) : visibleStages}
     streaming={progressing} animateText={progressing && !beforeSteering} compact={compact} onUiAction={onUiAction} />;
   return (
+    <AgentImageOwner.Provider value={imageOwner}>
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
       {completed ? foldedStages.length > 0 && (
         <Collapsible.Root>
@@ -478,7 +474,7 @@ export function AgentExecution({
             {durationLabel ?? "执行过程"}
             <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
           </Collapsible.Trigger>
-          <Collapsible.Content><ExecutionStages failureCode={failureCode} now={now} stages={foldedStages}
+          <Collapsible.Content><ExecutionStages now={now} stages={foldedStages}
             streaming={false} animateText={false} compact={compact} /></Collapsible.Content>
         </Collapsible.Root>
       ) : (
@@ -488,5 +484,6 @@ export function AgentExecution({
       {trailingStatus}
       <AgentResult content={result} streaming={running} />
     </section>
+    </AgentImageOwner.Provider>
   );
 }

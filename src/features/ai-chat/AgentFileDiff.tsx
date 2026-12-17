@@ -1,3 +1,5 @@
+import { fileDrag } from "../../lib/chat-drag";
+import { decodedFile } from "./chat-drop-files";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronRight, LoaderCircle, RotateCcw } from "lucide-react";
@@ -7,6 +9,7 @@ import { lazy, Suspense, useRef, useState, type UIEvent } from "react";
 import { MessageAction } from "../../components/ai-elements";
 import { commands, type AgentDiffFile } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
+import { previewContent } from "./ReplyFilePreview";
 import { agentFileIcon } from "./agent-file-icons";
 
 const DiffEditor = lazy(() => import("./AgentDiffEditor"));
@@ -18,6 +21,12 @@ const fileActions = { created: "新增", modified: "修改", deleted: "删除" }
 function FileComparison({ reference, file }: { reference: AgentDiffReference; file: AgentDiffFile }) {
   const { conversationId, messageId, callId } = reference;
   const hasText = file.added !== null && file.removed !== null;
+  const binary = !hasText && file.kind === "created";
+  const preview = useQuery({
+    queryKey: ["ai-agent-diff-preview", conversationId, messageId, callId, file.path],
+    queryFn: () => commandData(commands.readAiAgentDiffPreview(conversationId, messageId, callId, file.path)),
+    enabled: binary, gcTime: 0, staleTime: Infinity, retry: false,
+  });
   const comparison = useQuery({
     queryKey: ["ai-agent-file-diff", conversationId, messageId, callId, file.path],
     queryFn: () => commandData(commands.readAiAgentDiffText(conversationId, messageId, callId, file.path)),
@@ -26,6 +35,22 @@ function FileComparison({ reference, file }: { reference: AgentDiffReference; fi
     staleTime: Infinity,
     retry: false,
   });
+  if (binary) {
+    const data = preview.data;
+    const name = file.path.split("/").at(-1) ?? file.path;
+    return <div className="ai-chat-agent-diff__preview">
+      {preview.isPending ? <p className="ai-chat-agent-diff__notice" role="status">正在加载文件预览…</p>
+        : preview.isError ? <div className="ai-chat-agent-diff__notice" role="alert">
+          <p>{errorMessage(preview.error)}</p>
+          <button type="button" className="button button--quiet" onClick={() => void preview.refetch()}>重试</button>
+        </div>
+        : !data ? <p className="ai-chat-agent-diff__notice">这次变更没有保留可预览的文件内容。</p>
+          : <>
+            {data.truncated && <p role="status" className="ai-chat-agent-diff__notice">仅显示部分内容。</p>}
+            {previewContent(data, name, preview.dataUpdatedAt)}
+          </>}
+    </div>;
+  }
   const loading = <p className="ai-chat-agent-diff__notice" role="status">正在加载代码对比…</p>;
   return (
     <div className="ai-chat-agent-diff__editor">
@@ -79,7 +104,15 @@ export default function AgentFileDiff(reference: AgentDiffReference) {
     }
   };
   const renderFile = (file: AgentDiffFile, index: number, top?: number) => {
-    const { Icon, color } = agentFileIcon(file.path.split("/").at(-1) ?? file.path);
+    const name = file.path.split("/").at(-1) ?? file.path;
+    const { Icon, color } = agentFileIcon(name);
+    const drag = file.kind === "created" ? fileDrag(name, async () =>
+      decodedFile(name, await commandData(commands.readAiAgentArtifactBytes(conversationId, messageId, callId, file.path))))
+      : file.kind === "modified" && file.added !== null ? fileDrag(name, async () => {
+        const diff = await commandData(commands.readAiAgentDiffText(conversationId, messageId, callId, file.path));
+        if (!diff) throw new Error("文件快照已不可用");
+        return new File([diff.after], name, { type: "text/plain" });
+      }) : {};
     return (
       <Accordion.Item
         asChild
@@ -94,7 +127,7 @@ export default function AgentFileDiff(reference: AgentDiffReference) {
         >
           <Accordion.Header asChild>
             <div>
-              <Accordion.Trigger className="ai-chat-agent-diff__file" title={file.path}>
+              <Accordion.Trigger {...drag} className="ai-chat-agent-diff__file" title={file.path}>
                 <Icon aria-hidden="true" className="ai-chat-agent-file-icon" size={14} color={color} style={{ color }} />
                 <span className="ai-chat-agent-diff__path" dir="ltr">{file.path}</span>
                 <span className="sr-only">{fileActions[file.kind]}</span>

@@ -33,7 +33,15 @@ type ProjectCompanionTab = {
   title: string;
 };
 
-export type CompanionTab = BrowserCompanionTab | ChatCompanionTab | ProjectCompanionTab;
+export type ReplyFileTab = {
+  id: string;
+  kind: "replyFile";
+  title: string;
+  conversationId: string;
+  path: string;
+};
+
+export type CompanionTab = BrowserCompanionTab | ChatCompanionTab | ProjectCompanionTab | ReplyFileTab;
 
 export const maxCompanionTabs = 8;
 export const browserHistoryLimit = 50;

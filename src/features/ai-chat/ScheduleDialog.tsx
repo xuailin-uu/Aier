@@ -1,3 +1,6 @@
+import DatePicker from "antd/es/date-picker";
+import zhCN from "antd/es/date-picker/locale/zh_CN";
+import dayjs from "dayjs";
 import { X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState } from "react";
@@ -5,6 +8,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, ToggleGroup, ToggleGroupItem,
 } from "../../components/ui";
 import type { AiModel, AiScheduleInput, AiScheduledTask, AiScheduleRule } from "../../lib/ipc/bindings";
+import { AgentModelSelector } from "../ai-settings/chat";
 import { ComposerParameterControls } from "./ComposerParameterControls";
 import {
   activeExtraBodyControls, buildExtraBodySelections, effectiveExtraBodySelectedItemIds, type ExtraBodySelectionState,
@@ -40,14 +44,16 @@ export function ScheduleDialog({ task, model, models, parameters, onSave, onClos
   const [days, setDays] = useState(initial?.kind === "weekly" ? initial.weekdays : [new Date().getDay() || 7]);
   const [day, setDay] = useState(initial && "day" in initial ? initial.day : 1);
   const [month, setMonth] = useState(initial?.kind === "yearly" ? initial.month : 1);
-  const [generation, setGeneration] = useState(input?.generation ?? {
-    maxTokens: null, temperature: null, topP: null, frequencyPenalty: null, presencePenalty: null,
-  });
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [search, setSearch] = useState(input?.webSearch ?? false);
   const [modelId, setModelId] = useState(input?.modelConfigId ?? model?.id ?? "");
   const [choices, setChoices] = useState<ExtraBodySelectionState>(() => input
     ? Object.fromEntries(input.selections.map(item => [item.controlId, item.selectedItemIds])) : parameters);
   const selected = models.find(m => m.id === modelId);
+  // Only existing overrides for this exact model may survive an edit.
+  const generation = input?.modelConfigId === modelId ? input.generation : {
+    maxTokens: null, temperature: null, topP: null, frequencyPenalty: null, presencePenalty: null,
+  };
   const controls = activeExtraBodyControls(selected?.config.extraBodyParameters ?? [], choices);
   const kind = mode === "custom" ? interval : mode;
   const rule: AiScheduleRule = kind === "once" ? { kind, date, time }
@@ -96,7 +102,11 @@ export function ScheduleDialog({ task, model, models, parameters, onSave, onClos
                 <SelectContent>{Object.entries(intervals).map(([key, text]) => <SelectItem key={key} value={key}>{text}</SelectItem>)}</SelectContent>
               </Select>
             </div>}
-            {kind === "once" && <label className="field-label">执行日期<input required type="date" value={date} min={localDate(new Date())} onChange={e => setDate(e.target.value)} /></label>}
+            {kind === "once" && <label className="field-label">执行日期<DatePicker
+              locale={zhCN} allowClear={false} value={dayjs(date)} minDate={dayjs().startOf("day")}
+              getPopupContainer={trigger => trigger.closest<HTMLElement>(".ai-schedule-dialog") ?? trigger}
+              onChange={value => { if (value) setDate(value.format("YYYY-MM-DD")); }}
+            /></label>}
             {kind === "yearly" && numberField("月份", month, setMonth, 1, 12, "月")}
             {(kind === "monthly" || kind === "yearly") && numberField("日期", day, setDay, 1, 31, "日")}
             {kind === "hourly" ? numberField("分钟", minute, setMinute, 0, 60, "分")
@@ -110,33 +120,20 @@ export function ScheduleDialog({ task, model, models, parameters, onSave, onClos
             : kind === "monthly" || kind === "yearly" ? <small>没有该日期时跳过该周期。</small>
             : kind === "workdays" ? <small>周一至周五执行，不区分节假日。</small> : null}
           <div className="field-label">执行模型
-            <Select value={selected?.id ?? ""} onValueChange={id => {
-              setModelId(id);
-              setGeneration({ maxTokens: null, temperature: null, topP: null, frequencyPenalty: null, presencePenalty: null });
-              setChoices(id === model?.id ? parameters : {});
-            }}>
-              <SelectTrigger aria-label="执行模型"><SelectValue placeholder={models.length ? "请重新选择模型" : "请先在设置中添加对话模型"} /></SelectTrigger>
-              <SelectContent>{models.map(m => <SelectItem key={m.id} value={m.id}>{m.displayName} · {m.providerName}</SelectItem>)}</SelectContent>
-            </Select>
+            <AgentModelSelector title="执行模型" models={models} value={selected?.id ?? null}
+              allowInherit={false} disabled={pending || !models.length}
+              open={modelPickerOpen} onOpenChange={setModelPickerOpen}
+              onSelect={id => {
+                if (id === null) return;
+                setModelId(id);
+                setChoices(id === model?.id ? parameters : {});
+                setModelPickerOpen(false);
+              }} />
           </div>
           <div className="ai-schedule-options">
             <ComposerParameterControls controls={controls}
               selectedItemIds={c => effectiveExtraBodySelectedItemIds(c, choices[c.controlId])}
               onChange={(id, items) => setChoices(old => ({ ...old, [id]: items }))} />
-            <details>
-              <summary>生成参数</summary>
-              <div className="ai-schedule-fields">
-                {([["temperature", "温度", 2, 0.01], ["topP", "Top P", 1, 0.01], ["maxTokens", "最大输出 Token", 1000000, 1]] as const).map(([key, label, max, step]) =>
-                  <label className="field-label" key={key}>{label}
-                    <input type="number" min={key === "maxTokens" ? 1 : 0} max={max} step={step}
-                      placeholder={String(selected?.config.generation[key] ?? "模型默认")} value={generation[key] ?? ""}
-                      onChange={e => {
-                        const value = e.target.value;
-                        setGeneration(old => ({ ...old, [key]: value === "" ? null : Number(value) }));
-                      }} />
-                  </label>)}
-              </div>
-            </details>
             <label>联网搜索<Switch checked={search} onCheckedChange={setSearch} aria-label="联网搜索" /></label>
           </div>
           <div className="dialog-actions">

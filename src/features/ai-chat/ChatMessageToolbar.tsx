@@ -1,14 +1,18 @@
-import { Check, Copy, GitBranch, RotateCcw } from "lucide-react";
+import type { ReplyContextActions } from "./ReplyContextMenu";
+import { WebSearchCitationLinks } from "./WebSearchSources";
+import { Check, Copy, FileDiff, GitBranch, Info, RotateCcw } from "lucide-react";
+import { Collapsible } from "radix-ui";
 
 import { MessageAction, MessageActions, MessageToolbar } from "../../components/ai-elements";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
-import { AgentDiffPopover } from "./AgentDiffPopover";
-import { latestAgentFileChange } from "./agent-execution-model";
-import { messageFailureReason } from "./generation-failure-toast";
+import { AgentDiffContent } from "./AgentDiffPopover";
+import { useAgentArtifacts } from "./use-agent-artifacts";
+import { aiTextGenerationFailurePresentation, messageFailureReason } from "./generation-failure-toast";
 import { formatMessageDateTime } from "./message-time";
 
 type Props = {
   message: AiChatMessage;
+  replyActions?: ReplyContextActions;
   latest: boolean;
   busy: boolean;
   copied: boolean;
@@ -19,23 +23,38 @@ type Props = {
   onRegenerate: () => void;
 };
 
-export function ChatMessageToolbar({ message, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
+export function renderMessageFailure(code: string | null | undefined, reason: string) {
+  const { title } = aiTextGenerationFailurePresentation({ code: code ?? "", message: reason, retryable: false });
+  return (
+    <span className="ai-chat-message__failure" role="status">
+      <span>{title}</span>
+      <Info aria-hidden="true" size={14} />
+      {reason !== title && <span>{reason}</span>}
+    </span>
+  );
+}
+
+export function ChatMessageToolbar({ message, replyActions, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
   const interrupted = message.role === "assistant" && message.generationKind === "chat"
     && (message.status === "failed" || message.status === "cancelled");
   const hasResult = !!message.content || message.attachments.length > 0;
   const showActions = !message.contextCompression && (interrupted || (message.status === "completed" && hasResult));
   const finishedAssistant = message.role === "assistant" && message.status !== "streaming";
-  const fileChange = finishedAssistant ? latestAgentFileChange(message.toolCalls) : null;
+  const fileChange = useAgentArtifacts(message.conversationId, message.id, finishedAssistant ? message.toolCalls : []);
   const showDiff = fileChange && fileChange.summary.files > 0;
   if (!showActions && !finishedAssistant) return null;
 
-  const text = message.content || (message.status === "failed"
-    ? messageFailureReason(message.agentFailureCode, message.agentFailureMessage) : "");
+  const failed = finishedAssistant && message.status === "failed";
+  const cancelled = finishedAssistant && message.status === "cancelled";
+  const reason = failed ? messageFailureReason(message.agentFailureCode, message.agentFailureMessage) : "";
+  const text = message.content || reason;
   const image = message.generationKind === "imageGeneration";
   const translation = message.generationKind === "translation";
   const regenerate = translation ? "重新翻译" : image ? "重新生图" : "重新生成";
-  return (
+  const controls = (
     <div className="ai-chat-message-controls">
+      {failed && renderMessageFailure(message.agentFailureCode, reason)}
+      {cancelled && <small className="ai-chat-message__status--cancelled">本次回复已终止</small>}
       <MessageToolbar>
         <MessageActions>
           {showActions && <MessageAction disabled={!text} label={copied ? "已复制消息" : "复制消息"}
@@ -53,16 +72,27 @@ export function ChatMessageToolbar({ message, latest, busy, copied, retranslatin
               <RotateCcw className={retranslating ? "is-spinning" : undefined} size={14} />
             </MessageAction>
           )}
-          {showDiff && <AgentDiffPopover reference={{
-            conversationId: message.conversationId, messageId: message.id, callId: fileChange.callId,
-          }} />}
+          {showDiff && (
+            <Collapsible.Trigger asChild>
+              <MessageAction tooltip="代码差异" className="ai-chat-message__diff-action">
+                <FileDiff aria-hidden="true" size={14} />
+              </MessageAction>
+            </Collapsible.Trigger>
+          )}
         </MessageActions>
-        {showActions && !interrupted && (
-          <div className="ai-chat-message__meta">
+        {(showActions || failed || cancelled) && (
+          <div className="ai-chat-message__meta" data-interrupted={failed || cancelled}>
+            {finishedAssistant && <WebSearchCitationLinks message={message} actions={replyActions} />}
             <time dateTime={message.updatedAt}>{formatMessageDateTime(message.updatedAt)}</time>
           </div>
         )}
       </MessageToolbar>
+      {showDiff && (
+        <Collapsible.Content className="ai-chat-message__diff-panel">
+          <AgentDiffContent conversationId={message.conversationId} messageId={message.id} callId={fileChange.callId} />
+        </Collapsible.Content>
+      )}
     </div>
   );
+  return showDiff ? <Collapsible.Root asChild>{controls}</Collapsible.Root> : controls;
 }

@@ -172,3 +172,19 @@ export function planModeMarkdown(content: string): string {
 export function composerCommand(id: ComposerCommandId | null): ComposerCommand | null {
   return composerCommands.find((command) => command.id === id) ?? null;
 }
+
+export function skillPrefix(content: string) {
+  return isComposerSkillInvocation(content) ? content.match(/^\s*\S+\s?/u)?.[0] ?? "" : "";
+}
+
+export function messageCommand(content: string, kind: string, search: boolean) {
+  const skill = skillPrefix(content);
+  const plan = planModeInput(content);
+  const review = securityReviewScope(content);
+  if (kind === "imageGeneration" || kind === "translation") return { command: composerCommand(kind), content };
+  if (search) return { command: composerCommand("webSearch"), content };
+  if (skill) return { skill: skill.trim(), content: content.slice(skill.length) };
+  if (plan !== null) return { command: composerCommand("planMode"), content: plan };
+  if (review !== null) return { command: composerCommand("securityReview"), content: review };
+  return { content };
+}

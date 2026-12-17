@@ -1,4 +1,9 @@
-import { externalFileDropHandlers } from "../../lib/native-drag";
+import { ListX } from "lucide-react";
+import { fileBase64 } from "./prepare-chat-files";
+import { showAiTextGenerationFailureToast } from "./generation-failure-toast";
+import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { composerDropHandlers, type DroppedFiles } from "../../lib/chat-drag";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { UserMessageContent } from "./UserMessageContent";
@@ -68,9 +73,9 @@ import { AiEntityIcon } from "../ai-settings/chat";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
   attachmentMediaKind,
-  CHAT_ATTACHMENT_INPUT_ACCEPT,
+  attachmentUsage, chatAttachmentAccept, inputFile,
   inferAttachmentMediaType,
-  pastedImageFiles,
+  pastedAttachmentFiles,
 } from "./attachment-media-type";
 import { ComposerParameterControls } from "./ComposerParameterControls";
 import { isSendKey, useComposerPreferences } from "./composer-preferences";
@@ -89,9 +94,6 @@ import {
   type ModelCapabilityKind,
 } from "./model-options";
 
-const maxAttachments = 8;
-const maxAttachmentBytes = 5 * 1024 * 1024;
-const maxSessionAttachmentBytes = 40 * 1024 * 1024;
 const maxTransientMessages = 100;
 
 type LocalAttachment = {
@@ -118,38 +120,6 @@ type TransientMessage = {
 
 function emptyUsage(): AiChatUsage {
   return { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 };
-}
-
-async function fileBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    let settled = false;
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      callback();
-    };
-    const timeout = window.setTimeout(() => {
-      finish(() => {
-        reader.abort();
-        reject(new Error("读取附件超时，请重试"));
-      });
-    }, 30_000);
-    reader.onerror = () => finish(() => reject(new Error("无法读取附件")));
-    reader.onabort = () => finish(() => reject(new Error("附件读取已取消")));
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const separator = result.indexOf(",");
-      if (separator < 0) finish(() => reject(new Error("附件编码失败")));
-      else finish(() => resolve(result.slice(separator + 1)));
-    };
-    try {
-      reader.readAsDataURL(file);
-    } catch (error) {
-      finish(() => reject(error instanceof Error ? error : new Error("无法读取附件")));
-    }
-  });
 }
 
 function toolLabel(tool: AiModel["config"]["builtInTools"][number]): string {
@@ -234,7 +204,7 @@ export function AiTransientSideChat({
       setInput(appendReplySelection(input, draftRequest.text));
       composerInputRef.current?.focus();
     } catch (error) {
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
     }
   }, [active, draftRequest, input]);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -242,7 +212,6 @@ export function AiTransientSideChat({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [extraBodySelections, setExtraBodySelections] = useState<ExtraBodySelectionState>({});
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeTaskIdRef = useRef<string | null>(null);
@@ -263,22 +232,12 @@ export function AiTransientSideChat({
     () => activeExtraBodyControls(model?.config.extraBodyParameters ?? [], extraBodySelections),
     [extraBodySelections, model?.config.extraBodyParameters],
   );
-  const historicalAttachmentBytes = messages.reduce(
-    (total, message) => total + message.attachments.reduce(
-      (messageTotal, attachment) => messageTotal + attachment.byteSize,
-      0,
-    ),
-    0,
-  );
-  const draftAttachmentBytes = attachments.reduce(
-    (total, attachment) => total + attachment.byteSize,
-    0,
-  );
-  const isUploading = attachments.some((attachment) => attachment.uploading);
-  const hasUnsupportedImage = attachments.some(
-    (attachment) =>
-      attachmentMediaKind(attachment.fileName, attachment.mediaType) === "image",
-  ) && !model?.config.capabilities.supportsVision;
+  const providers = useQuery({ queryKey: ["ai", "providers"], queryFn: () => commandData(commands.listAiProviders()) });
+  const format = providers.data?.find(provider => provider.id === model?.providerId)?.apiFormat;
+  const sessionFiles = [...messages.flatMap(message => message.attachments), ...attachments];
+  const usage = attachmentUsage(sessionFiles, false, format, model?.config.capabilities.supportsVision);
+  const [preparing, setPreparing] = useState(false);
+  const isUploading = preparing || attachments.some((attachment) => attachment.uploading);
   const usageMessage = [...messages].reverse().find(
     (message) => message.role === "assistant" && chatUsageTokens(message.usage) !== null,
   );
@@ -329,7 +288,7 @@ export function AiTransientSideChat({
       return;
     }
     if (payload.type === "contextTrimmed") {
-      setNotice(`为适配上下文窗口，已从本次请求裁剪较早的 ${payload.turns} 轮对话。`);
+      toast.info(`为适配上下文窗口，已从本次请求裁剪较早的 ${payload.turns} 轮对话。`);
       return;
     }
     if (payload.type === "usage") {
@@ -361,57 +320,61 @@ export function AiTransientSideChat({
     }
     if (payload.type === "failed") {
       updateAssistant((message) => ({ ...message, status: "failed" }));
-      setNotice(payload.message);
+      if (payload.code !== "ai.cancelled") showAiTextGenerationFailureToast(payload);
       activeTaskIdRef.current = null;
       assistantMessageIdRef.current = null;
       setSending(false);
     }
   };
 
-  const addFiles = async (files: File[]) => {
+  const addFiles = async (source: DroppedFiles) => {
     if (sending || isUploading) return;
-    let nextCount = attachments.length;
-    let nextBytes = historicalAttachmentBytes + draftAttachmentBytes;
-    for (const file of files) {
-      const mediaType = inferAttachmentMediaType(file.name, file.type);
-      const mediaKind = attachmentMediaKind(file.name, file.type);
-      if (mediaKind === null || file.size > maxAttachmentBytes) {
-        setNotice(`“${file.name}”不是支持的图片/文本文件，或超过 5MB。`);
-        continue;
-      }
-      if (nextCount >= maxAttachments || nextBytes + file.size > maxSessionAttachmentBytes) {
-        setNotice("单条消息最多 8 个附件，当前临时标签的历史附件总计不能超过 40MB。");
-        break;
-      }
-      nextCount += 1;
-      nextBytes += file.size;
-      const id = crypto.randomUUID();
-      const previewUrl = mediaKind === "image" ? URL.createObjectURL(file) : null;
-      if (previewUrl) previewUrlsRef.current.add(previewUrl);
-      const draft: DraftAttachment = {
-        id,
-        fileName: file.name,
-        mediaType,
-        byteSize: file.size,
-        dataBase64: "",
-        previewUrl,
-        uploading: true,
-      };
-      setAttachments((current) => [...current, draft]);
-      try {
-        const dataBase64 = await fileBase64(file);
+    const accepted = sessionFiles.map(({ fileName, mediaType, byteSize }) => ({ fileName, mediaType, byteSize }));
+    setPreparing(true);
+    try {
+      const files = typeof source === "function" ? [await source()] : source;
+      for (const file of files) {
         if (!mountedRef.current) return;
-        setAttachments((current) => current.map((attachment) => (
-          attachment.id === id ? { ...attachment, dataBase64, uploading: false } : attachment
-        )));
-      } catch (error) {
-        if (previewUrl) {
-          URL.revokeObjectURL(previewUrl);
-          previewUrlsRef.current.delete(previewUrl);
+        const mediaType = inferAttachmentMediaType(file.name, file.type);
+        const mediaKind = attachmentMediaKind(file.name, file.type);
+        const { warning } = attachmentUsage([...accepted, inputFile(file)], false, format, model?.config.capabilities.supportsVision);
+        if (warning) {
+          toast.warning(warning);
+          continue;
         }
-        setAttachments((current) => current.filter((attachment) => attachment.id !== id));
-        setNotice(errorMessage(error));
+        const id = crypto.randomUUID();
+        const previewUrl = mediaKind === "image" ? URL.createObjectURL(file) : null;
+        if (previewUrl) previewUrlsRef.current.add(previewUrl);
+        const draft: DraftAttachment = {
+          id,
+          fileName: file.name,
+          mediaType,
+          byteSize: file.size,
+          dataBase64: "",
+          previewUrl,
+          uploading: true,
+        };
+        setAttachments((current) => [...current, draft]);
+        try {
+          const dataBase64 = await fileBase64(file);
+          accepted.push(inputFile(file));
+          if (!mountedRef.current) return;
+          setAttachments((current) => current.map((attachment) => (
+            attachment.id === id ? { ...attachment, dataBase64, uploading: false } : attachment
+          )));
+        } catch (error) {
+          if (previewUrl) {
+            URL.revokeObjectURL(previewUrl);
+            previewUrlsRef.current.delete(previewUrl);
+          }
+          setAttachments((current) => current.filter((attachment) => attachment.id !== id));
+          toast.error(errorMessage(error));
+        }
       }
+    } catch (error) {
+      if (mountedRef.current) toast.error(errorMessage(error));
+    } finally {
+      if (mountedRef.current) setPreparing(false);
     }
   };
 
@@ -423,7 +386,7 @@ export function AiTransientSideChat({
 
   const pasteAttachments = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (sending || isUploading) return;
-    const files = pastedImageFiles(event.clipboardData);
+    const files = pastedAttachmentFiles(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     await addFiles(files);
@@ -442,11 +405,15 @@ export function AiTransientSideChat({
     const content = input.trim();
     if (sending || isUploading || (!content && attachments.length === 0)) return;
     if (!model) {
-      setNotice("请先在模型池中配置一个对话模型。");
+      toast.warning("请先在模型池中配置一个对话模型。");
       return;
     }
-    if (hasUnsupportedImage) {
-      setNotice("当前模型不支持图片，请更换多模态模型或移除图片附件。");
+    if (usage.warning) {
+      toast.warning(usage.warning);
+      return;
+    }
+    if (attachments.some(file => file.mediaType === "application/x-toolbox-binary")) {
+      toast.warning("此二进制文件需要 Agent 工具读取，请拖入主对话或移除附件。");
       return;
     }
     const userMessage: TransientMessage = {
@@ -487,7 +454,6 @@ export function AiTransientSideChat({
     });
     setInput("");
     setAttachments([]);
-    setNotice(null);
     setSending(true);
     const channel = new Channel<AiTransientChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
@@ -502,7 +468,7 @@ export function AiTransientSideChat({
     } catch (error) {
       if (!mountedRef.current) return;
       updateAssistant((message) => ({ ...message, status: "failed" }));
-      setNotice(errorMessage(error));
+      toast.error(errorMessage(error));
       activeTaskIdRef.current = null;
       assistantMessageIdRef.current = null;
       setSending(false);
@@ -513,12 +479,12 @@ export function AiTransientSideChat({
     try {
       await commandData(commands.cancelAiTransientChat({ sessionId }));
     } catch (error) {
-      if (mountedRef.current) setNotice(errorMessage(error));
+      if (mountedRef.current) toast.error(errorMessage(error));
     }
   };
 
   const composerPreferences = useComposerPreferences(messages,
-    active && !!model && !sending && !input && !attachments.length, setInput);
+    active && !!model && !sending && !input && !attachments.length, setInput, model?.id, null);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || composerPreferences.handleSuggestion(event)) return;
@@ -530,7 +496,7 @@ export function AiTransientSideChat({
 
   return (
     <section className="ai-chat-side-chat" aria-label="临时侧边聊天" data-reply-menu-boundary>
-      <div className="ai-chat-side-chat__messages" ref={viewportRef} aria-live="polite">
+      <div className="ai-chat-side-chat__messages" data-reply-preview-boundary ref={viewportRef} aria-live="polite">
         {messages.length === 0 ? (
           <div className="ai-chat-side-chat__empty">
             <Bot size={28} aria-hidden="true" />
@@ -575,11 +541,22 @@ export function AiTransientSideChat({
       <form
         className="ai-chat-composer"
         onSubmit={send}
-        {...externalFileDropHandlers(addFiles, !sending && !isUploading)}
+        {...composerDropHandlers(addFiles, text => {
+          try {
+            setInput(appendReplySelection(input, text));
+            composerInputRef.current?.focus();
+          } catch (error) { toast.warning(errorMessage(error)); }
+        }, !sending && !isUploading)}
       >
         {attachments.length > 0 && (
           <div className="ai-chat-composer__attachments">
             <Attachments variant="grid">
+              {attachments.length > 3 && (
+                <button type="button" className="ai-chat-clear-attachments" aria-label="清空附件" title="清空附件"
+                  disabled={isUploading} onClick={() => attachments.forEach(removeAttachment)}>
+                  <ListX size={17} />
+                </button>
+              )}
               {attachments.map((attachment) => (
                 <Attachment
                   data={{
@@ -604,11 +581,10 @@ export function AiTransientSideChat({
               ))}
             </Attachments>
             <span className="ai-chat-attachment-size">
-              当前标签附件 {((historicalAttachmentBytes + draftAttachmentBytes) / 1024 / 1024).toFixed(1)} / 40 MB
+              {usage.label}
             </span>
           </div>
         )}
-        {notice && <p className="ai-chat-notice">{notice}</p>}
         <div className="ai-chat-composer__input">
           <textarea
             ref={composerInputRef}
@@ -625,17 +601,18 @@ export function AiTransientSideChat({
               type="button"
               className="icon-button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={sending || isUploading || attachments.length >= maxAttachments}
-              aria-label="添加附件"
+              disabled={sending || isUploading}
+              aria-label={preparing ? "正在处理附件" : "添加附件"}
+              aria-busy={preparing}
             >
-              <Paperclip size={16} />
+              {preparing ? <LoaderCircle className="is-spinning" size={16} /> : <Paperclip size={16} />}
             </button>
             <input
               ref={fileInputRef}
               type="file"
               multiple
               hidden
-              accept={CHAT_ATTACHMENT_INPUT_ACCEPT}
+              accept={chatAttachmentAccept(format)}
               onChange={(event) => void changeAttachments(event)}
             />
             <div className="ai-chat-model">
@@ -751,7 +728,6 @@ export function AiTransientSideChat({
                   !model
                   || (!input.trim() && attachments.length === 0)
                   || isUploading
-                  || hasUnsupportedImage
                 }
               >
                 <SendHorizontal size={16} />

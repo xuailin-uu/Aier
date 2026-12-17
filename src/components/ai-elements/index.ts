@@ -48,6 +48,7 @@ export {
   ModelSelectorTrigger,
 } from "./model-selector";
 export { Shimmer } from "./shimmer";
+export { ReplyLink, readLinkPreview } from "./reply-link";
 export { Source, Sources, SourcesContent, SourcesTrigger } from "./sources";
 export { TOCMinimap, type TOCItem } from "./toc-minimap";
 export { useActiveAnchor } from "./use-active-anchor";

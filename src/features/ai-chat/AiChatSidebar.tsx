@@ -763,8 +763,9 @@ export function AiChatSidebar({
 
   const schedulesButton = <button type="button" className={collapsed ? "icon-button ai-schedule-entry" : "ai-chat-sidebar-action ai-schedule-entry"}
     aria-current={schedulesActive ? "page" : undefined} aria-label="定时任务" title={schedulesRunning ? "定时任务运行中" : "定时任务"} onClick={onOpenSchedules}>
-    {schedulesRunning ? <LoaderCircle className="is-spinning" size={16} aria-label="运行中" /> : <CalendarClock size={16} />}
+    <CalendarClock size={16} />
     {!collapsed && "定时任务"}
+    {schedulesRunning && <LoaderCircle className="is-spinning" size={collapsed ? 10 : 16} aria-label="运行中" />}
   </button>;
   if (collapsed) {
     return (

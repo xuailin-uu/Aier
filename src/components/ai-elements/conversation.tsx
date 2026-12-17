@@ -1,5 +1,5 @@
 import { clsx } from "clsx";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, Ellipsis } from "lucide-react";
 import { useCallback, type ComponentProps, type ReactNode } from "react";
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
 
@@ -57,7 +57,7 @@ export function ConversationEmptyState({
   );
 }
 
-export type ConversationScrollButtonProps = ComponentProps<"button">;
+export type ConversationScrollButtonProps = ComponentProps<"button"> & { "data-agent-running"?: boolean | undefined };
 
 export function ConversationScrollButton({
   className,
@@ -79,7 +79,7 @@ export function ConversationScrollButton({
       type="button"
       {...props}
     >
-      <ArrowDown size={16} />
+      {props["data-agent-running"] ? <Ellipsis aria-hidden size={20} /> : <ArrowDown size={16} />}
     </button>
   );
 }

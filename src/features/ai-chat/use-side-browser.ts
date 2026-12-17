@@ -16,8 +16,8 @@ function blockedByOverlay(bounds: ClientBounds) {
     return true;
   }
   return Array.from(document.querySelectorAll("[data-radix-popper-content-wrapper]")).some((wrapper) => {
-    const replyMenu = wrapper.querySelector("[data-ai-reply-context-menu]");
-    return !replyMenu || sideBrowserRectsOverlap(bounds, replyMenu.getBoundingClientRect());
+    const replyOverlay = wrapper.querySelector("[data-ai-reply-context-menu], [data-ai-reply-link-preview]");
+    return !replyOverlay || sideBrowserRectsOverlap(bounds, replyOverlay.getBoundingClientRect());
   });
 }
 
@@ -76,7 +76,7 @@ export function useSideBrowser(tabId: string, active: boolean, url: string, revi
       if (disposed) return;
       cancelAnimationFrame(frame);
       frame = 0;
-      // A child HWND paints above HTML portals. Reply menus normally stay in the other pane.
+      // A child HWND paints above HTML portals. Reply menus and link previews normally stay in the other pane.
       const rect = visibleBounds(element);
       const bounds = !document.hidden && !blockedByOverlay(rect) && nativeBounds(rect);
       const action: SideBrowserAction = bounds

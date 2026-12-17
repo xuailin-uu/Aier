@@ -1,6 +1,7 @@
 import {
   ChevronLeft,
   ArrowRight,
+  FileText,
   FolderTree,
   Globe2,
   Maximize2,
@@ -41,6 +42,7 @@ import type { ReplyContextActions } from "./ReplyContextMenu";
 import { AiTransientSideChat } from "./AiTransientSideChat";
 import { useSideBrowser } from "./use-side-browser";
 import "./project-companion.css";
+import { useFileDraft, type FileDraftSlot } from "./use-file-draft";
 import {
   commitBrowserAddress,
   createCompanionTab,
@@ -55,9 +57,13 @@ import {
 
 const ProjectFilesTab = lazy(() => import("./ProjectFilesTab").then((module) => ({ default: module.ProjectFilesTab })));
 const ProjectTerminalTab = lazy(() => import("./ProjectTerminalTab").then((module) => ({ default: module.ProjectTerminalTab })));
-const tabIcons = { browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
+const ReplyFilePreview = lazy(() => import("./ReplyFilePreview"));
+const tabIcons = { replyFile: FileText, browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
 
 export function useAiChatCompanionTabs() {
+  const replyDraft = useFileDraft();
+  const projectDraft = useFileDraft();
+  const leaveReply = replyDraft.leave;
   const [tabs, setTabs] = useState<CompanionTab[]>([]);
   const [activeTabId, setActiveTabId] = useState("");
 
@@ -85,6 +91,22 @@ export function useAiChatCompanionTabs() {
     return true;
   }, [tabs, activeTabId]);
 
+  const previewFile = useCallback((conversationId: string, path: string) => {
+    const existing = tabs.find(tab => tab.kind === "replyFile");
+    if (!existing && tabs.length >= maxCompanionTabs) return false;
+    const id = existing?.id ?? crypto.randomUUID();
+    const next: CompanionTab = {
+      kind: "replyFile", id, conversationId, path, title: path.split("/").at(-1) || path,
+    };
+    const show = () => {
+      setTabs(current => existing ? current.map(tab => tab.id === id ? next : tab) : [...current, next]);
+      setActiveTabId(id);
+    };
+    if (existing && (existing.conversationId !== conversationId || existing.path !== path)) leaveReply(show);
+    else show();
+    return true;
+  }, [tabs, leaveReply]);
+
   const closeTab = useCallback((tabId: string) => {
     setTabs((current) => {
       const index = current.findIndex((tab) => tab.id === tabId);
@@ -103,8 +125,10 @@ export function useAiChatCompanionTabs() {
 
   return {
     activeTabId,
+    replyDraft, projectDraft,
     closeTab,
     openTab,
+    previewFile,
     setActiveTabId,
     tabs,
     updateTab,
@@ -112,6 +136,8 @@ export function useAiChatCompanionTabs() {
 }
 
 type AiChatCompanionPanelProps = ReplyContextActions & {
+  replyDraft: FileDraftSlot;
+  projectDraft: FileDraftSlot;
   activeTabId: string;
   visible: boolean;
   expanded: boolean;
@@ -128,6 +154,7 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
 };
 
 export function AiChatCompanionPanel({
+  replyDraft, projectDraft,
   activeTabId,
   visible,
   expanded,
@@ -142,6 +169,7 @@ export function AiChatCompanionPanel({
   onCloseTab,
   onUpdateTab,
   fileConversationId,
+  onPreviewFile,
   onAppendToComposer,
   onOpenSideBrowser,
   onAskSideChat,
@@ -172,6 +200,7 @@ export function AiChatCompanionPanel({
       activationMode="manual"
       onValueChange={onActiveTabChange}
     >
+      {replyDraft.dialog}{projectDraft.dialog}
       <header className="ai-chat-companion__tabs">
         <Tabs.List
           className="ai-chat-companion__tab-list"
@@ -186,7 +215,7 @@ export function AiChatCompanionPanel({
               key={tab.id}
             >
               <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
-                <Icon size={14} aria-hidden="true" />
+                {tab.kind !== "projectFiles" && <Icon size={14} aria-hidden="true" />}
                 <span title={tab.title}>{tab.title}</span>
               </Tabs.Trigger>
               <button
@@ -194,7 +223,12 @@ export function AiChatCompanionPanel({
                 type="button"
                 aria-label={`关闭${tab.title}标签页`}
                 title="关闭标签页"
-                onClick={() => onCloseTab(tab.id)}
+                onClick={() => {
+                  const close = () => onCloseTab(tab.id);
+                  if (tab.kind === "replyFile") replyDraft.leave(close);
+                  else if (tab.kind === "projectFiles") projectDraft.leave(close);
+                  else close();
+                }}
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -261,13 +295,20 @@ export function AiChatCompanionPanel({
                 active={visible && tab.id === activeTabId}
                 draftRequest={tab.draftRequest}
                 fileConversationId={fileConversationId}
+                onPreviewFile={onPreviewFile}
                 onAppendToComposer={onAppendToComposer}
                 onOpenSideBrowser={onOpenSideBrowser}
                 onAskSideChat={onAskSideChat} />
+            ) : tab.kind === "replyFile" ? (
+              visible && tab.id === activeTabId && (
+                <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载文件预览…</p>}>
+                  <ReplyFilePreview slot={replyDraft} key={JSON.stringify([tab.conversationId, tab.path])} tab={tab} />
+                </Suspense>
+              )
             ) : project?.projectDirectory ? (
               <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载{tab.title}…</p>}>
                 {tab.kind === "projectFiles" ? (
-                  <ProjectFilesTab key={JSON.stringify([project.id, project.projectDirectory])}
+                  <ProjectFilesTab slot={projectDraft} key={JSON.stringify([project.id, project.projectDirectory])}
                     projectId={project.id} directory={project.projectDirectory}
                     active={visible && tab.id === activeTabId} onExpandPanel={onExpandForFile} />
                 ) : (
