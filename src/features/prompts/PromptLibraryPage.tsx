@@ -1,3 +1,4 @@
+import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
 import {
@@ -99,19 +100,20 @@ export function PromptLibraryPage() {
   const library = libraryQuery.data ?? emptyLibrary;
   const [activeView, setActiveView] = useState<(typeof libraryViews)[number]>(libraryViews[0]);
   const { id: view, search: searchLabel } = activeView;
-  const [searches, setSearches] = useState({ home: "", category: "", tag: "" });
+  const [searches, setSearches] = usePageValue("/ai/prompt", "searches", { home: "", category: "", tag: "" });
   const query = searches[view];
   const setQuery = (value: string) => setSearches((current) => ({ ...current, [view]: value }));
   const searchRef = useRef<HTMLInputElement>(null);
   const deferredQuery = useDeferredValue(searches.home);
-  const [categoryId, setCategoryId] = useState("");
-  const [tagId, setTagId] = useState("");
-  const [page, setPage] = useState(0);
+  const [categoryId, setCategoryId] = usePageValue("/ai/prompt", "categoryId", "");
+  const [tagId, setTagId] = usePageValue("/ai/prompt", "tagId", "");
+  const [page, setPage] = usePageValue("/ai/prompt", "page", 0);
   const [editor, setEditor] = useState<PromptEntry | "new" | null>(null);
   const [previewTarget, setPreviewTarget] = useState<PromptEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PromptEntry | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
+  useWorkspaceLease("/ai/prompt", !!editor || !!busyAction || reordering);
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 

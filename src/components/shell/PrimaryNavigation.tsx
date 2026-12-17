@@ -45,10 +45,11 @@ const HorizontalNavigation = lazy(() =>
 
 type PrimaryNavigationProps = {
   layout: NavigationLayout;
+  resolvedTheme: "light" | "dark";
   onOpenSettings: () => void;
 };
 
-export function PrimaryNavigation({ layout, onOpenSettings }: PrimaryNavigationProps) {
+export function PrimaryNavigation({ layout, onOpenSettings, resolvedTheme }: PrimaryNavigationProps) {
   return layout === "horizontal" ? (
     <Suspense
       fallback={
@@ -57,7 +58,7 @@ export function PrimaryNavigation({ layout, onOpenSettings }: PrimaryNavigationP
         </div>
       }
     >
-      <HorizontalNavigation onOpenSettings={onOpenSettings} />
+      <HorizontalNavigation resolvedTheme={resolvedTheme} onOpenSettings={onOpenSettings} />
     </Suspense>
   ) : (
     <VerticalNavigation onOpenSettings={onOpenSettings} />

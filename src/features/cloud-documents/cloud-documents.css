@@ -153,7 +153,7 @@
 .cloud-documents__more[data-state=open] { opacity: 1; pointer-events: auto; }
 .cloud-documents__row-actions .icon-button { width: 1.75rem; height: 1.75rem; }
 .cloud-document-icon { flex-shrink: 0; stroke-width: 1.75; }
-.cloud-document-icon--folder { color: var(--decorative-amber); }
+.cloud-document-icon--folder { color: var(--folder-icon-foreground); }
 .cloud-document-icon--markdown { color: var(--decorative-blue); }
 .cloud-document-icon--sheet { color: var(--decorative-green); }
 .cloud-document-icon--board { color: var(--decorative-purple); }

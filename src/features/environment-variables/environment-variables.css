@@ -295,6 +295,8 @@
 }
 
 .environment-variables-page .environment-source-tag {
+  height: var(--environment-source-tag-height);
+  padding-inline: var(--space-3);
   color: var(--environment-user-tag-foreground);
   background: var(--environment-user-tag-background);
   white-space: nowrap;

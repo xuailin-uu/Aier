@@ -1,3 +1,4 @@
+import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
@@ -28,7 +29,7 @@ export function EnvironmentVariablesPage() {
   const searchInput = useRef<HTMLInputElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const mutation = useRef<Promise<void> | null>(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePageValue("/system/ports", "environmentSearch", "");
   const deferredSearch = useDeferredValue(search);
   const [scope, setScope] = useState<EnvironmentScopeFilter>("all");
   const [editing, setEditing] = useState<EnvironmentVariableRow | "new" | null>(null);
@@ -37,6 +38,7 @@ export function EnvironmentVariablesPage() {
   const [pathStatus, setPathStatus] = useState("");
   const [deleting, setDeleting] = useState<EnvironmentVariableRow | null>(null);
   const [busy, setBusy] = useState(false);
+  useWorkspaceLease("/system/environment", busy || editing !== null || deleting !== null);
   const statusTargets = useStatusBarTargets("/system/environment");
   const snapshot = query.data;
   const variableRows = useMemo(() => filterEnvironmentRows(snapshot?.rows ?? [], deferredSearch, scope).filter(row => !row.isPath), [deferredSearch, scope, snapshot?.rows]);

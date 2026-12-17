@@ -1,3 +1,4 @@
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -94,6 +95,7 @@ export function CloudDocumentPage() {
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const pendingCopy = useRef<CopyCloudDocumentRequest | null>(null);
   const [session, setSession] = useState<DocumentSaveSession | null>(null);
+  useWorkspaceLease("/files/drafts", !!session || !!upload || syncing || batch);
   const preview = useMemo(() => session ? cloudFilePreview(session.document) : null, [session]);
   const [generation, setGeneration] = useState(0);
   const sessionRef = useRef<DocumentSaveSession | null>(null);
@@ -498,7 +500,7 @@ export function CloudDocumentPage() {
               {pinned.isPending && <p>正在读取置顶文档…</p>}
               {pinned.isError && <button onClick={() => void pinned.refetch()}>{cloudErrorMessage(pinned.error)} · 重试</button>}
               <div className="cloud-documents__pinned-rows" style={{ height: pinnedVirtual.getTotalSize() }}>{pinnedVirtual.getVirtualItems().map(item => { const meta = pinnedRows[item.index]!; return <div className="cloud-documents__pinned-row" key={meta.id} style={{ transform: `translateY(${item.start}px)` }}>
-                <button className="cloud-documents__row" aria-current={session?.document.meta.id === meta.id ? "page" : undefined} disabled={busy} onClick={() => open(meta, pinned.data?.ancestors[meta.id])} title={meta.name}><CloudDocumentIcon kind={meta.kind} name={meta.name} folderColor={meta.folderColor} /><span className="cloud-documents__row-label">{documentDisplayName(meta)}</span></button>
+                <button className="cloud-documents__row" aria-current={session?.document.meta.id === meta.id ? "page" : undefined} disabled={busy} onClick={() => open(meta, pinned.data?.ancestors[meta.id])} title={meta.name}><CloudDocumentIcon expanded={expanded.has(meta.id)} kind={meta.kind} name={meta.name} folderColor={meta.folderColor} /><span className="cloud-documents__row-label">{documentDisplayName(meta)}</span></button>
                 <button className="cloud-documents__pin-button" aria-label={`取消置顶 ${meta.name}`} title="取消置顶" disabled={busy} onClick={() => void togglePinned(meta)}><Pin size={13} /></button>
                 <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button cloud-documents__more" aria-label={`${meta.name} 更多`} disabled={busy}><MoreHorizontal size={16} /></button></DropdownMenuTrigger><DropdownMenuContent className="cloud-documents__scroll-surface" align="end">{documentActions(meta, "dropdown")}</DropdownMenuContent></DropdownMenu>
               </div>; })}</div>

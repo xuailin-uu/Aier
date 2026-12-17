@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRightLeft, ChevronLeft, ChevronRight, Folder, LoaderCircle } from "lucide-react";
+import { ArrowRightLeft, ChevronLeft, ChevronRight, Folder, FolderOpen, LoaderCircle } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "../../components/ui";
 import { commands, type KnowledgeDocument } from "../../lib/ipc/bindings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
@@ -13,7 +13,8 @@ const menuPageSize = 40;
 function FolderBranch({ entry, ...props }: Omit<FolderProps,"path"> & {entry:ReturnType<typeof documentFolderEntries>[number]}) {
   const [open,setOpen]=useState(false);
   if(!entry.hasChildren) return <DropdownMenuItem title={entry.path} onSelect={()=>props.onMove({targetBaseId:props.baseId,folder:entry.path})}><Folder size={15} aria-hidden="true" /><span className="knowledge-folder-menu-name">{entry.name}</span></DropdownMenuItem>;
-  return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger title={entry.path}><Folder size={15} aria-hidden="true" /><span className="knowledge-folder-menu-name">{entry.name}</span></DropdownMenuSubTrigger><DropdownMenuSubContent className="knowledge-folder-menu">{open&&<FolderOptions {...props} path={entry.path}/>}</DropdownMenuSubContent></DropdownMenuSub>;
+  const Icon = open ? FolderOpen : Folder;
+  return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger title={entry.path}><Icon size={15} aria-hidden="true" /><span className="knowledge-folder-menu-name">{entry.name}</span></DropdownMenuSubTrigger><DropdownMenuSubContent className="knowledge-folder-menu">{open&&<FolderOptions {...props} path={entry.path}/>}</DropdownMenuSubContent></DropdownMenuSub>;
 }
 function FolderOptions({ documents,baseId,path,onMove }:FolderProps) {
   const [page,setPage]=useState(0);
@@ -29,7 +30,8 @@ function RemoteFolders({baseId,onMove}:{baseId:string;onMove:FolderProps["onMove
 }
 function TargetBase({id,name,onMove}:{id:string;name:string;onMove:FolderProps["onMove"]}) {
   const [open,setOpen]=useState(false);
-  return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger title={name}><Folder size={15} aria-hidden="true" /><span className="knowledge-folder-menu-name">{name}</span></DropdownMenuSubTrigger><DropdownMenuSubContent className="knowledge-folder-menu">{open&&<RemoteFolders baseId={id} onMove={onMove}/>}</DropdownMenuSubContent></DropdownMenuSub>;
+  const Icon = open ? FolderOpen : Folder;
+  return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger title={name}><Icon size={15} aria-hidden="true" /><span className="knowledge-folder-menu-name">{name}</span></DropdownMenuSubTrigger><DropdownMenuSubContent className="knowledge-folder-menu">{open&&<RemoteFolders baseId={id} onMove={onMove}/>}</DropdownMenuSubContent></DropdownMenuSub>;
 }
 function TargetBases({baseId,onMove}:{baseId:string;onMove:FolderProps["onMove"]}) {
   const [page,setPage]=useState(0);
@@ -41,9 +43,11 @@ function TargetBases({baseId,onMove}:{baseId:string;onMove:FolderProps["onMove"]
 }
 export function DocumentMoveMenu({baseId,documents,other,disabled,onMove}:{baseId:string;documents:KnowledgeDocument[];other:boolean;disabled:boolean;onMove:FolderProps["onMove"]}) {
   const [open,setOpen]=useState(false);
-  return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger disabled={disabled}>{other?<ArrowRightLeft size={15} aria-hidden="true" />:<Folder size={15} aria-hidden="true" />}{other?"移动到其他知识库":"移动到目录"}</DropdownMenuSubTrigger><DropdownMenuSubContent className="knowledge-folder-menu">{open&&(other?<TargetBases baseId={baseId} onMove={onMove}/>:<FolderOptions documents={documents} baseId={baseId} path="" onMove={onMove}/>)}</DropdownMenuSubContent></DropdownMenuSub>;
+  const Icon = open ? FolderOpen : Folder;
+  return <DropdownMenuSub open={open} onOpenChange={setOpen}><DropdownMenuSubTrigger disabled={disabled}>{other?<ArrowRightLeft size={15} aria-hidden="true" />:<Icon size={15} aria-hidden="true" />}{other?"移动到其他知识库":"移动到目录"}</DropdownMenuSubTrigger><DropdownMenuSubContent className="knowledge-folder-menu">{open&&(other?<TargetBases baseId={baseId} onMove={onMove}/>:<FolderOptions documents={documents} baseId={baseId} path="" onMove={onMove}/>)}</DropdownMenuSubContent></DropdownMenuSub>;
 }
 export function BulkDocumentMoveMenu({baseId,documents,disabled,onMove}:{baseId:string;documents:KnowledgeDocument[];disabled:boolean;onMove:FolderProps["onMove"]}) {
   const [open,setOpen]=useState(false);
-  return <DropdownMenu open={open} onOpenChange={setOpen}><DropdownMenuTrigger type="button" className="el-button settings-action" disabled={disabled}><span><Folder size={14} aria-hidden="true" />批量移动目录</span></DropdownMenuTrigger><DropdownMenuContent align="start" className="knowledge-folder-menu">{open&&<FolderOptions documents={documents} baseId={baseId} path="" onMove={onMove}/>}</DropdownMenuContent></DropdownMenu>;
+  const Icon = open ? FolderOpen : Folder;
+  return <DropdownMenu open={open} onOpenChange={setOpen}><DropdownMenuTrigger type="button" className="el-button settings-action" disabled={disabled}><span><Icon size={14} aria-hidden="true" />批量移动目录</span></DropdownMenuTrigger><DropdownMenuContent align="start" className="knowledge-folder-menu">{open&&<FolderOptions documents={documents} baseId={baseId} path="" onMove={onMove}/>}</DropdownMenuContent></DropdownMenu>;
 }

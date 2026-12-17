@@ -1,7 +1,7 @@
 import { listCloudDocuments } from "./list-request";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Folder, LoaderCircle } from "lucide-react";
+import { Folder, FolderOpen, LoaderCircle } from "lucide-react";
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "../../components/ui";
 import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
 import { cloudErrorMessage, CloudDocumentError } from "./ipc";
@@ -13,8 +13,9 @@ export function CloudMoveMenu({ excluded, onMove, disabled, menu = "context" }: 
   const Sub = menu === "context" ? ContextMenuSub : DropdownMenuSub;
   const Trigger = menu === "context" ? ContextMenuSubTrigger : DropdownMenuSubTrigger;
   const [open, setOpen] = useState(false);
+  const Icon = open ? FolderOpen : Folder;
   return <Sub open={open} onOpenChange={setOpen}>
-    <Trigger disabled={disabled}><Folder size={14} />移动到</Trigger>
+    <Trigger disabled={disabled}><Icon size={14} />移动到</Trigger>
     {open && <CloudMoveTargets parentId={null} depth={0} excluded={excluded} onMove={onMove} disabled={disabled} menu={menu} />}
   </Sub>;
 }
@@ -25,7 +26,8 @@ function CloudMoveFolder({ meta, path, depth, excluded, onMove, disabled, menu =
   const Trigger = menu === "context" ? ContextMenuSubTrigger : DropdownMenuSubTrigger;
   const [open, setOpen] = useState(false);
   const blocked = disabled || excluded.has(meta.id);
-  const label = <><Folder size={14} /><span className="min-w-0 flex-1 truncate">{meta.name}</span></>;
+  const Icon = open ? FolderOpen : Folder;
+  const label = <><Icon size={14} className="cloud-document-icon--folder" data-folder-color={meta.folderColor ?? "amber"} /><span className="min-w-0 flex-1 truncate">{meta.name}</span></>;
   if (depth >= 32) return <Item disabled={blocked} title={path} onSelect={() => onMove(meta.id)}>{label}</Item>;
   return <Sub open={open} onOpenChange={setOpen}>
     <Trigger disabled={blocked} title={path} onClick={() => onMove(meta.id)}>{label}</Trigger>

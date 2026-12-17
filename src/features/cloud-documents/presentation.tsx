@@ -1,4 +1,4 @@
-import { Folder, PencilRuler } from "lucide-react";
+import { Folder, FolderOpen, PencilRuler } from "lucide-react";
 import { VscodeFileIcon } from "../../components/file-icons";
 import type { CloudDocumentMeta } from "../../lib/ipc/bindings";
 import { isSpreadsheetName } from "./spreadsheet-formats";
@@ -22,9 +22,9 @@ export function documentFileType(meta: Pick<CloudDocumentMeta, "kind" | "name">)
   return /\.txt$/i.test(meta.name) ? "text" : "other";
 }
 export const isSpreadsheetFile = (meta: Pick<CloudDocumentMeta, "kind" | "name">) => meta.kind !== "folder" && meta.kind !== "sheet" && documentFileType(meta) === "sheet";
-export function CloudDocumentIcon({ kind, name, folderColor }: Pick<CloudDocumentMeta, "kind" | "name"> & { folderColor?: CloudDocumentMeta["folderColor"] }) {
+export function CloudDocumentIcon({ kind, name, folderColor, expanded = false }: Pick<CloudDocumentMeta, "kind" | "name"> & { expanded?: boolean; folderColor?: CloudDocumentMeta["folderColor"] }) {
   if (kind !== "folder" && kind !== "board") return <VscodeFileIcon name={documentFileType({ kind, name }) === "sheet" ? "workbook.xlsx" : kind === "document" ? "document.docx" : kind === "slides" ? "presentation.pptx" : name} isDirectory={false} size={18} className="cloud-document-icon" />;
-  const Icon = kind === "folder" ? Folder : PencilRuler;
+  const Icon = kind === "folder" ? (expanded ? FolderOpen : Folder) : PencilRuler;
   return <Icon size={18} className={`cloud-document-icon cloud-document-icon--${kind}`} data-folder-color={kind === "folder" ? folderColor ?? "amber" : undefined} aria-hidden="true" />;
 }
 export function documentDate(value?: string | null): string {

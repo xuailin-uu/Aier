@@ -100,7 +100,7 @@ function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, o
     disabled: busy || meta.deleted,
     preview: {
       label: documentDisplayName(meta),
-      icon: <CloudDocumentIcon kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />,
+      icon: <CloudDocumentIcon expanded={!flat && hasChildren && expanded} kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />,
     },
   });
   const drop = useDroppable({ id: `cloud-folder:${meta.id}`, data: { parentId: meta.id }, disabled: busy || meta.deleted || meta.kind !== "folder" || activeDrag?.id === meta.id || ancestors.includes(String(activeDrag?.id)) });
@@ -115,7 +115,7 @@ function CloudTreeRow({ meta, depth, ancestors, path, style, focused, onFocus, o
       <SidebarMenuButton ref={drag.setNodeRef} className="cloud-documents__row" {...drag.listeners} aria-label={meta.name}
         aria-current={active && meta.kind !== "folder" ? "page" : undefined}
         data-focused={focused} tabIndex={-1} disabled={busy} title={path} onFocus={onFocus} onClick={onClick}>
-        {meta.kind === "folder" && !flat && hasChildren ? (expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="cloud-documents__tree-indent" aria-hidden="true" />}<CloudDocumentIcon kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />
+        {meta.kind === "folder" && !flat && hasChildren ? (expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : <span className="cloud-documents__tree-indent" aria-hidden="true" />}<CloudDocumentIcon expanded={!flat && hasChildren && expanded} kind={meta.kind} name={meta.name} folderColor={meta.folderColor} />
         <span className="cloud-documents__row-label">{documentDisplayName(meta)}</span>
       </SidebarMenuButton>
     </ContextMenuTrigger><ContextMenuContent className="cloud-documents__scroll-surface">{actions}</ContextMenuContent></ContextMenu>

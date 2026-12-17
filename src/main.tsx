@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 
 import { App } from "./app/App";
-import { workspaceEmptyPath } from "./lib/workspace-navigation";
+import { resumeWorkspace } from "./lib/workspace-resources";
 import { installReactPerformanceBudget } from "./lib/react-performance-budget";
 import { installUiPerformance } from "./lib/ui-performance";
 import { commands } from "./lib/ipc/bindings";
@@ -41,10 +41,11 @@ if (!rootElement) {
   throw new Error("应用根节点不存在");
 }
 
+const initialPath = resumeWorkspace();
 createRoot(rootElement).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[workspaceEmptyPath]}>
+      <MemoryRouter initialEntries={[initialPath]}>
         <App />
       </MemoryRouter>
     </QueryClientProvider>

@@ -1,3 +1,4 @@
+import { useWorkspaceLeases } from "../lib/workspace-resources";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
@@ -20,15 +21,12 @@ export function SystemWorkspace() {
   const split = useWorkspaceTabsStore(state => state.split?.path === systemWorkspacePath);
   const [lastSection, setLastSection] = useState<SystemPath>(primary ?? systemWorkspacePath);
   const active = primary ?? lastSection;
-  const [visitedProcesses, setVisitedProcesses] = useState(false);
-  const [visitedEnvironment, setVisitedEnvironment] = useState(false);
+  const leases = useWorkspaceLeases();
   const client = useQueryClient();
 
   useEffect(() => {
     if (primary) setLastSection(primary);
-    if (active === systemWorkspacePath) setVisitedProcesses(true);
-    if (active === "/system/environment") setVisitedEnvironment(true);
-  }, [active, primary]);
+  }, [primary]);
 
   const loading = <div className="route-loading">正在加载系统工具…</div>;
   return <div className="system-workspace split-pane-page">
@@ -58,11 +56,11 @@ export function SystemWorkspace() {
       <ResizablePanel minSize="320px">
         <div className="system-content">
           <Suspense fallback={loading}>
-            {(visitedProcesses || active === systemWorkspacePath) &&
+            {(active === systemWorkspacePath || leases.includes(systemWorkspacePath)) &&
               <div className="system-panel" hidden={active !== systemWorkspacePath}>
                 <RoutePerformance path={systemWorkspacePath}><Processes selectedSection={active === systemWorkspacePath} /></RoutePerformance>
               </div>}
-            {(visitedEnvironment || active === "/system/environment") &&
+            {(active === "/system/environment" || leases.includes("/system/environment")) &&
               <div className="system-panel" hidden={active !== "/system/environment"}>
                 <RoutePerformance path="/system/environment"><Environment /></RoutePerformance>
               </div>}

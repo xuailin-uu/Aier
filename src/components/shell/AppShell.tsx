@@ -85,7 +85,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const horizontalNavigation = !isSettingsRoute && navigationLayout === "horizontal";
   const titlebar = useWindowTitlebar(horizontalNavigation && protection.closeReady);
   const showTitlebar = horizontalNavigation || titlebar.integrated;
-  useApplyTheme();
+  const resolvedTheme = useApplyTheme();
 
   const bodyClassName = isSettingsRoute
     ? "app-body app-body--settings"
@@ -98,7 +98,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
         {showTitlebar && (
           <header className="app-titlebar" data-tauri-drag-region={titlebar.integrated || undefined}>
             {horizontalNavigation ? (
-              <PrimaryNavigation layout="horizontal" onOpenSettings={() => { void marketPreauthentication.start(); }} />
+              <PrimaryNavigation layout="horizontal" resolvedTheme={resolvedTheme} onOpenSettings={() => { void marketPreauthentication.start(); }} />
             ) : (
               <div className="app-titlebar__drag-region" data-tauri-drag-region />
             )}
@@ -142,6 +142,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
           {!isSettingsRoute && navigationLayout === "vertical" && (
             <PrimaryNavigation
               layout={navigationLayout}
+              resolvedTheme={resolvedTheme}
               onOpenSettings={() => { void marketPreauthentication.start(); }}
             />
           )}

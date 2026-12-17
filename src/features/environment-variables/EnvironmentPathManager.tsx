@@ -1,3 +1,4 @@
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DragEndEvent } from "@dnd-kit/core";
@@ -35,6 +36,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
   const scroll = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const dirty = drafts.some(pathDraftDirty);
+  useWorkspaceLease("/system/environment", dirty || pending.current !== null);
   const completed = useRef(false);
   useEffect(() => { setDrafts(current => reconcilePathDrafts(snapshot, current)); }, [snapshot]);
   useProtectWorkspace(systemWorkspacePath, () => !completed.current && (dirty || pending.current) ? {
@@ -108,7 +110,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
       <div className="environment-table-region" ref={scroll}>
         <Table className="environment-table environment-path-table" aria-label="PATH 目录" aria-rowcount={rows.length + 1}>
           <colgroup><col className="environment-path-handle-column" /><col className="environment-table__index-column" /><col /><col className="environment-table__source-column" /><col className="environment-path-actions-column" /></colgroup>
-          <TableHeader><TableRow><TableHead aria-label="拖动排序" /><TableHead>顺序</TableHead><TableHead>目录</TableHead><TableHead>来源</TableHead><TableHead>操作</TableHead></TableRow></TableHeader>
+          <TableHeader><TableRow><TableHead aria-label="拖动排序" /><TableHead>序号</TableHead><TableHead>目录</TableHead><TableHead>来源</TableHead><TableHead>操作</TableHead></TableRow></TableHeader>
           <TableBody><SortableContext items={rows.map(row => row.entry.id)} strategy={verticalListSortingStrategy}>
             {items.map((item, position) => { const row = rows[item.index]!; const gap = item.start - (items[position - 1]?.end ?? 0); return <Fragment key={item.key}>
               {virtualized && gap > 0 && <tr className="environment-table__spacer" aria-hidden="true"><td colSpan={5} style={{ height: gap }} /></tr>}

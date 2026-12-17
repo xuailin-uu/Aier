@@ -1,3 +1,4 @@
+import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import ConfigProvider from "antd/es/config-provider";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useDeferredValue, useMemo, useState } from "react";
@@ -37,10 +38,10 @@ export function KnowledgeLibraryPage() {
   const fadeTransition = { duration: reduceMotion ? 0 : 0.18 };
   const query = useQuery({ queryKey: knowledgeQueryKey, queryFn: () => commandData(commands.listKnowledgeBases()) });
   const bases = query.data ?? emptyBases;
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePageValue("/ai/knowledge", "search", "");
   const deferredSearch = useDeferredValue(search);
-  const [filter, setFilter] = useState("all");
-  const [page, setPage] = useState(0);
+  const [filter, setFilter] = usePageValue("/ai/knowledge", "filter", "all");
+  const [page, setPage] = usePageValue("/ai/knowledge", "page", 0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = bases.find((base) => base.id === selectedId);
   const [creating, setCreating] = useState(false);
@@ -53,6 +54,7 @@ export function KnowledgeLibraryPage() {
   const [section, setSection] = useState<KnowledgeSection>("general");
   const [nextSection, setNextSection] = useState<KnowledgeSection | null>(null);
   const [configPending, setConfigPending] = useState(false);
+  useWorkspaceLease("/ai/knowledge", dirty || configPending || creating || !!selectedId);
   const sectionMeta = knowledgeSections.find((entry) => entry.id === section)!;
   const filtered = useMemo(() => filterKnowledgeBases(bases, deferredSearch, filter === "favorites").sort((a, b) => Number(pinnedIds.includes(b.id)) - Number(pinnedIds.includes(a.id))), [bases, deferredSearch, filter, pinnedIds]);
   const pages = Math.max(1, Math.ceil(filtered.length / knowledgePageSize));

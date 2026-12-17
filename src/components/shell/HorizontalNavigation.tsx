@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Settings } from "lucide-react";
+import { Moon, Settings, Sun } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import {
@@ -12,9 +12,15 @@ import {
 } from "../ui";
 import { navigationGroups, workspaceTabPath } from "../../lib/workspace-navigation";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
-import { ThemeSwitcher } from "./ThemeSwitcher";
+import { useUiStore } from "../../stores/ui-store";
 
-export function HorizontalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function HorizontalNavigation({ onOpenSettings, resolvedTheme }: {
+  onOpenSettings: () => void;
+  resolvedTheme: "light" | "dark";
+}) {
+  const setTheme = useUiStore(state => state.setTheme);
+  const dark = resolvedTheme === "dark";
+  const label = dark ? "切换到浅色模式" : "切换到深色模式";
   const queryClient = useQueryClient();
   const activePath = workspaceTabPath(useLocation().pathname);
 
@@ -90,9 +96,12 @@ export function HorizontalNavigation({ onOpenSettings }: { onOpenSettings: () =>
 
       <div className="horizontal-navigation__drag-region" data-tauri-drag-region />
       <div className="horizontal-navigation__tools">
-        <ThemeSwitcher />
+        <button type="button" className="horizontal-navigation__item horizontal-navigation__tool"
+          title={label} aria-label={label} onClick={() => setTheme(dark ? "light" : "dark")}>
+          {dark ? <Sun size={16} /> : <Moon size={16} />}
+        </button>
         <NavLink
-          className="icon-button horizontal-navigation__settings"
+          className="horizontal-navigation__item horizontal-navigation__tool"
           to="/settings"
           aria-label="打开系统自定义设置"
           title="设置"

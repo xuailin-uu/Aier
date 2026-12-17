@@ -40,3 +40,14 @@ describe("cloud document presentation", () => {
     expect(renderToStaticMarkup(createElement(CloudDocumentIcon, { kind: "text", name: "index.html" }))).toContain('data-vscode-icon="html"');
   });
 });
+
+it("目录开合只切换线性图标，保留自定义颜色", () => {
+  for (const expanded of [false, true]) {
+    const icon = renderToStaticMarkup(createElement(CloudDocumentIcon, {
+      kind: "folder", name: "示例", expanded, folderColor: "blue",
+    }));
+    expect(icon).toContain('fill="none"');
+    expect(icon).toContain('data-folder-color="blue"');
+    expect(icon.includes("lucide-folder-open")).toBe(expanded);
+  }
+});
