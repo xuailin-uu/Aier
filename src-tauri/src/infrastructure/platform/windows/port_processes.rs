@@ -612,9 +612,10 @@ mod implementation {
             .chain(std::iter::once(0))
             .collect::<Vec<_>>();
         let mut icon = HICON::default();
+        // Request the large icon to avoid upscaling a small shell icon into the 32px bitmap.
         // SAFETY: the executable path is NUL terminated and `icon` remains writable for the call.
         let extracted =
-            unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), 0, None, Some(&mut icon), 1) };
+            unsafe { ExtractIconExW(PCWSTR(wide.as_ptr()), 0, Some(&mut icon), None, 1) };
         if extracted == 0 || icon.is_invalid() {
             return None;
         }

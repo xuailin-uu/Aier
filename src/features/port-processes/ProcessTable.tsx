@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, useMemo, useRef, useState } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { AppWindow, ArrowDown, ArrowUp, ChevronRight, Copy, FolderOpen, SquareX } from "lucide-react";
 import { toast } from "sonner";
@@ -11,6 +11,9 @@ import { commandData, portProcessErrorMessage } from "./ipc";
 import { bytes, columns, heat, type ProcessItem, type ProcessSort, type SortKey } from "./process-view";
 
 type ProcessTableProps = Readonly<{
+  fields: SortKey[];
+  widths: Partial<Record<SortKey, number>>;
+  onResize: (key: SortKey, width: number) => void;
   snapshot: PortProcessSnapshot;
   items: ProcessItem[];
   trafficRate: number | null;
@@ -82,12 +85,22 @@ const fullHeat: Record<keyof ProcessUsage, number> = {
   gpuPercent: 40, networkBytesPerSecond: 1024 ** 2, establishedTcp: 100,
 };
 
-export function ProcessTable({ snapshot, trafficRate, items, sort, onSort, expanded, onExpand, onDetails, onStop, menu, onMenu, busy }: ProcessTableProps) {
+const defaultWidths: Record<SortKey, number> = {
+  name: 304, pid: 80, port: 144, cpuPercent: 80, memoryBytes: 110,
+  readBytesPerSecond: 110, writeBytesPerSecond: 110, ioBytesPerSecond: 110,
+  gpuPercent: 80, networkBytesPerSecond: 110, establishedTcp: 80, source: 112,
+};
+const labels = new Map<SortKey, string>(columns);
+
+export function ProcessTable({ fields, widths, onResize, snapshot, trafficRate, items, sort, onSort, expanded, onExpand, onDetails, onStop, menu, onMenu, busy }: ProcessTableProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const [selected, select] = useState<string | null>(null);
   const icons = useMemo(() => new Map(snapshot.applicationIcons.map(icon => [icon.key, icon.dataUrl])), [snapshot]);
   const summary = useMemo(() => totals(snapshot, trafficRate), [snapshot, trafficRate]);
   const visible = items.reduce((n, item) => n + (item.child ? 0 : item.members.length), 0);
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  const widthOf = (key: SortKey) => widths[key] ?? defaultWidths[key];
+  const tableWidth = fields.reduce((sum, key) => sum + widthOf(key), 0);
   const virtual = useVirtualizer({
     count: items.length, getScrollElement: () => scroll.current,
     estimateSize: () => 36, getItemKey: index => items[index]!.id, overscan: 8,
@@ -101,21 +114,46 @@ export function ProcessTable({ snapshot, trafficRate, items, sort, onSort, expan
   const virtualItems = virtual.getVirtualItems();
   const bottom = virtual.getTotalSize() - (virtualItems.at(-1)?.end ?? 0);
   const spacer = (height: number) => height > 0 &&
-    <tr aria-hidden="true" className="process-spacer"><td colSpan={columns.length} style={{ height }} /></tr>;
+    <tr aria-hidden="true" className="process-spacer"><td colSpan={fields.length} style={{ height }} /></tr>;
 
   return <div ref={scroll} className="process-scroll">
-    <Table className="process-table" aria-label="进程与连接" aria-rowcount={items.length + 1}>
+    <Table className="process-table" style={{ width: tableWidth, "--process-name-width": `${widthOf("name")}px` } as CSSProperties} aria-label="进程与连接" aria-rowcount={items.length + 1}>
       <TableHeader><TableRow>
-        {columns.map(([key, label]) => <TableHead key={key} data-field={key}
-          aria-sort={sort.key === key ? (sort.descending ? "descending" : "ascending") : undefined}>
-          <button type="button" title={hints[key] ?? label} onClick={() => {
-            onSort({ key, descending: key === sort.key ? !sort.descending : key !== "name" && key !== "source" && key !== "pid" && key !== "port" });
-            if (scroll.current) scroll.current.scrollTop = 0;
-          }}>
-            <strong>{key === "name" ? <>{summary.count} 个进程{summary.count > visible && `（${summary.count - visible} 个隐藏）`}</> : summary.values.get(key)}</strong>
-            <span>{label}{key === sort.key && (sort.descending ? <ArrowDown size={13}/> : <ArrowUp size={13}/>)}</span>
-          </button>
-        </TableHead>)}
+        {fields.map(key => {
+          const label = labels.get(key);
+          const width = widthOf(key);
+          const minimum = key === "name" ? 144 : 60;
+          return <TableHead key={key} data-field={key} style={{ width }}
+            aria-sort={sort.key === key ? (sort.descending ? "descending" : "ascending") : undefined}>
+            <button type="button" title={hints[key] ?? label} onClick={() => {
+              onSort({ key, descending: key === sort.key ? !sort.descending : key !== "name" && key !== "source" && key !== "pid" && key !== "port" });
+              if (scroll.current) scroll.current.scrollTop = 0;
+            }}>
+              <strong>{key === "name" ? <>{summary.count} 个进程{summary.count > visible && `（${summary.count - visible} 个隐藏）`}</> : summary.values.get(key)}</strong>
+              <span>{label}{key === sort.key && (sort.descending ? <ArrowDown size={13}/> : <ArrowUp size={13}/>)}</span>
+            </button>
+            <span role="separator" aria-orientation="vertical" tabIndex={0} className="process-resize"
+              aria-label={`调整${label}列宽`} aria-valuemin={minimum} aria-valuenow={width}
+              title="拖动调整列宽，双击恢复默认"
+              onDoubleClick={() => onResize(key, defaultWidths[key])}
+              onKeyDown={event => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                onResize(key, Math.max(minimum, width + (event.key === "ArrowRight" ? 8 : -8)));
+              }}
+              onPointerDown={event => {
+                if (event.button !== 0 || !event.isPrimary) return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+                drag.current = { x: event.clientX, width };
+              }}
+              onPointerMove={event => {
+                if (!drag.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                onResize(key, Math.max(minimum, Math.round(drag.current.width + event.clientX - drag.current.x)));
+              }}
+              onLostPointerCapture={() => { drag.current = null; }}
+            />
+          </TableHead>;
+        })}
       </TableRow></TableHeader>
       <TableBody>
         {virtualItems.map(({index, start}, position) => {
@@ -137,22 +175,20 @@ export function ProcessTable({ snapshot, trafficRate, items, sort, onSort, expan
                     if (event.key === "Enter") onDetails(item);
                     if (event.key === " " && grouped) { event.preventDefault(); onExpand(id); }
                   }}>
-                  <TableCell title={[title, row.executablePath ?? row.processName, row.projectPath].filter(Boolean).join("\n")}>
-                    <div className="process-name">
-                      {grouped ? <button type="button" className="icon-button" aria-label={`${expanded.has(id) ? "折叠" : "展开"}${title}`}
-                        aria-expanded={expanded.has(id)} onDoubleClick={event => event.stopPropagation()}
-                        onClick={event => { event.stopPropagation(); onExpand(id); }}><ChevronRight size={14}/></button>
-                        : <span className="process-indent" />}
-                      {icon ? <img src={icon} alt="" draggable={false} /> : <AppWindow size={17} aria-hidden="true" />}
-                      <span className="process-title">{title}</span>
-                      {grouped && <span className="process-count">{members.length}</span>}
-                      {item.endpoints.some(entry => entry.conflict) && <span className="process-conflict">冲突</span>}
-                      {title !== row.processName && <span className="process-exe">{row.processName}</span>}
-                    </div>
-                  </TableCell>
-                  <TableCell>{grouped ? "" : row.pid ?? row.containerId?.slice(0, 8) ?? "—"}</TableCell>
-                  {columns.slice(2).map(([key]) => {
-                    if (key === "name" || key === "pid") return null;
+                  {fields.map(key => {
+                    if (key === "name") return <TableCell key={key} data-field={key} title={[title, row.executablePath ?? row.processName, row.projectPath].filter(Boolean).join("\n")}>
+                      <div className="process-name">
+                        {grouped ? <button type="button" className="icon-button" aria-label={`${expanded.has(id) ? "折叠" : "展开"}${title}`}
+                          aria-expanded={expanded.has(id)} onDoubleClick={event => event.stopPropagation()}
+                          onClick={event => { event.stopPropagation(); onExpand(id); }}><ChevronRight size={14}/></button>
+                          : <span className="process-indent" />}
+                        {icon ? <img src={icon} alt="" draggable={false} /> : <AppWindow size={17} aria-hidden="true" />}
+                        <span className="process-title">{title}</span>
+                        {grouped && <span className="process-count">{members.length}</span>}
+                        {title !== row.processName && <span className="process-exe">{row.processName}</span>}
+                      </div>
+                    </TableCell>;
+                    if (key === "pid") return <TableCell key={key} data-field={key}>{grouped ? "" : row.pid ?? row.containerId?.slice(0, 8) ?? "—"}</TableCell>;
                     if (key === "port") return <TableCell key={key} title={item.ports}>
                       {item.ports ? <button className="process-ports" type="button" onDoubleClick={e => e.stopPropagation()}
                         onClick={() => onDetails(item)}>{item.ports}</button> : "—"}</TableCell>;

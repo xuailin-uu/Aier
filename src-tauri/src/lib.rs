@@ -155,8 +155,8 @@ use commands::parser_engines::{
     save_mineru_config, test_markitdown, test_mineru_connection,
 };
 use commands::port_processes::{
-    list_port_processes, open_local_service, open_process_location, preview_process_stop,
-    set_port_development_marker, stop_process,
+    list_port_processes, open_local_service, open_process_location, port_process_changes,
+    preview_process_stop, set_port_development_marker, stop_process,
 };
 use commands::prompts::{
     clone_prompt, create_prompt, create_prompt_category, create_prompt_tag, delete_prompt,
@@ -558,6 +558,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             open_quick_draft_file,
             save_quick_draft_file,
             list_port_processes,
+            port_process_changes,
             set_port_development_marker,
             preview_process_stop,
             stop_process,

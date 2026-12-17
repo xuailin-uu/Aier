@@ -11,6 +11,15 @@ use crate::modules::port_processes::domain::{
 
 #[tauri::command]
 #[specta::specta]
+pub async fn port_process_changes(
+    state: State<'_, AppState>,
+    revision: Option<u64>,
+) -> AppResult<crate::modules::port_processes::domain::PortProcessChanges> {
+    state.port_processes.changes(revision).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_port_processes(
     state: State<'_, AppState>,
     request: ListPortProcessesRequest,

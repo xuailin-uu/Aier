@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-port-process-changes"
+description = "Enables the port_process_changes command without any pre-configured scope."
+commands.allow = ["port_process_changes"]
+
+[[permission]]
+identifier = "deny-port-process-changes"
+description = "Denies the port_process_changes command without any pre-configured scope."
+commands.deny = ["port_process_changes"]

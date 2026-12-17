@@ -60,6 +60,7 @@ pub struct PortProcessService {
 struct PortProcessServiceInner {
     cache: Mutex<ServiceCache>,
     process_sample_cache: Mutex<windows_platform::ProcessSampleCache>,
+    previous_push: tokio::sync::Mutex<Option<PortProcessSnapshot>>,
     refresh_lock: tokio::sync::Mutex<()>,
     terminal: TerminalService,
     markers: PortMarkerRepository,
@@ -109,6 +110,7 @@ impl PortProcessService {
             inner: Arc::new(PortProcessServiceInner {
                 cache: Mutex::new(ServiceCache::default()),
                 process_sample_cache: Mutex::new(process_sample_cache),
+                previous_push: Default::default(),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 terminal,
                 markers,
@@ -157,6 +159,61 @@ impl PortProcessService {
                 succeeded = result.is_ok() && !cancelled, "initial port/process snapshot");
             tasks.remove(&registration.id);
         }));
+    }
+
+    pub async fn changes(
+        &self,
+        revision: Option<u64>,
+    ) -> AppResult<super::domain::PortProcessChanges> {
+        let mut previous = self.inner.previous_push.lock().await;
+        let mut snapshot = self
+            .list(ListPortProcessesRequest {
+                force_refresh: false,
+            })
+            .await?;
+        let mut usage = HashMap::new();
+        let mut order = Vec::new();
+        let mut icon_keys = Vec::new();
+        let mut base = None;
+        let last = previous.replace(snapshot.clone());
+        if let Some(last) = last.filter(|v| Some(v.revision) == revision) {
+            base = revision;
+            let mut rows: HashMap<_, _> = last
+                .rows
+                .into_iter()
+                .map(|row| (row.row_id.clone(), row))
+                .collect();
+            snapshot.rows.retain(|row| {
+                order.push(row.row_id.clone());
+                if let Some(old) = rows.get_mut(&row.row_id) {
+                    let changed = old.usage != row.usage;
+                    old.usage = row.usage;
+                    if *old == *row {
+                        if changed {
+                            usage.insert(row.row_id.clone(), row.usage);
+                        }
+                        return false;
+                    }
+                }
+                true
+            });
+            let icons: HashMap<_, _> = last
+                .application_icons
+                .into_iter()
+                .map(|i| (i.key, i.data_url))
+                .collect();
+            snapshot.application_icons.retain(|icon| {
+                icon_keys.push(icon.key.clone());
+                icons.get(&icon.key) != Some(&icon.data_url)
+            });
+        }
+        Ok(super::domain::PortProcessChanges {
+            base,
+            order,
+            usage,
+            icon_keys,
+            snapshot,
+        })
     }
 
     pub async fn list(&self, request: ListPortProcessesRequest) -> AppResult<PortProcessSnapshot> {

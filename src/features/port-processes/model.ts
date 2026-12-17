@@ -10,8 +10,6 @@ export type PortProcessCategoryFilter = "all" | "development" | "web" | "databas
 
 export type PortProcessFilters = {
   category: PortProcessCategoryFilter;
-  conflictsOnly: boolean;
-  listeningOnly: boolean;
   query: string;
   connections?: PortProcessSnapshot["tcpEndpoints"];
   sources: ReadonlySet<SystemSourceKind>;
@@ -40,8 +38,6 @@ export function filterPortProcessRows(
   const query = filters.query.trim().toLocaleLowerCase();
   return rows.filter((row) => {
     if (filters.sources.size > 0 && !filters.sources.has(row.sourceKind)) return false;
-    if (filters.conflictsOnly && !row.conflict) return false;
-    if (filters.listeningOnly && (row.port === null || row.protocol === null)) return false;
     if (filters.category === "development" && !row.isDevelopment) return false;
     if (filters.category === "web" && row.serviceCategory !== "web") return false;
     if (filters.category === "database" && row.serviceCategory !== "database") return false;

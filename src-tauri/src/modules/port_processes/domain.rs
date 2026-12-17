@@ -55,7 +55,7 @@ pub struct ListPortProcessesRequest {
     pub force_refresh: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceHealth {
     pub kind: SystemSourceKind,
@@ -65,7 +65,7 @@ pub struct SourceHealth {
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortProcessSummary {
     pub listening_ports: u32,
@@ -74,7 +74,7 @@ pub struct PortProcessSummary {
     pub suspected_conflicts: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceProbe {
     pub state: ProbeState,
@@ -112,7 +112,7 @@ impl ServiceProbe {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictOwner {
     pub row_id: String,
@@ -122,7 +122,7 @@ pub struct ConflictOwner {
     pub project_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortConflict {
     pub group_id: String,
@@ -130,7 +130,7 @@ pub struct PortConflict {
     pub owners: Vec<ConflictOwner>,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessActions {
     pub graceful_supported: bool,
@@ -141,7 +141,7 @@ pub struct ProcessActions {
 }
 
 /// Rates need a previous sample of the same process. Missing data is not zero.
-#[derive(Debug, Clone, Copy, Default, Serialize, Type)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessUsage {
     pub read_bytes_per_second: Option<u64>,
@@ -162,14 +162,14 @@ pub struct OpenProcessLocationRequest {
 }
 
 /// A deduplicated, display-only application icon referenced by process rows.
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplicationIcon {
     pub key: String,
     pub data_url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortProcessRow {
     pub application_name: Option<String>,
@@ -204,7 +204,7 @@ pub struct PortProcessRow {
     pub actions: ProcessActions,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PortProcessSnapshot {
     pub memory_load_percent: Option<f64>,
@@ -225,7 +225,7 @@ pub struct ProcessStopPreviewRequest {
     pub mode: StopMode,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessStopPreview {
     pub row_id: String,
@@ -259,4 +259,15 @@ pub struct OpenLocalServiceRequest {
 pub struct SetPortDevelopmentMarkerRequest {
     pub port: u16,
     pub marked: bool,
+}
+
+/// Changed static records are in snapshot.rows. Order is authoritative for removals.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PortProcessChanges {
+    pub base: Option<u64>,
+    pub order: Vec<String>,
+    pub usage: std::collections::HashMap<String, ProcessUsage>,
+    pub icon_keys: Vec<String>,
+    pub snapshot: PortProcessSnapshot,
 }

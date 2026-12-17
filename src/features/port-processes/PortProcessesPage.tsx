@@ -1,21 +1,22 @@
+import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Columns3, ChevronDown, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import {
-  ConfirmDialog, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  ConfirmDialog, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, Popover, PopoverContent, PopoverTrigger, DropdownMenuTrigger,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, ToggleGroup, ToggleGroupItem,
 } from "../../components/ui";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { commands, type PortProcessRow, type ProcessStopPreview, type SystemSourceKind } from "../../lib/ipc/bindings";
 import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
-import { networkTrafficQueryOptions } from "../network/preload";
+import { useNetworkTraffic } from "../network/preload";
 import { commandData, portProcessErrorMessage } from "./ipc";
 import { portProcessQueryKey, portProcessQueryOptions } from "./preload";
 import { isPortProcessPageVisible, sourcesWithPortProcessRows, toggleSourceFilter, type PortProcessCategoryFilter } from "./model";
-import { buildProcessView, type ProcessItem, type ProcessSort, type ProcessView } from "./process-view";
+import { buildProcessView, columns, type SortKey, type ProcessItem, type ProcessSort, type ProcessView } from "./process-view";
 import { ProcessTable } from "./ProcessTable";
 import { ProcessDetails } from "./ProcessDetails";
 import "./processes.css";
@@ -52,30 +53,32 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
   });
   // Reuse the Network monitor's adapter totals. Per-process TCP statistics
   // can be unavailable, and their sum cannot account for all adapter traffic.
-  const traffic = useQuery({
-    ...networkTrafficQueryOptions(),
-    enabled: polling,
-    refetchInterval: polling ? 2000 : false,
-    refetchIntervalInBackground: false,
-    retry: false,
-  });
-  const [view, setView] = useState<ProcessView>("application");
-  const [sort, setSort] = useState<ProcessSort>({ key: "cpuPercent", descending: true });
-  const [search, setSearch] = useState("");
+  const traffic = useNetworkTraffic(polling, 2000);
+  const [view, setView] = usePageValue<ProcessView>("/system/ports", "view", "application");
+  const [sort, setSort] = usePageValue<ProcessSort>("/system/ports", "sort", { key: "cpuPercent", descending: true });
+  const [search, setSearch] = usePageValue("/system/ports", "search", "");
+  useWorkspaceLease("/system/ports", busy || !!pending || !!details);
   const keyword = useDeferredValue(search);
   const input = useRef<HTMLInputElement>(null);
   const [category, setCategory] = useState<PortProcessCategoryFilter>("all");
   const [selected, setSelected] = useState<Set<SystemSourceKind>>(new Set());
-  const [listeningOnly, setListeningOnly] = useState(false);
-  const [conflictsOnly, setConflictsOnly] = useState(false);
+  const [order, setOrder] = usePageValue<SortKey[]>("/system/ports", "columnOrder", columns.map(([key]) => key));
+  const [hidden, setHidden] = usePageValue<SortKey[]>("/system/ports", "hiddenColumns", []);
+  const [widths, setWidths] = usePageValue<Partial<Record<SortKey, number>>>("/system/ports", "columnWidths", {});
+  const visibleColumns = order.filter(key => !hidden.includes(key));
+  function moveColumn(index: number, delta: number) {
+    const next = [...order];
+    next.splice(index + delta, 0, ...next.splice(index, 1));
+    setOrder(next);
+  }
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const snapshot = query.data;
   const available = useMemo(() => sourcesWithPortProcessRows(snapshot?.rows ?? []), [snapshot]);
   const options = sources.filter(([key]) => available.has(key) || selected.has(key));
   const selectedNames = sources.filter(([key]) => selected.has(key)).map(([, label]) => label);
   const items = useMemo(() => buildProcessView(snapshot?.rows ?? [], {
-    query: keyword, connections: snapshot?.tcpEndpoints ?? {}, category, sources: selected, conflictsOnly, listeningOnly,
-  }, view, sort, expanded), [snapshot, keyword, category, selected, conflictsOnly, listeningOnly, view, sort, expanded]);
+    query: keyword, connections: snapshot?.tcpEndpoints ?? {}, category, sources: selected,
+  }, view, sort, expanded), [snapshot, keyword, category, selected, view, sort, expanded]);
 
   function toggle(id: string) {
     setExpanded(current => {
@@ -173,26 +176,47 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="system-scroll-surface">
-          <DropdownMenuItem onSelect={() => setSelected(new Set())}>全部来源</DropdownMenuItem>
+          <DropdownMenuCheckboxItem checked={!selected.size} onSelect={() => setSelected(new Set())}>全部来源</DropdownMenuCheckboxItem>
           {options.map(([key,label]) => <DropdownMenuCheckboxItem key={key} checked={selected.has(key)}
             onSelect={event => event.preventDefault()} onCheckedChange={() => setSelected(current => toggleSourceFilter(current, key))}>{label}</DropdownMenuCheckboxItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
-      <label><input type="checkbox" checked={listeningOnly} onChange={event => setListeningOnly(event.target.checked)}/>仅监听</label>
-      <label><input type="checkbox" checked={conflictsOnly} onChange={event => setConflictsOnly(event.target.checked)}/>仅冲突</label>
+      <Popover>
+        <PopoverTrigger asChild>
+          <button type="button" className="icon-button process-column-trigger" title="调整字段" aria-label="调整字段"><Columns3 size={16}/></button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="process-columns system-scroll-surface" aria-label="调整字段">
+          <div className="process-column-heading">显示字段<button type="button" onClick={() => {
+            setOrder(columns.map(([key]) => key)); setHidden([]); setWidths({});
+          }}>恢复默认</button></div>
+          {order.map((key, index) => {
+            const label = columns.find(column => column[0] === key)![1];
+            const shown = !hidden.includes(key);
+            return <div className="process-column-option" key={key}>
+              <button type="button" className="icon-button" aria-label={`上移${label}`} disabled={!index} onClick={() => moveColumn(index, -1)}><ArrowUp size={14}/></button>
+              <button type="button" className="icon-button" aria-label={`下移${label}`} disabled={index === order.length - 1} onClick={() => moveColumn(index, 1)}><ArrowDown size={14}/></button>
+              <button type="button" role="checkbox" aria-checked={shown} disabled={shown && visibleColumns.length === 1}
+                onClick={() => setHidden(shown ? [...hidden, key] : hidden.filter(field => field !== key))}>
+                {label}{shown && <Check size={16} aria-hidden="true"/>}
+              </button>
+            </div>;
+          })}
+        </PopoverContent>
+      </Popover>
     </div>
     {query.isError && <div className="process-notice" role="alert">{portProcessErrorMessage(query.error)}
       <button className="button button--secondary" type="button" onClick={() => void run(refresh)}>重试</button></div>}
     {query.isPending && <div className="process-state" role="status"><LoaderCircle size={16} className="is-spinning"/>正在读取进程与连接…</div>}
     {snapshot && <>
       {snapshot.truncated && <div className="process-notice" role="status">达到采集上限，仅显示部分进程或连接</div>}
-      <ProcessTable snapshot={snapshot}
+      <ProcessTable snapshot={snapshot} fields={visibleColumns} widths={widths}
+        onResize={(key, width) => setWidths(current => ({ ...current, [key]: width }))}
         trafficRate={traffic.data && !traffic.isError ? traffic.data.uploadBytesPerSecond + traffic.data.downloadBytesPerSecond : null}
         items={items} sort={sort} onSort={setSort} expanded={expanded}
         onExpand={toggle} onDetails={setDetails} onStop={item => void run(() => preview(item))} menu={menu} onMenu={setMenu} busy={busy} />
       {selectedSection && details && <ProcessDetails item={details} snapshot={snapshot} onClose={() => setDetails(null)}
         onMark={row => void run(() => mark(row))} busy={busy}/>}
-      {status && createPortal(<span>{snapshot.summary.listeningPorts} 个监听端口 · {snapshot.summary.suspectedConflicts} 个疑似冲突</span>, status.left)}
+      {status && createPortal(<span>{snapshot.summary.listeningPorts} 个监听端口</span>, status.left)}
       {status && createPortal(<span className="process-health">{snapshot.sources.map(source =>
         <span key={source.kind} data-health={source.state} title={source.message ?? source.label}>
           {source.label}{source.state === "stale" ? " · 旧数据" : source.state === "unavailable" ? " · 不可用" : ""}

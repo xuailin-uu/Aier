@@ -323,6 +323,7 @@ fn main() {
         "update_prompt_tag",
         "delete_prompt_tag",
         "list_port_processes",
+        "port_process_changes",
         "set_port_development_marker",
         "preview_process_stop",
         "stop_process",

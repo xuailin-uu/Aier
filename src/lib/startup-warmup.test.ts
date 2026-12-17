@@ -6,6 +6,11 @@ import { scheduleStartupWarmup } from "./startup-warmup";
 vi.mock("../features/port-processes/preload", () => ({ preloadPortProcesses: vi.fn(async () => undefined) }));
 beforeEach(() => {
   vi.mocked(preloadPortProcesses).mockClear();
+  vi.stubGlobal("document", { hidden: false });
+  vi.stubGlobal("window", Object.assign(new EventTarget(), {
+    requestIdleCallback: (callback: () => void) => { queueMicrotask(callback); return 1; },
+    cancelIdleCallback: vi.fn(),
+  }));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -13,6 +18,9 @@ describe("finite startup snapshot warming", () => {
   it("issues one asynchronous snapshot without delaying rendering or creating a polling timer", async () => {
     const client = new QueryClient(); const cleanup = scheduleStartupWarmup(client);
     expect(preloadPortProcesses).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(preloadPortProcesses).not.toHaveBeenCalled();
+    window.dispatchEvent(new CustomEvent("toolbox-ui-performance-sample", { detail: { phase: "startupPresented" } }));
     await Promise.resolve();
     expect(preloadPortProcesses).toHaveBeenCalledExactlyOnceWith(client);
     cleanup(); cleanup(); client.clear();

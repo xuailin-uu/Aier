@@ -1,3 +1,5 @@
+import { applyProcessChanges } from "./preload";
+import type { PortProcessSnapshot } from "../../lib/ipc/bindings";
 import { describe, expect, it } from "vitest";
 
 import type { PortProcessRow } from "../../lib/ipc/bindings";
@@ -65,26 +67,20 @@ describe("port process filters", () => {
     (query) => {
       expect(filterPortProcessRows([row], {
         category: "all",
-        conflictsOnly: false,
-        listeningOnly: false,
         query,
         sources: new Set(),
       })).toHaveLength(1);
     },
   );
 
-  it("combines category, environment, and conflict filters", () => {
+  it("combines category and environment filters", () => {
     expect(filterPortProcessRows([row], {
       category: "database",
-      conflictsOnly: false,
-      listeningOnly: false,
       query: "",
       sources: new Set(),
     })).toHaveLength(0);
     expect(filterPortProcessRows([row], {
       category: "web",
-      conflictsOnly: false,
-      listeningOnly: false,
       query: "",
       sources: new Set(["wsl"]),
     })).toHaveLength(0);
@@ -101,19 +97,10 @@ describe("port process filters", () => {
     expect(sourcesWithPortProcessRows([]).size).toBe(0);
   });
 
-  it("can hide rows whose port or protocol is unavailable", () => {
+  it("keeps rows whose port or protocol is unavailable", () => {
     const withoutListener = { ...row, port: null, protocol: null };
     expect(filterPortProcessRows([withoutListener], {
       category: "all",
-      conflictsOnly: false,
-      listeningOnly: true,
-      query: "",
-      sources: new Set(),
-    })).toHaveLength(0);
-    expect(filterPortProcessRows([withoutListener], {
-      category: "all",
-      conflictsOnly: false,
-      listeningOnly: false,
       query: "",
       sources: new Set(),
     })).toHaveLength(1);
@@ -171,7 +158,7 @@ describe("port process filters", () => {
 });
 
 describe("进程与连接的聚合与排序", () => {
-  const filters = { category: "all" as const, query: "", sources: new Set<never>(), conflictsOnly: false, listeningOnly: false };
+  const filters = { category: "all" as const, query: "", sources: new Set<never>() };
   const sort: ProcessSort = { key: "cpuPercent", descending: true };
   const secondPort = { ...row, rowId: "extra", port: 8080 };
   const sibling = { ...row, rowId: "sibling", pid: 200, processFingerprint: "w:200", port: null, protocol: null };
@@ -204,16 +191,15 @@ describe("进程与连接的聚合与排序", () => {
     const byPort = buildProcessView(rows, { ...filters, query: "8080" }, "application", sort, new Set());
     expect(byPort[0]?.members).toHaveLength(1);
     expect(byPort[0]?.ports).toContain("5173");
-    const byPid = buildProcessView(rows, { ...filters, query: "200", listeningOnly: true }, "list", sort, new Set());
-    expect(byPid).toHaveLength(0);
+    const byPid = buildProcessView(rows, { ...filters, query: "200" }, "list", sort, new Set());
+    expect(byPid.map(item => item.row.pid)).toEqual([200]);
   });
 
-  it("可以按 TCP 对端地址或端口搜索，已建立连接不算监听", () => {
+  it("可以按 TCP 对端地址或端口搜索", () => {
     const connections = { [sibling.processFingerprint]: ["55123 → [2001:db8::42]:443"] };
     for (const query of ["55123", "2001:DB8", ":443"]) {
       const matches = { ...filters, query, connections };
       expect(buildProcessView(rows, matches, "list", sort, new Set()).map(item => item.row.pid)).toEqual([200]);
-      expect(buildProcessView(rows, { ...matches, listeningOnly: true }, "list", sort, new Set())).toHaveLength(0);
     }
   });
 
@@ -247,4 +233,24 @@ describe("进程与连接的聚合与排序", () => {
     expect(heat(1, 100)).toBe(1);
     expect(heat(500, 100)).toBe(4);
   });
+});
+
+it("restores changed usage, row ordering, removal and shared icons only against a matching revision", () => {
+  const old: PortProcessSnapshot = {
+    rows: [row, { ...row, rowId: "removed" }],
+    applicationIcons: [{ key: "kept", dataUrl: "original" }, { key: "removed", dataUrl: "gone" }],
+    tcpEndpoints: {}, capturedAt: "first", sources: [], truncated: false, revision: 11,
+    memoryLoadPercent: 20, summary: { listeningPorts: 1, developmentProcesses: 1, reachableServices: 1, suspectedConflicts: 0 },
+  };
+  const usage = { ...row.usage, cpuPercent: 20 };
+  const added = { ...row, rowId: "added" };
+  const snapshot = { ...old, revision: 12, capturedAt: "second", rows: [added], applicationIcons: [] };
+  const delta = { snapshot, base: 11, usage: { [row.rowId]: usage }, order: ["added", row.rowId], iconKeys: ["kept"] };
+  expect(applyProcessChanges(old, delta)).toEqual({
+    ...snapshot, rows: [added, { ...row, usage }], applicationIcons: [old.applicationIcons[0]],
+  });
+  expect(applyProcessChanges(undefined, delta)).toBeNull();
+  expect(applyProcessChanges(old, { ...delta, base: 9 })).toBeNull();
+  expect(applyProcessChanges(old, { ...delta, iconKeys: ["missing"] })).toBeNull();
+  expect(applyProcessChanges(undefined, { ...delta, base: null })).toBe(snapshot);
 });

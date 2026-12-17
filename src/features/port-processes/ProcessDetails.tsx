@@ -61,8 +61,7 @@ export function ProcessDetails({ item, snapshot, onClose, onMark, busy }: Proces
                   if (!endpoint) return <span key={entry.rowId}>端口信息已变化</span>;
                   const label = endpoint.developmentMarked ? "取消开发端口标记" : "标记为开发端口";
                   return <div className="process-endpoint" key={entry.rowId}>
-                    <span>{endpoint.protocol?.toUpperCase()} {endpoint.port} · {endpoint.bindAddresses.join("、")} · {serviceStatusLabel(endpoint)}
-                      {endpoint.conflict && <span className="process-conflict">{endpoint.conflict.reason}</span>}</span>
+                    <span>{endpoint.protocol?.toUpperCase()} {endpoint.port} · {endpoint.bindAddresses.join("、")} · {serviceStatusLabel(endpoint)}</span>
                     <button type="button" className="icon-button" aria-label={label} title={label} disabled={busy} onClick={() => onMark(endpoint)}>
                       {endpoint.developmentMarked ? <BookmarkMinus size={16}/> : <BookmarkPlus size={16}/>}
                     </button>

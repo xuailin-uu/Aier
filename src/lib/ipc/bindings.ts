@@ -456,6 +456,7 @@ export const commands = {
 	savedAt: string | null,
 } | null, AppErrorDto>(__TAURI_INVOKE("save_quick_draft_file", { request })),
 	listPortProcesses: (request: ListPortProcessesRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("list_port_processes", { request })),
+	portProcessChanges: (revision: number | null) => typedError<PortProcessChanges, AppErrorDto>(__TAURI_INVOKE("port_process_changes", { revision })),
 	setPortDevelopmentMarker: (request: SetPortDevelopmentMarkerRequest) => typedError<PortProcessSnapshot, AppErrorDto>(__TAURI_INVOKE("set_port_development_marker", { request })),
 	previewProcessStop: (request: ProcessStopPreviewRequest) => typedError<ProcessStopPreview, AppErrorDto>(__TAURI_INVOKE("preview_process_stop", { request })),
 	stopProcess: (request: StopProcessRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("stop_process", { request })),
@@ -3857,6 +3858,15 @@ export type PortConflict = {
 	groupId: string,
 	reason: string,
 	owners: ConflictOwner[],
+};
+
+/**  Changed static records are in snapshot.rows. Order is authoritative for removals. */
+export type PortProcessChanges = {
+	base: number | null,
+	order: string[],
+	usage: { [key in string]: ProcessUsage },
+	iconKeys: string[],
+	snapshot: PortProcessSnapshot,
 };
 
 export type PortProcessRow = {

@@ -351,6 +351,7 @@ permissions = [
   "allow-update-prompt-tag",
   "allow-delete-prompt-tag",
   "allow-list-port-processes",
+  "allow-port-process-changes",
   "allow-set-port-development-marker",
   "allow-preview-process-stop",
   "allow-stop-process",
