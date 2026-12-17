@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 const assetStyles = readFileSync(new URL("./terminal-assets.css", import.meta.url), "utf8");
-const editorSource = readFileSync(new URL("./TextEditorDialog.tsx", import.meta.url), "utf8");
 const terminalPaneSource = readFileSync(new URL("./TerminalPane.tsx", import.meta.url), "utf8");
 const terminalRuntimeSource = readFileSync(
   new URL("./terminal-runtime.ts", import.meta.url),
@@ -82,8 +81,8 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8")).toContain("const FILE_ROW_HEIGHT = 32;");
     expect(cssRule(".file-row.is-alternate")).toBe("");
     expect(appStyles).toContain(".file-row.is-selected:hover {\n  background: var(--split-pane-item-selected);");
-    expect(editorSource).toContain("var(--document-editor-active-line-background)");
-    expect(editorSource).toContain("var(--document-editor-active-line-number-foreground)");
+    expect(appStyles).toContain("var(--document-editor-active-line-background)");
+    expect(appStyles).toContain("var(--document-editor-active-line-number-foreground)");
   });
 
   it("活动窗格把历史命令入口放进工具栏，嵌入模式仍使用浮动入口", () => {

@@ -100,7 +100,7 @@ function AssetTreeTitle({ node, expanded, canReceive, disabled, actions, onCreat
     id: `asset:${node.asset.id}`,
     data: { kind: "asset", assetId: node.asset.id },
     disabled,
-    preview: { label: node.asset.input.name, icon: <AssetIcon asset={node.asset} /> },
+    preview: { label: node.asset.input.name, icon: <AssetIcon asset={node.asset} expanded={expanded} /> },
   });
   const droppable = useDroppable({ id: `asset-directory:${node.asset.id}`, data: { kind: "directory", parentId: node.asset.id }, disabled: disabled || !canReceive });
   return <AssetMenu asset={node.asset} actions={actions} onCreate={onCreate}>

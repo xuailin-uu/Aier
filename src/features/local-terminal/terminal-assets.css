@@ -278,7 +278,7 @@
 }
 
 .terminal-asset-icon { flex-shrink: 0; width: var(--feature-sidebar-tree-icon-size); height: var(--feature-sidebar-tree-icon-size); stroke-width: 1.75; }
-.terminal-asset-icon--directory { color: var(--decorative-amber); }
+.terminal-asset-icon--directory { color: var(--folder-icon-foreground); }
 .terminal-asset-icon--localTerminal { color: var(--decorative-blue); }
 .terminal-asset-icon--ssh { color: var(--decorative-cyan); }
 

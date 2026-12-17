@@ -1,3 +1,4 @@
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import {
   lazy,
   memo,
@@ -88,6 +89,7 @@ export function LocalTerminalPage() {
   const [historyTarget, setHistoryTarget] = useState<HTMLDivElement | null>(null);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
+  useWorkspaceLease("/terminal/local", startedTabs.size > 0 || sessions.size > 0 || !overviewOpen);
   const sessionsRef = useRef(sessions);
   const [openedFileTreePanes, setOpenedFileTreePanes] = useState<Set<string>>(
     () => new Set(),

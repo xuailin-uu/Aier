@@ -1,3 +1,6 @@
+import { EditorTabs, statusLabel, type EditorStatus } from "../../components/editors/EditorTabs";
+import { useEditorPanes } from "../../components/editors/EditorPanes";
+import { FileMarkupPreview, MarkupToggle, supportsMarkup } from "../../components/editors/FileMarkupPreview";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { EditorState, type Text } from "@codemirror/state";
@@ -17,8 +20,6 @@ import {
 } from "@codemirror/view";
 import {
   AlertTriangle,
-  CheckCircle2,
-  Circle,
   GripHorizontal,
   LoaderCircle,
   Save,
@@ -27,7 +28,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "radix-ui";
 
-import { closeEditorSearchOnEscape, editorSearchAppearance, fileLanguage, fileSyntax, openEditorSearch, toggleEditorSearch } from "../../components/editors";
+import { codeLineMarks, closeEditorSearchOnEscape, editorSearchAppearance, fileLanguage, fileSyntax, openEditorSearch, toggleEditorSearch } from "../../components/editors";
 import { ConfirmDialog, showSaveSuccessToast } from "../../components/ui";
 import { trackLayoutDrag } from "../../lib/layout-drag";
 import { commands } from "../../lib/ipc/bindings";
@@ -44,7 +45,7 @@ export type TextEditorOpenRequest = {
   remoteSessionId?: string | undefined;
 };
 
-type EditorStatus = "loading" | "saved" | "dirty" | "saving" | "error";
+
 
 type EditorTab = {
   key: string;
@@ -94,18 +95,6 @@ const editorTheme = EditorView.theme({
   ".cm-cursor, .cm-dropCursor": {
     borderLeftColor: "var(--terminal-cursor)",
   },
-  ".cm-gutters": {
-    color: "var(--muted-foreground)",
-    backgroundColor: "var(--muted)",
-    borderRightColor: "var(--border)",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "var(--document-editor-active-line-background)",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "transparent",
-    color: "var(--document-editor-active-line-number-foreground)",
-  },
   ".cm-selectionBackground": {
     backgroundColor: "var(--selection) !important",
   },
@@ -124,15 +113,14 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
   const [message, setMessage] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const releaseDrag = useRef<(() => void) | null>(null);
-  const hostRef = useRef<HTMLDivElement>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  const viewEntryRef = useRef<string | null>(null);
+  const views = useRef(new Map<string, EditorView>());
+  const [sourceKeys, setSourceKeys] = useState<Set<string>>(() => new Set());
+  const panes = useEditorPanes(tabs.map(tab => tab.key), activeEntryRef ?? "", setActiveEntryRef);
   const activeEntryRefRef = useRef<string | null>(null);
   const tabsRef = useRef<EditorTab[]>([]);
   const buffersRef = useRef<Map<string, TextBuffer>>(new Map());
   const handledRequestRef = useRef<number | null>(null);
   const loadGenerationRef = useRef(0);
-  const focusFrameRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const saveActiveRef = useRef<() => void>(() => undefined);
   tabsRef.current = tabs;
@@ -155,6 +143,7 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
         doc: content,
         extensions: [
           fileSyntax(entry.name),
+          codeLineMarks(entry.name),
           lineNumbers(),
           highlightActiveLineGutter(),
           highlightSpecialChars(),
@@ -200,31 +189,17 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
     [updateTab],
   );
 
-  const destroyView = useCallback(() => {
-    if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current);
-    focusFrameRef.current = null;
-    const view = viewRef.current;
-    const mountedEntryRef = viewEntryRef.current;
-    if (view && mountedEntryRef) {
-      const buffer = buffersRef.current.get(mountedEntryRef);
-      if (buffer) buffer.state = view.state;
-    }
-    view?.destroy();
-    viewRef.current = null;
-    viewEntryRef.current = null;
-    setSearchOpen(false);
-  }, []);
-
   const closeWindow = useCallback(() => {
     loadGenerationRef.current += 1;
-    destroyView();
+    setSourceKeys(new Set());
+    setSearchOpen(false);
     buffersRef.current.clear();
     tabsRef.current = [];
     setTabs([]);
     setActiveEntryRef(null);
     setMessage(null);
     setOpen(false);
-  }, [destroyView]);
+  }, []);
 
   const saveActive = useCallback(async () => {
     const entryRef = activeEntryRefRef.current;
@@ -232,9 +207,6 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
     const tab = tabsRef.current.find((item) => item.key === entryRef);
     if (!entryRef || !buffer || !tab || tab.status === "loading" || tab.status === "saving") {
       return;
-    }
-    if (viewEntryRef.current === entryRef && viewRef.current) {
-      buffer.state = viewRef.current.state;
     }
     if (buffer.state.doc.eq(buffer.savedDocument)) return;
     const savingDocument = buffer.state.doc;
@@ -338,54 +310,22 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
   }, [createEditorState, request, updateTab]);
 
   useEffect(() => {
-    if (!open) {
-      destroyView();
-      return;
-    }
-    const host = hostRef.current;
-    const entryRef = activeEntryRef;
-    const buffer = entryRef ? buffersRef.current.get(entryRef) : undefined;
-    if (!host || !entryRef || !buffer) {
-      if (viewRef.current) destroyView();
-      return;
-    }
-    const view = viewRef.current;
-    if (!view) {
-      viewRef.current = new EditorView({ state: buffer.state, parent: host });
-      viewEntryRef.current = entryRef;
-    } else if (viewEntryRef.current !== entryRef) {
-      const previous = viewEntryRef.current
-        ? buffersRef.current.get(viewEntryRef.current)
-        : undefined;
-      if (previous) previous.state = view.state;
-      view.setState(buffer.state);
-      viewEntryRef.current = entryRef;
-    }
-    if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current);
-    focusFrameRef.current = requestAnimationFrame(() => {
-      focusFrameRef.current = null;
-      viewRef.current?.focus();
-    });
-  }, [activeEntryRef, bufferRevision, destroyView, open]);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      destroyView();
-      buffersRef.current.clear();
-    };
-  }, [destroyView]);
+    const view = activeEntryRef ? views.current.get(activeEntryRef) : undefined;
+    setSearchOpen(!!view?.dom.querySelector(".cm-search"));
+    if (view && !view.hasFocus) view.focus();
+  }, [activeEntryRef, bufferRevision, sourceKeys]);
 
   const closeTab = useCallback(
     (entryRef: string) => {
       const currentTabs = tabsRef.current;
       const index = currentTabs.findIndex((tab) => tab.key === entryRef);
       if (index < 0) return;
-      if (viewEntryRef.current === entryRef && viewRef.current) {
-        const buffer = buffersRef.current.get(entryRef);
-        if (buffer) buffer.state = viewRef.current.state;
-      }
+      setSourceKeys(current => { const next = new Set(current); next.delete(entryRef); return next; });
       buffersRef.current.delete(entryRef);
       const nextTabs = currentTabs.filter((tab) => tab.key !== entryRef);
       if (nextTabs.length === 0) {
@@ -448,6 +388,8 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
 
   const activeTab = tabs.find((tab) => tab.key === activeEntryRef) ?? null;
   const activeBuffer = activeEntryRef ? buffersRef.current.get(activeEntryRef) : undefined;
+  const markup = activeTab && supportsMarkup(activeTab.entry.name);
+  const showingPreview = markup && !sourceKeys.has(activeTab.key);
   const hasActiveBuffer = Boolean(activeBuffer);
   const activeCanSave = hasActiveBuffer
     && (activeTab?.status === "dirty" || activeTab?.status === "error");
@@ -478,14 +420,21 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
                 文本编辑器
               </Dialog.Title>
               <div className="text-editor__actions">
+                {panes.actions}
+                {markup && <MarkupToggle preview={!!showingPreview} toggle={() => setSourceKeys(current => {
+                  const next = new Set(current);
+                  if (next.has(activeTab.key)) next.delete(activeTab.key);
+                  else next.add(activeTab.key);
+                  return next;
+                })} />}
                 <button
                   className="icon-button"
                   type="button"
                   title={searchOpen ? "关闭搜索" : "搜索文本（Ctrl+F）"}
                   aria-label={searchOpen ? "关闭搜索" : "搜索文本"}
                   aria-expanded={searchOpen}
-                  disabled={!hasActiveBuffer}
-                  onClick={() => { if (viewRef.current) toggleEditorSearch(viewRef.current); }}
+                  disabled={!hasActiveBuffer || !!showingPreview}
+                  onClick={() => { const view = views.current.get(activeEntryRef ?? ""); if (view) toggleEditorSearch(view); }}
                 >
                   <Search size={16} />
                 </button>
@@ -511,34 +460,8 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
               </div>
             </header>
 
-            <div className="text-editor__tabs" role="tablist" aria-label="已打开的文本文件">
-              {tabs.map((tab) => (
-                <div
-                  className={`text-editor-tab${tab.key === activeEntryRef ? " is-active" : ""}`}
-                  key={tab.key}
-                  title={tab.entry.displayPath}
-                >
-                  <button
-                    className="text-editor-tab__select"
-                    type="button"
-                    role="tab"
-                    aria-selected={tab.key === activeEntryRef}
-                    onClick={() => setActiveEntryRef(tab.key)}
-                  >
-                    <EditorStatusIcon status={tab.status} />
-                    <span>{tab.entry.name}</span>
-                  </button>
-                  <button
-                    className="text-editor-tab__close"
-                    type="button"
-                    aria-label={`关闭 ${tab.entry.name}`}
-                    onClick={() => requestCloseTab(tab.key)}
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <EditorTabs tabs={tabs.map(tab => ({ key: tab.key, name: tab.entry.name, path: tab.entry.displayPath, status: tab.status }))}
+              active={activeEntryRef} select={setActiveEntryRef} close={requestCloseTab} />
 
             {(message || activeBufferError) && (
               <div className="text-editor__message" role="status">
@@ -546,17 +469,16 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
               </div>
             )}
             <div className="text-editor__surface">
-              <div className="text-editor__codemirror" ref={hostRef} />
-              {activeTab?.status === "loading" && (
-                <div className="text-editor__state"><LoaderCircle className="is-spinning" />正在读取文件…</div>
-              )}
-              {activeTab?.status === "error" && !buffersRef.current.has(activeTab.key) && (
-                <div className="text-editor__state is-error">
-                  <AlertTriangle />
-                  <strong>无法打开文件</strong>
-                  <span>{activeTab.message}</span>
-                </div>
-              )}
+              {panes.render(key => {
+                const tab = tabs.find(item => item.key === key);
+                const buffer = buffersRef.current.get(key);
+                if (!tab || !buffer) return tab?.status === "error"
+                  ? <div className="text-editor__state is-error"><AlertTriangle /><strong>无法打开文件</strong><span>{tab.message}</span></div>
+                  : <div className="text-editor__state"><LoaderCircle className="is-spinning" />正在读取文件…</div>;
+                if (supportsMarkup(tab.entry.name) && !sourceKeys.has(key))
+                  return <FileMarkupPreview name={tab.entry.name} content={buffer.state.doc.toString()} />;
+                return <TerminalBuffer key={key} id={key} buffer={buffer} views={views.current} />;
+              })}
             </div>
             <footer className="text-editor__statusbar">
               <Dialog.Description asChild>
@@ -593,28 +515,17 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
   );
 }
 
-function EditorStatusIcon({ status }: { status: EditorStatus }) {
-  const label = statusLabel(status);
-  const className = `text-editor-tab__status is-${status}`;
-  if (status === "loading" || status === "saving") {
-    return <LoaderCircle className={`${className} is-spinning`} aria-label={label} />;
-  }
-  if (status === "saved") return <CheckCircle2 className={className} aria-label={label} />;
-  if (status === "dirty") return <Circle className={className} aria-label={label} />;
-  return <AlertTriangle className={className} aria-label={label} />;
-}
-
-function statusLabel(status: EditorStatus): string {
-  switch (status) {
-    case "loading":
-      return "正在读取";
-    case "saved":
-      return "已保存";
-    case "dirty":
-      return "有未保存更改";
-    case "saving":
-      return "正在保存";
-    case "error":
-      return "操作失败";
-  }
+function TerminalBuffer({ id, buffer, views }: { id: string; buffer: TextBuffer; views: Map<string, EditorView> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!host.current) return;
+    const view = new EditorView({ state: buffer.state, parent: host.current });
+    views.set(id, view);
+    return () => {
+      buffer.state = view.state;
+      views.delete(id);
+      view.destroy();
+    };
+  }, [id, buffer, views]);
+  return <div className="text-editor__codemirror" ref={host} />;
 }
