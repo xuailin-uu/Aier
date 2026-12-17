@@ -105,6 +105,12 @@
 .planner-scope .schedule-icon-rail button:last-child {
   margin-top: auto;
 }
+/* The panel snaps to the rail before onLayoutChanged commits the collapsed state. */
+@container schedule-sidebar (width < 14rem) {
+  .planner-scope .schedule-layout aside > * {
+    display: none;
+  }
+}
 @container schedule-sidebar (max-height: 440px) {
   .planner-scope .sideBrand {
     min-height: 40px;
@@ -115,50 +121,62 @@
 }
 .planner-scope .mini .row {
   gap: 4px;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
+  color: var(--sub);
 }
 .planner-scope .mini .row strong {
   order: -1;
   flex: 1;
-  font-size: 14px;
+  font-size: 17px;
+  color: var(--ink);
   padding-left: 4px;
 }
-.planner-scope .miniGrid button,
 .planner-scope .miniGrid b {
-  font-size: 13px;
-  min-height: 30px;
-  color: var(--ink);
-  border-radius: 6px;
-}
-.planner-scope .miniGrid b {
-  font-size: 12px;
-  font-weight: 400;
+  height: 32px;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--sub);
+}
+.planner-scope .miniWeeks {
+  height: calc(6 * var(--schedule-week-height));
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.planner-scope .miniWeeks .miniGrid {
+  height: var(--schedule-week-height);
+  padding-block: 3px;
+  border-radius: 8px;
+  background-clip: content-box;
+}
+.planner-scope .miniWeeks .inWeek {
+  background-color: var(--selected);
+}
+.planner-scope .miniWeeks .miniGrid:not(.inWeek):hover {
+  background-color: var(--hover);
+}
+.planner-scope .miniGrid button {
+  font-size: 16px;
+  color: var(--ink);
+  padding-block: 2px 6px;
 }
 .planner-scope .miniGrid button.off {
   color: var(--sub);
-  opacity: 0.72;
-}
-.planner-scope .miniGrid .inWeek {
-  background: var(--selected);
-  border-radius: 0;
-}
-.planner-scope .miniGrid .inWeek:nth-child(7n + 1) {
-  border-radius: 7px 0 0 7px;
-}
-.planner-scope .miniGrid .inWeek:nth-child(7n) {
-  border-radius: 0 7px 7px 0;
 }
 .planner-scope .miniGrid button span {
-  width: 24px;
-  line-height: 24px;
+  width: var(--schedule-date-size);
+  line-height: 1;
+}
+.planner-scope .miniGrid button:is(:hover, :active) span {
+  box-shadow: inset 0 0 0 1px var(--link);
 }
 .planner-scope .miniGrid small {
-  bottom: 1px;
+  bottom: 2px;
 }
 .planner-scope .miniGrid small i {
-  width: 3px;
-  height: 3px;
+  width: 4px;
+  height: 4px;
 }
 .planner-scope .miniGrid button[aria-pressed='true'] span,
 .planner-scope .classic .dateToday,
@@ -335,19 +353,24 @@
   white-space: nowrap;
   overflow: hidden;
 }
-.planner-scope .switcher {
+.planner-scope :is(.switcher, .tabs) {
   background: var(--side);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 2px;
   gap: 2px;
 }
-.planner-scope .switcher button {
+.planner-scope :is(.switcher, .tabs) button {
   height: 28px;
   padding-inline: 15px;
   border-radius: 5px;
   font-size: 13px;
 }
+.planner-scope .tabs button {
+  padding-inline: 2px;
+  font-size: 12px;
+}
+.planner-scope .tabs button[aria-selected='true'],
 .planner-scope .switcher button[aria-pressed='true'] {
   color: var(--ink);
   background: var(--paper);
@@ -551,8 +574,7 @@
   background: var(--delete-action-background);
   border-color: transparent;
 }
-.planner-scope button.link,
-.planner-scope .tabs button[aria-selected='true'] {
+.planner-scope button.link {
   color: var(--link);
 }
 .planner-scope .follow {
@@ -1418,8 +1440,10 @@
   color: color-mix(in srgb, var(--tone) 52%, var(--ink));
   opacity: 1;
 }
+.planner-scope .shell .taskRow:is(:hover, :has(:focus-visible, [data-state='open'])) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 .planner-scope .shell .taskRow.striped:is(:hover, :has(:focus-visible)) {
-  box-shadow: inset 0 0 0 1px var(--border);
   background-image: var(--all-day-pattern);
 }
 .planner-scope .topRight .filterTag {

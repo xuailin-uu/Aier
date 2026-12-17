@@ -83,6 +83,7 @@ import {
   month,
   local,
   reschedule,
+  sameSeries,
   instance,
   listRows,
   type Data,
@@ -287,13 +288,7 @@ export default function Planner() {
       (x, y) => [0, 2, 1].indexOf(x.status) - [0, 2, 1].indexOf(y.status),
     )[0];
     if (a.task && row) choose(row.status);
-    if (
-      row?.date &&
-      !db.items.some(
-        (t) => t.id === a.id && t.start === a.start && JSON.stringify(t.repeat) === JSON.stringify(a.repeat),
-      )
-    )
-      date(row.date);
+    if (row?.date && !db.items.some((t) => t.id === a.id && sameSeries(t, a))) date(row.date);
     if (!a.task && view === '看板') switchView('日程');
     say(msg);
     narrow();
@@ -352,8 +347,6 @@ export default function Planner() {
         { label: a.pin ? '取消置顶' : '置顶待办', icon: a.pin ? <PinOff /> : <Pin />, run: () => pinTask(a) },
       );
     result.push({ label: '更改颜色', icon: <Palette />, run: pick });
-    if (a.color)
-      result.push({ label: '跟随分组颜色', icon: <RotateCcw />, run: () => update({ ...a, color: '' }) });
     result.push({
       label: '创建副本',
       icon: <Copy />,
@@ -373,6 +366,7 @@ export default function Planner() {
   };
   const rowItem = (o: Occ, flat = false) => {
     const a = o.item;
+    const label = a.repeat.freq === 'hour' ? (o.slot.all ? '全天' : o.slot.from) + ' ' + a.title : a.title;
     return (
       <RowMenu target={o} key={occKey(o)}>
         <div
@@ -388,15 +382,15 @@ export default function Planner() {
           <Dot o={o} update={update} />
           <button
             className={'rowName grow ' + (o.status === 1 ? 'strike' : '')}
-            title={a.title + (o.date ? ' · ' + o.date : '')}
+            title={label + (o.date ? ' · ' + o.date : '')}
             onClick={() => edit(o)}
           >
-            {a.title}
+            {label}
           </button>
           {o.date && <time>{short(o.date)}</time>}
           {a.repeat.freq && <Repeat2 size={13} />}
           <Priority value={a.priority} marker />
-          <RowActions target={o} add={a.task && level(db.items, a.id) < 3 ? () => addChild(a) : undefined} />
+          <RowActions target={o} />
         </div>
       </RowMenu>
     );
@@ -1035,13 +1029,13 @@ export default function Planner() {
                     <div className="grow">
                       {a.title}
                       <small>
-                        {d} · {group(a.group).name}
+                        {d.replace('T', ' ')} · {group(a.group).name}
                       </small>
                     </div>
                     <button
                       onClick={() => {
                         update({ ...a, skip: a.skip.filter((s) => s !== d) }, '已恢复该次安排');
-                        date(a.overrides?.[d]?.start || d);
+                        date(a.overrides?.[d]?.start || d.slice(0, 10));
                         if (skipped.length === 1) close();
                       }}
                     >

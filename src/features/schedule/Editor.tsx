@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import {
   flags,
+  reschedule,
+  sameSeries,
   today,
   shift,
   month,
@@ -171,9 +173,7 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
   const markdownRef = useRef<WangMarkdownEditorHandle>(null);
   const parents = possibleParents(items, a),
     depth = a.parent ? level(items, a.parent) + 1 : 1;
-  const reset =
-    !!(orig.repeat.freq || r.freq) &&
-    (a.start !== orig.start || JSON.stringify(r) !== JSON.stringify(orig.repeat));
+  const reset = !!(orig.repeat.freq || r.freq) && !sameSeries(a, orig);
   const moved = !reset && a.overrides?.[occ.key];
   const already = items.filter((t) => t.parent === a.id);
   const pending = kids.length > 0 || !!child.trim();
@@ -486,13 +486,18 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
                         </div>
                       ))}
                     </div>
-                    <RepeatFields item={a} error={dateError} change={(repeat) => patch({ repeat })} />
+                    <RepeatFields
+                      item={a}
+                      error={dateError}
+                      change={(repeat) => patch({ repeat })}
+                      changeMinute={(minute) => patch(reschedule(a, a.start, Math.floor(mins(a.from) / 60) * 60 + minute))}
+                    />
                   </>
                 )}
               </div>
               {orig.repeat.freq && (
                 <p className="hint">
-                  当前日期 {occ.date}。完成仅作用于本次，编辑及删除作用于整个系列。
+                  当前日期 {occ.date}{orig.repeat.freq === 'hour' && ' ' + occ.slot.from}。完成仅作用于本次，编辑及删除作用于整个系列。
                   {reset && '修改规则或起点会重置单次改期、完成、跳过和看板记录。'}
                 </p>
               )}
@@ -547,7 +552,7 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
                 </div>
               )}
             </div>
-            {error && <div role="alert">{error}</div>}
+            {error && (!r.freq || error !== dateError) && <div role="alert">{error}</div>}
             <footer className="dialog-actions">
               {exists && (
                 <>

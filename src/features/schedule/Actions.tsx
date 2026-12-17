@@ -66,11 +66,11 @@ export function RowActions({ target, add }: { target: Target; add?: (() => void)
   const [open, setOpen] = useState(false);
   return (
     <div className="schedule-row-actions">
-      {add && (
+      {!item && add && (
         <button
           type="button"
           className="split-pane-list-action"
-          title={(item ? '添加子任务 ' : '添加待办 ') + name}
+          title={'添加待办 ' + name}
           onClick={add}
         >
           <Plus size={16} />

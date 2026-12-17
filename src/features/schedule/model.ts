@@ -2,6 +2,8 @@ import { RRule } from 'rrule';
 export type Group = { id: string; name: string; color: string; pin: boolean };
 export type Repeat = {
   freq: string;
+  day?: number | undefined;
+  month?: number | undefined;
   step: number;
   days: number[];
   end: string;
@@ -150,22 +152,65 @@ export function possibleParents(items: Item[], a: Item) {
     (t) => t.task && t.group === a.group && !block.has(t.id) && h + level(items, t.id) <= 3,
   );
 }
+const validDay = (date: string) => /^\d{4}-\d{2}-\d{2}$/.test(date) && ymd(local(date)) === date;
+const validTime = (value: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 export function validation(a: Item, items: Item[]) {
   if (!a.title.trim()) return '请输入标题';
   if (a.parent && !possibleParents(items, a).some((t) => t.id === a.parent))
     return '主任务必须同组，不能形成循环或超过三级';
   if (!a.start) return !a.task || a.repeat.freq ? '请选择开始日期' : '';
-  if (!a.end || a.end < a.start || (!a.all && a.start === a.end && a.from >= a.to))
+  if (!validDay(a.start) || !validDay(a.end)) return '请选择有效的开始和结束日期';
+  if (!a.all && (!validTime(a.from) || !validTime(a.to))) return '请选择有效的开始和结束时间';
+  if (!a.all && !a.repeat.freq && !validLocalTime(a.start + 'T' + a.from)) return '该本地时间不存在';
+  if (a.end < a.start || (!a.all && a.start === a.end && a.from >= a.to))
     return '结束时间必须晚于开始时间';
+  return repeatError(a);
+}
+function repeatError(a: Item) {
   const r = a.repeat;
   if (!r.freq) return '';
+  if (!['hour', 'day', 'work', 'week', 'month', 'year'].includes(r.freq)) return '请选择有效的重复频率';
+  if (r.freq === 'hour' && a.all) return '按小时重复需要关闭全天并设置开始和结束时间';
+  const day = r.day ?? Number(a.start.slice(-2));
+  const m = r.month ?? Number(a.start.slice(5, 7));
+  if (['month', 'year'].includes(r.freq) && (!Number.isInteger(day) || day < 1 || day > 31))
+    return '日期应为 1 到 31 日';
+  if (r.freq === 'year') {
+    if (!Number.isInteger(m) || m < 1 || m > 12) return '月份应为 1 到 12 月';
+    if (day > new Date(2000, m, 0).getDate()) return '该月份没有这一天';
+  }
   if (!Number.isInteger(r.step) || r.step < 1 || r.step > 999) return '间隔必须为 1 到 999 的整数';
-  if (r.freq === 'week' && !r.days.length) return '请至少选择一个星期';
-  if (r.end === 'date' && (!r.until || r.until < a.start)) return '截止日不能早于开始日';
+  if (r.freq === 'week' && (!r.days.length || r.days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)))
+    return '请至少选择一天';
+  if (r.freq === 'week' && new Set(r.days).size !== r.days.length) return '重复日不能重复选择';
+  if (!['never', 'count', 'date'].includes(r.end)) return '请选择有效的结束条件';
+  if (r.end === 'date' && !validDay(r.until)) return '请选择有效的截止日';
+  if (r.end === 'date' && r.until < a.start) return '截止日不能早于开始日';
   if (r.end === 'count' && (!Number.isInteger(r.count) || r.count < 1 || r.count > 9999))
     return '重复次数应为 1 到 9999 的整数';
   if (!upcoming(a, 1).length) return '该区间没有符合规则的日期';
   return '';
+}
+// Ignore inactive fields and object property order when deciding whether to reset per-occurrence data.
+export function sameSeries(a: Item, b: Item) {
+  const r = a.repeat;
+  const other = b.repeat;
+  if (r.freq !== other.freq || a.start !== b.start) return false;
+  if (!r.freq) return true;
+  if (r.step !== other.step || r.end !== other.end) return false;
+  if (r.end === 'count' && r.count !== other.count) return false;
+  if (r.end === 'date' && r.until !== other.until) return false;
+  if (r.freq === 'hour') return a.from === b.from;
+  if (r.freq === 'week') return r.days.length === other.days.length && r.days.every((d) => other.days.includes(d));
+  if (r.freq === 'year') {
+    const m = Number(a.start.slice(5, 7));
+    if ((r.month ?? m) !== (other.month ?? m)) return false;
+  }
+  if (r.freq === 'month' || r.freq === 'year') {
+    const day = Number(a.start.slice(-2));
+    return (r.day ?? day) === (other.day ?? day);
+  }
+  return true;
 }
 export function write(items: Item[], a: Item, children: Item[]) {
   const remove = new Set([a, ...descendants(items, a.id)].map((t) => t.id));
@@ -228,23 +273,80 @@ function rule(a: Item) {
       } as Record<string, number>
     )[r.freq]!,
     interval: r.step,
+    bymonthday: r.freq === 'month' || r.freq === 'year' ? r.day ?? Number(a.start.slice(-2)) : null,
+    bymonth: r.freq === 'year' ? r.month ?? Number(a.start.slice(5, 7)) : null,
     byweekday: r.freq === 'week' ? r.days : r.freq === 'work' ? [0, 1, 2, 3, 4] : null,
     until: r.end === 'date' ? utc(r.until) : null,
-    count: r.end === 'count' ? r.count : null,
+    // Timed series count only local times that actually exist.
+    count: a.all && r.end === 'count' ? r.count : null,
   });
 }
-export const upcoming = (a: Item, n = 3) =>
-  rule(a)
-    .all((_, i) => i < n)
-    .map(stamp);
+// Use wall-clock hours, not elapsed UTC hours. Jump to the visible range for open-ended series.
+// Nonexistent local times do not consume a count. A repeated local time has one occurrence key.
+function* hourly(a: Item, first: string, last: string, reverse = false): Generator<string> {
+  const r = a.repeat;
+  const origin = Date.parse(a.start + 'T' + a.from + 'Z');
+  const stride = r.step * 3600000;
+  const min = Math.max(0, Math.ceil((Date.parse(first + 'T00:00Z') - origin) / stride));
+  const end = r.end === 'date' && r.until < last ? r.until : last;
+  const max = Math.floor((Date.parse(end + 'T23:59Z') - origin) / stride);
+  if (max < min || stride <= 0) return;
+  if (reverse && r.end === 'count') {
+    yield* Array.from(hourly(a, first, last)).reverse();
+    return;
+  }
+  let remaining = r.end === 'count' ? r.count : Infinity;
+  let index = reverse ? max : r.end === 'count' ? 0 : min;
+  for (; index >= 0 && index <= max && remaining > 0; index += reverse ? -1 : 1) {
+    if (reverse && index < min) break;
+    const key = new Date(origin + index * stride).toISOString().slice(0, 16);
+    if (!validLocalTime(key)) continue;
+    remaining--;
+    if (index >= min) yield key;
+  }
+}
+function validLocalTime(key: string) {
+  const d = new Date(key);
+  return ymd(d) === key.slice(0, 10) && d.getHours() === Number(key.slice(11, 13)) && d.getMinutes() === Number(key.slice(14));
+}
+function occursLocally(a: Item, key: string) {
+  return a.all || validLocalTime(key + 'T' + a.from);
+}
+// Iterate from the origin only when a count depends on earlier DST gaps.
+function visitDates(a: Item, last: string, visit: (day: string) => boolean) {
+  let remaining = a.repeat.end === 'count' ? a.repeat.count : Infinity;
+  rule(a).between(utc(a.start), utc(last), true, (date) => {
+    const key = stamp(date);
+    if (!occursLocally(a, key)) return true;
+    return visit(key) && --remaining > 0;
+  });
+}
+export function upcoming(a: Item, n = 3) {
+  if (!a.repeat.freq) return a.start && n > 0 ? [a.start] : [];
+  const keys: string[] = [];
+  if (n <= 0) return keys;
+  if (a.repeat.freq === 'hour') {
+    for (const key of hourly(a, a.start, '9999-12-31')) {
+      keys.push(key);
+      if (keys.length >= n) break;
+    }
+  } else {
+    visitDates(a, '9999-12-31', (key) => keys.push(key) < n);
+  }
+  return keys;
+}
 // Completion, skips and board state always use the original recurrence key.
 export function instance(a: Item, date: string, now: number): Occ {
-  const key = a.repeat.freq ? date : 'once';
+  const byHour = a.repeat.freq === 'hour';
+  const key = !a.repeat.freq ? 'once' : byHour && date.length === 10 ? date + 'T' + a.from : date;
+  const start = date.slice(0, 10);
+  const from = byHour ? key.slice(11) : a.from;
+  const finish = mins(a.to) + (byHour ? mins(from) - mins(a.from) : 0);
   const slot = a.overrides?.[key] ?? {
-    start: date,
-    end: date ? shift(date, diff(a.end, a.start)) : '',
-    from: a.from,
-    to: a.to,
+    start,
+    end: start ? shift(start, diff(a.end, a.start) + Math.floor(finish / 1440)) : '',
+    from,
+    to: byHour ? time((finish + 1440) % 1440) : a.to,
     all: a.all,
     task: a.task,
     savedMinutes: a.savedMinutes,
@@ -265,9 +367,19 @@ export function instance(a: Item, date: string, now: number): Occ {
 export function between(a: Item, start: string, end: string, now: number) {
   if (!a.start) return [];
   if (!a.repeat.freq) return a.end >= start && a.start <= end ? [instance(a, a.start, now)] : [];
-  const keys = rule(a)
-    .between(utc(shift(start, -diff(a.end, a.start))), utc(end), true)
-    .map(stamp);
+  const first = shift(start, -diff(a.end, a.start));
+  let keys: string[];
+  if (a.repeat.freq === 'hour') {
+    keys = [...hourly(a, shift(first, -1), end)];
+  } else if (!a.all && a.repeat.end === 'count') {
+    keys = [];
+    visitDates(a, end, (key) => {
+      if (key >= first) keys.push(key);
+      return true;
+    });
+  } else {
+    keys = rule(a).between(utc(first), utc(end), true).map(stamp).filter((key) => occursLocally(a, key));
+  }
   // An occurrence dragged into this range may have originated outside the window.
   return [...new Set([...keys, ...Object.keys(a.overrides ?? {})])]
     .filter((key) => !a.skip.includes(key))
@@ -282,18 +394,36 @@ export function listRows(a: Item, now: number, tasksOnly = false) {
     const o = instance(a, key, now);
     if (tasksOnly && !o.slot.task) return;
     const curr = rows.get(o.status);
-    if (!curr || (o.status === 0 ? o.date < curr.date : o.date > curr.date)) rows.set(o.status, o);
+    const stamp = (entry: Occ) => entry.date + entry.slot.from;
+    if (!curr || (o.status === 0 ? stamp(o) < stamp(curr) : stamp(o) > stamp(curr))) rows.set(o.status, o);
   };
-  if (!tasksOnly || a.task) {
+  if (a.repeat.freq === 'hour' && (!tasksOnly || a.task)) {
+    const first = shift(ymd(new Date(now)), -diff(a.end, a.start) - 1);
+    for (const key of hourly(a, first, '9999-12-31')) {
+      if (!a.overrides?.[key]) insert(key);
+      if (rows.has(0)) break;
+    }
+    if (!rows.has(2)) {
+      for (const key of hourly(a, a.start, shift(first, -1), true)) {
+        if (!a.overrides?.[key]) insert(key);
+        if (rows.has(2)) break;
+      }
+    }
+  } else if (!a.all && a.repeat.end === 'count' && (!tasksOnly || a.task)) {
+    visitDates(a, '9999-12-31', (key) => {
+      if (!a.overrides?.[key]) insert(key);
+      return !rows.has(0);
+    });
+  } else if (!tasksOnly || a.task) {
     const r = rule(a),
       threshold = utc(shift(ymd(new Date(now)), -diff(a.end, a.start)));
     for (let d = r.after(threshold, true); d && !rows.has(0); d = r.after(d)) {
       const key = stamp(d);
-      if (!a.overrides?.[key]) insert(key);
+      if (!a.overrides?.[key] && occursLocally(a, key)) insert(key);
     }
     for (let d = r.before(threshold); d && !rows.has(2); d = r.before(d)) {
       const key = stamp(d);
-      if (!a.overrides?.[key]) insert(key);
+      if (!a.overrides?.[key] && occursLocally(a, key)) insert(key);
     }
   }
   for (const key of [...a.done, ...Object.keys(a.overrides ?? {})]) insert(key);

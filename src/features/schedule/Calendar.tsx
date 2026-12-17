@@ -1,6 +1,7 @@
+import { flushSync } from 'react-dom';
 import { Priority } from './Editor';
 import { RowMenu } from './Actions';
-import { useState, useEffect, useRef, type CSSProperties, type DragEvent } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type DragEvent } from 'react';
 import { Check, Plus, Trash2, Repeat2, CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   between,
@@ -188,10 +189,12 @@ function drag(e: DragEvent, o: Occ, resize = false) {
   e.stopPropagation();
 }
 function proposal(p: Screen, token: string, day: string, target: 'date' | 'all' | number) {
-  const [mode, id, key] = token.split(':');
+  const [mode, id, ...parts] = token.split(':');
+  const key = parts.join(':');
   const a = p.items.find((t) => t.id === id);
   if (!a || !mode || !['resize', 'move'].includes(mode) || !key) return;
-  if (a.repeat.freq ? !/^\d{4}-\d{2}-\d{2}$/.test(key) : key !== 'once') return;
+  const format = a.repeat.freq === 'hour' ? /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/ : /^\d{4}-\d{2}-\d{2}$/;
+  if (a.repeat.freq ? !format.test(key) : key !== 'once') return;
   const source = instance(a, a.repeat.freq ? key : a.start, p.now);
   let result: Item;
   if (mode === 'resize') {
@@ -297,6 +300,8 @@ function Entry({
     </RowMenu>
   );
 }
+const visibleWeeks = 6;
+const bufferDays = visibleWeeks * 7;
 function Mini({
   selected,
   db,
@@ -310,20 +315,65 @@ function Mini({
   now: number;
   onPick: (d: string) => void;
 }) {
-  const [cursor, setCursor] = useState(selected);
-  useEffect(() => setCursor(selected), [selected]);
-  const start = monday(cursor.slice(0, 7) + '-01');
-  const occ = items.flatMap((a) => between(a, start, shift(start, 41), now));
+  const scroll = useRef<HTMLDivElement>(null);
+  const [first, setFirst] = useState(() => monday(selected.slice(0, 7) + '-01'));
+  const [cursor, setCursor] = useState(selected.slice(0, 7));
+  const jump = (date: string) => {
+    setFirst(monday(date.slice(0, 7) + '-01'));
+    setCursor(date.slice(0, 7));
+    const el = scroll.current;
+    if (el) el.scrollTop = el.clientHeight;
+  };
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    const syncHeight = () => {
+      if (el.clientHeight) el.scrollTop = el.clientHeight;
+    };
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    const button = el?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    const cell = button?.getBoundingClientRect();
+    const viewport = el?.getBoundingClientRect();
+    if (!cell || !viewport || cell.top < viewport.top || cell.bottom > viewport.bottom) {
+      jump(selected);
+    } else {
+      setCursor(selected.slice(0, 7));
+    }
+  }, [selected]);
+
+  // Keep one viewport on either side. Rebase by whole weeks and preserve partial scroll offsets.
+  const start = shift(first, -bufferDays);
+  const weeks = useMemo(() => {
+    const last = shift(start, bufferDays * 3 - 1);
+    const occ = items.flatMap((a) => between(a, start, last, now));
+    return Array.from({ length: visibleWeeks * 3 }, (_, w) =>
+      Array.from({ length: 7 }, (_, i) => {
+        const d = shift(start, w * 7 + i);
+        const entries = occ.filter((o) => o.date <= d && d <= o.last && (o.slot.all || end(o, d) > 0));
+        const marks = [...new Set(entries.map((o) => itemColor(db, o.item)))].slice(0, 4);
+        return { d, marks };
+      }),
+    );
+  }, [db, items, now, start]);
+  const selectedWeek = monday(selected);
+  const currentDay = today();
+  // A single tab stop prevents continuous scrolling from trapping keyboard navigation.
+  const tabDay = selected.startsWith(cursor) ? selected : cursor + '-01';
   return (
     <div className="mini">
       <div className="row">
-        <button title="上个月" onClick={() => setCursor(month(cursor, -1))}>
+        <button title="上个月" onClick={() => jump(month(cursor + '-01', -1))}>
           <ChevronLeft />
         </button>
         <strong>
           {cursor.slice(0, 4)}年{+cursor.slice(5, 7)}月
         </strong>
-        <button title="下个月" onClick={() => setCursor(month(cursor, 1))}>
+        <button title="下个月" onClick={() => jump(month(cursor + '-01', 1))}>
           <ChevronRight />
         </button>
       </div>
@@ -331,30 +381,50 @@ function Mini({
         {week.map((w) => (
           <b key={w}>{w}</b>
         ))}
-        {Array.from({ length: shift(start, 35).slice(0, 7) === cursor.slice(0, 7) ? 42 : 35 }, (_, i) => {
-          const d = shift(start, i);
-          const entries = occ.filter((o) => o.date <= d && d <= o.last && (o.slot.all || end(o, d) > 0));
-          const marks = [...new Set(entries.map((o) => itemColor(db, o.item)))].slice(0, 4);
-          return (
-            <button
-              title={d}
-              onClick={() => onPick(d)}
-              aria-pressed={d === selected}
-              className={
-                (d.slice(0, 7) !== cursor.slice(0, 7) ? 'off ' : '') +
-                (monday(d) === monday(selected) ? 'inWeek' : '')
-              }
-              key={d}
-            >
-              <span className={d === today() ? 'dateToday' : ''}>{+d.slice(-2)}</span>
-              <small>
-                {marks.map((m) => (
-                  <i key={m} style={{ background: m }} />
-                ))}
-              </small>
-            </button>
-          );
-        })}
+      </div>
+      <div
+        ref={scroll}
+        className="miniWeeks"
+        onScroll={({ currentTarget: el }) => {
+          if (!el.clientHeight) return;
+          const height = el.clientHeight / visibleWeeks;
+          const offset = Math.round(el.scrollTop / height) - visibleWeeks;
+          setCursor(shift(first, offset * 7 + 17).slice(0, 7));
+          if (Math.abs(offset) >= visibleWeeks / 2) {
+            // Commit the matching dates before the compensating scroll emits its own event.
+            flushSync(() => setFirst(shift(first, offset * 7)));
+            el.scrollTop -= offset * height;
+          }
+        }}
+      >
+        {weeks.map((days) => (
+          <div className={'miniGrid' + (days[0]!.d === selectedWeek ? ' inWeek' : '')} key={days[0]!.d}>
+            {days.map(({ d, marks }) => (
+              <button
+                title={d}
+                tabIndex={d === tabDay ? 0 : -1}
+                onKeyDown={(event) => {
+                  const step: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+                  const delta = step[event.key];
+                  if (!delta) return;
+                  event.preventDefault();
+                  scroll.current?.querySelector<HTMLButtonElement>(`[title="${shift(d, delta)}"]`)?.focus();
+                }}
+                onClick={() => onPick(d)}
+                aria-pressed={d === selected}
+                className={d.slice(0, 7) !== cursor ? 'off' : ''}
+                key={d}
+              >
+                <span className={d === currentDay ? 'dateToday' : ''}>{+d.slice(-2)}</span>
+                <small>
+                  {marks.map((m) => (
+                    <i key={m} style={{ background: m }} />
+                  ))}
+                </small>
+              </button>
+            ))}
+          </div>
+        ))}
       </div>
     </div>
   );

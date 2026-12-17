@@ -15,7 +15,7 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from '../../components/ui';
-import { initialRule, month, upcoming, week, weekday, type Item, type Repeat } from './model';
+import { initialRule, month, pad, upcoming, week, weekday, type Item, type Repeat } from './model';
 
 export function ScheduleSelect({
   label,
@@ -100,11 +100,17 @@ const presets = [
   ['custom', '自定义'],
 ] as const;
 const frequencies = [
+  ['hour', '每小时'],
   ['day', '每天'],
   ['week', '每周'],
   ['month', '每月'],
   ['year', '每年'],
 ] as const;
+const numbers = (first: number, count: number, unit: string) =>
+  Array.from({ length: count }, (_, i) => [String(first + i), (first ? first + i : pad(i)) + ' ' + unit] as const);
+const minutes = numbers(0, 60, '分');
+const months = numbers(1, 12, '月');
+const dates = numbers(1, 31, '日');
 const ends = [
   ['never', '永不结束'],
   ['count', '按次数'],
@@ -114,24 +120,31 @@ export function RepeatFields({
   item,
   error,
   change,
+  changeMinute,
 }: {
   item: Item;
   error: string;
   change: (r: Repeat) => void;
+  changeMinute: (minute: number) => void;
 }) {
   const r = item.repeat;
-  const [custom, setCustom] = useState(r.step !== 1 || ['month', 'year'].includes(r.freq));
+  const [custom, setCustom] = useState(r.step !== 1 || ['hour', 'month', 'year'].includes(r.freq));
   const update = (patch: Partial<Repeat>) => change({ ...r, ...patch });
+  const setFrequency = (freq: string, step: number) => {
+    const { month: oldMonth, day: oldDay, ...base } = r;
+    change({
+      ...base, freq, step,
+      days: freq === 'week' && r.freq === 'week' ? r.days : [weekday(item.start)],
+      until: r.until || month(item.start, 1),
+      ...(freq === 'year' && oldMonth !== undefined ? { month: oldMonth } : {}),
+      ...(['month', 'year'].includes(freq) && oldDay !== undefined ? { day: oldDay } : {}),
+    });
+  };
   const setPreset = (next: string) => {
     setCustom(next === 'custom');
     if (next === 'once') return change(initialRule());
     const freq = next === 'custom' ? (r.freq && r.freq !== 'work' ? r.freq : 'day') : next;
-    update({
-      freq,
-      step: next === 'custom' ? r.step : 1,
-      days: freq === 'week' && r.days.length ? r.days : [weekday(item.start)],
-      until: r.until || month(item.start, 1),
-    });
+    setFrequency(freq, next === 'custom' ? r.step : 1);
   };
   return (
     <div className="schedule-repeat">
@@ -152,23 +165,53 @@ export function RepeatFields({
               label="频率"
               value={r.freq}
               options={frequencies}
-              onChange={(freq) => update({ freq, days: r.days.length ? r.days : [weekday(item.start)] })}
+              onChange={(freq) => setFrequency(freq, r.step)}
             />
             <label>
               每{' '}
               <InputNumber
                 aria-label="重复间隔"
-                min={1}
-                max={999}
-                precision={0}
                 value={r.step || null}
                 onChange={(v) => update({ step: v ?? 0 })}
               />
-              {{ day: '天', week: '周', month: '个月', year: '年' }[r.freq]}
+              {{ hour: '小时', day: '天', week: '周', month: '个月', year: '年' }[r.freq]}
             </label>
           </>
         )}
       </div>
+      {r.freq === 'hour' && !item.all && (
+        <div className="field">
+          <span>分钟</span>
+          <ScheduleSelect
+            label="分钟"
+            value={String(Number(item.from.slice(3)))}
+            options={minutes}
+            onChange={(v) => changeMinute(Number(v))}
+          />
+          <small>与开始时间同步，保留时长</small>
+        </div>
+      )}
+      {(r.freq === 'month' || r.freq === 'year') && (
+        <div className="field">
+          <span>{r.freq === 'year' ? '月份与日期' : '日期'}</span>
+          {r.freq === 'year' && (
+            <ScheduleSelect
+              label="月份"
+              value={String(r.month ?? Number(item.start.slice(5, 7)))}
+              options={months}
+              onChange={(v) => update({ month: Number(v) })}
+            />
+          )}
+          <ScheduleSelect
+            label="日期"
+            value={String(r.day ?? Number(item.start.slice(-2)))}
+            options={dates}
+            onChange={(v) => update({ day: Number(v) })}
+          />
+        </div>
+      )}
+      {r.freq === 'work' && <small>周一至周五重复，不区分节假日。</small>}
+      {['month', 'year'].includes(r.freq) && <small>没有该日期时跳过该周期。</small>}
       {r.freq === 'week' && (
         <ToggleGroup
           className="schedule-days"
@@ -206,9 +249,6 @@ export function RepeatFields({
               <label>
                 <InputNumber
                   aria-label="重复次数"
-                  min={1}
-                  max={9999}
-                  precision={0}
                   value={r.count || null}
                   onChange={(v) => update({ count: v ?? 0 })}
                 />{' '}
@@ -216,7 +256,9 @@ export function RepeatFields({
               </label>
             )}
           </div>
-          <small>{error || '接下来　' + upcoming(item).join(' · ')}</small>
+          {error ? <small role="alert">{error}</small> : (
+            <small>接下来　{upcoming(item).map((d) => d.replace('T', ' ')).join(' · ')}</small>
+          )}
         </>
       )}
     </div>

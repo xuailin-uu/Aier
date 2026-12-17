@@ -275,37 +275,18 @@
   margin: 0 8px 1px 0;
 }
 .planner-scope .tabs {
-  border-bottom: 1px solid var(--hover);
-  margin: 0 4px 5px;
-  gap: 2px;
+  margin: 0 4px 6px;
 }
 .planner-scope .tabs button {
   flex: 1;
-  position: relative;
-  font-size: 12px;
-  color: var(--sub);
-  padding: 6px 0 8px;
   gap: 4px;
-  border-radius: 4px;
   white-space: nowrap;
 }
 .planner-scope .tabs small {
   font-size: 11px;
   color: inherit;
-}
-.planner-scope .tabs button[aria-selected='true'] {
-  color: var(--link);
-  font-weight: 600;
-}
-.planner-scope .tabs button[aria-selected='true']:after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  left: 13%;
-  right: 13%;
-  height: 2px;
-  border-radius: 5px;
-  background: var(--blue);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .planner-scope .taskRow {
   height: 34px;
@@ -1266,16 +1247,8 @@
   border-top: 1px solid var(--rule);
 }
 .planner-scope .mini {
-  padding: 16px 5% 13px;
+  padding: 16px 4% 12px;
   border-bottom: 1px solid var(--rule);
-}
-.planner-scope .mini .row {
-  color: var(--sub);
-  margin-bottom: clamp(10px, 1cqw, 16px);
-}
-.planner-scope .mini strong {
-  color: var(--ink);
-  font-size: clamp(15px, 1.12cqw, 18px);
 }
 .planner-scope .miniGrid {
   display: grid;
@@ -1287,17 +1260,7 @@
   display: grid;
   place-items: center;
   position: relative;
-  min-height: clamp(30px, 2.2cqw, 36px);
   padding: 0;
-  font-size: clamp(12px, 0.94cqw, 15px);
-}
-.planner-scope .miniGrid b,
-.planner-scope .miniGrid .off {
-  color: var(--muted);
-}
-.planner-scope .miniGrid button[aria-pressed='true'] span:not(.dateToday) {
-  background: var(--sub);
-  color: var(--dialog-action-foreground);
 }
 .planner-scope .miniGrid small {
   display: flex;

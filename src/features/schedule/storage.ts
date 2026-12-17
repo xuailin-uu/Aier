@@ -19,14 +19,19 @@ const slot = z.object({
   fromEvent: z.boolean().optional(),
 });
 const repeat = z.object({
-  freq: z.enum(['', 'day', 'work', 'week', 'month', 'year']),
+  freq: z.enum(['', 'hour', 'day', 'work', 'week', 'month', 'year']),
+  day: z.number().int().min(1).max(31).optional(),
+  month: z.number().int().min(1).max(12).optional(),
   step: z.number().int().positive(),
   days: z.array(z.number().int().min(0).max(6)),
   end: z.enum(['never', 'date', 'count']),
   until: date,
   count: z.number().finite(),
 });
-const occurrence = z.union([z.literal('once'), date.pipe(id)]);
+const hourlyKey = z.string().refine((key) =>
+  key.length === 16 && key[10] === 'T' && date.safeParse(key.slice(0, 10)).success && time.safeParse(key.slice(11)).success,
+);
+const occurrence = z.union([z.literal('once'), date.pipe(id), hourlyKey]);
 const item = slot
   .extend({
     id,
@@ -48,9 +53,14 @@ const item = slot
     (a) =>
       (!a.repeat.freq ||
         (a.start &&
-          (a.repeat.freq !== 'week' || a.repeat.days.length) &&
+          (a.repeat.freq !== 'hour' || !a.all) &&
+          (a.repeat.freq !== 'year' || (a.repeat.day ?? Number(a.start.slice(-2))) <=
+            new Date(2000, a.repeat.month ?? Number(a.start.slice(5, 7)), 0).getDate()) &&
+          (a.repeat.freq !== 'week' || (a.repeat.days.length && new Set(a.repeat.days).size === a.repeat.days.length)) &&
           (a.repeat.end !== 'date' || a.repeat.until >= a.start) &&
           (a.repeat.end !== 'count' || (Number.isInteger(a.repeat.count) && a.repeat.count > 0)))) &&
+      [...a.done, ...a.skip, ...a.doing, ...Object.keys(a.overrides ?? {}), ...Object.keys(a.lanes ?? {})]
+        .every((key) => key.includes('T') === (a.repeat.freq === 'hour')) &&
       (!a.start || a.end >= a.start),
   );
 const schema = z
