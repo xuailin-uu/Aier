@@ -133,15 +133,16 @@ use commands::managed_databases::{
     start_database_script, test_database_connection,
 };
 use commands::mcp_market::{
-    authenticate_mcp_market, cancel_mcp_market, fetch_all_mcp_market,
-    get_mcp_market_category_counts, open_mcp_market_repository, search_mcp_market,
+    authenticate_mcp_market, cached_market_page, cancel_mcp_market, fetch_all_mcp_market,
+    get_mcp_market_category_counts, market_icon, open_mcp_market_repository, search_mcp_market,
     view_mcp_market_service,
 };
 use commands::mcp_plugins::{
     authorize_mcp_plugin, cancel_mcp_plugin_operation, get_mcp_plugin, install_mcp_plugin,
-    list_mcp_agent_install_plans, list_mcp_plugins, prepare_mcp_plugin_install,
-    preview_uninstall_mcp_plugin, select_mcp_plugin_path, set_ai_chat_mcp_plugins,
-    set_mcp_plugin_enabled, test_mcp_plugin_connection, uninstall_mcp_plugin, update_mcp_plugin,
+    list_mcp_agent_install_plans, list_mcp_plugins, market_installations,
+    prepare_mcp_plugin_install, preview_uninstall_mcp_plugin, select_mcp_plugin_path,
+    set_ai_chat_mcp_plugins, set_mcp_plugin_enabled, test_mcp_plugin_connection,
+    uninstall_mcp_plugin, update_mcp_plugin,
 };
 use commands::network::{
     copy_saved_wifi_password, delete_network_latency_site, delete_network_speed_site,
@@ -325,6 +326,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             cancel_mcp_market::<CommandMetadataRuntime>,
             fetch_all_mcp_market::<CommandMetadataRuntime>,
             search_mcp_market::<CommandMetadataRuntime>,
+            market_icon::<CommandMetadataRuntime>,
+            cached_market_page::<CommandMetadataRuntime>,
             view_mcp_market_service::<CommandMetadataRuntime>,
             open_mcp_market_repository::<CommandMetadataRuntime>,
             get_mcp_market_category_counts::<CommandMetadataRuntime>,
@@ -333,6 +336,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             set_ai_chat_mcp_plugins::<CommandMetadataRuntime>,
             list_mcp_agent_install_plans::<CommandMetadataRuntime>,
             list_mcp_plugins::<CommandMetadataRuntime>,
+            market_installations::<CommandMetadataRuntime>,
             get_mcp_plugin::<CommandMetadataRuntime>,
             update_mcp_plugin::<CommandMetadataRuntime>,
             set_mcp_plugin_enabled::<CommandMetadataRuntime>,

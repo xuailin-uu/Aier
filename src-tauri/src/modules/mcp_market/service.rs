@@ -32,6 +32,7 @@ const COLLECTION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const AUTH_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
 
 mod category_counts;
+mod public_cache;
 
 type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;
 trait MarketTransport: Send + Sync {
@@ -112,6 +113,8 @@ struct Inner {
     encrypted_credentials: Mutex<Option<Zeroizing<Vec<u8>>>>,
     access_token: Mutex<Option<CachedAccessToken>>,
     blocking_slots: Arc<Semaphore>,
+    icons: Mutex<HashMap<String, String>>,
+    icon_slots: Semaphore,
     category_cache: McpMarketCacheRepository,
     category_counts_lock: tokio::sync::Mutex<()>,
 }
@@ -236,6 +239,8 @@ impl McpMarketService {
                 access_token: Mutex::new(None),
                 blocking_slots,
                 category_cache: McpMarketCacheRepository::new(app_data),
+                icons: Mutex::default(),
+                icon_slots: Semaphore::new(2),
                 category_counts_lock: tokio::sync::Mutex::new(()),
             }),
         })
@@ -303,6 +308,24 @@ impl McpMarketService {
         tracing::info!(target: "mcp_market::performance", owner_id = %request.owner_id, page = request.page, page_size = request.page_size, has_keyword = request.q.is_some(), "MCP market search started");
         let deadline = InteractiveDeadline::new(&operation.cancellation);
         let result = self.page(&request, &deadline.cancellation).await;
+        if let Ok(page) = &result {
+            self.remember_icons(page);
+            if request.page == 1
+                && request.page_size == 20
+                && request.category.is_none()
+                && request.q.is_none()
+                && matches!(request.sort, Some(McpMarketSort::InstallCount))
+                && matches!(request.order, Some(McpMarketSortOrder::Desc))
+            {
+                let page = page.clone();
+                let _ = self
+                    .category_cache_io(&deadline.cancellation, move |cache| {
+                        cache.save_public(page);
+                        Ok(())
+                    })
+                    .await;
+            }
+        }
         let result = deadline.finish(&operation.cancellation, result);
         tracing::info!(target: "mcp_market::performance", owner_id = %request.owner_id, elapsed_ms = started.elapsed().as_millis() as u64, error_code = result.as_ref().err().map(|error| error.code.as_str()), "MCP market search finished");
         operation.finish(result)

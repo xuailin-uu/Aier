@@ -374,6 +374,26 @@ impl McpPluginService {
         .await
     }
 
+    pub async fn market_installations(
+        &self,
+        ids: Vec<String>,
+    ) -> AppResult<BTreeMap<String, String>> {
+        if ids.len() > 40
+            || ids.iter().any(|id| {
+                id.is_empty()
+                    || id.len() > 256
+                    || id.trim() != id
+                    || id.chars().any(char::is_control)
+            })
+        {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.invalid_request",
+                "单页最多查询 40 个合法服务标识",
+            ));
+        }
+        self.0.repository.market_installations(ids).await
+    }
+
     pub async fn list(&self, request: ListMcpPluginsRequest) -> AppResult<McpPluginPage> {
         if request.page == 0 || request.page_size == 0 || request.page_size > MAX_PAGE_SIZE {
             return Err(invalid_request("分页参数无效"));

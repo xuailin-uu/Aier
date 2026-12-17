@@ -229,3 +229,104 @@ mod tests {
         assert!(repository.load().expect("bounded read").is_none());
     }
 }
+
+use crate::modules::mcp_market::domain::{McpMarketPage, McpMarketSearchRequest};
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PublicSnapshot {
+    version: u32,
+    saved: u64,
+    page: McpMarketPage,
+}
+
+impl McpMarketCacheRepository {
+    fn read_slot(&self, name: &str, max: u64) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        File::open(self.directory.join(name))
+            .ok()?
+            .take(max + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() as u64 <= max).then_some(bytes)
+    }
+    fn replace_slot(&self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        fs::create_dir_all(&self.directory)?;
+        let temp = self.directory.join(format!("{name}.part"));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp)?;
+        let result = file.write_all(data);
+        drop(file);
+        let result = result.and_then(|_| fs::rename(&temp, self.directory.join(name)));
+        if result.is_err() {
+            let _ = fs::remove_file(temp);
+        }
+        result
+    }
+    pub fn save_public(&self, mut page: McpMarketPage) {
+        for item in &mut page.items {
+            if item
+                .icon
+                .as_ref()
+                .is_some_and(|url| url.contains(['?', '#', '@']))
+            {
+                item.icon = None;
+            }
+            if item
+                .github
+                .as_ref()
+                .is_some_and(|g| g.url.contains(['?', '#', '@']))
+            {
+                item.github = None;
+            }
+        }
+        if let Ok(bytes) = serde_json::to_vec(&PublicSnapshot {
+            version: 1,
+            saved: now_seconds(),
+            page,
+        }) && bytes.len() <= 4 * 1024 * 1024
+        {
+            let _ = self.replace_slot("public-v1.json", &bytes);
+        }
+    }
+    pub fn load_public(&self) -> Option<(McpMarketPage, u32)> {
+        let data: PublicSnapshot =
+            serde_json::from_slice(&self.read_slot("public-v1.json", 4 * 1024 * 1024)?).ok()?;
+        let age = now_seconds().checked_sub(data.saved)?;
+        if data.version != 1 || age > 86400 {
+            return None;
+        }
+        data.page
+            .validate(&McpMarketSearchRequest {
+                owner_id: uuid::Uuid::nil().to_string(),
+                page: 1,
+                page_size: 20,
+                category: None,
+                q: None,
+                sort: None,
+                order: None,
+            })
+            .ok()?;
+        Some((data.page, age as u32))
+    }
+    // A fixed number of slots bounds disk use. Verify the entire key on a collision.
+    pub fn read_icon(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
+        let bytes = self.read_slot(&format!("icon-v1-{}", key[0] % 64), 262144 + 32)?;
+        Some(bytes.strip_prefix(key.as_slice())?.to_vec())
+    }
+    pub fn save_icon(&self, key: &[u8; 32], bytes: &[u8]) {
+        if bytes.len() <= 262144 {
+            let _ = self.replace_slot(
+                &format!("icon-v1-{}", key[0] % 64),
+                &[key.as_slice(), bytes].concat(),
+            );
+        }
+    }
+}

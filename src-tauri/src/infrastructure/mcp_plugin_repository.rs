@@ -90,6 +90,29 @@ impl McpPluginRepository {
         })
     }
 
+    pub(crate) async fn market_installations(
+        &self,
+        ids: Vec<String>,
+    ) -> AppResult<std::collections::BTreeMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT market_identifier,id FROM mcp_plugins WHERE market_identifier IN (",
+        );
+        let mut values = query.separated(",");
+        for id in ids {
+            values.push_bind(id);
+        }
+        query.push(")");
+        let rows = query
+            .build_query_as::<(String, String)>()
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("mcp_plugin.storage_read_failed", "读取安装状态失败")?;
+        Ok(rows.into_iter().collect())
+    }
+
     pub(crate) async fn count(&self) -> AppResult<usize> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mcp_plugins")
             .fetch_one(self.pool()?)

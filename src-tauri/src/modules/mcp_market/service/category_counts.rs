@@ -62,7 +62,7 @@ impl McpMarketService {
         operation.finish(result)
     }
 
-    async fn category_cache_io<T: Send + 'static>(
+    pub(super) async fn category_cache_io<T: Send + 'static>(
         &self,
         cancellation: &CancellationToken,
         action: impl FnOnce(McpMarketCacheRepository) -> AppResult<T> + Send + 'static,

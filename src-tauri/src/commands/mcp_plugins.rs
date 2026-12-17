@@ -69,6 +69,17 @@ pub async fn list_mcp_agent_install_plans<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn market_installations<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> AppResult<std::collections::BTreeMap<String, String>> {
+    authorize_window(&window)?;
+    state.mcp_plugins.market_installations(ids).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_mcp_plugins<R: tauri::Runtime>(
     window: Window<R>,
     state: State<'_, AppState>,

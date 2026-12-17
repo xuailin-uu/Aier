@@ -43,6 +43,28 @@ pub async fn open_mcp_market_repository<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn cached_market_page<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+) -> AppResult<Option<(McpMarketPage, u32)>> {
+    authorize(&window)?;
+    state.mcp_market.cached_page().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn market_icon<R: tauri::Runtime>(
+    window: Window<R>,
+    state: State<'_, AppState>,
+    owner_id: String,
+    identifier: String,
+) -> AppResult<Option<String>> {
+    authorize(&window)?;
+    state.mcp_market.icon(owner_id, identifier).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn search_mcp_market<R: tauri::Runtime>(
     window: Window<R>,
     state: State<'_, AppState>,

@@ -147,6 +147,8 @@ fn service(steps: Vec<Step>) -> (McpMarketService, Arc<FakeTransport>) {
             access_token: Mutex::new(None),
             blocking_slots: Arc::new(Semaphore::new(4)),
             category_cache: McpMarketCacheRepository::new(fake.cache_directory.path()),
+            icons: Mutex::default(),
+            icon_slots: Semaphore::new(2),
             category_counts_lock: tokio::sync::Mutex::new(()),
         }),
     };
@@ -679,4 +681,45 @@ async fn cancel_before_start_prevents_late_dispatch_and_tombstones_are_bounded()
             .expect("bounded cancel");
     }
     assert_eq!(service.inner.operations.lock().cancelled_owners.len(), 64);
+}
+
+#[tokio::test]
+async fn public_directory_roundtrips_without_auth_and_rejects_corrupt_versions() {
+    let (first, transport) = service(vec![registration(), token(), reply(search_page(1))]);
+    first.search(request()).await.expect("initial page");
+    let (mut next, offline) = service(vec![]);
+    Arc::get_mut(&mut next.inner).unwrap().category_cache = first.inner.category_cache.clone();
+    let loaded = next.cached_page().await.unwrap().unwrap().0;
+    assert_eq!(loaded.items[0].identifier, "item-1");
+    assert!(offline.calls.lock().is_empty());
+    let file = transport
+        .cache_directory
+        .path()
+        .join("mcp-market/public-v1.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    json["version"] = json!(2);
+    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(next.cached_page().await.unwrap().is_none());
+    json["version"] = json!(1);
+    json["saved"] = json!(0);
+    std::fs::write(&file, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(next.cached_page().await.unwrap().is_none());
+    std::fs::write(&file, b"no JSON").unwrap();
+    assert!(next.cached_page().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn searches_remain_private_and_icons_check_the_full_cache_key() {
+    let (market, _transport) = service(vec![registration(), token(), reply(search_page(1))]);
+    let mut filtered = request();
+    filtered.q = Some("private-search".to_owned());
+    market.search(filtered).await.expect("keyword page");
+    assert!(market.cached_page().await.unwrap().is_none());
+    let repository = &market.inner.category_cache;
+    repository.save_icon(&[1; 32], b"local");
+    assert_eq!(repository.read_icon(&[1; 32]).unwrap(), b"local");
+    assert!(repository.read_icon(&[65; 32]).is_none());
+    repository.save_icon(&[65; 32], &vec![0; 262145]);
+    assert_eq!(repository.read_icon(&[1; 32]).unwrap(), b"local");
 }
