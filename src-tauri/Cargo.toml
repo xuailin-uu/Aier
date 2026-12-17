@@ -8,7 +8,8 @@ default-run = "tools-desktop"
 
 [lib]
 name = "tools_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# The Windows executable and binding exporter both link the Rust library directly.
+crate-type = ["rlib"]
 
 [[bin]]
 name = "export-bindings"
@@ -23,12 +24,13 @@ required-features = ["binding-export"]
 [features]
 default = ["desktop"]
 binding-export = ["tauri/test"]
-desktop = ["tauri/tray-icon", "tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl", "dep:wry"]
+desktop = ["tauri/tray-icon", "tauri/wry", "tauri/compression", "tauri/common-controls-v6", "tauri/dynamic-acl", "dep:wry", "dep:webview2-com", "dep:wv-core"]
 
 [build-dependencies]
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
+toolbox-file-index = { path = "file-index" }
 toml = { version = "=0.9.12", default-features = false, features = ["parse", "serde", "std"] }
 base64 = "=0.22.1"
 aho-corasick = "=1.1.5"
@@ -42,6 +44,7 @@ chrono = { version = "=0.4.42", features = ["serde"] }
 dunce = "=1.0.5"
 futures = "=0.3.34"
 hmac = "=0.12.1"
+html5ever = "=0.38.0"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.11.0", features = ["client", "server", "http1", "http2"] }
@@ -52,6 +55,7 @@ hyper-util = { version = "=0.1.20", features = ["tokio"] }
 rcgen = { version = "=0.14.10", features = ["x509-parser"] }
 tokio-rustls = { version = "=0.26.4", default-features = false, features = ["ring", "tls12"] }
 imara-diff = { version = "=0.1.8", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 imagesize = "=0.15.0"
 quick-xml = "=0.41.0"
 jsonschema = { version = "=0.55.1", default-features = false }
@@ -71,6 +75,7 @@ serde_json = "=1.0.149"
 serde_yaml_ng = "=0.10.0"
 sha1 = "=0.10.6"
 sha2 = "=0.10.9"
+ring = "=0.17.14"
 specta = { version = "=2.0.0-rc.25", features = ["derive"] }
 specta-typescript = "=0.0.12"
 sse-stream = "=0.2.6"
@@ -91,12 +96,17 @@ tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 trash = { version = "=5.2.6", default-features = false, features = ["coinit_multithreaded"] }
 uuid = { version = "=1.21.0", features = ["serde", "v4"] }
 zeroize = "=1.9.0"
+flate2 = "=1.1.9"
+tar = { version = "=0.4.47", default-features = false }
 zip = { version = "=6.0.0", default-features = false, features = ["deflate"] }
 zstd = "=0.13.3"
 redis = { version = "=1.7.1", default-features = false, features = ["tokio-rustls-comp"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
+# Match Tauri's existing WebView2 COM ABI for reversible memory targets.
+webview2-com = { version = "=0.38.2", optional = true }
+wv-core = { package = "windows-core", version = "=0.61.2", optional = true }
 wry = { version = "=0.55.1", default-features = false, optional = true }
 sysinfo = { version = "=0.39.6", default-features = false, features = ["network", "system"] }
 winreg = "=0.55.0"
@@ -136,7 +146,6 @@ windows = { version = "=0.62.2", features = [
 ] }
 
 [dev-dependencies]
-flate2 = "=1.1.9"
 brotli = "=9.1.1"
 
 [profile.dev]
@@ -160,3 +169,7 @@ sqlx-mysql = { path = "vendor/sqlx-mysql" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "=1.1.4", features = ["fs"] }
+
+# Interactive filename matching is CPU-bound even in the desktop dev build.
+[profile.dev.package.toolbox-file-index]
+opt-level = 3
