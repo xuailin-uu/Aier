@@ -76,6 +76,7 @@ fn valid_route(route: &str) -> bool {
             | "/ai/prompt"
             | "/files/explorer"
             | "/files/drafts"
+            | "/schedule"
             | "/terminal/local"
             | "/system/ports"
             | "/system/network"
@@ -178,6 +179,7 @@ mod tests {
     #[test]
     fn validates_owner_routes_numbers_and_batch_before_logging() {
         let service = UiPerformanceService::default();
+        assert!(valid_route("/schedule"));
         assert!(service.record("other", &[sample()]).is_err());
         assert!(service.record("main", &[]).is_err());
         assert!(

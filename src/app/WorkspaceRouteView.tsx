@@ -8,6 +8,7 @@ import { WorkspaceEmptyPage } from "../routes/WorkspaceEmptyPage";
 
 const ApiCapturePage = lazyThemedFeature(workspaceFeatureLoaders["/api"], module => module.ApiCapturePage);
 const DatabasePage = lazyThemedFeature(workspaceFeatureLoaders["/database"], module => module.DatabasePage);
+const SchedulePage = lazyThemedFeature(workspaceFeatureLoaders["/schedule"], module => module.SchedulePage);
 const LocalTerminalPage = lazyThemedFeature(workspaceFeatureLoaders["/terminal/local"], module => module.LocalTerminalPage);
 const AiChatPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/chat"], module => module.AiChatPage);
 const KnowledgeLibraryPage = lazyThemedFeature(workspaceFeatureLoaders["/ai/knowledge"], module => module.KnowledgeLibraryPage);
@@ -38,6 +39,8 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
       return featureContent(path, <KnowledgeLibraryPage />, "正在加载知识库…");
     case "/ai/prompt":
       return featureContent(path, <PromptLibraryPage />, "正在加载提示词…");
+    case "/schedule":
+      return featureContent(path, <SchedulePage />, "正在加载日程…");
     case "/terminal/local":
       return featureContent(path, <LocalTerminalPage />, "正在加载终端资产…");
     case "/files/explorer":

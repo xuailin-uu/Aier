@@ -21,6 +21,7 @@ export function loadPromptFeature(): Promise<PromptFeatureModule> {
 export const workspaceFeatureLoaders = {
   "/api": () => traceModuleLoad("/api", () => import("../features/api-capture")),
   "/database": () => traceModuleLoad("/database", () => import("../features/database")),
+  "/schedule": () => traceModuleLoad("/schedule", () => import("../features/schedule")),
   "/terminal/local": () => traceModuleLoad("/terminal/local", () => import("../features/local-terminal")),
   "/ai/chat": () => traceModuleLoad("/ai/chat", () => import("../features/ai-chat")),
   "/ai/knowledge": () => traceModuleLoad("/ai/knowledge", () => import("../features/knowledge")),

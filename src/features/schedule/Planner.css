@@ -1,0 +1,1644 @@
+.planner-page {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container: planner / inline-size;
+}
+.planner-scope * {
+  box-sizing: border-box;
+}
+.planner-scope {
+  color: var(--ink);
+  font: 14px/1.5 var(--font-sans);
+  background: var(--paper);
+}
+.planner-scope,
+.planner-scope h1,
+.planner-scope h3,
+.planner-scope h4,
+.planner-scope p {
+  margin: 0;
+}
+.planner-scope
+  button:where(
+    :not(
+      .button,
+      .bcp-core,
+      .bcp-petal,
+      .ui-switch,
+      .schedule-select,
+      .ant-picker-dropdown button,
+      .ant-input-number button,
+      .ui-toggle-group__item
+    )
+  ),
+.planner-scope input:where(:not(.ant-picker input, .ant-input-number input)) {
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+}
+.planner-scope
+  button:where(
+    :not(
+      .button,
+      .bcp-core,
+      .bcp-petal,
+      .ui-switch,
+      .schedule-select,
+      .ant-picker-dropdown button,
+      .ant-input-number button,
+      .ui-toggle-group__item
+    )
+  ) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 6px 9px;
+  border-radius: 7px;
+  transition:
+    background 0.14s,
+    color 0.14s;
+  line-height: 1.45;
+  text-align: left;
+}
+.planner-scope button:where(:not(:disabled)):hover,
+.planner-scope .result:hover {
+  background: var(--split-pane-button-hover);
+}
+.planner-scope button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.planner-scope button:focus-visible,
+.planner-scope input:where(:not(.ant-picker input, .ant-input-number input)):focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 1px;
+}
+.planner-scope svg.lucide {
+  display: inline-block;
+  flex: none;
+  stroke-width: 1.75;
+  vertical-align: middle;
+}
+.planner-scope svg.lucide[width='24'] {
+  width: 17px;
+  height: 17px;
+}
+.planner-scope button.active,
+.planner-scope .choices [aria-pressed='true'] {
+  color: var(--link);
+  background: var(--selected);
+}
+.planner-scope button.link {
+  color: var(--blue);
+  font-size: 13px;
+}
+.planner-scope small,
+.planner-scope .quiet {
+  color: var(--sub);
+  font-size: 12px;
+}
+.planner-scope .red {
+  color: var(--destructive);
+}
+.planner-scope .row,
+.planner-scope .field,
+.planner-scope .titleRow,
+.planner-scope footer,
+.planner-scope header,
+.planner-scope .choices,
+.planner-scope .shortcuts,
+.planner-scope .groupHead,
+.planner-scope .swatches,
+.planner-scope .tabs,
+.planner-scope .taskRow,
+.planner-scope .search,
+.planner-scope .arrows,
+.planner-scope label,
+.planner-scope .board h3,
+.planner-scope .field > span,
+.planner-scope strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.planner-scope strong {
+  font-weight: 600;
+}
+.planner-scope .row,
+.planner-scope header,
+.planner-scope .tabs {
+  justify-content: space-between;
+}
+.planner-scope .spacer,
+.planner-scope .grow {
+  flex: 1;
+  min-width: 0;
+}
+.planner-scope button.grow {
+  justify-content: flex-start;
+}
+.planner-scope input:where(:not(.ant-picker input, .ant-input-number input)):not([type='checkbox']) {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  padding: 6px 9px;
+  border-radius: 7px;
+}
+.planner-scope input:where(:not(.ant-picker input, .ant-input-number input))::placeholder {
+  color: var(--sub);
+}
+.planner-scope .shell {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+}
+.planner-scope aside {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--side);
+  flex: none;
+}
+.planner-scope .scrim {
+  display: none;
+}
+.planner-scope .search {
+  margin: 18px 16px 12px;
+  height: 37px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px var(--shade);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--sub);
+  flex: none;
+}
+.planner-scope .search input:not([type='checkbox']) {
+  width: 100%;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  padding: 0;
+  color: var(--ink);
+}
+.planner-scope .search:focus-within {
+  border-color: var(--link);
+}
+.planner-scope kbd {
+  font: 11px system-ui;
+  white-space: nowrap;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.planner-scope .sideScroll {
+  flex: 1;
+  overflow: auto;
+  padding: 0 13px 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.planner-scope aside button {
+  padding: 5px;
+  color: var(--ink);
+}
+.planner-scope aside svg[width='24'],
+.planner-scope .taskRow button svg {
+  width: 15px;
+  height: 15px;
+}
+.planner-scope aside .sectionTitle {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--sub);
+  gap: 9px;
+  padding: 6px;
+}
+.planner-scope .closed {
+  transform: rotate(-90deg);
+}
+.planner-scope .pins {
+  padding-top: 3px;
+}
+.planner-scope .rowName,
+.planner-scope .groupTitle,
+.planner-scope .filterTag {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  display: block;
+}
+.planner-scope .groupNav {
+  border-top: 1px solid var(--line);
+  margin: 13px 3px 2px;
+  padding-top: 10px;
+}
+.planner-scope .groupNav .sectionTitle {
+  padding-left: 3px;
+}
+.planner-scope .group {
+  margin: 3px 0 12px;
+  padding: 5px 5px 7px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 3px var(--shade);
+  border-radius: 11px;
+}
+.planner-scope .groupHead {
+  gap: 0;
+  padding: 2px 0;
+}
+.planner-scope .groupHead button,
+.planner-scope .pins > .row > button:last-child {
+  color: var(--sub);
+}
+.planner-scope .groupHead .groupTitle {
+  color: var(--ink);
+  font-weight: 600;
+  text-align: left;
+  padding-left: 2px;
+}
+.planner-scope .groupTitle i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  margin: 0 8px 1px 0;
+}
+.planner-scope .tabs {
+  border-bottom: 1px solid var(--hover);
+  margin: 0 4px 5px;
+  gap: 2px;
+}
+.planner-scope .tabs button {
+  flex: 1;
+  position: relative;
+  font-size: 12px;
+  color: var(--sub);
+  padding: 6px 0 8px;
+  gap: 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.planner-scope .tabs small {
+  font-size: 11px;
+  color: inherit;
+}
+.planner-scope .tabs button[aria-selected='true'] {
+  color: var(--link);
+  font-weight: 600;
+}
+.planner-scope .tabs button[aria-selected='true']:after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  left: 13%;
+  right: 13%;
+  height: 2px;
+  border-radius: 5px;
+  background: var(--blue);
+}
+.planner-scope .taskRow {
+  height: 34px;
+  gap: 6px;
+  border-radius: 6px;
+}
+.planner-scope .taskRow:hover {
+  background: var(--hover);
+}
+.planner-scope .taskRow .rowName {
+  font-size: 13px;
+  padding: 6px 0;
+  text-align: left;
+  background: none;
+  color: var(--ink);
+}
+.planner-scope .taskRow time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sub);
+}
+.planner-scope .taskRow.late time {
+  color: var(--destructive);
+}
+.planner-scope .taskRow svg {
+  color: var(--sub);
+}
+.planner-scope .strike {
+  text-decoration: line-through;
+  color: var(--sub) !important;
+}
+.planner-scope .quiet {
+  padding: 10px 7px;
+  text-align: center;
+}
+.planner-scope .trashNav {
+  border-radius: 0;
+  flex: none;
+  padding: 16px 20px;
+  justify-content: flex-start;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+}
+.planner-scope .trashNav small {
+  margin-left: auto;
+}
+.planner-scope aside h4 {
+  padding: 6px;
+}
+.planner-scope .result {
+  text-align: left;
+  justify-content: flex-start;
+  display: flex;
+  width: 100%;
+  overflow-wrap: anywhere;
+  padding: 10px 6px;
+}
+.planner-scope .result small,
+.planner-scope .bin small {
+  display: block;
+}
+.planner-scope .workspace {
+  height: 100%;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.planner-scope h1 {
+  font-size: 25px;
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+  color: var(--ink);
+  margin-left: -8px;
+  white-space: nowrap;
+}
+.planner-scope .filterTag {
+  max-width: 180px;
+}
+.planner-scope .arrows {
+  border: 1px solid var(--line);
+  height: 38px;
+  border-radius: 10px;
+  background: var(--paper);
+}
+.planner-scope .arrows {
+  overflow: hidden;
+  gap: 0;
+}
+.planner-scope .arrows button {
+  height: 100%;
+  border-radius: 0;
+  padding: 0 12px;
+  font-size: 15px;
+  white-space: nowrap;
+}
+.planner-scope .arrows button + button {
+  border-left: 1px solid var(--line);
+}
+.planner-scope .agenda {
+  flex: 1;
+  overflow: auto;
+  padding: 30px 0 48px;
+}
+.planner-scope .agenda section {
+  display: grid;
+  grid-template-columns: 11% 1fr;
+  width: 80%;
+  max-width: 1440px;
+  margin: 0 auto 76px;
+  align-items: start;
+}
+.planner-scope .dayNumber {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-self: start;
+  padding: 2px 5px 3px;
+  gap: 9px;
+  color: var(--sub);
+  align-items: baseline;
+  background: var(--paper);
+  z-index: 1;
+  white-space: nowrap;
+}
+.planner-scope .dayNumber b {
+  font-size: 30px;
+  font-weight: 660;
+  line-height: 1.3;
+  color: var(--ink);
+}
+.planner-scope .isToday .dayNumber,
+.planner-scope .isToday .dayNumber b {
+  color: var(--link);
+}
+.planner-scope .timeline {
+  min-width: 0;
+}
+.planner-scope .timelineRow {
+  display: grid;
+  grid-template-columns: 8% 6.6% minmax(0, 1fr);
+  min-height: 105px;
+  align-items: start;
+}
+.planner-scope .timelineRow:last-child {
+  min-height: 75px;
+}
+.planner-scope .timelineRow time {
+  color: var(--sub);
+  text-align: center;
+  font:
+    15px/22px 'Segoe UI',
+    sans-serif;
+  padding-top: 14px;
+}
+.planner-scope .track {
+  position: relative;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  padding-top: 18px;
+}
+.planner-scope .timelineRow:not(:last-child) .track:after {
+  content: '';
+  position: absolute;
+  top: 40px;
+  bottom: -12px;
+  width: 1.5px;
+  background: var(--line);
+}
+.planner-scope .dot {
+  padding: 0;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--flag);
+  border-radius: 100%;
+  background: var(--paper);
+  flex: none;
+  position: relative;
+}
+.planner-scope button.dot:after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+.planner-scope .dot:hover {
+  background: color-mix(in srgb, var(--flag) 16%, var(--paper));
+}
+.planner-scope .dot.complete {
+  background: var(--link);
+  border-color: var(--link);
+  color: var(--dialog-action-foreground);
+}
+.planner-scope .dot.complete svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.8;
+  color: var(--dialog-action-foreground);
+}
+.planner-scope .eventDot {
+  border-color: var(--sub);
+}
+.planner-scope .eventCard {
+  background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  border-radius: 8px;
+  border-left: 5px solid color-mix(in srgb, var(--accent) 80%, var(--paper));
+}
+.planner-scope .eventCard {
+  min-height: 75px;
+  flex-direction: column;
+  padding: 11px 13px;
+  align-items: flex-start;
+  gap: 1px;
+  font-size: 16px;
+  width: 100%;
+  margin-bottom: 30px;
+  overflow-wrap: anywhere;
+}
+.planner-scope .timelineRow:last-child .eventCard {
+  margin-bottom: 0;
+}
+.planner-scope .eventCard:hover {
+  background: color-mix(in srgb, var(--accent) 17%, var(--paper));
+}
+.planner-scope .eventCard > span:first-child {
+  font:
+    16px/24px 'Segoe UI',
+    sans-serif;
+  color: var(--link);
+}
+.planner-scope .eventName {
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.planner-scope .eventName svg:not(.priority-marker) {
+  opacity: 0.7;
+}
+.planner-scope .emptyView {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  padding: 15vh 0;
+  color: var(--sub);
+}
+.planner-scope .emptyView h3 {
+  font-weight: 500;
+}
+.planner-scope.planner-modal {
+  width: min(650px, 95vw);
+  max-height: 94dvh;
+  padding: 0;
+  border: none;
+  border-radius: 17px;
+  box-shadow: 0 24px 85px var(--shade);
+  color: inherit;
+  overflow: hidden;
+}
+.planner-scope.planner-modal {
+  display: flex;
+  flex-direction: column;
+}
+.planner-scope.planner-modal.compact {
+  width: min(425px, 94vw);
+}
+.planner-scope.planner-modal > header,
+.planner-scope.planner-modal footer {
+  padding: 12px 20px;
+  flex: none;
+  min-height: 56px;
+}
+.planner-scope.planner-modal header {
+  border-bottom: 1px solid var(--line);
+  font-size: 16px;
+}
+.planner-scope.planner-modal form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.planner-scope.planner-modal footer {
+  border-top: 1px solid var(--line);
+  gap: 5px;
+}
+.planner-scope .scroll {
+  padding: 14px 24px 20px;
+  overflow: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.planner-scope .titleRow {
+  margin: 0 0 10px;
+}
+.planner-scope .titleRow .titleInput:not([type='checkbox']) {
+  border: 0;
+  outline: none;
+  padding: 4px;
+  font-size: 21px;
+  font-weight: 600;
+  flex: 1;
+}
+.planner-scope .check {
+  border: 1.6px solid var(--sub);
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  padding: 0;
+}
+.planner-scope .check[aria-pressed='true'] {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--dialog-action-foreground);
+}
+.planner-scope .field {
+  padding: 5px 0;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.planner-scope .field > span {
+  width: 90px;
+  color: var(--sub);
+  flex: none;
+}
+.planner-scope .field > small {
+  min-width: 118px;
+  text-align: right;
+}
+.planner-scope .field label {
+  white-space: nowrap;
+}
+.planner-scope .swatches {
+  padding: 6px;
+  gap: 10px;
+}
+.planner-scope .swatches button {
+  height: 16px;
+  width: 16px;
+  min-width: 16px;
+  padding: 0;
+  border-radius: 50%;
+}
+.planner-scope .swatches [aria-pressed='true'] {
+  outline: 1.5px solid var(--sub);
+  outline-offset: 2px;
+}
+.planner-scope .choices {
+  gap: 5px;
+}
+.planner-scope .choices button,
+.planner-scope .shortcuts button {
+  background: transparent;
+  font-size: 13px;
+  padding: 6px 13px;
+}
+.planner-scope .choices button:where(:not(:disabled)):hover,
+.planner-scope .shortcuts button:hover {
+  background: var(--selected);
+}
+.planner-scope .choices button[aria-pressed='true'] {
+  outline: 1px solid var(--link);
+  background: var(--selected);
+}
+.planner-scope .dates,
+.planner-scope .subtasks {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 11px;
+}
+.planner-scope .occurrenceNote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--selected);
+  color: var(--ink);
+  padding: 10px 12px;
+  font-size: 13px;
+  border-radius: 8px;
+  margin: 10px 0;
+}
+.planner-scope .dates label {
+  gap: 6px;
+}
+.planner-scope .shortcuts {
+  margin: 9px 0;
+  flex-wrap: wrap;
+}
+.planner-scope .hint {
+  padding: 6px;
+  color: var(--destructive);
+  font-size: 12px;
+}
+.planner-scope .addChild,
+.planner-scope .subtasks small {
+  display: flex;
+  margin-top: 10px;
+}
+.planner-scope .addChild input {
+  flex: 1;
+}
+.planner-scope .child {
+  width: 100%;
+  justify-content: flex-start;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.planner-scope .addChild:not(:hover, :focus-within) button,
+.planner-scope .child:not(:hover, :focus-visible) svg:last-child {
+  visibility: hidden;
+}
+.planner-scope .groupForm,
+.planner-scope .confirm {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.planner-scope .confirm {
+  display: block;
+}
+.planner-scope .bin > .row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.planner-scope [role='alert'] {
+  color: var(--destructive);
+  background: var(--delete-action-background);
+  padding: 7px 18px;
+  font-size: 13px;
+}
+@container planner (max-width: 1250px) {
+  .planner-scope .agenda section {
+    width: 92%;
+  }
+  .planner-scope .agenda section {
+    grid-template-columns: 105px 1fr;
+  }
+  .planner-scope .timelineRow {
+    grid-template-columns: 66px 46px minmax(0, 1fr);
+  }
+}
+@container planner (max-width: 980px) {
+  .planner-scope .agenda section {
+    grid-template-columns: 80px 1fr;
+  }
+  .planner-scope .timelineRow {
+    grid-template-columns: 55px 38px minmax(0, 1fr);
+  }
+  .planner-scope .dayNumber b {
+    font-size: 24px;
+  }
+  .planner-scope .dayNumber {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .planner-scope .arrows button {
+    padding: 0 8px;
+  }
+}
+@container planner (max-width: 800px) {
+  .planner-scope aside {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 19;
+    width: min(var(--feature-list-width), 90cqw);
+    box-shadow: 10px 0 42px var(--shade);
+  }
+  .planner-scope .scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 18;
+    background: var(--overlay);
+    border-radius: 0;
+  }
+}
+@media (max-width: 620px) {
+  .planner-scope h1 {
+    font-size: 19px;
+    margin: 0;
+  }
+  .planner-scope .arrows {
+    height: 32px;
+    border-radius: 8px;
+    font-size: 13px;
+    gap: 1px;
+  }
+  .planner-scope .arrows button {
+    font-size: 13px;
+    padding: 0 5px;
+  }
+  .planner-scope .filterTag {
+    order: 10;
+    max-width: 90cqw !important;
+    font-size: 12px;
+    margin-left: 6px;
+  }
+  .planner-scope .agenda {
+    padding-top: 13px;
+  }
+  .planner-scope .agenda section {
+    display: block;
+    margin-bottom: 24px;
+    width: 94%;
+  }
+  .planner-scope .dayNumber {
+    padding: 0 4px;
+    margin-bottom: 8px;
+    position: static;
+  }
+  .planner-scope .timelineRow {
+    grid-template-columns: 44px 32px minmax(0, 1fr);
+    min-height: 84px;
+  }
+  .planner-scope .timelineRow time,
+  .planner-scope .eventCard > span:first-child {
+    font-size: 13px;
+  }
+  .planner-scope .eventCard {
+    padding: 9px 11px;
+    margin-bottom: 16px;
+    font-size: 14px;
+    min-height: 66px;
+  }
+  .planner-scope .scroll {
+    padding: 10px 14px;
+  }
+  .planner-scope .field > span {
+    width: 78px;
+    font-size: 13px;
+  }
+  .planner-scope .field {
+    gap: 6px;
+  }
+  .planner-scope .field > small {
+    min-width: 0;
+  }
+  .planner-scope .field .swatches {
+    gap: 8px;
+  }
+  .planner-scope .swatches button {
+    min-width: 14px;
+    height: 14px;
+    width: 14px;
+  }
+  .planner-scope .field:has(.swatches) .swatches {
+    width: 100%;
+    padding-left: 84px;
+  }
+  .planner-scope .choices {
+    gap: 3px;
+  }
+  .planner-scope .choices button,
+  .planner-scope .shortcuts button {
+    padding: 6px 8px;
+    gap: 3px;
+  }
+  .planner-scope.planner-modal > header,
+  .planner-scope.planner-modal footer {
+    padding: 8px 11px;
+    min-height: 48px;
+  }
+  .planner-scope .dayNumber b {
+    font-size: 22px;
+  }
+  .planner-scope .board {
+    padding: 12px;
+  }
+}
+@container planner (max-width: 370px) {
+  .planner-scope .field:has(.choices) {
+    display: block;
+  }
+  .planner-scope .choices {
+    margin-top: 8px;
+  }
+  .planner-scope .field > small {
+    display: block;
+  }
+  .planner-scope .field .swatches {
+    padding-left: 4px !important;
+  }
+  .planner-scope .days button {
+    padding: 4px;
+  }
+}
+@container planner (min-width: 1251px) {
+  .planner-scope .hideSide .agenda section {
+    width: 70.5%;
+    max-width: none;
+    margin-left: 10%;
+    margin-bottom: 80px;
+    grid-template-columns: 10.2% minmax(0, 1fr);
+  }
+  .planner-scope .hideSide .timelineRow {
+    grid-template-columns: 7% 6.9% minmax(0, 1fr);
+  }
+}
+
+/* Calendar navigation. The agenda retains its own date toolbar. */
+.planner-scope .workspace {
+  container-type: inline-size;
+  position: relative;
+}
+.planner-scope .classic {
+  color: var(--ink);
+
+  --rail: 64px;
+  --hour: clamp(54px, calc(8.333dvh - 14px), 78px);
+}
+.planner-scope .switcher,
+.planner-scope .dateLine,
+.planner-scope .gridTop,
+.planner-scope .calEntry,
+.planner-scope .allDate,
+.planner-scope .board,
+.planner-scope .boardFilter,
+.planner-scope .moveCard {
+  display: flex;
+  align-items: center;
+}
+.planner-scope .switcher {
+  background: var(--hover);
+  padding: 3px;
+  border-radius: 10px;
+  gap: 3px;
+  justify-content: center;
+  flex: none;
+  z-index: 2;
+}
+.planner-scope .switcher button {
+  height: clamp(25px, 1.8cqw, 30px);
+  padding: 0 clamp(14px, 1.32cqw, 23px);
+  border-radius: 7px;
+  color: var(--ink);
+  font-size: clamp(14px, 1.08cqw, 17px);
+  white-space: nowrap;
+}
+.planner-scope .switcher button[aria-pressed='true'] {
+  color: var(--ink);
+  font-weight: 600;
+  background: var(--paper);
+  box-shadow: 0 1px 3px var(--shade);
+}
+.planner-scope .gridWrap {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-x: auto;
+}
+.planner-scope .gridPane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: calc(var(--rail) + var(--days) * 105px);
+}
+.planner-scope .gridTop,
+.planner-scope .hours {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: var(--rail) repeat(var(--days), minmax(0, 1fr));
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  color: var(--muted);
+  font-size: clamp(13px, 1cqw, 16px);
+}
+.planner-scope .gridTop {
+  flex: none;
+  border-bottom: 1px solid var(--rule);
+}
+.planner-scope .gridTop > button,
+.planner-scope .dayHeading {
+  height: clamp(36px, 2.9cqw, 46px);
+  padding: 0;
+  border-radius: 0;
+  gap: 2px;
+}
+.planner-scope .dayHeading {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  padding-left: 8px;
+}
+.planner-scope .gridTop > button span,
+.planner-scope .miniGrid button span,
+.planner-scope .dateToday {
+  display: inline-grid;
+  place-items: center;
+  aspect-ratio: 1;
+  width: clamp(24px, 1.92cqw, 31px);
+  border-radius: 50%;
+}
+.planner-scope .classic .dateToday {
+  color: var(--dialog-action-foreground);
+  background: var(--ink);
+}
+.planner-scope .allDay {
+  min-height: 34px;
+  overflow-x: hidden;
+  align-items: stretch;
+  grid-auto-rows: minmax(max-content, 1fr);
+  max-height: 20vh;
+}
+.planner-scope .allDay > span {
+  align-self: center;
+  text-align: right;
+  padding-right: 8px;
+}
+.planner-scope .allDate {
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  min-height: clamp(31px, 2.3cqw, 37px);
+  position: relative;
+  gap: 3px;
+  padding: 3px 2px;
+}
+
+.planner-scope .weekly .allDate {
+  border-left: 1px solid var(--rule);
+}
+.planner-scope .allDate .quick,
+.planner-scope .deleteAll {
+  padding: 3px;
+  color: var(--sub);
+  flex: none;
+}
+.planner-scope .allDate .quick {
+  align-self: center;
+  width: 100%;
+  height: var(--schedule-quick-height);
+}
+.planner-scope .allEntry .deleteAll {
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  right: 0;
+}
+.planner-scope .allEntry:is(:hover, :has(:focus-visible)) .deleteAll {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+}
+.planner-scope .allEntry {
+  position: relative;
+  width: 100%;
+  flex: none;
+  height: clamp(24px, 1.9cqw, 31px);
+  padding: 0 6px 0 10px;
+}
+.planner-scope .allEntry .entryText {
+  height: 100%;
+}
+.planner-scope .allEntry .entryText,
+.planner-scope .timed .solid {
+  cursor: grab;
+}
+.planner-scope .allDate.dropHere {
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1.5px var(--link);
+  border-radius: 5px;
+}
+.planner-scope .allDate.dropHere .quick {
+  opacity: 0;
+  pointer-events: none;
+}
+.planner-scope .allDate.dropHere:after {
+  content: '移至全天';
+  position: absolute;
+  inset: 3px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  color: var(--link);
+  background: var(--selected);
+  border: 1px dashed var(--link);
+  border-radius: 6px;
+  font-size: 13px;
+  pointer-events: none;
+}
+.planner-scope .calEntry {
+  gap: 7px;
+  color: var(--sub);
+  min-width: 0;
+  font-size: clamp(12px, 0.95cqw, 15px);
+  overflow: hidden;
+}
+.planner-scope .calEntry button:hover {
+  background: transparent;
+}
+.planner-scope .calEntry .entryText {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  flex: 1;
+  padding: 0;
+  gap: 0;
+  min-width: 0;
+  color: inherit;
+}
+.planner-scope .calEntry .eventName > span,
+.planner-scope .timed .eventName > span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.planner-scope .calEntry .dot {
+  width: 13px;
+  height: 13px;
+  border: 1.4px solid var(--bar);
+}
+.planner-scope .calEntry .dot.complete {
+  background: var(--bar);
+}
+.planner-scope .solid {
+  position: relative;
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--text);
+  box-shadow: 0 1px 3px var(--shade);
+  padding-left: 13px;
+}
+.planner-scope .solid:before {
+  content: '';
+  position: absolute;
+  inset: 5px auto 5px 4px;
+  width: 4px;
+  border-radius: 5px;
+  background: var(--bar);
+}
+.planner-scope .calEntry:hover,
+.planner-scope .timed button.solid:hover {
+  filter: brightness(0.97);
+}
+.planner-scope .calEntry .deleteAll:hover {
+  color: var(--destructive);
+}
+.planner-scope .hours {
+  flex: 1;
+  min-height: 0;
+  font-size: clamp(12px, 0.935cqw, 15px);
+}
+.planner-scope .axis span {
+  height: var(--hour);
+  display: block;
+  text-align: right;
+  transform: translateY(-0.75em);
+  padding-right: 10px;
+}
+.planner-scope .axis span:first-child {
+  transform: none;
+}
+.planner-scope .column {
+  height: calc(24 * var(--hour));
+  position: relative;
+}
+.planner-scope .weekly .column {
+  border-left: 1px solid var(--rule);
+}
+.planner-scope .slot {
+  width: 100%;
+  height: calc(var(--hour) / 2);
+  padding: 0;
+  display: block;
+  border-radius: 0;
+}
+.planner-scope .slot:nth-child(odd) {
+  border-top: 1px solid var(--rule);
+}
+.planner-scope .slot:hover {
+  background: var(--hover);
+}
+.planner-scope .now {
+  position: absolute;
+  width: 100%;
+  height: 1px;
+  pointer-events: none;
+  background: var(--shade);
+  z-index: 2;
+}
+.planner-scope .timed {
+  position: absolute;
+  padding: 3px 2px 1px;
+  overflow: hidden;
+}
+.planner-scope .timed button.solid {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0;
+  padding: 4px 4px 0 14px;
+  overflow: hidden;
+  line-height: 1.38;
+}
+.planner-scope .timed small {
+  white-space: nowrap;
+  color: inherit;
+  font-size: inherit;
+}
+.planner-scope .timed .eventName {
+  flex: none;
+  font-weight: 500;
+}
+.planner-scope .timed.ghost {
+  opacity: 0.75;
+  pointer-events: none;
+  outline: 1px dashed var(--bar);
+  outline-offset: -2px;
+}
+.planner-scope .timed.source {
+  opacity: 0;
+  pointer-events: none;
+}
+.planner-scope .resize {
+  position: absolute;
+  inset: auto 4px 1px;
+  height: 7px;
+  cursor: ns-resize;
+}
+.planner-scope .resize:hover {
+  background: var(--bar);
+  opacity: 0.6;
+  border-radius: 5px;
+}
+.planner-scope .dayRail {
+  width: 30%;
+  min-width: 270px;
+  border-left: 1px solid var(--rule);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.planner-scope .single {
+  overflow: visible;
+}
+.planner-scope .single .gridPane {
+  min-width: 0;
+}
+
+.planner-scope .classic:has(.single) .period {
+  background: linear-gradient(
+    to right,
+    transparent calc(70% - 1px),
+    var(--rule) calc(70% - 1px) 70%,
+    transparent 70%
+  );
+  border-top: 1px solid var(--rule);
+}
+.planner-scope .mini {
+  padding: 16px 5% 13px;
+  border-bottom: 1px solid var(--rule);
+}
+.planner-scope .mini .row {
+  color: var(--sub);
+  margin-bottom: clamp(10px, 1cqw, 16px);
+}
+.planner-scope .mini strong {
+  color: var(--ink);
+  font-size: clamp(15px, 1.12cqw, 18px);
+}
+.planner-scope .miniGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  text-align: center;
+}
+.planner-scope .miniGrid button,
+.planner-scope .miniGrid b {
+  display: grid;
+  place-items: center;
+  position: relative;
+  min-height: clamp(30px, 2.2cqw, 36px);
+  padding: 0;
+  font-size: clamp(12px, 0.94cqw, 15px);
+}
+.planner-scope .miniGrid b,
+.planner-scope .miniGrid .off {
+  color: var(--muted);
+}
+.planner-scope .miniGrid button[aria-pressed='true'] span:not(.dateToday) {
+  background: var(--sub);
+  color: var(--dialog-action-foreground);
+}
+.planner-scope .miniGrid small {
+  display: flex;
+  gap: 2px;
+  position: absolute;
+  bottom: 5px;
+}
+.planner-scope .miniGrid i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.planner-scope .dayRail section {
+  padding: clamp(18px, 1.9cqw, 30px) 4%;
+}
+.planner-scope .dayRail h2 {
+  margin: 0 0 clamp(18px, 1.7cqw, 27px);
+  font-size: clamp(18px, 1.45cqw, 23px);
+}
+.planner-scope .sideEntry {
+  margin-bottom: 15px;
+  min-height: clamp(48px, 3.5cqw, 56px);
+  border-radius: 6px;
+  padding: 5px 10px 5px 15px;
+}
+.planner-scope .sideEntry.striped {
+  border-radius: 16px;
+  padding-left: 12px;
+}
+.planner-scope .month {
+  display: grid;
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: 36px repeat(6, minmax(116px, 1fr));
+}
+.planner-scope .month > strong {
+  font-weight: 400;
+  color: var(--muted);
+  justify-content: flex-end;
+  padding-right: 9px;
+}
+.planner-scope .monthCell {
+  padding: 3px;
+  overflow: auto;
+  border-top: 1px solid var(--rule);
+  border-right: 1px solid var(--rule);
+  scrollbar-width: thin;
+}
+.planner-scope .dateLine {
+  justify-content: space-between;
+  padding: 0 4px;
+  margin-bottom: 3px;
+  height: clamp(25px, 2.1cqw, 33px);
+}
+.planner-scope .dateLine button {
+  font-size: clamp(13px, 1cqw, 16px);
+  padding: 2px 6px;
+}
+.planner-scope .dateLine button:first-child {
+  opacity: 0;
+  color: var(--muted);
+}
+.planner-scope .monthCell:hover .dateLine button:first-child,
+.planner-scope .dateLine button:first-child:focus {
+  opacity: 1;
+}
+.planner-scope .muted {
+  color: var(--muted);
+}
+.planner-scope .monthEntry {
+  height: clamp(16px, 1.19cqw, 19px);
+  border-radius: 4px;
+  margin-bottom: 2px;
+  font-size: clamp(12px, 0.85cqw, 14px);
+  gap: 5px;
+  padding: 0 4px 0 11px;
+}
+.planner-scope .monthEntry.striped {
+  padding-left: 5px;
+}
+.planner-scope .monthEntry.solid:before {
+  top: 2px;
+  bottom: 2px;
+  left: 3px;
+  width: 3px;
+}
+.planner-scope .monthEntry button.entryText {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+.planner-scope .monthEntry .dot {
+  width: 11px;
+  height: 11px;
+}
+.planner-scope .extra {
+  font-size: 12px;
+  padding: 0 6px;
+  line-height: 15px;
+  display: block;
+  color: var(--muted);
+}
+
+.planner-scope .boardFilter {
+  padding: clamp(12px, 1.2cqw, 20px);
+  flex: none;
+}
+.planner-scope .moveCard {
+  position: relative;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--sub);
+}
+.planner-scope .board {
+  align-items: stretch;
+  gap: clamp(12px, 0.96cqw, 16px);
+  padding: 0 clamp(12px, 1.2cqw, 20px) 22px;
+  overflow: auto;
+  max-height: 100%;
+  min-height: 0;
+  font-size: clamp(14px, 1.03cqw, 17px);
+}
+.planner-scope .board section {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  flex: none;
+  width: clamp(272px, 21.3cqw, 340px);
+  align-self: flex-start;
+  max-height: 100%;
+  min-height: clamp(239px, 18.75cqw, 300px);
+  padding: clamp(8px, 0.62cqw, 10px);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--tone) 6%, var(--paper));
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.planner-scope .board section h3 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--tone) 6%, var(--paper));
+}
+.planner-scope .board section.target {
+  box-shadow: inset 0 0 0 2px var(--tone);
+}
+.planner-scope .board h3 {
+  font-size: inherit;
+  color: var(--tone);
+  gap: 9px;
+  padding: 3px 2px 14px;
+}
+.planner-scope .board h3 b {
+  padding: 3px 9px;
+  border-radius: 8px;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--tone) 15%, var(--paper));
+  font-weight: 600;
+}
+.planner-scope .board h3 small {
+  color: inherit;
+  font-size: 0.92em;
+  font-weight: 400;
+  opacity: 0.75;
+}
+.planner-scope .board h3 button {
+  padding: 3px;
+  color: inherit;
+  opacity: 0.32;
+}
+.planner-scope .board section:hover h3 button,
+.planner-scope .board h3 button:focus {
+  opacity: 0.85;
+}
+.planner-scope .board article {
+  margin: 0 0 clamp(8px, 0.7cqw, 11px);
+  padding: clamp(8px, 0.72cqw, 12px) clamp(12px, 0.95cqw, 15px);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px var(--shade);
+  cursor: grab;
+}
+.planner-scope .board article:hover {
+  border-color: var(--line);
+}
+.planner-scope .cardTitle {
+  width: 100%;
+  min-height: 24px;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+  padding: 0 0 clamp(7px, 0.64cqw, 10px);
+}
+.planner-scope .board .cardTitle:hover {
+  background: none;
+  color: var(--tone);
+}
+.planner-scope .cardDate {
+  font-size: 0.87em;
+  padding: 2px 8px;
+  color: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  gap: 5px;
+  white-space: nowrap;
+}
+.planner-scope .cardDate.dueNow {
+  color: var(--destructive);
+}
+.planner-scope .cardDate.past {
+  color: var(--destructive);
+}
+.planner-scope .moveCard {
+  opacity: 0;
+  font-size: 12px;
+}
+.planner-scope .board article:hover .moveCard {
+  opacity: 1;
+}
+.planner-scope .newCard,
+.planner-scope .newColumn {
+  font-size: inherit;
+  opacity: 0.8;
+  padding: 6px;
+  color: var(--tone);
+}
+.planner-scope .newColumn {
+  flex: none;
+  align-self: flex-start;
+  color: var(--sub);
+  padding: 14px 10px;
+}
+.planner-scope .railToggle {
+  display: none;
+  color: var(--muted);
+  padding: 3px;
+}
+@container (max-width:1000px) {
+  .planner-scope .classic:has(.single) .period {
+    background: none;
+  }
+}
+@container (max-width:880px) {
+  .planner-scope .switcher button {
+    padding: 0 10px;
+  }
+  .planner-scope .gridPane {
+    min-width: calc(var(--rail) + var(--days) * 108px);
+  }
+}
+@container (max-width:800px) {
+  .planner-scope .classic {
+    --rail: 58px;
+  }
+  .planner-scope .single .dayRail {
+    display: none;
+  }
+  .planner-scope .single.railOpen .dayRail {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .planner-scope .single.railOpen .gridPane {
+    display: none;
+  }
+  .planner-scope .classic .railToggle {
+    display: inline-flex;
+  }
+  .planner-scope .classic .period h1 {
+    font-size: clamp(15px, 4.6cqw, 21px);
+  }
+  .planner-scope .monthCell {
+    padding: 1px;
+  }
+  .planner-scope .month {
+    grid-template-rows: 32px repeat(6, minmax(99px, 1fr));
+  }
+  .planner-scope .monthEntry button time,
+  .planner-scope .dateLine button:first-child {
+    display: none;
+  }
+  .planner-scope .dateLine {
+    justify-content: flex-end;
+    padding: 0;
+  }
+  .planner-scope .dateLine button {
+    padding: 1px 3px;
+    font-size: 12px;
+  }
+  .planner-scope .monthEntry {
+    font-size: 11px;
+    padding-right: 0;
+  }
+  .planner-scope .monthEntry.striped {
+    padding-left: 1px;
+    gap: 2px;
+  }
+  .planner-scope .monthEntry .dot {
+    width: 9px;
+    height: 9px;
+  }
+}
+@media (hover: none) {
+  .planner-scope .moveCard,
+  .planner-scope .board h3 button {
+    opacity: 0.85;
+  }
+}
+
+.planner-scope .timed {
+  container-type: inline-size;
+}
+.planner-scope .timed small {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width:106px) {
+  .planner-scope .timed .solid {
+    padding-left: 9px;
+    padding-right: 2px;
+  }
+  .planner-scope .timed .solid:before {
+    left: 2px;
+    width: 3px;
+  }
+  .planner-scope .timed small {
+    font-size: 12px;
+  }
+}
+@container (max-width:80px) {
+  .planner-scope .timed .eventName {
+    font-size: 12px;
+  }
+  .planner-scope .timed small {
+    font-size: 11px;
+  }
+}

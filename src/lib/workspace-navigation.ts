@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Cable,
+  CalendarDays,
   RadioTower,
   Cpu,
   Database,
@@ -23,7 +24,7 @@ export type NavigationItem = {
 export type NavigationGroup = {
   children: readonly NavigationItem[];
   icon: LucideIcon;
-  id: "ai" | "files" | "terminal" | "system" | "database" | "api";
+  id: "ai" | "files" | "schedule" | "terminal" | "system" | "database" | "api";
   label: string;
   path?: string;
 };
@@ -50,6 +51,7 @@ export const navigationGroups: readonly NavigationGroup[] = [
       { label: "文件管理", path: "/files/explorer", icon: FolderSearch2 },
     ],
   },
+  { id: "schedule", label: "日程", icon: CalendarDays, path: "/schedule", children: [] },
   {
     id: "terminal",
     label: "终端",

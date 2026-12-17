@@ -755,3 +755,62 @@
   --collection-variable-foreground: var(--foreground);
   --collection-variable-menu-width: 18rem;
 }
+
+/* Schedule calendar and its portaled editors. */
+.planner-scope {
+  color-scheme: light;
+  --paper: var(--split-pane-content-background);
+  --side: var(--split-pane-sidebar-background);
+  --selected: var(--split-pane-item-selected);
+  --hover: var(--split-pane-item-hover);
+  --sub: var(--split-pane-muted-foreground);
+  --ink: var(--foreground);
+  --line: color-mix(in srgb, var(--border) 68%, var(--paper));
+  --rule: var(--line);
+  --muted: var(--sub);
+  --blue: var(--primary);
+  --link: var(--primary);
+  --soft: var(--selected);
+  --shade: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --overlay: oklch(0.15 0.01 255 / 0.32);
+  --today: color-mix(in srgb, var(--primary) 3%, var(--paper));
+  --event-opacity: 14%;
+  --mix-ink: 50%;
+  --event-hover: 22%;
+}
+[data-theme="dark"] .planner-scope {
+  color-scheme: dark;
+  --link: color-mix(in srgb, var(--decorative-blue) 70%, var(--foreground));
+  --today: color-mix(in srgb, var(--primary) 9%, var(--paper));
+  --event-opacity: 20%;
+  --mix-ink: 42%;
+  --event-hover: 30%;
+}
+.planner-scope {
+  --all-day-base: #f7f8fa;
+  --all-day-band: #e3e6ea;
+  --all-day-pattern: repeating-linear-gradient(
+    135deg,
+    var(--all-day-base) 0 9px,
+    var(--all-day-band) 9px 17px
+  );
+}
+[data-theme="dark"] .planner-scope {
+  --all-day-base: color-mix(in srgb, var(--paper) 93%, var(--foreground));
+  --all-day-band: color-mix(in srgb, var(--paper) 86%, var(--foreground));
+}
+
+.planner-scope {
+  --schedule-column-tint: 13%;
+  --schedule-column-over-tint: 20%;
+  --schedule-control-border: var(--border);
+  --schedule-row-action: var(--split-pane-muted-foreground);
+  --schedule-row-action-hover: var(--foreground);
+  --schedule-row-action-size: 1.75rem;
+  --schedule-icon-rail-width: 3rem;
+  --schedule-quick-height: 1.5rem;
+}
+[data-theme="dark"] .planner-scope {
+  --schedule-column-tint: 17%;
+  --schedule-column-over-tint: 24%;
+}
