@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
+import { prepareResume } from "../../lib/workspace-resources";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
@@ -31,6 +33,9 @@ const attachWindowCloseGuard = createWindowCloseGuardLifecycle({
 });
 
 export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
+  const {pathname} = useLocation();
+  const pathRef = useRef(pathname);
+  pathRef.current = pathname;
   const entries = useRef(new Map<string, Map<symbol, Entry>>());
   const prompt = useRef<Pending | null>(null);
   const requesting = useRef(false);
@@ -80,13 +85,14 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     setCloseReady(false);
     return attachWindowCloseGuard(
       async (token) => {
-        if (data(await commands.hideForAiSchedules())) return;
+        const canHibernate = !requesting.current && !wouldBlock(paths()) && prepareResume(pathRef.current);
+        if (data(await commands.hideForAiSchedules(canHibernate))) return;
         await request(paths(), async () => { data(await commands.requestApplicationClose(token)); });
       },
       () => setCloseReady(true),
       (error) => { toast.error(message(error)); },
     );
-  },[paths,request]);
+  },[paths,request,wouldBlock]);
   return <context.Provider value={{register,wouldBlock,request,paths,closeReady}}>
     {children}
     <ConfirmDialog open={pending !== null} title="放弃未保存修改" description={pending?.descriptions.join("\n") ?? ""} confirmLabel="放弃并继续" pending={busy} onOpenChange={(open) => { if (!open) finish(false); }} onConfirm={async () => {

@@ -693,6 +693,40 @@ pub fn run() -> tauri::Result<()> {
                     let _ = app.emit_to("main", "ai-schedules-changed", ());
                 });
         }
+        #[cfg(windows)]
+        {
+            let state = handle.state::<AppState>();
+            let owner = &state.window_close_guard;
+            match &event {
+                tauri::RunEvent::ExitRequested {
+                    api, code: None, ..
+                } if owner.sleeping() => {
+                    api.prevent_exit();
+                    return;
+                }
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } if label == "main" && owner.sleeping() => {
+                    owner.released();
+                    tracing::info!(target:"app::performance","main webview released");
+                    return;
+                }
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if label == "main" && !owner.is_registered() && !owner.consume_exit() => {
+                    api.prevent_close();
+                    if let Some(main) = handle.get_webview_window("main") {
+                        let _ = app_lifecycle::hide_in_tray(&main, false);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         let should_shutdown = match &event {
             tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => true,
             tauri::RunEvent::WindowEvent { label, event, .. } => {
@@ -709,6 +743,8 @@ pub fn run() -> tauri::Result<()> {
             _ => false,
         };
         if should_shutdown {
+            #[cfg(windows)]
+            handle.state::<AppState>().window_close_guard.stop_idle();
             #[cfg(windows)]
             infrastructure::platform::windows::side_browser::native::clear();
             let state = handle.state::<AppState>();

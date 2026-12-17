@@ -179,8 +179,20 @@ try {
  throw error;
 } finally{
  if(ws?.readyState===1&&!exited){try{await ev(`window.__profileProbeCleanup?.()`);}catch{}}
- // Deliver the same WM_CLOSE synchronously to the verified owned window.
- // This retains the installed native/frontend CloseRequested guard.
+ // WM_CLOSE now means tray. Only the isolated, identity-checked test
+ // process may be explicitly drained after the read-only measurements.
+ if (!exited && results.initial && ws?.readyState === 1) {
+  try {
+   await ev(`(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const id = await invoke("register_window_close_guard");
+    await invoke("request_application_close", { id });
+   })()`);
+  } catch { /* Successful destruction can disconnect CDP before the reply. */ }
+  for (let i=0; i<80 && !exited; i++) await sleep(50);
+  if (exited) results.closeRequestExitCode = 0;
+ }
+ // Compatibility fallback for earlier fixtures.
  if(!exited){
   const closeScript=`Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class ToolboxLatencyClose { public delegate bool Callback(IntPtr h,IntPtr p); [DllImport("user32.dll")] public static extern bool EnumWindows(Callback callback,IntPtr p); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,StringBuilder s,int max); [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h,StringBuilder s,int max); [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint flags,uint timeout,out IntPtr result); public static IntPtr Find(uint pid) { IntPtr found=IntPtr.Zero; EnumWindows(delegate(IntPtr h,IntPtr p) {uint owner;GetWindowThreadProcessId(h,out owner);if(owner!=pid||!IsWindowVisible(h))return true;var cls=new StringBuilder(256);var title=new StringBuilder(256);GetClassName(h,cls,256);GetWindowText(h,title,256);Console.WriteLine("owned-window="+h+" class="+cls);if(cls.ToString()=="Tauri Window")found=h;return true;},IntPtr.Zero);return found;} }'; $owned=Get-Process -Id ${child.pid} -ErrorAction Stop; if($owned.ProcessName -ne '${appProcessName}'){throw 'Unexpected owner'}; $handle=[ToolboxLatencyClose]::Find(${child.pid}); if($handle -eq [IntPtr]::Zero){throw 'Owned Tauri main window was not found'}; [IntPtr]$messageResult=[IntPtr]::Zero; $sent=[ToolboxLatencyClose]::SendMessageTimeout($handle,16,[IntPtr]::Zero,[IntPtr]::Zero,2,2000,[ref]$messageResult); Write-Output ("selected="+$handle+" sent="+$sent); if($sent -eq [IntPtr]::Zero -and (Get-Process -Id ${child.pid} -ErrorAction SilentlyContinue)){throw 'WM_CLOSE delivery failed'}`;
   await new Promise(resolve=>{const closer=spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',closeScript],{stdio:['ignore','pipe','pipe'],windowsHide:true});let text='';closer.stdout.on('data',b=>text+=b);closer.stderr.on('data',b=>text+=b);const timer=setTimeout(()=>{closer.kill();resolve();},5000);closer.on('exit',code=>{clearTimeout(timer);results.closeRequestExitCode=code;results.closeRequestOutput=text;resolve();});});

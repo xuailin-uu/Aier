@@ -288,6 +288,7 @@ pub(super) struct Scheduler {
     root: PathBuf,
     protector: Arc<dyn DataProtector>,
     store: tokio::sync::OnceCell<Arc<Mutex<Store>>>,
+    hidden: Arc<std::sync::atomic::AtomicBool>,
     wake: Notify,
     stop: CancellationToken,
     worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -299,6 +300,7 @@ impl Scheduler {
             root: root.into(),
             protector,
             store: Default::default(),
+            hidden: Default::default(),
             wake: Default::default(),
             stop: Default::default(),
             worker: Default::default(),
@@ -394,6 +396,14 @@ impl AiChatService {
 }
 
 impl AiChatService {
+    pub fn set_window_hidden(&self, hidden: bool) {
+        let scheduler = &self.inner.scheduler;
+        scheduler
+            .hidden
+            .store(hidden, std::sync::atomic::Ordering::Release);
+        scheduler.wake();
+    }
+
     pub fn start_scheduler(
         &self,
         ai: Arc<AiService>,
@@ -466,9 +476,20 @@ impl AiChatService {
             self.finish_schedule(t.id.clone(), result.to_owned())
                 .await?;
         }
+        let hidden = self.inner.scheduler.hidden.clone();
+        if !snapshot.background && hidden.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(Duration::from_secs(30));
+        }
         let now = Local::now();
         if snapshot.due(now).is_some()
-            && let Some(task) = self.update_schedule(|s| s.claim(Local::now())).await?
+            && let Some(task) = self
+                .update_schedule(move |s| {
+                    if !s.background && hidden.load(std::sync::atomic::Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    s.claim(Local::now())
+                })
+                .await?
         {
             let id = task.id.clone();
             match self.launch_scheduled(ai, search, &task).await {

@@ -275,7 +275,7 @@ TaskId
 | 阻塞线程 | 每会话 1 条 PTY reader + 1 条 child waiter | `TerminalSession` workers |
 | 事件转发线程 | 全应用 1 条，不按会话创建 | `TerminalService` dispatcher |
 | 生命周期阻塞操作 | 最多并发 2 个 | lifecycle semaphore |
-| 文件/Win32 阻塞操作 | 全应用最多并发 4 个；退出时停止接受排队操作 | `AppState` blocking semaphore |
+| 文件/Win32 阻塞操作 | 全应用通用名额最多 4 个。仅 Agent 本机文件读取、解码与内容匹配可另用全局共享的 4 个只读名额，合计最多 8 个。关闭通用入口时同时拒绝新的只读任务和唤醒等待者 | AppState blocking semaphore 与 [FileWorkers](../src-tauri/src/modules/ai/sandbox/file_workers.rs)，见 [Windows 负载、峰值及回收记录](measurements/agent-efficiency-2026-12-15/执行效率对比.html) |
 | 文件浏览目录快照 | 单次最多 50,000 个直接子项；超限返回 `file.directory_entry_limit`，禁止递归汇总 | `FileBrowserService` |
 | 文件夹大小统计 | 用户按需触发；单次最多扫描 100,000 项、最长 5s，不跟随重解析点；Scope 变化或终端关闭时取消 | `FileBrowserService` scope cancellation |
 | 文件路径句柄 | 全应用最多 65,536 个；同 Scope 同路径复用句柄，达到上限返回 `file.entry_handle_limit` | `FileBrowserService` entry registry |
@@ -291,6 +291,9 @@ TaskId
 | 进程与连接缓存 | 最多 16,384 个进程、4,096 个展示行、8 个 WSL 发行版和 512 个 Docker 容器；命令行截断至 8KiB；Windows 应用图标按程序路径去重，最多缓存 128 个 32×32 图标（序列化上限约 0.7MiB）和 512 个程序描述。仅保留相邻两次采样所需的计数器，单进程最多展示 32 条 TCP 连接地址，单个 GPU 查询的采样缓冲上限为 4MiB，退出时释放 | `PortProcessService` cache |
 | 进程与连接采集 | Windows 最短间隔 2s，WSL/Docker 最短间隔 10s；外部采集最多并发 2 个，单命令 2s、单来源 5s；WSL/Docker 输出分别限制为 2MiB/1MiB | `PortProcessService` refresh coordinator |
 | 本地 HTTP/HTTPS 探测 | 所有 TCP 监听进入探测；队列最多 64 项、并发 4、单协议请求 800ms、单端点双协议总时限 2s；成功结果保留 5s、失败结果保留 30s、缓存最多 4,096 项（与展示行上限一致）；同一端点只允许一个在途探测 | `PortProcessService` probe registry |
+| AI 回复链接预览 | 主视图与分屏各一次悬停，共 2 个在途任务，不排队。为控制短时浮层的带宽和解码内存，网页头部限 512KiB / 6s，封面和图标并行各限 4s，分别限 2MiB / 8×1024² 像素和 128KiB / 1024² 像素。仅缓存于前端内存，60s 后过期，新请求保留最近 4 条闲置记录。超限、取消或失败时仍可查看已有信息并打开原链接 | `LinkPreviews` / `TaskRegistry` / TanStack Query |
+
+悬停预览使用一次性类型化 IPC。宿主只向目标网页、重定向站点及其声明的图片来源请求公开内容，不发送 Cookie、对话或模型凭据，不执行页面脚本。每跳校验并固定解析地址，拒绝本机与内网地址。兼容本机代理 DNS 时，仅已知公共后缀的 HTTPS 域名可使用解析所得的 198.18.0.0/15 映射，保留 TLS 证书验证，禁止直接输入该网段。查询失去订阅时按请求 ID 取消，应用退出时停止接收任务并等待清理。
 
 应用收到主窗口 `CloseRequested`、窗口销毁或 `ExitRequested` 时，必须幂等执行同一 shutdown：停止接收新会话，等待正在启动的会话完成或回滚，统一发送正常退出，强制终止剩余进程树，关闭 PTY/管道/Job 句柄，等待 reader/waiter/dispatcher，最后退出。
 

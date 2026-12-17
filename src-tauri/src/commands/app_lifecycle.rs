@@ -40,6 +40,7 @@ pub fn request_application_close<R: Runtime>(
 #[tauri::command]
 #[specta::specta]
 pub async fn hide_for_ai_schedules<R: Runtime>(
+    can_hibernate: bool,
     window: WebviewWindow<R>,
     state: State<'_, AppState>,
 ) -> AppResult<bool> {
@@ -47,11 +48,15 @@ pub async fn hide_for_ai_schedules<R: Runtime>(
         return Ok(false);
     }
     #[cfg(all(windows, feature = "desktop"))]
-    if state.ai_chat.schedules().await.is_ok_and(|s| s.background) {
-        crate::app_lifecycle::hide_in_tray(&window).map_err(|_| {
+    {
+        crate::app_lifecycle::hide_in_tray(&window, can_hibernate).map_err(|_| {
             crate::error::AppErrorDto::new("app.tray_failed", "无法创建托盘图标，窗口已保留")
         })?;
-        return Ok(true);
+        Ok(true)
     }
-    Ok(false)
+    #[cfg(not(all(windows, feature = "desktop")))]
+    {
+        let _ = can_hibernate;
+        Ok(false)
+    }
 }

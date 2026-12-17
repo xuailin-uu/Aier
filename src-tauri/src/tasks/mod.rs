@@ -77,6 +77,19 @@ impl TaskRegistry {
         self.tasks.write().remove(task_id);
     }
 
+    pub(crate) fn active_counts(&self) -> std::collections::BTreeMap<&'static str, usize> {
+        let mut counts = std::collections::BTreeMap::new();
+        for task in self.tasks.read().values() {
+            if !matches!(
+                task.state,
+                TaskState::Completed | TaskState::Cancelled | TaskState::Failed
+            ) {
+                *counts.entry(task.task_type).or_default() += 1;
+            }
+        }
+        counts
+    }
+
     pub fn cancel_all(&self) {
         let mut tasks = self.tasks.write();
         for task in tasks.values_mut() {

@@ -13,6 +13,10 @@ struct Registration {
 // unable to remove a newer listener; no callbacks or unbounded registrations.
 #[derive(Default)]
 pub struct WindowCloseGuard {
+    #[cfg(all(windows, feature = "desktop"))]
+    idle: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    #[cfg(all(windows, feature = "desktop"))]
+    sleeping: std::sync::atomic::AtomicBool,
     exit: std::sync::atomic::AtomicBool,
     registration: Mutex<Option<Registration>>,
 }
@@ -120,18 +124,14 @@ pub fn request_close<R: Runtime>(app: &AppHandle<R>, owner: &str, id: &str) -> A
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-pub fn hide_in_tray<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+pub fn hide_in_tray<R: Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    can_hibernate: bool,
+) -> tauri::Result<()> {
     use tauri::{
         menu::{Menu, MenuItem},
         tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     };
-    fn restore<R: Runtime>(app: &AppHandle<R>) {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.show();
-            let _ = main.unminimize();
-            let _ = main.set_focus();
-        }
-    }
     let app = window.app_handle();
     if app.tray_by_id("ai-schedules").is_none() {
         let show = MenuItem::with_id(
@@ -150,15 +150,24 @@ pub fn hide_in_tray<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Resu
         )?;
         let menu = Menu::with_items(app, &[&show, &quit])?;
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
-            .tooltip("开发者工具箱 · 定时任务")
+            .tooltip("开发者工具箱 · 后台运行")
             .menu(&menu)
             .show_menu_on_left_click(false);
         if let Some(icon) = app.default_window_icon() {
             tray = tray.icon(icon.clone())
         }
         tray.on_menu_event(|app, event| match event.id().as_ref() {
-            "schedules-show" => restore(app),
+            "schedules-show" => {
+                restore(app);
+            }
             "schedules-exit" => {
+                if app.state::<AppState>().window_close_guard.sleeping()
+                    && app.get_webview_window("main").is_none()
+                {
+                    app.state::<AppState>().shutdown();
+                    app.exit(0);
+                    return;
+                }
                 restore(app);
                 if let Some(main) = app.get_webview_window("main") {
                     let state = app.state::<AppState>();
@@ -187,7 +196,150 @@ pub fn hide_in_tray<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Resu
         })
         .build(app)?;
     }
-    window.hide()
+    let state = app.state::<AppState>();
+    state.ai_chat.set_window_hidden(true);
+    if let Err(error) = window.hide() {
+        state.ai_chat.set_window_hidden(false);
+        return Err(error);
+    }
+    let _ = app.run_on_main_thread(|| {
+        crate::infrastructure::platform::windows::side_browser::native::clear();
+    });
+    let token = tokio_util::sync::CancellationToken::new();
+    if let Some(old) = state.window_close_guard.idle.lock().replace(token.clone()) {
+        old.cancel()
+    }
+    tracing::info!(target:"app::performance",can_hibernate,active=?state.tasks.active_counts(),"window hidden");
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for seconds in [15, 105] {
+            tokio::select! {_=token.cancelled()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(seconds))=>{}}
+            let guard = token.clone();
+            let app = handle.clone();
+            if handle
+                .run_on_main_thread(move || {
+                    if guard.is_cancelled() {
+                        return;
+                    }
+                    let Some(main) = app.get_webview_window("main") else {
+                        return;
+                    };
+                    if main.is_visible().unwrap_or(true) {
+                        return;
+                    }
+                    if seconds == 15 {
+                        memory_target(&main, true);
+                        return;
+                    }
+                    if !can_hibernate {
+                        return;
+                    }
+                    let state = app.state::<AppState>();
+                    let owner = &state.window_close_guard;
+                    if owner
+                        .registration
+                        .lock()
+                        .as_ref()
+                        .is_none_or(|r| r.requested)
+                    {
+                        return;
+                    }
+                    owner
+                        .sleeping
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    if main.destroy().is_err() {
+                        owner
+                            .sleeping
+                            .store(false, std::sync::atomic::Ordering::Release);
+                        tracing::warn!("could not release hidden webview");
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            if !can_hibernate {
+                return;
+            }
+        }
+    });
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+impl WindowCloseGuard {
+    pub(crate) fn sleeping(&self) -> bool {
+        self.sleeping.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(crate) fn stop_idle(&self) {
+        if let Some(token) = self.idle.lock().take() {
+            token.cancel()
+        }
+    }
+    pub(crate) fn released(&self) {
+        self.registration.lock().take();
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn memory_target<R: Runtime>(main: &tauri::WebviewWindow<R>, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use wv_core::Interface;
+    let _ = main.with_webview(move |view| {
+        // SAFETY: the controller is borrowed on its UI thread. Older runtimes
+        // can reject the optional interface without affecting the window.
+        unsafe {
+            if let Ok(web) = view
+                .controller()
+                .CoreWebView2()
+                .and_then(|v| v.cast::<ICoreWebView2_19>())
+            {
+                let _ = web.SetMemoryUsageTargetLevel(if low {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                });
+            }
+        }
+    });
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn restore<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let guard = &state.window_close_guard;
+    guard.stop_idle();
+    let main = if let Some(main) = app.get_webview_window("main") {
+        main
+    } else if guard.sleeping() {
+        let Some(config) = app.config().app.windows.iter().find(|c| c.label == "main") else {
+            return;
+        };
+        match tauri::WebviewWindowBuilder::from_config(app, config)
+            .and_then(|builder| builder.build())
+        {
+            Ok(window) => window,
+            Err(_) => {
+                tracing::error!("tray restore failed");
+                return;
+            }
+        }
+    } else {
+        return;
+    };
+    if main.show().is_err() {
+        return;
+    }
+    guard
+        .sleeping
+        .store(false, std::sync::atomic::Ordering::Release);
+    state.ai_chat.set_window_hidden(false);
+    memory_target(&main, false);
+    let _ = main.unminimize();
+    let _ = main.set_focus();
 }
 
 #[cfg(test)]
