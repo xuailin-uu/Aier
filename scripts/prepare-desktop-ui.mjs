@@ -20,7 +20,8 @@ async function collect(directory) {
 }
 await collect("src"); await collect("public"); await collect("patches");
 files.push("index.html", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "vite.config.ts",
-  "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json", "scripts/scope-cloud-editors.ts", "scripts/prepare-desktop-ui.mjs");
+  "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json", "scripts/scope-cloud-editors.ts", "scripts/prepare-desktop-ui.mjs",
+  "scripts/settings-search-index.ts", "agent-runtime/src/runtime-parameters.json");
 const hash = createHash("sha256").update(`desktop-ui-v1:${process.platform}:${process.arch}:${process.version}`);
 let bytes = 0;
 for (const file of files.sort()) {

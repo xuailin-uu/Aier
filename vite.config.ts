@@ -22,25 +22,8 @@ export default defineConfig(({ mode }) => ({
       external: ["highlight.js/lib/languages/sql_more"],
       output: {
         strictExecutionOrder: true,
-        codeSplitting: {
-          groups: [
-            {
-              name: "app-core",
-              priority: 30,
-              test: (id) => {
-                const path = id.replaceAll("\\", "/");
-                return /\/node_modules\/(?:react|react-dom|react-router|react-router-dom|scheduler|lucide-react|radix-ui|@radix-ui\/[^/]+|@floating-ui\/[^/]+|@dnd-kit\/[^/]+|@tanstack\/react-query|@tanstack\/query-core|zustand|sonner|clsx|class-variance-authority|tailwind-merge)\//.test(path)
-                  || /\/src\/(?:app\/|components\/ui\/|lib\/(?:ipc\/bindings|ui-performance|workspace-navigation|workspace-preload)\.|stores\/(?:ui-store|workspace-tabs-store)\.)/.test(path)
-                  || path.includes("/src/components/shell/") && !path.endsWith("/FeatureTheme.tsx");
-              },
-            },
-            {
-              name: "feature-ui",
-              priority: 20,
-              test: /node_modules[\\/](?:antd|@rc-component[\\/][^\\/]+|rc-[^\\/]+|@ant-design[\\/](?:cssinjs|cssinjs-utils|colors|fast-color|icons|icons-svg))[\\/]/,
-            },
-          ],
-        },
+        // Let Rolldown keep lazy feature dependencies out of the shell.
+        // Grouping all shared components pulled settings and Ant into startup.
       },
     },
   },
