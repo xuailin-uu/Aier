@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  EVERYTHING_SEARCH_DEBOUNCE_MS,
+  SEARCH_DEBOUNCE_MS,
   FORCED_GRID_ENTRY_LIMIT,
   LARGE_ICON_ENTRY_LIMIT,
-  acceptsEverythingResponse,
-  canLoadMoreEverything,
+  acceptsSearchResponse,
+  canAppendSearchPage,
   formatFileSize,
-  nextEverythingOffset,
+  nextSearchOffset,
   pathBreadcrumbs,
   resolveFileView,
   sandboxedHtmlDocument,
@@ -72,9 +72,9 @@ describe("file manager model", () => {
   });
 
   it("uses the required debounce and ignores stale Everything responses", () => {
-    expect(EVERYTHING_SEARCH_DEBOUNCE_MS).toBe(150);
-    expect(acceptsEverythingResponse(4, 4)).toBe(true);
-    expect(acceptsEverythingResponse(3, 4)).toBe(false);
+    expect(SEARCH_DEBOUNCE_MS).toBe(150);
+    expect(acceptsSearchResponse(4, 4)).toBe(true);
+    expect(acceptsSearchResponse(3, 4)).toBe(false);
   });
 
   it("keeps virtual pagination within the 40-page item budget", () => {
@@ -96,9 +96,9 @@ describe("file manager model", () => {
       partial: false, elapsedMs: 4,
     };
 
-    expect(nextEverythingOffset(page)).toBe(768);
-    expect(canLoadMoreEverything(page, false)).toBe(true);
-    expect(canLoadMoreEverything(page, true)).toBe(false);
-    expect(canLoadMoreEverything({ ...page, items: Array(10_240).fill(page.items[0]) }, false)).toBe(false);
+    expect(nextSearchOffset(page)).toBe(768);
+    expect(canAppendSearchPage(page, false)).toBe(true);
+    expect(canAppendSearchPage(page, true)).toBe(false);
+    expect(canAppendSearchPage({ ...page, items: Array(10_240).fill(page.items[0]) }, false)).toBe(false);
   });
 });

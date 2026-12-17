@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient, useQueries, useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Collapsible, Progress } from "radix-ui";
 import {
@@ -24,7 +24,7 @@ import {
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../../components/ui";
 import type { DirectoryEntry, FileDrive } from "../../lib/ipc/bindings";
 import { fileErrorMessage } from "./ipc";
-import { directoryListing, diskSpace, driveScope, type Favorite, type Section } from "./locations";
+import { continueDirectory, directoryListing, diskSpace, driveScope, type Favorite, type Section } from "./locations";
 
 type Navigation = {
   drives: FileDrive[];
@@ -157,7 +157,7 @@ export function FileLocationOverview(props: Navigation) {
 }
 
 type BranchProps = Pick<Navigation, "currentPath" | "onOpen" | "showHidden"> & { drive: FileDrive };
-type TreeRow = { depth: number; entry: DirectoryEntry } | { depth: number; message: string; retry?: () => void };
+type TreeRow = { depth: number; entry: DirectoryEntry; ref:string; ordinal:number } | { depth: number; message: string; retry?: () => void };
 
 function FolderTree(props: BranchProps) {
   const { drive } = props;
@@ -167,7 +167,7 @@ function FolderTree(props: BranchProps) {
   const refs = root ? [root, ...expanded] : [];
   const queries = useQueries({
     queries: refs.map((ref) => ({
-      ...directoryListing(ref),
+      ...directoryListing(ref, "nameAsc", props.showHidden, true),
       select: props.showHidden ? allFolders : folderEntries,
     })),
   });
@@ -179,8 +179,8 @@ function FolderTree(props: BranchProps) {
     else if (listing.isPending) rows.push({ depth, message: "正在读取…" });
     else if (!listing.data.length) rows.push({ depth, message: "没有子文件夹" });
     else
-      for (const entry of listing.data) {
-        rows.push({ entry, depth });
+      for (const [i, entry] of listing.data.entries()) {
+        rows.push({ entry, depth, ref, ordinal:i+1 });
         if (expanded.includes(entry.entryRef)) append(entry.entryRef, depth + 1);
       }
   };
@@ -208,6 +208,7 @@ function FolderTree(props: BranchProps) {
 // Keep scroll updates local so they never rebuild the flattened directory tree.
 function VirtualFolders({
   drive,
+  showHidden,
   currentPath,
   onOpen,
   rows,
@@ -225,6 +226,15 @@ function VirtualFolders({
     estimateSize: () => 36,
     overscan: 6,
   });
+  const client = useQueryClient();
+  const start = virtual.range?.startIndex ?? 0;
+  const end = virtual.range?.endIndex ?? -1;
+  useEffect(() => {
+    for (let i = start; i <= end; i++) {
+      const row = rows[i];
+      if (row && "entry" in row) continueDirectory(client, row.ref, "nameAsc", showHidden, true, row.ordinal);
+    }
+  }, [client, start, end, rows, showHidden]);
   return (
     <div className="fm-tree" ref={scroll} aria-label={drive.label + " 子文件夹"}>
       <div style={{ height: virtual.getTotalSize() }}>

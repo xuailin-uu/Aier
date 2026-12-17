@@ -73,6 +73,7 @@ pub struct AppState {
     pub terminal_connections: crate::modules::terminal_connections::TerminalConnectionService,
     pub files: FileBrowserService,
     pub everything: EverythingSearchService,
+    pub file_search: crate::modules::file_search::FileSearchService,
     pub environment_variables: EnvironmentVariableService,
     pub network: NetworkService,
     pub parser_engines: Arc<ParserEngineService>,
@@ -231,6 +232,11 @@ impl AppState {
             terminal_assets,
             terminal_connections,
             files,
+            file_search: crate::modules::file_search::FileSearchService::new(
+                app_data,
+                tasks.clone(),
+                blocking_slots.clone(),
+            ),
             everything,
             environment_variables,
             network,
@@ -253,7 +259,10 @@ impl AppState {
         if self.frontend_ready.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.everything.start_initialization();
+        // The file page is ready. Build in the background without launching Everything.
+        if let Err(error) = self.file_search.status(false) {
+            tracing::warn!(code = %error.code, "native file index unavailable");
+        }
     }
 
     pub fn shutdown(&self) {
@@ -273,6 +282,7 @@ impl AppState {
         self.terminal_connections.shutdown();
         self.port_processes.shutdown();
         self.network.shutdown();
+        self.file_search.shutdown();
         self.everything.shutdown();
         self.files.shutdown();
         self.ai_chat.shutdown();
@@ -295,6 +305,7 @@ impl AppState {
                 self.port_processes.wait_for_shutdown().await;
                 self.terminal_connections.wait_for_shutdown().await;
                 self.network.wait_for_shutdown().await;
+                self.file_search.wait_for_shutdown().await;
                 self.everything.wait_for_shutdown().await;
                 self.ai_chat.wait_for_shutdown().await;
                 self.ai_transient_chat.wait_for_shutdown().await;

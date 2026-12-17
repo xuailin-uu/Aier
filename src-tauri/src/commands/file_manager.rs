@@ -6,9 +6,8 @@ use tokio::sync::Semaphore;
 use crate::app::AppState;
 use crate::contracts::{
     ChangeFileFavoriteRequest, ChangeRecycleBinRequest, DirectoryScope, EverythingStatus,
-    FileDrive, FileEntryAction, FileItemDetails, FilePreview, FileSearchResponse,
-    OpenFileManagerScopeRequest, ReadFilePreviewRequest, RecycleBinItem,
-    SearchEverythingFilesRequest,
+    FileDrive, FileEntryAction, FileItemDetails, FilePreview, FileSearchRequest,
+    FileSearchResponse, OpenFileManagerScopeRequest, ReadFilePreviewRequest, RecycleBinItem,
 };
 use crate::error::{AppErrorDto, AppResult};
 
@@ -127,6 +126,68 @@ pub async fn list_wsl_drive_space(state: State<'_, AppState>) -> AppResult<Vec<F
 
 #[tauri::command]
 #[specta::specta]
+pub async fn recycle_page(
+    state: State<'_, AppState>,
+    version: Option<String>,
+    offset: u32,
+    sort: String,
+    descending: bool,
+) -> AppResult<(String, u32, Vec<RecycleBinItem>)> {
+    if offset as usize >= crate::modules::recycle_bin::MAX_ITEMS
+        || !offset.is_multiple_of(500)
+        || !matches!(
+            sort.as_str(),
+            "name" | "originalLocation" | "deletedAt" | "sizeBytes"
+        )
+    {
+        return Err(crate::modules::recycle_bin::stale());
+    }
+    let cache = state.files.bin_page.clone();
+    if version.is_none() && offset == 0 {
+        let mut items = list_recycle_bin(state.clone()).await?;
+        let key = uuid::Uuid::new_v4().to_string();
+        return blocking(
+            state.blocking_slots.clone(),
+            "回收站排序失败",
+            move || {
+                items.sort_by(|a, b| {
+                    let ord = match sort.as_str() {
+                        "sizeBytes" => a.size_bytes.cmp(&b.size_bytes),
+                        "originalLocation" => a.original_location.cmp(&b.original_location),
+                        "deletedAt" => a.deleted_at.cmp(&b.deleted_at),
+                        _ => a.name.cmp(&b.name),
+                    };
+                    (if descending { ord.reverse() } else { ord })
+                        .then_with(|| a.name.cmp(&b.name))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                let total = items.len() as u32;
+                let page = items.iter().take(500).cloned().collect();
+                *cache.lock() = (total > 500).then(|| (key.clone(), items));
+                Ok((key, total, page))
+            },
+        )
+        .await;
+    }
+    let guard = cache.lock();
+    let (key, items) = guard
+        .as_ref()
+        .filter(|(k, v)| Some(k) == version.as_ref() && (offset as usize) < v.len())
+        .ok_or_else(crate::modules::recycle_bin::stale)?;
+    Ok((
+        key.clone(),
+        items.len() as u32,
+        items
+            .iter()
+            .skip(offset as usize)
+            .take(500)
+            .cloned()
+            .collect(),
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_recycle_bin(state: State<'_, AppState>) -> AppResult<Vec<RecycleBinItem>> {
     let mut records = if state.persistence.is_available() {
         state.persistence.load_file_recoveries(None).await?
@@ -151,6 +212,7 @@ pub async fn change_recycle_bin(
     state: State<'_, AppState>,
     request: ChangeRecycleBinRequest,
 ) -> AppResult<()> {
+    state.files.bin_page.lock().take();
     crate::modules::recycle_bin::change(
         request,
         state.files.clone(),
@@ -198,6 +260,7 @@ pub async fn get_everything_status(
     refresh: Option<bool>,
 ) -> AppResult<EverythingStatus> {
     state.mark_frontend_ready();
+    state.everything.start_initialization();
     if refresh.unwrap_or(false) {
         state.everything.recheck().await
     } else {
@@ -222,9 +285,36 @@ pub async fn open_everything_download_page(state: State<'_, AppState>) -> AppRes
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_file_index_status<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    rebuild: Option<bool>,
+) -> AppResult<crate::contracts::FileIndexStatus> {
+    check_manager_window(&window)?;
+    state.file_search.status(rebuild.unwrap_or(false))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn search_files<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    engine: crate::contracts::FileSearchEngine,
+    entry_ref: Option<String>,
+    request: Option<FileSearchRequest>,
+) -> AppResult<Option<FileSearchResponse>> {
+    check_manager_window(&window)?;
+    state
+        .file_search
+        .search(&state.files, &state.everything, engine, entry_ref, request)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn search_everything_files(
     state: State<'_, AppState>,
-    request: SearchEverythingFilesRequest,
+    request: FileSearchRequest,
 ) -> AppResult<FileSearchResponse> {
     let files = state.files.clone();
     let drives = blocking(
@@ -254,6 +344,7 @@ pub async fn run_file_entry_action<R: tauri::Runtime>(
     state
         .files
         .run_entry_action(
+            &window,
             entry_ref,
             action,
             state.tasks.clone(),
@@ -268,7 +359,7 @@ pub async fn search_file_folder<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,
     entry_ref: String,
-    request: Option<SearchEverythingFilesRequest>,
+    request: Option<FileSearchRequest>,
 ) -> AppResult<Option<FileSearchResponse>> {
     check_manager_window(&window)?;
     state

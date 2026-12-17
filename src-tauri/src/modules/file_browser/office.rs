@@ -42,11 +42,14 @@ pub(super) fn validate_workbook(bytes: &[u8], ext: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub(super) fn preview(path: &Path, ext: &str, size: u64) -> AppResult<FilePreview> {
+pub(super) fn preview(
+    file: impl Read + std::io::Seek,
+    ext: &str,
+    size: u64,
+) -> AppResult<FilePreview> {
     if size > MAX_BINARY_PREVIEW_BYTES {
         return Err(too_large());
     }
-    let file = fs::File::open(path).map_err(|_| invalid())?;
     let mut zip = ZipArchive::new(file).map_err(|_| invalid())?;
     if zip.len() > 4096 {
         return Err(too_large());
@@ -204,7 +207,12 @@ mod tests {
                 zip.write_all(content.as_bytes()).unwrap();
             }
             zip.finish().unwrap();
-            let data = preview(&path, ext, fs::metadata(&path).unwrap().len()).unwrap();
+            let data = preview(
+                fs::File::open(&path).unwrap(),
+                ext,
+                fs::metadata(&path).unwrap().len(),
+            )
+            .unwrap();
             assert_eq!(
                 data.text.as_deref(),
                 Some(if ext == "docx" {
@@ -213,7 +221,14 @@ mod tests {
                     "第 1 张幻灯片\n开始\n\n第 2 张幻灯片\n结束"
                 })
             );
-            assert!(preview(&path, ext, MAX_BINARY_PREVIEW_BYTES + 1).is_err());
+            assert!(
+                preview(
+                    fs::File::open(&path).unwrap(),
+                    ext,
+                    MAX_BINARY_PREVIEW_BYTES + 1
+                )
+                .is_err()
+            );
         }
     }
 }

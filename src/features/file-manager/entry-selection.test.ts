@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { copyPathLevels, operationRoots, rangeSelection } from "./entry-selection";
+import { copyPathLevels, operationRoots, rangeSelection, slashPath } from "./entry-selection";
 import type { DirectoryEntry } from "../../lib/ipc/bindings";
 
 const entry = (path: string, folder = false): DirectoryEntry => ({
@@ -42,25 +42,20 @@ describe("directory selection", () => {
     expect(operationRoots([entry("D:\\a\\b\\c"), folder, sibling])).toEqual([folder, sibling]);
     expect(operationRoots([entry("\\\\wsl$\\test\\A", true), entry("\\\\wsl$\\test\\a\\b")])).toHaveLength(2);
   });
-  it("offers the original and slash paths up to each root", () => {
+  it("lists each level once up to each root", () => {
     expect(copyPathLevels("D:\\项目\\A\\a.txt")).toEqual([
       "D:\\项目\\A\\a.txt",
       "D:\\项目\\A",
       "D:\\项目",
       "D:\\",
-      "D:/项目/A/a.txt",
-      "D:/项目/A",
-      "D:/项目",
-      "D:/",
     ]);
     expect(copyPathLevels("\\\\wsl.localhost\\Ubuntu\\home\\Me")).toEqual([
       "\\\\wsl.localhost\\Ubuntu\\home\\Me",
       "\\\\wsl.localhost\\Ubuntu\\home",
       "\\\\wsl.localhost\\Ubuntu",
-      "/home/Me",
-      "/home",
-      "/",
     ]);
+    expect(copyPathLevels("D:\\项目\\")).toEqual(["D:\\项目", "D:\\"]);
+    expect(copyPathLevels("\\\\wsl$\\Ubuntu\\home\\Me").map(slashPath)).toEqual(["/home/Me", "/home", "/"]);
     expect(copyPathLevels("/home/alice")).toEqual(["/home/alice", "/home", "/"]);
   });
 });

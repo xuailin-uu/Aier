@@ -71,6 +71,25 @@ pub async fn open_remote_directory_scope(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_directory_page<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: crate::contracts::DirectoryPageRequest,
+) -> AppResult<crate::contracts::DirectoryPage> {
+    if window.label() != "main" {
+        return Err(AppErrorDto::new("app.owner_mismatch", "仅主窗口可读取目录"));
+    }
+    let service = state.files.clone();
+    blocking(
+        state.blocking_slots.clone(),
+        "无法读取目录分页",
+        move || service.directory_page(request),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_directory_entries(
     state: State<'_, AppState>,
     request: ListDirectoryEntriesRequest,

@@ -287,8 +287,9 @@ export const commands = {
 	regenerateAiChatTranslation: (request: RegenerateAiChatTranslationRequest) => typedError<AiChatMessage_Serialize, AppErrorDto>(__TAURI_INVOKE("regenerate_ai_chat_translation", { request })),
 	openDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_directory_scope", { request })),
 	openRemoteDirectoryScope: (request: OpenDirectoryScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_remote_directory_scope", { request })),
-	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
-	listRemoteDirectoryEntries: (request: RemoteDirectoryRequest) => typedError<DirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_remote_directory_entries", { request })),
+	listDirectoryEntries: (request: ListDirectoryEntriesRequest) => typedError<DirectoryListing_Serialize, AppErrorDto>(__TAURI_INVOKE("list_directory_entries", { request })),
+	listDirectoryPage: (request: DirectoryPageRequest) => typedError<DirectoryPage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_directory_page", { request })),
+	listRemoteDirectoryEntries: (request: RemoteDirectoryRequest) => typedError<DirectoryListing_Serialize, AppErrorDto>(__TAURI_INVOKE("list_remote_directory_entries", { request })),
 	resolveDirectoryPath: (request: ResolveDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_directory_path", { request })),
 	resolveRemoteDirectoryPath: (request: ResolveRemoteDirectoryPathRequest) => typedError<DirectoryLocation, AppErrorDto>(__TAURI_INVOKE("resolve_remote_directory_path", { request })),
 	downloadRemoteEntry: (request: RemoteEntryOperationRequest) => typedError<{
@@ -323,13 +324,13 @@ export const commands = {
 	calculateDirectorySize: (request: CalculateDirectorySizeRequest) => typedError<DirectorySize, AppErrorDto>(__TAURI_INVOKE("calculate_directory_size", { request })),
 	readTextFile: (request: ReadTextFileRequest) => typedError<TextFileContent, AppErrorDto>(__TAURI_INVOKE("read_text_file", { request })),
 	saveTextFile: (request: SaveTextFileRequest) => typedError<SaveTextFileResponse, AppErrorDto>(__TAURI_INVOKE("save_text_file", { request })),
-	createFile: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_file", { request })),
-	createDirectory: (request: CreateEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("create_directory", { request })),
-	renameEntry: (request: RenameEntryRequest) => typedError<DirectoryEntry, AppErrorDto>(__TAURI_INVOKE("rename_entry", { request })),
-	copyEntries: (request: TransferEntriesRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse, AppErrorDto>(__TAURI_INVOKE("copy_entries", { request, onEvent })),
-	moveEntries: (request: TransferEntriesRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse, AppErrorDto>(__TAURI_INVOKE("move_entries", { request, onEvent })),
-	trashEntries: (request: EntryRefsRequest) => typedError<FileMutationResult, AppErrorDto>(__TAURI_INVOKE("trash_entries", { request })),
-	restoreTrashedEntry: (request: RestoreTrashedEntryRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse, AppErrorDto>(__TAURI_INVOKE("restore_trashed_entry", { request, onEvent })),
+	createFile: (request: CreateEntryRequest) => typedError<DirectoryEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("create_file", { request })),
+	createDirectory: (request: CreateEntryRequest) => typedError<DirectoryEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("create_directory", { request })),
+	renameEntry: (request: RenameEntryRequest) => typedError<DirectoryEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("rename_entry", { request })),
+	copyEntries: (request: TransferEntriesRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse_Serialize, AppErrorDto>(__TAURI_INVOKE("copy_entries", { request, onEvent })),
+	moveEntries: (request: TransferEntriesRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse_Serialize, AppErrorDto>(__TAURI_INVOKE("move_entries", { request, onEvent })),
+	trashEntries: (request: EntryRefsRequest) => typedError<FileMutationResult_Serialize, AppErrorDto>(__TAURI_INVOKE("trash_entries", { request })),
+	restoreTrashedEntry: (request: RestoreTrashedEntryRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse_Serialize, AppErrorDto>(__TAURI_INVOKE("restore_trashed_entry", { request, onEvent })),
 	listFileRecoveries: () => typedError<FileRecoveryEntry[], AppErrorDto>(__TAURI_INVOKE("list_file_recoveries")),
 	revealEntry: (request: EntryRefRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reveal_entry", { request })),
 	formatEntryForTerminal: (request: FormatEntryForTerminalRequest) => typedError<FormattedTerminalPath, AppErrorDto>(__TAURI_INVOKE("format_entry_for_terminal", { request })),
@@ -342,7 +343,7 @@ export const commands = {
 	driveIds: string[],
 	regex?: boolean,
 	matchCase?: boolean,
-	fileType?: EverythingFileType | null,
+	fileType?: FileSearchType | null,
 	limit: number,
 	offset?: number,
 } | null) => typedError<{
@@ -354,16 +355,35 @@ export const commands = {
 	hasMore: boolean,
 	elapsedMs: number,
 } | null, AppErrorDto>(__TAURI_INVOKE("search_file_folder", { entryRef, request })),
+	searchFiles: (engine: FileSearchEngine, entryRef: string | null, request: {
+	query: string,
+	driveIds: string[],
+	regex?: boolean,
+	matchCase?: boolean,
+	fileType?: FileSearchType | null,
+	limit: number,
+	offset?: number,
+} | null) => typedError<{
+	partial: boolean,
+	requestId: string,
+	items: FileSearchResult[],
+	totalCount: number,
+	offset: number,
+	hasMore: boolean,
+	elapsedMs: number,
+} | null, AppErrorDto>(__TAURI_INVOKE("search_files", { engine, entryRef, request })),
+	getFileIndexStatus: (rebuild: boolean | null) => typedError<FileIndexStatus, AppErrorDto>(__TAURI_INVOKE("get_file_index_status", { rebuild })),
 	changeFileFavorite: (request: ChangeFileFavoriteRequest) => typedError<string[], AppErrorDto>(__TAURI_INVOKE("change_file_favorite", { request })),
 	readFileItemDetails: (entryRef: string) => typedError<FileItemDetails, AppErrorDto>(__TAURI_INVOKE("read_file_item_details", { entryRef })),
 	listWslDriveSpace: () => typedError<FileDrive[], AppErrorDto>(__TAURI_INVOKE("list_wsl_drive_space")),
 	listRecycleBin: () => typedError<RecycleBinItem[], AppErrorDto>(__TAURI_INVOKE("list_recycle_bin")),
+	recyclePage: (version: string | null, offset: number, sort: string, descending: boolean) => typedError<[string, number, RecycleBinItem[]], AppErrorDto>(__TAURI_INVOKE("recycle_page", { version, offset, sort, descending })),
 	changeRecycleBin: (request: ChangeRecycleBinRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("change_recycle_bin", { request })),
 	openFileManagerScope: (request: OpenFileManagerScopeRequest) => typedError<DirectoryScope, AppErrorDto>(__TAURI_INVOKE("open_file_manager_scope", { request })),
 	getEverythingStatus: (refresh: boolean | null) => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("get_everything_status", { refresh })),
 	retryEverythingConnection: () => typedError<EverythingStatus, AppErrorDto>(__TAURI_INVOKE("retry_everything_connection")),
 	openEverythingDownloadPage: () => typedError<null, AppErrorDto>(__TAURI_INVOKE("open_everything_download_page")),
-	searchEverythingFiles: (request: SearchEverythingFilesRequest) => typedError<FileSearchResponse, AppErrorDto>(__TAURI_INVOKE("search_everything_files", { request })),
+	searchEverythingFiles: (request: FileSearchRequest) => typedError<FileSearchResponse, AppErrorDto>(__TAURI_INVOKE("search_everything_files", { request })),
 	readFilePreview: (request: ReadFilePreviewRequest) => typedError<FilePreview, AppErrorDto>(__TAURI_INVOKE("read_file_preview", { request })),
 	getKnowledgeBaseSettings: (request: KnowledgeBaseIdRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("get_knowledge_base_settings", { request })),
 	saveKnowledgeBaseSettings: (request: SaveKnowledgeSettingsRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("save_knowledge_base_settings", { request })),
@@ -2524,7 +2544,10 @@ export type DeleteSpeedTestSiteRequest = {
 	id: string,
 };
 
-export type DirectoryEntry = {
+export type DirectoryEntry = DirectoryEntry_Serialize | DirectoryEntry_Deserialize;
+
+export type DirectoryEntry_Deserialize = {
+	createdAt?: string | null,
 	entryRef: string,
 	name: string,
 	displayPath: string,
@@ -2538,14 +2561,63 @@ export type DirectoryEntry = {
 	groupId: number | null,
 };
 
-export type DirectoryListing = {
-	entries: DirectoryEntry[],
+export type DirectoryEntry_Serialize = {
+	createdAt?: string | null,
+	entryRef: string,
+	name: string,
+	displayPath: string,
+	isDirectory: boolean,
+	isSymlink: boolean,
+	isHidden: boolean,
+	sizeBytes: number | null,
+	modifiedAt: string | null,
+	permissions: number | null,
+	userId: number | null,
+	groupId: number | null,
+};
+
+export type DirectoryListing = DirectoryListing_Serialize | DirectoryListing_Deserialize;
+
+export type DirectoryListing_Deserialize = {
+	entries: DirectoryEntry_Deserialize[],
+	parent: DirectoryLocation | null,
+};
+
+export type DirectoryListing_Serialize = {
+	entries: DirectoryEntry_Serialize[],
 	parent: DirectoryLocation | null,
 };
 
 export type DirectoryLocation = {
 	directoryRef: string,
 	displayPath: string,
+};
+
+export type DirectoryOrder = "nameAsc" | "nameDesc" | "sizeAsc" | "sizeDesc" | "modifiedAsc" | "modifiedDesc";
+
+export type DirectoryPage = DirectoryPage_Serialize | DirectoryPage_Deserialize;
+
+export type DirectoryPageRequest = {
+	directoryRef: string,
+	sort: DirectoryOrder,
+	showHidden: boolean,
+	foldersOnly: boolean,
+	limit: number,
+	cursor: string | null,
+};
+
+export type DirectoryPage_Deserialize = {
+	entries: DirectoryEntry_Deserialize[],
+	parent: DirectoryLocation | null,
+	nextCursor: string | null,
+	total: number,
+};
+
+export type DirectoryPage_Serialize = {
+	entries: DirectoryEntry_Serialize[],
+	parent: DirectoryLocation | null,
+	nextCursor: string | null,
+	total: number,
 };
 
 export type DirectoryScope = {
@@ -2636,8 +2708,6 @@ export type EnvironmentVariableSnapshot = {
 };
 
 export type EverythingAvailability = "checking" | "notInstalled" | "clientStopped" | "starting" | "databaseLoading" | "ready" | "unsupportedVersion" | "unsupportedEdition" | "untrustedInstallation" | "failed";
-
-export type EverythingFileType = "document" | "image" | "audio" | "video" | "code" | "archive" | "executable";
 
 export type EverythingServiceState = "notInstalled" | "stopped" | "running" | "unknown";
 
@@ -2780,7 +2850,15 @@ export type FileDrive = {
 	totalBytes: number | null,
 };
 
-export type FileEntryAction = { action: "archive"; format: FileArchiveFormat } | { action: "openTerminal"; shell: ShellKind } | { action: "deletePermanently"; confirmed: boolean; displayPath: string; isDirectory: boolean };
+export type FileEntryAction = { action: "extract"; chooseDirectory: boolean } | { action: "archive"; format: FileArchiveFormat } | { action: "openTerminal"; shell: ShellKind } | { action: "deletePermanently"; confirmed: boolean; displayPath: string; isDirectory: boolean };
+
+export type FileIndexStatus = {
+	building: boolean,
+	indexed: number,
+	skipped: number,
+	revision: number,
+	warning: string | null,
+};
 
 export type FileItemDetails = {
 	typeName: string | null,
@@ -2789,8 +2867,16 @@ export type FileItemDetails = {
 
 export type FileLocationKind = "disk" | "profile" | "favorite" | "wsl";
 
-export type FileMutationResult = {
-	changedEntries: DirectoryEntry[],
+export type FileMutationResult = FileMutationResult_Serialize | FileMutationResult_Deserialize;
+
+export type FileMutationResult_Deserialize = {
+	changedEntries: DirectoryEntry_Deserialize[],
+	skipped: number,
+	recoveryIds: string[],
+};
+
+export type FileMutationResult_Serialize = {
+	changedEntries: DirectoryEntry_Serialize[],
 	skipped: number,
 	recoveryIds: string[],
 };
@@ -2805,9 +2891,16 @@ export type FileOperationKind = "copy" | "move" | "restore";
 
 export type FileOperationPayload = { type: "started"; totalEntries: number } | { type: "progress"; completedEntries: number; totalEntries: number } | { type: "completed"; changedEntries: number; skipped: number } | { type: "failed"; error: AppErrorDto };
 
-export type FileOperationResponse = {
+export type FileOperationResponse = FileOperationResponse_Serialize | FileOperationResponse_Deserialize;
+
+export type FileOperationResponse_Deserialize = {
 	taskId: string,
-	result: FileMutationResult,
+	result: FileMutationResult_Deserialize,
+};
+
+export type FileOperationResponse_Serialize = {
+	taskId: string,
+	result: FileMutationResult_Serialize,
 };
 
 export type FilePreview = {
@@ -2827,6 +2920,18 @@ export type FileRecoveryEntry = {
 	providerKind: FileProviderKind,
 	displayPath: string,
 	createdAt: string,
+};
+
+export type FileSearchEngine = "native" | "everything";
+
+export type FileSearchRequest = {
+	query: string,
+	driveIds: string[],
+	regex?: boolean,
+	matchCase?: boolean,
+	fileType?: FileSearchType | null,
+	limit: number,
+	offset?: number,
 };
 
 export type FileSearchResponse = {
@@ -2849,6 +2954,8 @@ export type FileSearchResult = {
 	sizeBytes: number | null,
 	modifiedAt: string | null,
 };
+
+export type FileSearchType = "document" | "image" | "audio" | "video" | "code" | "archive" | "executable";
 
 export type FirecrawlConfig = {
 	hasApiKey: boolean,
@@ -4473,16 +4580,6 @@ export type SearchAiChatConversationsRequest = {
 export type SearchCollectionNodesRequest = {
 	query: string,
 	cursor: string | null,
-};
-
-export type SearchEverythingFilesRequest = {
-	query: string,
-	driveIds: string[],
-	regex?: boolean,
-	matchCase?: boolean,
-	fileType?: EverythingFileType | null,
-	limit: number,
-	offset?: number,
 };
 
 export type SelectMcpPluginPathRequest = {

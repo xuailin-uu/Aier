@@ -29,7 +29,7 @@ export function useDirectoryRows(
 ) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const children = useQueries({
-    queries: tree ? expanded.map(directoryListing) : [],
+    queries: tree ? expanded.map(ref => directoryListing(ref, sort, showHidden)) : [],
     combine: combineListings,
   });
   const branches = useMemo(() => {

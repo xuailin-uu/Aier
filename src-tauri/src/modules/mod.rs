@@ -6,6 +6,7 @@ pub mod credential_field;
 pub mod environment_variables;
 pub mod everything;
 pub mod file_browser;
+pub mod file_search;
 pub mod knowledge;
 pub mod managed_databases;
 pub mod mcp_market;

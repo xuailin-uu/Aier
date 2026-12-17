@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { shouldContinue } from "./locations";
+import { useEffect, useCallback, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronDown, ChevronUp, CircleAlert, RotateCcw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -35,39 +36,40 @@ const queryKey = ["file-manager-recycle"];
 
 export function RecycleBin() {
   const client = useQueryClient();
-  const bin = useQuery({
-    queryKey,
-    queryFn: () => fileCommandData(commands.listRecycleBin()),
-    retry: false,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
   const [sort, setSort] = useState<{ key: Column; descending: boolean }>({ key: "deletedAt", descending: true });
   const [selectedId, select] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
-  const items = useMemo(() => {
-    const collator = new Intl.Collator("zh-CN", { numeric: true });
-    return [...(bin.data ?? [])].sort((a, b) => {
-      const diff =
-        sort.key === "sizeBytes"
-          ? (a.sizeBytes ?? -1) - (b.sizeBytes ?? -1)
-          : sort.key === "deletedAt"
-            ? (Date.parse(a.deletedAt ?? "") || 0) - (Date.parse(b.deletedAt ?? "") || 0)
-            : collator.compare(a[sort.key], b[sort.key]);
-      return (sort.descending ? -diff : diff) || collator.compare(a.name, b.name);
-    });
-  }, [bin.data, sort]);
+  const bin = useInfiniteQuery({
+    queryKey: [...queryKey, sort],
+    initialPageParam: { version: null as string | null, offset: 0 },
+    queryFn: ({pageParam}) => fileCommandData(commands.recyclePage(pageParam.version, pageParam.offset, sort.key, sort.descending)),
+    getNextPageParam: ([version, total], _, prev) => prev.offset + 500 < total ? { version, offset: prev.offset + 500 } : undefined,
+    retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  const items = useMemo(() => bin.data?.pages.flatMap(page => page[2]) ?? [], [bin.data]);
+  const totalItems = bin.data?.pages[0]?.[1] ?? 0;
+  async function confirmAll(action: RecycleBinAction) {
+    if (locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    try {
+      const all = await fileCommandData(commands.listRecycleBin());
+      if (all.length) setDialog({ action, items: all, all: true });
+    } catch (error) { toast.error(fileErrorMessage(error)); }
+    finally { locked.current = false; setBusy(false); }
+  }
   const selected = useMemo(() => items.find((item) => item.id === selectedId), [items, selectedId]);
   const summary = useMemo(() => {
-    const count = items.length + " 个项目";
+    const count = items.length + " / " + totalItems + " 个项目";
+    if (items.length < totalItems) return count;
     if (!items.some((item) => item.sizeBytes !== null)) return count;
     const total = items.reduce((bytes, row) => bytes + (row.sizeBytes ?? 0), 0);
     const incomplete = items.some((item) => item.sizeBytes === null);
     return count + (incomplete ? "，已知大小 " : "，共 ") + formatFileSize(total);
-  }, [items]);
+  }, [items, totalItems]);
   const itemKey = useCallback((index: number) => items[index]?.id ?? index, [items]);
   const virtual = useVirtualizer({
     count: items.length,
@@ -77,6 +79,11 @@ export function RecycleBin() {
     overscan: 8,
   });
   const visible = virtual.getVirtualItems();
+  const end = (virtual.range?.endIndex ?? -1) + 1;
+  useEffect(() => {
+    if (bin.hasNextPage && !bin.isFetching && !bin.isError && shouldContinue(end, items.length))
+      void bin.fetchNextPage({cancelRefetch:false});
+  }, [bin, end, items.length]);
   const top = visible[0]?.start ?? 0;
   const bottom = virtual.getTotalSize() - (visible.at(-1)?.end ?? 0);
 
@@ -130,14 +137,14 @@ export function RecycleBin() {
             永久删除
           </button>
           <span className="fm-divider" />
-          <button disabled={disabled || !items.length} onClick={() => setDialog({ action: "restore", items, all: true })}>
+          <button disabled={disabled || !items.length} onClick={() => void confirmAll("restore")}>
             <RotateCcw />
             全部还原
           </button>
           <button
             className="fm-danger"
             disabled={disabled || !items.length}
-            onClick={() => setDialog({ action: "purge", items, all: true })}
+            onClick={() => void confirmAll("purge")}
           >
             <Trash2 />
             清空回收站

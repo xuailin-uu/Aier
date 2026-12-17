@@ -13,8 +13,8 @@ export type PathBreadcrumb = { label: string; path: string };
 
 export const LARGE_ICON_ENTRY_LIMIT = 12;
 export const FORCED_GRID_ENTRY_LIMIT = 200;
-export const EVERYTHING_SEARCH_DEBOUNCE_MS = 150;
-export const MAX_EVERYTHING_RESULT_ITEMS = 10_240;
+export const SEARCH_DEBOUNCE_MS = 150;
+export const SEARCH_WINDOW_ITEMS = 10_240;
 
 export function resolveFileView(
   preference: FileViewPreference,
@@ -129,17 +129,17 @@ export function pathBreadcrumbs(displayPath: string): PathBreadcrumb[] {
 
 export { sandboxedHtmlDocument } from "../../lib/html-preview";
 
-export function acceptsEverythingResponse(
+export function acceptsSearchResponse(
   responseSequence: number,
   currentSequence: number,
 ): boolean {
   return responseSequence === currentSequence;
 }
 
-export function nextEverythingOffset(response: FileSearchResponse): number {
+export function nextSearchOffset(response: FileSearchResponse): number {
   return response.offset + response.items.length;
 }
 
-export function canLoadMoreEverything(response: FileSearchResponse, loading: boolean): boolean {
-  return !loading && response.hasMore && response.items.length < MAX_EVERYTHING_RESULT_ITEMS;
+export function canAppendSearchPage(response: FileSearchResponse, loading: boolean): boolean {
+  return !loading && response.hasMore && response.items.length < SEARCH_WINDOW_ITEMS;
 }

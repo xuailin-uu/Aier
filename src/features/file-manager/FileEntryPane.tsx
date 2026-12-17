@@ -13,7 +13,8 @@ import type { DirectoryEntry } from "../../lib/ipc/bindings";
 import { EntryContextMenu, type EntryMenuActions } from "./EntryContextMenu";
 import { rangeSelection, type Selection } from "./entry-selection";
 import { useEntryMarquee } from "./use-entry-marquee";
-import { folderKey } from "./locations";
+import { useQueryClient } from "@tanstack/react-query";
+import { continueDirectory, folderKey } from "./locations";
 import { useFileDetails } from "./file-details";
 import { useDirectoryRows } from "./use-directory-rows";
 import { FileManagerIcon } from "./FileManagerIcon";
@@ -89,6 +90,28 @@ export function FileEntryPane({
     },
     [],
   );
+  // Read the actual auto-fill tracks so changing the pane width, theme or
+  // display scale never leaves a partially inaccessible row of icons.
+  const [columns, setColumns] = useState(1);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (view !== "grid" || !scroller || !rows.length) return;
+    const observer = new ResizeObserver(() => {
+      const grid = scroller.querySelector(".file-entry-grid");
+      if (grid) setColumns(Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").length));
+    });
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [view, rows.length]);
+  const grid = useVirtualizer({
+    count: Math.ceil(rows.length / columns),
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 108,
+    initialRect: { width: 1, height: 108 },
+    overscan: 3,
+    enabled: view === "grid",
+  });
+  useEffect(() => grid.measure(), [columns, grid]);
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -101,6 +124,24 @@ export function FileEntryPane({
     },
   });
   const slots = virtualizer.getVirtualItems();
+  const client = useQueryClient();
+  const gridRows = grid.getVirtualItems();
+  const visibleEnd = view === "list" ? (virtualizer.range?.endIndex ?? -1) + 1
+    : Math.min(rows.length, columns * ((grid.range?.endIndex ?? -1) + 1));
+  useEffect(() => {
+    if (!active || !visibleEnd || !currentDirectoryRef) return;
+    if (!tree) {
+      continueDirectory(client, currentDirectoryRef, sort, showHidden, false, visibleEnd);
+      return;
+    }
+    const parents = new Map<string, number>();
+    for (let i = 0; i < visibleEnd; i++) {
+      const row = rows[i];
+      if (row && "entry" in row) parents.set(row.parent, (parents.get(row.parent) ?? 0) + 1);
+    }
+    for (const [ref, count] of parents)
+      continueDirectory(client, ref || currentDirectoryRef, sort, showHidden, false, count);
+  }, [active, client, currentDirectoryRef, rows, showHidden, sort, tree, view, visibleEnd]);
   useEffect(() => {
     visible.current = slots.flatMap(({ index }) => {
       const row = rows[index];
@@ -202,6 +243,7 @@ export function FileEntryPane({
     if (!rows[nextIndex]) return;
     if (event.shiftKey) onSelection?.(rangeSelection(rows, current, nextIndex, true, additive));
     if (view === "list") virtualizer.scrollToIndex(nextIndex);
+    else grid.scrollToIndex(Math.floor(nextIndex / columns));
     if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
     focusFrame.current = requestAnimationFrame(() => {
       focusFrame.current = null;
@@ -369,8 +411,15 @@ export function FileEntryPane({
                 </button>
               </div>
             ) : view === "grid" ? (
-              <div className="file-entry-grid" role="listbox" aria-multiselectable="true" aria-label={title + "文件"}>
-                {rows.map((_, index) => renderEntry(index))}
+              <div className="file-entry-list" role="listbox" aria-multiselectable="true" aria-label={title + "文件"}
+                style={{ height: grid.getTotalSize() }}>
+                {gridRows.map(item => (
+                  <div key={item.key} className="file-entry-grid" data-index={item.index} ref={grid.measureElement}
+                    style={{ position: "absolute", top: 0, width: "100%", transform: "translateY(" + item.start + "px)" }}>
+                    {rows.slice(item.index * columns, (item.index + 1) * columns)
+                      .map((_, index) => renderEntry(item.index * columns + index))}
+                  </div>
+                ))}
               </div>
             ) : (
               <div

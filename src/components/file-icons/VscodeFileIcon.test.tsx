@@ -15,6 +15,17 @@ describe("共享 vscode-icons 文件图标", () => {
     expect(fileManager).toContain("data-office-icon=");
     expect(fileManager).not.toContain("<svg");
   });
+  it("文件管理保留目录映射，终端使用线性文件夹", () => {
+    const manager = renderToStaticMarkup(<FileManagerIcon entry={{ name: "src", isDirectory: true }} />);
+    const folder = renderToStaticMarkup(<FileTypeIcon name="src" isDirectory />);
+    const parent = renderToStaticMarkup(<FileTypeIcon name=".." isDirectory />);
+    expect(manager).toContain("data-vscode-icon=");
+    expect(folder).not.toContain("data-vscode-icon=");
+    expect(folder).toContain('fill="none"');
+    expect(folder).toContain("lucide-folder");
+    expect(parent).toContain("lucide-folder-open");
+  });
+
   it("终端文件树与文件管理器对同一文件渲染相同图标", () => {
     const terminalIcon = renderToStaticMarkup(
       <FileTypeIcon name="package.json" isDirectory={false} />,

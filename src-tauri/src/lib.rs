@@ -92,7 +92,7 @@ use commands::environment_variables::{
 use commands::file_browser::{
     calculate_directory_size, compress_remote_entry, copy_entries, copy_remote_entry,
     create_directory, create_file, create_remote_entry, delete_remote_entry, download_remote_entry,
-    extract_remote_archive, format_entry_for_terminal, list_directory_entries,
+    extract_remote_archive, format_entry_for_terminal, list_directory_entries, list_directory_page,
     list_file_recoveries, list_remote_directory_entries, move_entries, move_remote_entry,
     open_directory_scope, open_remote_directory_scope, read_remote_text_file, read_text_file,
     rename_entry, rename_remote_entry, resolve_directory_path, resolve_remote_directory_path,
@@ -101,11 +101,11 @@ use commands::file_browser::{
     upload_remote_files,
 };
 use commands::file_manager::{
-    change_file_favorite, change_recycle_bin, get_everything_status, list_file_drives,
-    list_file_favorites, list_recycle_bin, list_wsl_drive_space, open_everything_download_page,
-    open_file_manager_scope, read_file_item_details, read_file_preview,
-    retry_everything_connection, run_file_entry_action, search_everything_files,
-    search_file_folder, show_native_file_menu,
+    change_file_favorite, change_recycle_bin, get_everything_status, get_file_index_status,
+    list_file_drives, list_file_favorites, list_recycle_bin, list_wsl_drive_space,
+    open_everything_download_page, open_file_manager_scope, read_file_item_details,
+    read_file_preview, recycle_page, retry_everything_connection, run_file_entry_action,
+    search_everything_files, search_file_folder, search_files, show_native_file_menu,
 };
 use commands::knowledge::{
     cancel_knowledge_document, create_knowledge_base, delete_knowledge_base,
@@ -453,6 +453,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             open_directory_scope,
             open_remote_directory_scope,
             list_directory_entries,
+            list_directory_page::<CommandMetadataRuntime>,
             list_remote_directory_entries,
             resolve_directory_path,
             resolve_remote_directory_path,
@@ -488,10 +489,13 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             run_file_entry_action::<CommandMetadataRuntime>,
             show_native_file_menu::<CommandMetadataRuntime>,
             search_file_folder::<CommandMetadataRuntime>,
+            search_files::<CommandMetadataRuntime>,
+            get_file_index_status::<CommandMetadataRuntime>,
             change_file_favorite,
             read_file_item_details,
             list_wsl_drive_space,
             list_recycle_bin,
+            recycle_page,
             change_recycle_bin,
             open_file_manager_scope,
             get_everything_status,

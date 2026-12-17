@@ -1,6 +1,6 @@
 use super::actions::Operation;
 use super::*;
-use crate::contracts::{FileSearchResponse, FileSearchResult, SearchEverythingFilesRequest};
+use crate::contracts::{FileSearchRequest, FileSearchResponse, FileSearchResult};
 use crate::modules::windows_path::wsl_distribution_for_path;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -22,7 +22,7 @@ pub(super) fn search(
     scope: &DirectoryScopeState,
     op: &Operation,
     token: &CancellationToken,
-    request: &SearchEverythingFilesRequest,
+    request: &FileSearchRequest,
     matcher: &regex::Regex,
     filter: Option<&str>,
 ) -> AppResult<FileSearchResponse> {
@@ -213,7 +213,7 @@ mod tests {
         let result = files
             .search_folder(
                 scope.root_ref,
-                Some(SearchEverythingFilesRequest {
+                Some(FileSearchRequest {
                     query: query.clone(),
                     drive_ids: vec![],
                     regex: false,

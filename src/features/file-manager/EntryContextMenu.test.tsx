@@ -23,14 +23,14 @@ vi.mock("../../components/ui", () => {
   };
 });
 
-function menu(isDirectory: boolean) {
+function menu(isDirectory: boolean, name = "示例", isSymlink = false) {
   const entry: DirectoryEntry = {
     entryRef: "target",
-    name: "示例",
+    name,
     displayPath: "D:\\项目\\示例",
     isDirectory,
     isHidden: false,
-    isSymlink: false,
+    isSymlink,
     sizeBytes: null,
     modifiedAt: null,
     permissions: null,
@@ -62,6 +62,16 @@ function menu(isDirectory: boolean) {
 }
 
 describe("file and folder context menus", () => {
+  it.each(["zip", "RAR", "7z", "tar.gz", "tar.bz2", "tar.xz", "tgz"])("extracts %s into a named or chosen folder", (suffix) => {
+    const file = menu(false, "项目.v2." + suffix);
+    expect(file).toContain("解压");
+    expect(file).toContain("<span>项目.v2</span>");
+    expect(file).toContain("其他路径");
+    expect(menu(true, "项目." + suffix)).not.toContain("解压");
+    expect(menu(false, "项目.zip", true)).not.toContain("解压");
+    expect(menu(false, "项目.zip.txt")).not.toContain("解压");
+  });
+
   it.each([true, false])("keeps a single neutral trash icon and a separate permanent action (folder=%s)", (folder) => {
     const html = menu(folder);
     const tools = html.split("<hr")[0] ?? "";
@@ -95,7 +105,8 @@ describe("file and folder context menus", () => {
       for (const path of ["D:\\项目\\示例", "D:\\项目</span>", "D:/项目/示例", "D:/项目</span>", "D:/</span>"])
         expect(html).toContain(path);
     }
-    expect(file).toContain("复制路径");
-    expect(file).toContain("在 Windows 文件资源管理器中显示");
+    expect(file.match(/复制路径/g)).toHaveLength(1);
+    expect(file.match(/正斜杠路径/g)).toHaveLength(1);
+    expect(file).toContain("打开于File Explorer");
   });
 });

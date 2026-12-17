@@ -531,6 +531,9 @@ pub struct DirectorySize {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectoryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub created_at: Option<String>,
     pub entry_ref: String,
     pub name: String,
     pub display_path: String,
@@ -567,6 +570,9 @@ pub enum FileArchiveFormat {
     deny_unknown_fields
 )]
 pub enum FileEntryAction {
+    Extract {
+        choose_directory: bool,
+    },
     Archive {
         format: FileArchiveFormat,
     },
@@ -711,9 +717,26 @@ pub struct OpenFileManagerScopeRequest {
     pub drive_id: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FileSearchEngine {
+    Native,
+    Everything,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIndexStatus {
+    pub building: bool,
+    pub indexed: u64,
+    pub skipped: u64,
+    pub revision: u64,
+    pub warning: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct SearchEverythingFilesRequest {
+pub struct FileSearchRequest {
     pub query: String,
     pub drive_ids: Vec<String>,
     #[serde(default)]
@@ -721,7 +744,7 @@ pub struct SearchEverythingFilesRequest {
     #[serde(default)]
     pub match_case: bool,
     #[serde(default)]
-    pub file_type: Option<EverythingFileType>,
+    pub file_type: Option<FileSearchType>,
     pub limit: u16,
     #[serde(default)]
     pub offset: u64,
@@ -729,7 +752,7 @@ pub struct SearchEverythingFilesRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub enum EverythingFileType {
+pub enum FileSearchType {
     Document,
     Image,
     Audio,
@@ -932,4 +955,34 @@ pub struct FileOperationResponse {
 #[serde(rename_all = "camelCase")]
 pub struct EmptyResponse {
     pub ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectoryOrder {
+    NameAsc,
+    NameDesc,
+    SizeAsc,
+    SizeDesc,
+    ModifiedAsc,
+    ModifiedDesc,
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectoryPageRequest {
+    pub directory_ref: String,
+    pub sort: DirectoryOrder,
+    pub show_hidden: bool,
+    pub folders_only: bool,
+    pub limit: u16,
+    pub cursor: Option<String>,
+}
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryPage {
+    pub entries: Vec<DirectoryEntry>,
+    pub parent: Option<DirectoryLocation>,
+    pub next_cursor: Option<String>,
+    pub total: u32,
 }

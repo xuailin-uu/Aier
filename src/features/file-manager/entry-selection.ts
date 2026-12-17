@@ -59,5 +59,5 @@ export function copyPathLevels(path: string) {
   const paths = levels.reverse().filter(Boolean);
   if (linux) return paths;
   const native = paths.map((part) => (wsl ? wsl[0] + (part === "/" ? "" : part) : part).replaceAll("/", "\\"));
-  return [...new Set([path, ...native, ...paths])];
+  return native;
 }

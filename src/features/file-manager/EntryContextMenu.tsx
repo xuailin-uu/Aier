@@ -1,6 +1,7 @@
 import { useRef, type KeyboardEvent, type ReactNode } from "react";
 import {
   Archive,
+  ArchiveRestore,
   ChevronRight,
   ClipboardPaste,
   Copy,
@@ -106,6 +107,15 @@ export function EntryContextMenu({
   const folder = !multi && entry.isDirectory && !entry.isSymlink;
   const disabled = entry.isSymlink || selectedEntries.some((item) => item.isSymlink);
   const path = entry.displayPath;
+  const archiveName = !multi && !disabled && !folder
+    ? entry.name.match(/^(.+?)\.(?:tar\.(?:gz|bz2|xz)|zip|rar|7z|tar|tgz|gz|bz2|xz)$/i)?.[1]
+    : undefined;
+  const levels = multi ? [] : copyPathLevels(path);
+  const pathItems = (values: string[]) => values.map((value) => (
+    <ContextMenuItem key={value} title={value} onSelect={() => void copyPath(value)}>
+      <span>{value}</span>
+    </ContextMenuItem>
+  ));
 
   return (
     <ContextMenu>
@@ -239,6 +249,24 @@ export function EntryContextMenu({
             </ContextMenuSub>
           </>
         )}
+        {archiveName && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <ArchiveRestore />
+              解压
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu fm-entry-paths">
+              <ContextMenuItem title={archiveName} onSelect={() => onAction(entry, { action: "extract", chooseDirectory: false })}>
+                <FolderOpen />
+                <span>{archiveName}</span>
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => onAction(entry, { action: "extract", chooseDirectory: true })}>
+                <FolderPlus />
+                其他路径
+              </ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
         {!multi ? (
           <ContextMenuSub>
             <ContextMenuSubTrigger>
@@ -246,11 +274,17 @@ export function EntryContextMenu({
               复制路径
             </ContextMenuSubTrigger>
             <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu fm-entry-paths">
-              {copyPathLevels(path).map((value) => (
-                <ContextMenuItem key={value} title={value} onSelect={() => void copyPath(value)}>
-                  <span>{value}</span>
-                </ContextMenuItem>
-              ))}
+              {pathItems(levels)}
+              {levels.some((value) => slashPath(value) !== value) && (
+                <ContextMenuSub>
+                  <ContextMenuSubTrigger>
+                    {slashPath(path).startsWith("/") ? "Linux 路径" : "正斜杠路径（/）"}
+                  </ContextMenuSubTrigger>
+                  <ContextMenuSubContent className="file-manager-scroll-surface fm-entry-submenu fm-entry-paths">
+                    {pathItems(levels.map(slashPath))}
+                  </ContextMenuSubContent>
+                </ContextMenuSub>
+              )}
             </ContextMenuSubContent>
           </ContextMenuSub>
         ) : (
@@ -276,7 +310,7 @@ export function EntryContextMenu({
         {!multi && (
           <>
             <ContextMenuItem disabled={disabled} onSelect={() => onReveal(entry)}>
-              <FolderOpen />在 Windows 文件资源管理器中显示
+              <FolderOpen />打开于File Explorer
             </ContextMenuItem>
             <ContextMenuSeparator />
             <ContextMenuItem variant="destructive" disabled={disabled} onSelect={() => onDelete(entry, true)}>
@@ -287,6 +321,9 @@ export function EntryContextMenu({
             <ContextMenuItem
               disabled={disabled}
               aria-haspopup="menu"
+              onPointerEnter={(event) => {
+                if (!disabled && event.pointerType === "mouse") event.currentTarget.click();
+              }}
               onSelect={() => {
                 afterClose.current = () => onSystemMenu(entry);
               }}

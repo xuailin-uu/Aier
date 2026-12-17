@@ -1,3 +1,4 @@
+import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
@@ -41,10 +42,11 @@ import { useWorkspaceProtection } from "../../components/shell/WorkspaceProtecti
 import type {
   ChangeFileFavoriteRequest,
   FileEntryAction,
-  SearchEverythingFilesRequest,
+  FileSearchEngine,
+  FileSearchRequest,
   DirectoryEntry,
   DirectoryLocation,
-  EverythingFileType,
+  FileSearchType,
   FileOperationEvent,
   FileSearchResponse,
   FileSearchResult,
@@ -57,12 +59,14 @@ import { operationRoots, type Selection } from "./entry-selection";
 import { FileEntryPane } from "./FileEntryPane";
 import { FilePreviewPane } from "./FilePreviewPane";
 import { FileSearchResults } from "./FileSearchResults";
-import { fileCommandData, fileErrorMessage } from "./ipc";
+import { readFileSearchEngine, saveFileSearchEngine } from "./search-engine";
+import { fileCommandData, fileErrorMessage, FileManagerCommandError } from "./ipc";
 import {
-  EVERYTHING_SEARCH_DEBOUNCE_MS,
-  acceptsEverythingResponse,
-  canLoadMoreEverything,
-  nextEverythingOffset,
+  SEARCH_DEBOUNCE_MS,
+  SEARCH_WINDOW_ITEMS,
+  acceptsSearchResponse,
+  canAppendSearchPage,
+  nextSearchOffset,
   pathBreadcrumbs,
   resolveFileView,
   type FileSortOption,
@@ -76,7 +80,7 @@ import "./file-locations.css";
 
 type ClipboardState = { entries: DirectoryEntry[]; mode: "copy" | "cut" } | null;
 
-const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: EverythingFileType; label: string }> = [
+const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: FileSearchType; label: string }> = [
   { value: "document", label: "文档" },
   { value: "image", label: "图片" },
   { value: "audio", label: "音频" },
@@ -99,11 +103,11 @@ export function FileManagerPage() {
   const transferPending = useRef(false);
   const [mutationPending, setMutationPending] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [section, setSection] = useState<Section>("home");
+  const [section, setSection] = usePageValue<Section>("/files/explorer", "section", "home");
   const [hiddenParent, setHiddenParent] = useState(false);
-  const [tree, setTree] = useState(false);
-  const [showHidden, setShowHidden] = useState(false);
-  const [showNext, setShowNext] = useState(true);
+  const [tree, setTree] = usePageValue("/files/explorer", "tree", false);
+  const [showHidden, setShowHidden] = usePageValue("/files/explorer", "showHidden", false);
+  const [showNext, setShowNext] = usePageValue("/files/explorer", "showNext", true);
   const [column, setColumn] = useState<DirectoryEntry | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [opening, setOpening] = useState(false);
@@ -117,8 +121,8 @@ export function FileManagerPage() {
     },
     [],
   );
-  const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
-  const [location, setLocation] = useState<DirectoryLocation | null>(null);
+  const [selectedDriveId, setSelectedDriveId] = usePageValue<string | null>("/files/explorer", "selectedDriveId", null);
+  const [location, setLocation] = usePageValue<DirectoryLocation | null>("/files/explorer", "location", null);
   const breadcrumbsRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const path = breadcrumbsRef.current;
@@ -134,9 +138,10 @@ export function FileManagerPage() {
 
   const [selection, setSelection] = useState<(Selection & { directoryRef: string }) | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DirectoryEntry | null>(null);
-  const [viewPreference, setViewPreference] = useState<FileViewPreference>("auto");
-  const [sort, setSort] = useState<FileSortOption>("nameAsc");
+  const [viewPreference, setViewPreference] = usePageValue<FileViewPreference>("/files/explorer", "viewPreference", "auto");
+  const [sort, setSort] = usePageValue<FileSortOption>("/files/explorer", "sort", "nameAsc");
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
+  useWorkspaceLease("/files/explorer", mutationPending || !!clipboard || !!selectedEntry || !!selection || searchOpen);
   const [renameEntry, setRenameEntry] = useState<DirectoryEntry | null>(null);
   const [deleteEntry, setDeleteEntry] = useState<{
     entry: DirectoryEntry;
@@ -149,7 +154,7 @@ export function FileManagerPage() {
   const [searchDraft, setSearchDraft] = useState("");
   const [searchRegex, setSearchRegex] = useState(false);
   const [searchMatchCase, setSearchMatchCase] = useState(false);
-  const [searchFileType, setSearchFileType] = useState<EverythingFileType | null>(null);
+  const [searchFileType, setSearchFileType] = useState<FileSearchType | null>(null);
   const [searchResponse, setSearchResponse] = useState<FileSearchResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -163,13 +168,32 @@ export function FileManagerPage() {
     retry: false,
   });
 
+  const [engine, setEngine] = useState<FileSearchEngine>(readFileSearchEngine);
+  const local = engine === "native";
+  const switchEngine = () => {
+    const next = local ? "everything" : "native";
+    setEngine(next);
+    try {
+      saveFileSearchEngine(next);
+    } catch {
+      toast.warning("已切换检索引擎，本次选择未能保存");
+    }
+  };
+  const indexQuery = useQuery({
+    queryKey: ["native-file-index"],
+    queryFn: () => fileCommandData(commands.getFileIndexStatus(false)),
+    enabled: local,
+    refetchInterval: (query) => query.state.data?.building ? 1200 : 10000,
+    retry: false,
+  });
   const everythingQuery = useQuery({
+    enabled: !local,
     queryKey: everythingStatusQueryKey,
     queryFn: () => fileCommandData(commands.getEverythingStatus(false)),
     retry: false,
   });
 
-  useEffect(() => observeEverythingStatus(queryClient), [queryClient]);
+  useEffect(() => local ? undefined : observeEverythingStatus(queryClient), [local, queryClient]);
   const drives = useMemo(() => drivesQuery.data ?? [], [drivesQuery.data]);
   const disks = drives.filter((d) => d.kind === "disk" || d.kind === "wsl");
   const searchDrive = disks.find((drive) => drive.id === searchScope);
@@ -218,7 +242,7 @@ export function FileManagerPage() {
   };
 
   const directoryQuery = useQuery({
-    ...directoryListing(location?.directoryRef ?? ""),
+    ...directoryListing(location?.directoryRef ?? "", sort, showHidden),
     enabled: !!location,
   });
   const nextColumn =
@@ -228,7 +252,7 @@ export function FileManagerPage() {
           (item) => item.entryRef === column.entryRef && item.isDirectory && (showHidden || !item.isHidden),
         );
   const nextQuery = useQuery({
-    ...directoryListing(nextColumn?.entryRef ?? ""),
+    ...directoryListing(nextColumn?.entryRef ?? "", sort, showHidden),
     enabled: !!nextColumn,
   });
 
@@ -311,54 +335,80 @@ export function FileManagerPage() {
   const activeDirectoryRef = location?.directoryRef;
   const everythingStatus = everythingQuery.data;
   const everythingReady = everythingStatus?.canSearch === true;
-  const canSearch = !!searchFolder || wslSearch || everythingReady;
+  const canSearch = !!searchFolder || wslSearch || local || everythingReady;
+  const index = indexQuery.data;
+  const localRevision = local && !searchFolder && !wslSearch ? index?.revision : undefined;
+  const localLabel = indexQuery.error ? fileErrorMessage(indexQuery.error)
+    : !index ? "正在加载本地索引…"
+    : `本地索引 · ${index.building ? "构建中 · " : ""}${index.indexed.toLocaleString()} 项${index.skipped ? ` · ${index.skipped} 个目录未完整读取` : ""}`;
   const searchIndexLabel = everythingReady
     ? `Everything${everythingStatus?.version ? ` ${everythingStatus.version}` : ""} 服务已就绪`
     : (everythingStatus?.message ?? "正在检测 Everything…");
   const statusBarPortals = statusBarTargets ? (
     <>
       {createPortal(
-        <div className="file-everything-status" data-ready={everythingReady ? "true" : undefined}>
-          {everythingStatus?.availability === "checking" ||
-          everythingStatus?.availability === "starting" ||
-          everythingStatus?.availability === "databaseLoading" ? (
-            <LoaderCircle className="is-spinning" size={13} aria-hidden="true" />
-          ) : everythingReady ? (
-            <span className="file-everything-status__dot" aria-hidden="true" />
-          ) : (
-            <CircleAlert size={13} aria-hidden="true" />
-          )}
-          <span role="status" aria-live="polite">
-            {searchIndexLabel}
-          </span>
-          {!everythingReady && everythingStatus?.cleanupWarning && <small>{everythingStatus.cleanupWarning}</small>}
-          {!everythingReady && (
+        <div className="file-everything-status" data-ready={(local ? index && !index.building && !index.warning : everythingReady) ? "true" : undefined}>
+          {local ? (
             <>
-              <button
-                className="button button--secondary file-status-action"
-                type="button"
-                disabled={everythingStatus?.canRetry === false}
-                onClick={() => {
-                  void fileCommandData(commands.retryEverythingConnection())
-                    .then(() => queryClient.invalidateQueries({ queryKey: ["everything-status"] }))
-                    .catch((error) => toast.error(fileErrorMessage(error)));
-                }}
-              >
-                重新检测
-              </button>
-              <button
-                className="button button--primary file-status-action"
-                type="button"
-                onClick={() => {
-                  void fileCommandData(commands.openEverythingDownloadPage()).catch((error) =>
-                    toast.error(fileErrorMessage(error)),
-                  );
-                }}
-              >
-                安装服务
+              {index?.building ? <LoaderCircle className="is-spinning" size={13} aria-hidden="true" /> :
+                index?.warning || indexQuery.error ? <CircleAlert size={13} aria-hidden="true" /> :
+                <span className="file-everything-status__dot" aria-hidden="true" />}
+              <span role="status">{localLabel}</span>
+              {index?.warning && <small title={index.warning}>{index.warning}</small>}
+              <button type="button" className="button button--secondary file-status-action" disabled={index?.building}
+                onClick={() => void fileCommandData(commands.getFileIndexStatus(true))
+                  .then(() => indexQuery.refetch()).catch((error) => toast.error(fileErrorMessage(error)))}>
+                重建索引
               </button>
             </>
+          ) : (
+            <>
+                {everythingStatus?.availability === "checking" ||
+                everythingStatus?.availability === "starting" ||
+                everythingStatus?.availability === "databaseLoading" ? (
+                  <LoaderCircle className="is-spinning" size={13} aria-hidden="true" />
+                ) : everythingReady ? (
+                  <span className="file-everything-status__dot" aria-hidden="true" />
+                ) : (
+                  <CircleAlert size={13} aria-hidden="true" />
+                )}
+                <span role="status" aria-live="polite">
+                  {searchIndexLabel}
+                </span>
+                {!everythingReady && everythingStatus?.cleanupWarning && <small>{everythingStatus.cleanupWarning}</small>}
+                {!everythingReady && (
+                  <>
+                    <button
+                      className="button button--secondary file-status-action"
+                      type="button"
+                      disabled={everythingStatus?.canRetry === false}
+                      onClick={() => {
+                        void fileCommandData(commands.retryEverythingConnection())
+                          .then(() => queryClient.invalidateQueries({ queryKey: ["everything-status"] }))
+                          .catch((error) => toast.error(fileErrorMessage(error)));
+                      }}
+                    >
+                      重新检测
+                    </button>
+                    <button
+                      className="button button--primary file-status-action"
+                      type="button"
+                      onClick={() => {
+                        void fileCommandData(commands.openEverythingDownloadPage()).catch((error) =>
+                          toast.error(fileErrorMessage(error)),
+                        );
+                      }}
+                    >
+                      安装服务
+                    </button>
+                  </>
+                )}
+            </>
           )}
+          <button className="button button--secondary file-status-action" type="button"
+            onClick={switchEngine}>
+            {local ? "切换到 Everything" : "切换到本地索引"}
+          </button>
         </div>,
         statusBarTargets.left,
         "file-manager-everything-status",
@@ -570,7 +620,7 @@ export function FileManagerPage() {
       const requestSequence = searchRequestSequenceRef.current + 1;
       searchRequestSequenceRef.current = requestSequence;
       try {
-        const request: SearchEverythingFilesRequest = {
+        const request: FileSearchRequest = {
           query,
           driveIds: searchFolder || wslSearch || searchScope === "all" ? [] : [searchScope],
           regex: searchRegex,
@@ -584,14 +634,12 @@ export function FileManagerPage() {
           (wslSearch ? (await queryClient.fetchQuery(driveScope(searchScope))).rootRef : null);
         if (requestSequence !== searchRequestSequenceRef.current) return;
         folderRequest.current = folderRef;
-        const response = folderRef
-          ? await fileCommandData(commands.searchFileFolder(folderRef, request))
-          : await fileCommandData(commands.searchEverythingFiles(request));
+        const response = await fileCommandData(commands.searchFiles(engine, folderRef, request));
         if (!response) return;
         // A slower page must never replace a newer query/page.  This also makes
         // repeated "加载更多" clicks safe while the previous request is in
         // flight.
-        if (!acceptsEverythingResponse(requestSequence, searchRequestSequenceRef.current)) return;
+        if (!acceptsSearchResponse(requestSequence, searchRequestSequenceRef.current)) return;
         setSearchResponse((previous) =>
           append && previous
             ? {
@@ -602,17 +650,18 @@ export function FileManagerPage() {
             : response,
         );
       } catch (error) {
-        if (!acceptsEverythingResponse(requestSequence, searchRequestSequenceRef.current)) return;
+        if (!acceptsSearchResponse(requestSequence, searchRequestSequenceRef.current)) return;
         if (!append) setSearchResponse(null);
         setSearchError(fileErrorMessage(error));
       } finally {
-        if (acceptsEverythingResponse(requestSequence, searchRequestSequenceRef.current)) {
+        if (acceptsSearchResponse(requestSequence, searchRequestSequenceRef.current)) {
           setSearchLoading(false);
         }
       }
     },
     [
       canSearch,
+      engine,
       queryClient,
       wslSearch,
       searchFolder,
@@ -639,17 +688,15 @@ export function FileManagerPage() {
       () => {
         void submitSearch();
       },
-      wslSearch ? 400 : EVERYTHING_SEARCH_DEBOUNCE_MS,
+      wslSearch ? 400 : SEARCH_DEBOUNCE_MS,
     );
     return () => {
       searchRequestSequenceRef.current += 1;
       window.clearTimeout(searchTimer.current);
-      if (folderRequest.current) {
-        void commands.searchFileFolder(folderRequest.current, null).catch(() => undefined);
-        folderRequest.current = null;
-      }
+      void commands.searchFiles(engine, folderRequest.current, null).catch(() => undefined);
+      folderRequest.current = null;
     };
-  }, [canSearch, searchDraft, submitSearch, wslSearch]);
+  }, [canSearch, engine, localRevision, searchDraft, submitSearch, wslSearch]);
 
   const chooseSearchResult = (result: FileSearchResult) =>
     void openLocation(result.driveId, result.isDirectory ? result.displayPath : result.parentPath);
@@ -730,14 +777,23 @@ export function FileManagerPage() {
     entry: DirectoryEntry,
     action: Exclude<FileEntryAction, { action: "deletePermanently" }>,
   ) => {
-    const notice = action.action === "archive" ? { id: toast.loading("正在压缩 " + entry.name) } : undefined;
+    const notice = action.action === "openTerminal"
+      ? undefined
+      : { id: toast.loading((action.action === "archive" ? "正在压缩 " : "正在解压 ") + entry.name) };
     try {
       await fileCommandData(commands.runFileEntryAction(entry.entryRef, action));
       if (action.action === "archive") {
         await refreshDirectories();
         toast.success("已创建 " + entry.name + "." + action.format, notice);
+      } else if (action.action === "extract") {
+        await refreshDirectories();
+        toast.success("已解压 " + entry.name, notice);
       }
     } catch (error) {
+      if (notice && error instanceof FileManagerCommandError && error.detail.code === "file.picker_cancelled") {
+        toast.dismiss(notice.id);
+        return;
+      }
       toast.error(fileErrorMessage(error), notice);
     }
   };
@@ -817,7 +873,9 @@ export function FileManagerPage() {
                             ? "在“" + searchFolder.name + "”及其子文件夹中搜索"
                             : wslSearch
                               ? "在 WSL 中搜索文件和文件夹"
-                              : everythingReady
+                              : local
+                                ? "本地索引检索（Ctrl+K）"
+                                : everythingReady
                                 ? "Everything 文件检索（Ctrl+K）"
                                 : "等待 Everything 就绪"
                         }
@@ -929,7 +987,7 @@ export function FileManagerPage() {
                         <DropdownMenuRadioGroup
                           value={searchFileType ?? "all"}
                           onValueChange={(value) => {
-                            const nextFileType = value === "all" ? null : (value as EverythingFileType);
+                            const nextFileType = value === "all" ? null : (value as FileSearchType);
                             setSearchFileType(nextFileType);
                             if (nextFileType) setSearchRegex(false);
                           }}
@@ -1086,6 +1144,10 @@ export function FileManagerPage() {
                     </div>
                   </header>
                   <FileSearchResults
+                    key={searchResponse?.offset ?? 0}
+                    native={local && !searchFolder && !wslSearch}
+                    building={index?.building === true}
+                    onPreviousWindow={() => void submitSearch(undefined, Math.max(0, (searchResponse?.offset ?? 0) - SEARCH_WINDOW_ITEMS))}
                     scoped={!!searchFolder}
                     wsl={wslSearch}
                     response={searchResponse}
@@ -1094,7 +1156,7 @@ export function FileManagerPage() {
                     onRetry={() =>
                       void submitSearch(
                         undefined,
-                        searchResponse?.items.length ? nextEverythingOffset(searchResponse) : 0,
+                        searchResponse?.items.length ? nextSearchOffset(searchResponse) : 0,
                         Boolean(searchResponse?.items.length),
                       )
                     }
@@ -1106,8 +1168,8 @@ export function FileManagerPage() {
                     }}
                     onSelect={chooseSearchResult}
                     onLoadMore={() => {
-                      if (!searchResponse || !canLoadMoreEverything(searchResponse, searchLoading)) return;
-                      void submitSearch(undefined, nextEverythingOffset(searchResponse), true);
+                      if (!searchResponse || searchLoading || !searchResponse.hasMore) return;
+                      void submitSearch(undefined, nextSearchOffset(searchResponse), canAppendSearchPage(searchResponse, false));
                     }}
                   />
                 </section>

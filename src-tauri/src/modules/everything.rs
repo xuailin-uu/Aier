@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use super::file_search::{MAX_SEARCH_PAGE_SIZE, file_extensions, validate_search_request};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,16 +13,14 @@ use tokio::sync::{Mutex, oneshot};
 #[cfg(feature = "desktop")]
 use crate::contracts::EverythingStatusChanged;
 use crate::contracts::{
-    EverythingAvailability, EverythingFileType, EverythingServiceState, EverythingStatus,
-    EverythingTransport, FileSearchResponse, FileSearchResult, SearchEverythingFilesRequest,
+    EverythingAvailability, EverythingServiceState, EverythingStatus, EverythingTransport,
+    FileSearchRequest, FileSearchResponse, FileSearchResult, FileSearchType,
 };
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::platform::windows::everything::{
     self, Inspection, Installation, RawSearchResponse, SearchOptions,
 };
 
-const MAX_QUERY_UTF16_UNITS: usize = 1_024;
-const MAX_SEARCH_PAGE_SIZE: u16 = 256;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const STARTUP_RETRY_DELAYS: &[Duration] = &[
     Duration::from_millis(100),
@@ -253,7 +251,7 @@ impl EverythingSearchService {
 
     pub async fn search(
         &self,
-        request: SearchEverythingFilesRequest,
+        request: FileSearchRequest,
         available_drive_ids: Vec<String>,
     ) -> AppResult<FileSearchResponse> {
         validate_search_request(&request, &available_drive_ids)?;
@@ -536,9 +534,10 @@ impl EverythingSearchService {
     }
 
     fn mark_ipc_lost(&self, detail: &str) {
+        let service_state = self.state.read().service_state;
         self.set_status(status_with(
             EverythingAvailability::ClientStopped,
-            self.state.read().service_state,
+            service_state,
             EverythingTransport::None,
             None,
             true,
@@ -594,53 +593,6 @@ fn is_supported_version(version: &str) -> bool {
     }
 }
 
-fn validate_search_request(
-    request: &SearchEverythingFilesRequest,
-    available_drive_ids: &[String],
-) -> AppResult<()> {
-    if request.query.trim().is_empty() {
-        return Err(
-            AppErrorDto::new("everything.query_invalid", "请输入至少 1 个字符").with_field("query"),
-        );
-    }
-    if request.query.encode_utf16().count() > MAX_QUERY_UTF16_UNITS || request.query.contains('\0')
-    {
-        return Err(
-            AppErrorDto::new("everything.query_invalid", "搜索关键词无效或过长")
-                .with_field("query"),
-        );
-    }
-    if request.regex && request.file_type.is_some() {
-        return Err(AppErrorDto::new(
-            "everything.filter_conflict",
-            "正则表达式不能与文件类型过滤同时启用",
-        )
-        .with_field("fileType"));
-    }
-    if request.limit == 0 || request.limit > MAX_SEARCH_PAGE_SIZE {
-        return Err(AppErrorDto::new(
-            "everything.limit_invalid",
-            "单页搜索结果必须在 1 到 256 条之间",
-        )
-        .with_field("limit"));
-    }
-    let available = available_drive_ids
-        .iter()
-        .map(|id| id.to_ascii_uppercase())
-        .collect::<HashSet<_>>();
-    if request.drive_ids.iter().any(|id| {
-        id.len() != 1
-            || !id.as_bytes()[0].is_ascii_alphabetic()
-            || !available.contains(&id.to_ascii_uppercase())
-    }) {
-        return Err(
-            AppErrorDto::new("everything.drive_invalid", "搜索盘符不存在或当前不可用")
-                .with_field("driveIds"),
-        );
-    }
-    Ok(())
-}
-
 fn scoped_query(query: &str, drive_ids: &[String]) -> String {
     if drive_ids.is_empty() {
         return query.trim().to_string();
@@ -653,24 +605,10 @@ fn scoped_query(query: &str, drive_ids: &[String]) -> String {
     format!("<{drives}> {}", query.trim())
 }
 
-fn with_file_type_filter(query: String, file_type: Option<&EverythingFileType>) -> String {
+fn with_file_type_filter(query: String, file_type: Option<&FileSearchType>) -> String {
     match file_type {
         None => query,
         Some(kind) => format!("{query} ext:{}", file_extensions(kind)),
-    }
-}
-
-pub(crate) fn file_extensions(file_type: &EverythingFileType) -> &'static str {
-    match file_type {
-        EverythingFileType::Document => "doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp",
-        EverythingFileType::Image => "jpg;jpeg;png;gif;bmp;webp;svg;ico;tif;tiff;heic;avif",
-        EverythingFileType::Audio => "mp3;wav;flac;aac;m4a;ogg;wma;opus",
-        EverythingFileType::Video => "mp4;mkv;avi;mov;wmv;webm;m4v;mpeg;mpg",
-        EverythingFileType::Code => {
-            "c;h;cpp;hpp;cs;java;kt;kts;go;rs;py;js;jsx;ts;tsx;vue;svelte;html;htm;css;scss;less;json;yaml;yml;toml;xml;sql;sh;ps1;bat;cmd"
-        }
-        EverythingFileType::Archive => "zip;7z;rar;tar;gz;bz2;xz;tgz",
-        EverythingFileType::Executable => "exe;msi;com;scr;appx;msix",
     }
 }
 
@@ -768,8 +706,8 @@ mod tests {
         service.wait_for_shutdown().await;
     }
 
-    fn search_request(query: &str) -> SearchEverythingFilesRequest {
-        SearchEverythingFilesRequest {
+    fn search_request(query: &str) -> FileSearchRequest {
+        FileSearchRequest {
             query: query.to_string(),
             drive_ids: vec!["c".to_string()],
             regex: false,
@@ -794,7 +732,8 @@ mod tests {
         assert!(validate_search_request(&search_request("报告"), &["C".to_string()]).is_ok());
         assert!(validate_search_request(&search_request("x"), &["D".to_string()]).is_err());
 
-        let mut too_long = search_request(&"a".repeat(MAX_QUERY_UTF16_UNITS + 1));
+        let mut too_long =
+            search_request(&"a".repeat(crate::modules::file_search::MAX_QUERY_UTF16_UNITS + 1));
         assert!(validate_search_request(&too_long, &["C".to_string()]).is_err());
         too_long = search_request("valid");
         too_long.limit = MAX_SEARCH_PAGE_SIZE + 1;
@@ -813,7 +752,7 @@ mod tests {
     #[test]
     fn adds_only_trusted_extension_filters() {
         assert_eq!(
-            with_file_type_filter("report".to_string(), Some(&EverythingFileType::Document)),
+            with_file_type_filter("report".to_string(), Some(&FileSearchType::Document)),
             "report ext:doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp"
         );
         assert_eq!(with_file_type_filter("report".to_string(), None), "report");
@@ -823,7 +762,7 @@ mod tests {
     fn rejects_combined_regex_and_file_type_filter() {
         let mut request = search_request("report.*");
         request.regex = true;
-        request.file_type = Some(EverythingFileType::Document);
+        request.file_type = Some(FileSearchType::Document);
         assert!(validate_search_request(&request, &["C".to_string()]).is_err());
     }
 

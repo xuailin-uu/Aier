@@ -21,8 +21,8 @@ const pane = (overrides: Partial<Parameters<typeof FileEntryPane>[0]> = {}) => r
   onRefresh: noop, tree: false, showHidden: false, revision: 0, ...overrides,
 })}</QueryClientProvider>);
 const response: FileSearchResponse = { requestId: "search", items: [{ ...entry, driveId: "D", parentPath: "D:\\fixture" }], totalCount: 2, offset: 0, hasMore: true, partial: false, elapsedMs: 2 };
-const search = (loading: boolean, error: string | null, result: FileSearchResponse | null) => renderToStaticMarkup(createElement(FileSearchResults, {
-  loading, error, response: result, onSelect: noop, onLoadMore: noop, onRetry: noop, onClear: noop,
+const search = (loading: boolean, error: string | null, result: FileSearchResponse | null, native = false) => renderToStaticMarkup(createElement(FileSearchResults, {
+  native, building: native, onPreviousWindow: noop, loading, error, response: result, onSelect: noop, onLoadMore: noop, onRetry: noop, onClear: noop,
 }));
 
 describe("directory toolbar", () => {
@@ -77,6 +77,19 @@ describe("file manager recoverable feedback", () => {
     expect(html).toContain('role="option"');
     expect(html).toContain('aria-selected="true"');
     expect(html).toContain(entry.displayPath);
+  });
+  it("distinguishes a local partial query from a definitive empty result", () => {
+    expect(search(true, null, null, true)).toContain("正在检索本地索引");
+    const html = search(false, null, { ...response, items: [], totalCount: 0, partial: true }, true);
+    expect(html).toContain("后台构建完成后将自动刷新");
+    expect(html).not.toContain("没有匹配项目");
+  });
+  it("retains a continuation beyond the native result window", () => {
+    const html = search(false, null, {
+      ...response, items: Array(10240).fill(response.items[0]), totalCount: 31000, offset: 10240,
+    }, true);
+    expect(html).toContain("进入下一组结果");
+    expect(html).toContain("上一组");
   });
   it("keeps the result viewport mounted while loading another page", () => {
     const html = search(true, null, response);

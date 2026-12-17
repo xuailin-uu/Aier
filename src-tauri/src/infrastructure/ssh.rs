@@ -1409,6 +1409,7 @@ impl SshRemoteFiles {
                     let is_symlink = entry.attributes.is_symlink();
                     let is_directory = entry.attributes.is_directory() && !is_symlink;
                     entries.push(DirectoryEntry {
+                        created_at: None,
                         entry_ref: join_remote_path(&canonical, &entry.name),
                         is_hidden: entry.name.starts_with('.'),
                         name: entry.name,

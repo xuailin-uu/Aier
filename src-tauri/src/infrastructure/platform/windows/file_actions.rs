@@ -301,9 +301,21 @@ pub(crate) fn archive(path: &Path, format: FileArchiveFormat, op: &Operation) ->
     op.check()?;
     // Pass a relative source after --, never an option or @list file. The
     // output is a fresh sibling, so no partial archive is ever published.
+    command.current_dir(parent).arg(Path::new(".").join(name));
+    run_archive_tool(&mut command, op)?;
+    tempfile::TempPath::from_path(archive)
+        .persist_noclobber(target)
+        .map_err(|_| {
+            AppErrorDto::new(
+                "file.archive_save",
+                "无法保存压缩包，请确认目标可写且没有同名文件",
+            )
+        })?;
+    Ok(())
+}
+
+fn run_archive_tool(command: &mut Command, op: &Operation) -> AppResult<()> {
     let mut child = command
-        .current_dir(parent)
-        .arg(Path::new(".").join(name))
         .env_remove("RAR")
         .env_remove("TAR_OPTIONS")
         .stdin(Stdio::null())
@@ -313,7 +325,7 @@ pub(crate) fn archive(path: &Path, format: FileArchiveFormat, op: &Operation) ->
         .spawn()
         .app_error(
             "file.archive_tool",
-            "无法启动压缩程序，请检查 Windows tar 或 WinRAR",
+            "无法启动归档程序，请检查 Windows tar 或 WinRAR",
         )?;
     loop {
         let status = op.check().and_then(|()| {
@@ -326,7 +338,7 @@ pub(crate) fn archive(path: &Path, format: FileArchiveFormat, op: &Operation) ->
             Ok(Some(_)) => {
                 return Err(AppErrorDto::new(
                     "file.archive_failed",
-                    "压缩未完成，请检查文件占用、读取权限和磁盘空间",
+                    "归档操作失败，请检查格式、加密状态、权限和磁盘空间",
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
@@ -337,15 +349,63 @@ pub(crate) fn archive(path: &Path, format: FileArchiveFormat, op: &Operation) ->
             }
         }
     }
+    op.check()
+}
+
+pub(crate) fn extract(path: &Path, target: &Path, op: &Operation) -> AppResult<()> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| AppErrorDto::new("file.invalid_parent", "没有可用的父目录"))?;
+    let staging = tempfile::Builder::new()
+        .prefix(".toolbox-extract-")
+        .tempdir_in(parent)
+        .app_error("file.archive_access", "无法创建解压目录")?;
+    // Keep bsdtar's default traversal and symlink protections. Never enable -P.
+    let mut command = Command::new(system32().join("tar.exe"));
+    command
+        .current_dir(staging.path())
+        .args(["--no-same-owner", "--no-same-permissions", "-k", "-xf"])
+        .arg(path);
+    run_archive_tool(&mut command, op)?;
+    verify_extracted(staging.path(), op)?;
     op.check()?;
-    tempfile::TempPath::from_path(archive)
-        .persist_noclobber(target)
-        .map_err(|_| {
-            AppErrorDto::new(
-                "file.archive_save",
-                "无法保存压缩包，请确认目标可写且没有同名文件",
-            )
-        })?;
+    // Windows rename refuses to replace an existing directory.
+    std::fs::rename(staging.path(), target).app_error(
+        "file.extract_save",
+        "无法保存解压目录，请检查权限或同名项目",
+    )
+}
+
+fn verify_extracted(root: &Path, op: &Operation) -> AppResult<()> {
+    use std::os::windows::fs::MetadataExt;
+    let mut stack =
+        vec![std::fs::read_dir(root).app_error("file.extract_read", "无法检查解压目录")?];
+    while let Some(entries) = stack.last_mut() {
+        op.check()?;
+        let Some(entry) = entries.next() else {
+            stack.pop();
+            continue;
+        };
+        let entry = entry.app_error("file.extract_read", "无法检查解压条目")?;
+        let metadata = entry
+            .metadata()
+            .app_error("file.extract_read", "无法检查解压条目")?;
+        if metadata.file_attributes()
+            & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0
+            != 0
+        {
+            return Err(AppErrorDto::new(
+                "file.extract_link",
+                "压缩包包含链接，已取消解压",
+            ));
+        }
+        if metadata.is_dir() {
+            stack.push(
+                std::fs::read_dir(entry.path())
+                    .app_error("file.extract_read", "无法检查解压目录")?,
+            );
+        }
+    }
     Ok(())
 }
 

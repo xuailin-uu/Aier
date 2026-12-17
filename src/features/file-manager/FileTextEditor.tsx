@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { FileMarkupPreview, MarkupToggle, supportsMarkup } from "../../components/editors/FileMarkupPreview";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { LoaderCircle, Redo2, Save, Search, Undo2, X } from "lucide-react";
+import { Info, LoaderCircle, Redo2, Save, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -8,6 +9,7 @@ import {
   type TextCodeEditorHandle,
 } from "../../components/editors";
 import {
+  Glimpse, GlimpseTrigger, GlimpseContent,
   severeToastClassName,
   showSaveSuccessToast,
 } from "../../components/ui";
@@ -19,15 +21,18 @@ import type {
 import { commands } from "../../lib/ipc/bindings";
 import { fileCommandData, fileErrorMessage } from "./ipc";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
+import { FileManagerIcon } from "./FileManagerIcon";
+import { formatFileSize, formatModifiedAt } from "./model";
 
 type EditorStatus = "saved" | "dirty" | "saving" | "error";
 
 type FileTextEditorProps = {
   entry: DirectoryEntry;
+  revealButton: ReactNode;
   onSaved: (entryRef: string, response: SaveTextFileResponse) => void;
 };
 
-export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
+export function FileTextEditor({ entry, onSaved, revealButton }: FileTextEditorProps) {
   const editorRef = useRef<TextCodeEditorHandle>(null);
   const contentRef = useRef("");
   const savedContentRef = useRef("");
@@ -37,6 +42,7 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
   const saveTaskRef = useRef<Promise<void> | null>(null);
   const [discardGeneration, setDiscardGeneration] = useState(0);
   const [status, setStatus] = useState<EditorStatus>("saved");
+  const [preview, setPreview] = useState(() => supportsMarkup(entry.name));
   const [searchOpen, setSearchOpen] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -109,28 +115,47 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
     finally { saveTaskRef.current = null; }
   }, [entry.entryRef, entry.name, onSaved]);
 
-  const statusLabel = !textQuery.data ? (textQuery.isError ? "读取失败" : "正在读取…") : status === "dirty"
-    ? "有未保存更改"
+  const statusLabel = !textQuery.data ? (textQuery.isError ? "读取失败" : "读取中") : status === "dirty"
+    ? "未保存"
     : status === "saving"
-      ? "正在保存…"
+      ? "保存中"
       : status === "error"
         ? "保存失败"
         : "已保存";
 
   return (
     <div className="file-text-editor">
-      <div className="file-text-editor__toolbar">
-        <span role="status" aria-live="polite" data-status={status}>{statusLabel}</span>
-        <div>
-          <button className="icon-button" type="button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={!editorReady || !historyState.canUndo} onClick={() => editorRef.current?.undo()}><Undo2 size={16} /></button>
-          <button className="icon-button" type="button" title="重做（Ctrl+Y）" aria-label="重做" disabled={!editorReady || !historyState.canRedo} onClick={() => editorRef.current?.redo()}><Redo2 size={16} /></button>
+      <header className="file-preview-header file-text-editor__toolbar">
+        <FileManagerIcon entry={entry} size={24} />
+        <div className="file-preview-header__identity">
+          <strong title={entry.name}>{entry.name}</strong>
+          <span className="file-text-editor__badge" role="status" aria-live="polite"
+            data-status={textQuery.data ? status : textQuery.isError ? "error" : "loading"}>{statusLabel}</span>
+          <Glimpse openDelay={120} closeDelay={120}>
+            <GlimpseTrigger asChild>
+              <button className="icon-button" type="button" aria-label="文件信息"><Info size={15} /></button>
+            </GlimpseTrigger>
+            <GlimpseContent align="start" aria-label="文件属性">
+              <dl className="file-text-editor__info">
+                <dt>路径</dt><dd>{entry.displayPath}</dd>
+                <dt>大小</dt><dd>{formatFileSize(entry.sizeBytes)}</dd>
+                <dt>创建日期</dt><dd>{formatModifiedAt(entry.createdAt ?? null)}</dd>
+                <dt>修改日期</dt><dd>{formatModifiedAt(entry.modifiedAt)}</dd>
+              </dl>
+            </GlimpseContent>
+          </Glimpse>
+        </div>
+        <div className="file-text-editor__actions">
+          {supportsMarkup(entry.name) && <MarkupToggle preview={preview} toggle={() => setPreview(!preview)} />}
+          <button className="icon-button" type="button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={preview || !editorReady || !historyState.canUndo} onClick={() => editorRef.current?.undo()}><Undo2 size={16} /></button>
+          <button className="icon-button" type="button" title="重做（Ctrl+Y）" aria-label="重做" disabled={preview || !editorReady || !historyState.canRedo} onClick={() => editorRef.current?.redo()}><Redo2 size={16} /></button>
           <button
             className="icon-button"
             type="button"
             title={searchOpen ? "关闭搜索" : "搜索和替换（Ctrl+F）"}
             aria-label={searchOpen ? "关闭搜索" : "搜索和替换"}
             aria-expanded={searchOpen}
-            disabled={!editorReady}
+            disabled={preview || !editorReady}
             onClick={() => editorRef.current?.openSearch()}
           >
             {searchOpen ? <X size={16} /> : <Search size={16} />}
@@ -138,11 +163,12 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
           <button className="icon-button" type="button" title="保存（Ctrl+S）" aria-label="保存" disabled={!editorReady || (status !== "dirty" && status !== "error")} onClick={() => void save()}>
             {status === "saving" ? <LoaderCircle className="is-spinning" size={16} /> : <Save size={16} />}
           </button>
+          {revealButton}
         </div>
-      </div>
+      </header>
       <div className="file-text-editor__surface">
         {textQuery.data && (
-          <div className="file-text-editor__codemirror">
+          <div className="file-text-editor__codemirror" hidden={preview}>
             <TextCodeEditor
               appearance="document"
               preserveLineEndings
@@ -165,6 +191,8 @@ export function FileTextEditor({ entry, onSaved }: FileTextEditorProps) {
             />
           </div>
         )}
+        {textQuery.data && preview && <FileMarkupPreview name={entry.name}
+          content={revisionRef.current ? contentRef.current : textQuery.data.content} />}
         {textQuery.isPending && (
           <div className="file-preview-placeholder" role="status">
             <LoaderCircle className="is-spinning" size={24} />

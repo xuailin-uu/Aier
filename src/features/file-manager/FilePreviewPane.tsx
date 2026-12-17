@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   Table,
@@ -68,13 +68,26 @@ export function FilePreviewPane({
     );
   }
 
+  const editing = !previewQuery.isError && (previewQuery.data?.kind === "text" || previewQuery.data?.kind === "webpage");
+  const revealButton = (
+    <button
+      className="icon-button"
+      type="button"
+      title="在资源管理器中定位"
+      aria-label="在资源管理器中定位"
+      onClick={reveal}
+    >
+      <ExternalLink size={16} />
+    </button>
+  );
+
   return (
     <section className="file-preview-pane" aria-label={`${entry.name} 预览`}>
-      <header className="file-preview-header">
+      {!editing && <header className="file-preview-header">
         <FileManagerIcon entry={entry} size={24} />
         <div className="file-preview-header__identity">
           <strong
-            title={`${entry.displayPath}\n${formatFileSize(entry.sizeBytes)} · ${formatModifiedAt(entry.modifiedAt)}`}
+            title={`${entry.displayPath}\n${formatFileSize(entry.sizeBytes)} · ${formatModifiedAt(entry.createdAt ?? null)}`}
           >
             {entry.name}
           </strong>
@@ -87,24 +100,16 @@ export function FilePreviewPane({
             </dt>
             <dd>{formatFileSize(entry.sizeBytes)}</dd>
           </div>
-          <div title="修改时间">
+          <div title="创建日期">
             <dt>
               <Clock3 size={13} aria-hidden="true" />
-              <span>修改时间</span>
+              <span>创建日期</span>
             </dt>
-            <dd>{formatModifiedAt(entry.modifiedAt)}</dd>
+            <dd>{formatModifiedAt(entry.createdAt ?? null)}</dd>
           </div>
         </dl>
-        <button
-          className="icon-button"
-          type="button"
-          title="在资源管理器中定位"
-          aria-label="在资源管理器中定位"
-          onClick={reveal}
-        >
-          <ExternalLink size={16} />
-        </button>
-      </header>
+        {revealButton}
+      </header>}
       <div className="file-preview-content">
         {entry.isDirectory ? (
           <div className="file-preview-placeholder">
@@ -131,7 +136,7 @@ export function FilePreviewPane({
             </button>
           </div>
         ) : (
-          <PreviewBody preview={previewQuery.data} entry={entry} onEntrySaved={onEntrySaved} />
+          <PreviewBody revealButton={revealButton} preview={previewQuery.data} entry={entry} onEntrySaved={onEntrySaved} />
         )}
       </div>
     </section>
@@ -139,10 +144,12 @@ export function FilePreviewPane({
 }
 
 function PreviewBody({
+  revealButton,
   preview,
   entry,
   onEntrySaved,
 }: {
+  revealButton: ReactNode;
   preview: FilePreview;
   entry: DirectoryEntry;
   onEntrySaved: (entryRef: string, response: SaveTextFileResponse) => void;
@@ -150,7 +157,7 @@ function PreviewBody({
   switch (preview.kind) {
     case "webpage":
     case "text":
-      return <FileTextEditor key={entry.entryRef} entry={entry} onSaved={onEntrySaved} />;
+      return <FileTextEditor key={entry.entryRef} entry={entry} onSaved={onEntrySaved} revealButton={revealButton} />;
     case "officeText":
       return (
         <article key={entry.entryRef} className="file-office-preview">

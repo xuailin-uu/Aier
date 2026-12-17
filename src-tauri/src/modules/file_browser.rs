@@ -2,6 +2,7 @@ pub(crate) mod actions;
 #[cfg(any(feature = "desktop", test))]
 pub(crate) mod media;
 mod office;
+mod paging;
 #[cfg(windows)]
 mod wsl_search;
 
@@ -54,6 +55,8 @@ pub struct FileBrowserService {
     folder_search: Arc<Mutex<CancellationToken>>,
     scopes: Arc<RwLock<HashMap<String, DirectoryScopeState>>>,
     entries: Arc<RwLock<EntryRegistry>>,
+    pages: Arc<Mutex<paging::PageCache>>,
+    pub(crate) bin_page: Arc<Mutex<Option<(String, Vec<crate::contracts::RecycleBinItem>)>>>,
     recoveries: Arc<RwLock<HashMap<String, RecoveryHandle>>>,
 }
 
@@ -104,6 +107,8 @@ impl FileBrowserService {
             folder_search: Arc::default(),
             scopes: Arc::default(),
             entries: Arc::default(),
+            pages: Arc::default(),
+            bin_page: Arc::default(),
             recoveries: Arc::default(),
         }
     }
@@ -298,6 +303,7 @@ impl FileBrowserService {
     }
 
     fn clear_scope_handles(&self, scope_ids: &HashSet<String>) {
+        self.pages.lock().clear_scopes(scope_ids);
         let mut entries = self.entries.write();
         entries
             .by_ref
@@ -566,22 +572,101 @@ impl FileBrowserService {
                 truncated: false,
             });
         }
+        let file = fs::File::open(&path).app_error("file.preview_failed", "无法打开文件预览")?;
+        Self::decode_preview(file, extension, MAX_TEXT_PREVIEW_BYTES)
+    }
+
+    // A chat scope authorizes this handle only, never a path lookup or a writable entry reference.
+    pub(crate) fn preview_scoped_file(name: &Path, file: fs::File) -> AppResult<FilePreview> {
+        let extension = name
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        Self::decode_preview(file, extension, MAX_TEXT_FILE_BYTES)
+    }
+
+    fn decode_preview(
+        file: fs::File,
+        extension: String,
+        text_limit: u64,
+    ) -> AppResult<FilePreview> {
+        let size = file
+            .metadata()
+            .app_error("file.metadata_failed", "无法读取文件属性")?
+            .len();
+        Self::decode_reader(file, extension, text_limit, size)
+    }
+
+    pub(crate) fn preview_snapshot(name: &str, bytes: Vec<u8>) -> AppResult<FilePreview> {
+        let extension = Path::new(name)
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let size = bytes.len() as u64;
+        // Unknown binary formats still have a useful byte view. Keep the rendered
+        // hex within the existing text preview budget, including offsets and spaces.
+        if preview_format(&extension).0 == FilePreviewKind::Unsupported {
+            use std::fmt::Write as _;
+            let mut text = String::new();
+            let mut shown = 0;
+            for chunk in bytes.chunks(16) {
+                if text.len() + 10 + 3 * chunk.len() > MAX_TEXT_PREVIEW_BYTES as usize {
+                    break;
+                }
+                if shown != 0 {
+                    text.push('\n');
+                }
+                let _ = write!(text, "{shown:08X} ");
+                for byte in chunk {
+                    let _ = write!(text, " {byte:02X}");
+                }
+                shown += chunk.len();
+            }
+            return Ok(FilePreview {
+                kind: FilePreviewKind::Text,
+                mime_type: Some("text/x-hex".into()),
+                text: Some(text),
+                data_url: None,
+                truncated: shown < bytes.len(),
+            });
+        }
+        Self::decode_reader(
+            std::io::Cursor::new(bytes),
+            extension,
+            MAX_TEXT_FILE_BYTES,
+            size,
+        )
+    }
+
+    fn decode_reader(
+        mut file: impl Read + Seek,
+        extension: String,
+        text_limit: u64,
+        size: u64,
+    ) -> AppResult<FilePreview> {
+        let (kind, mime_type) = preview_format(&extension);
         if kind == FilePreviewKind::OfficeText {
-            return office::preview(&path, &extension, metadata.len());
+            return office::preview(file, &extension, size);
         }
         if kind == FilePreviewKind::Text
-            || (kind == FilePreviewKind::Unsupported && metadata.len() <= MAX_TEXT_PREVIEW_BYTES)
+            || (kind == FilePreviewKind::Unsupported && size <= text_limit)
         {
-            let mut bytes = Vec::with_capacity(
-                usize::try_from(metadata.len().min(MAX_TEXT_PREVIEW_BYTES)).unwrap_or_default(),
-            );
-            fs::File::open(&path)
-                .app_error("file.preview_failed", "无法打开文件预览")?
-                .take(MAX_TEXT_PREVIEW_BYTES.saturating_add(1))
+            let mut bytes =
+                Vec::with_capacity(usize::try_from(size.min(text_limit)).unwrap_or_default());
+            (&mut file)
+                .take(text_limit.saturating_add(1))
                 .read_to_end(&mut bytes)
                 .app_error("file.preview_failed", "无法读取文件预览")?;
-            let truncated = bytes.len() as u64 > MAX_TEXT_PREVIEW_BYTES;
-            bytes.truncate(usize::try_from(MAX_TEXT_PREVIEW_BYTES).unwrap_or(usize::MAX));
+            let truncated = bytes.len() as u64 > text_limit;
+            bytes.truncate(usize::try_from(text_limit).unwrap_or(usize::MAX));
+            if truncated
+                && let Err(error) = std::str::from_utf8(&bytes)
+                && error.error_len().is_none()
+            {
+                bytes.truncate(error.valid_up_to());
+            }
             let content = bytes
                 .strip_prefix(&[0xef, 0xbb, 0xbf])
                 .unwrap_or(bytes.as_slice());
@@ -622,19 +707,19 @@ impl FileBrowserService {
         } else {
             MAX_BINARY_PREVIEW_BYTES
         };
-        if metadata.len() > limit {
+        if size > limit {
             return Err(AppErrorDto::new(
                 "file.preview_too_large",
                 if kind == FilePreviewKind::Spreadsheet {
                     "表格预览支持不超过 10 MB 的文件"
                 } else {
-                    "图片和 PDF 预览支持不超过 24 MB 的文件"
+                    "图片、PDF 和音视频内嵌预览支持不超过 24 MB 的文件"
                 },
             ));
         }
         let mut bytes = Vec::new();
-        fs::File::open(&path)
-            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
             .app_error("file.preview_failed", "无法读取文件预览")?;
         if bytes.len() as u64 > limit {
             return Err(AppErrorDto::new(
@@ -1200,6 +1285,7 @@ impl FileBrowserService {
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         let is_hidden = is_hidden_entry(&metadata, &name);
         Ok(DirectoryEntry {
+            created_at: metadata.created().ok().map(system_time_to_string),
             entry_ref: self.insert_entry(scope_id, path.clone())?,
             name,
             display_path: path.to_string_lossy().into_owned(),
@@ -1237,7 +1323,7 @@ fn provider_for(path: &Path) -> FileProviderKind {
     }
 }
 
-fn available_computer_drives() -> Vec<ComputerDrive> {
+pub(crate) fn available_computer_drives() -> Vec<ComputerDrive> {
     #[cfg(windows)]
     {
         use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};

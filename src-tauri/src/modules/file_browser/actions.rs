@@ -1,7 +1,5 @@
 use super::*;
-use crate::contracts::{
-    FileEntryAction, FileSearchResponse, FileSearchResult, SearchEverythingFilesRequest,
-};
+use crate::contracts::{FileEntryAction, FileSearchRequest, FileSearchResponse, FileSearchResult};
 use crate::tasks::{TaskRegistry, TaskState};
 use tokio::sync::Semaphore;
 
@@ -101,8 +99,9 @@ impl FileBrowserService {
         self.action_target(entry_ref).map(|(path, _)| path)
     }
 
-    pub(crate) async fn run_entry_action(
+    pub(crate) async fn run_entry_action<R: tauri::Runtime>(
         &self,
+        window: &tauri::Window<R>,
         entry_ref: String,
         action: FileEntryAction,
         tasks: TaskRegistry,
@@ -112,9 +111,37 @@ impl FileBrowserService {
         let permit = MUTATION.try_acquire().map_err(|_| {
             AppErrorDto::new("file.action_busy", "仍有文件操作正在进行，请稍后再试")
         })?;
+        let destination = if matches!(
+            action,
+            FileEntryAction::Extract {
+                choose_directory: true
+            }
+        ) {
+            use tauri_plugin_dialog::DialogExt;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            window
+                .dialog()
+                .file()
+                .set_parent(window)
+                .set_title("选择解压目录")
+                .pick_folder(move |path| {
+                    let _ = tx.send(path);
+                });
+            let selected = rx
+                .await
+                .map_err(|_| AppErrorDto::new("file.picker_failed", "无法选择目录"))?
+                .ok_or_else(|| AppErrorDto::new("file.picker_cancelled", "已取消选择"))?;
+            Some(
+                selected
+                    .into_path()
+                    .map_err(|_| AppErrorDto::new("file.invalid_parent", "请选择文件夹"))?,
+            )
+        } else {
+            None
+        };
         worker("entry-action", 300, tasks, slots, move |op| {
             let _permit = permit;
-            files.apply_action(&entry_ref, action, op)
+            files.apply_action(&entry_ref, action, destination.as_deref(), op)
         })
         .await
     }
@@ -123,6 +150,7 @@ impl FileBrowserService {
         &self,
         entry_ref: &str,
         action: FileEntryAction,
+        destination: Option<&Path>,
         op: &Operation,
     ) -> AppResult<()> {
         let (path, scope) = self.action_target(entry_ref)?;
@@ -159,6 +187,12 @@ impl FileBrowserService {
                 self.remove_entry(entry_ref);
                 Ok(())
             }
+            FileEntryAction::Extract { choose_directory } => {
+                if choose_directory != destination.is_some() {
+                    return Err(AppErrorDto::new("file.invalid_action", "未选择解压位置"));
+                }
+                extract(&path, destination, &scope, op)
+            }
             _ if !path.is_dir() => Err(AppErrorDto::new("file.not_directory", "仅支持目录")),
             #[cfg(windows)]
             FileEntryAction::Archive { format } => {
@@ -180,7 +214,7 @@ impl FileBrowserService {
     pub(crate) async fn search_folder(
         &self,
         entry_ref: String,
-        request: Option<SearchEverythingFilesRequest>,
+        request: Option<FileSearchRequest>,
         tasks: TaskRegistry,
         slots: Arc<Semaphore>,
     ) -> AppResult<Option<FileSearchResponse>> {
@@ -204,6 +238,61 @@ impl FileBrowserService {
 
 // A folder operation sees only the selected subtree. For destructive operations
 // and external archivers refuse an incomplete traversal, including junctions.
+fn extract(
+    path: &Path,
+    destination: Option<&Path>,
+    scope: &DirectoryScopeState,
+    op: &Operation,
+) -> AppResult<()> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    let suffix = [
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".rar", ".7z", ".tar", ".tgz", ".gz", ".bz2",
+        ".xz",
+    ]
+    .into_iter()
+    .find(|suffix| lower.ends_with(suffix) && name.len() > suffix.len() && path.is_file())
+    .ok_or_else(|| AppErrorDto::new("file.invalid_archive", "请选择支持的压缩包"))?;
+    let stem = &name[..name.len() - suffix.len()];
+    validate_name(stem)?;
+    let parent = destination
+        .or_else(|| path.parent())
+        .ok_or_else(|| AppErrorDto::new("file.invalid_parent", "无效的解压目录"))?;
+    let root = validate_existing_directory(parent)?;
+    if root != parent
+        || parent
+            .ancestors()
+            .any(|dir| fs::symlink_metadata(dir).map_or(true, |m| is_reparse_point(&m)))
+    {
+        return Err(AppErrorDto::new(
+            "file.invalid_parent",
+            "请选择没有链接的普通目录",
+        ));
+    }
+    let target = root.join(stem);
+    ensure_not_recovery_area(scope, &target)?;
+    op.check()?;
+    if target
+        .try_exists()
+        .app_error("file.archive_access", "无法检查解压目标")?
+    {
+        return Err(AppErrorDto::new(
+            "file.conflict",
+            "同名文件或文件夹已存在，请更换解压路径",
+        ));
+    }
+    #[cfg(windows)]
+    return crate::infrastructure::platform::windows::file_actions::extract(path, &target, op);
+    #[cfg(not(windows))]
+    Err(AppErrorDto::new(
+        "platform.windows_required",
+        "仅支持 Windows 解压",
+    ))
+}
+
 fn walk(
     root: &Path,
     scope: &DirectoryScopeState,
@@ -269,7 +358,7 @@ fn find(
     scope: &DirectoryScopeState,
     op: &Operation,
     token: &CancellationToken,
-    request: SearchEverythingFilesRequest,
+    request: FileSearchRequest,
 ) -> AppResult<FileSearchResponse> {
     let started = Instant::now();
     let term = request.query.trim();
@@ -297,7 +386,7 @@ fn find(
     let filter = request
         .file_type
         .as_ref()
-        .map(crate::modules::everything::file_extensions);
+        .map(crate::modules::file_search::file_extensions);
     #[cfg(windows)]
     if scope.provider == FileProviderKind::Wsl && path == scope.root {
         return super::wsl_search::search(scope, op, token, &request, &matcher, filter);
@@ -351,7 +440,35 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{EverythingFileType, FileArchiveFormat};
+    use crate::contracts::{FileArchiveFormat, FileSearchType};
+
+    #[test]
+    fn extraction_rejects_invalid_names_and_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = DirectoryScopeState {
+            session_id: "file-manager:test".into(),
+            root: dir.path().into(),
+            recovery_base: dir.path().into(),
+            provider: FileProviderKind::Windows,
+            cancellation: CancellationToken::new(),
+        };
+        let op = Operation {
+            cancel: CancellationToken::new(),
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        for (name, code) in [
+            ("readme.txt", "file.invalid_archive"),
+            ("...zip", "file.name_invalid"),
+            ("项目.v2.TAR.GZ", "file.conflict"),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, b"test").unwrap();
+            let output = dir.path().join("项目.v2");
+            fs::write(&output, b"keep").unwrap();
+            assert_eq!(extract(&path, None, &scope, &op).unwrap_err().code, code);
+            assert_eq!(fs::read(&output).unwrap(), b"keep");
+        }
+    }
 
     #[test]
     #[ignore = "isolated Windows fixture on D:; exercises real archivers and permanent deletion"]
@@ -380,7 +497,7 @@ mod tests {
         assert!(files.action_path(&scope.root_ref).is_err());
         assert!(files.action_path("unknown").is_err());
         let (path, scope) = files.action_target(&folder.entry_ref).unwrap();
-        let request = SearchEverythingFilesRequest {
+        let request = FileSearchRequest {
             query: "测试".into(),
             drive_ids: vec![],
             regex: false,
@@ -399,8 +516,8 @@ mod tests {
         .unwrap();
         assert_eq!(results.items.len(), 1);
         assert_eq!(results.items[0].display_path, file.display_path);
-        let filter = SearchEverythingFilesRequest {
-            file_type: Some(EverythingFileType::Image),
+        let filter = FileSearchRequest {
+            file_type: Some(FileSearchType::Image),
             ..request.clone()
         };
         assert!(
@@ -409,7 +526,7 @@ mod tests {
                 .items
                 .is_empty()
         );
-        let invalid = SearchEverythingFilesRequest {
+        let invalid = FileSearchRequest {
             regex: true,
             query: "[".into(),
             ..request.clone()
@@ -425,13 +542,13 @@ mod tests {
         ] {
             let action = FileEntryAction::Archive { format };
             files
-                .apply_action(&folder.entry_ref, action.clone(), &op)
+                .apply_action(&folder.entry_ref, action.clone(), None, &op)
                 .unwrap();
             let target = dir.path().join(format!("测试 项目.1.{ext}"));
             assert!(target.metadata().unwrap().len() > 0);
             assert_eq!(
                 files
-                    .apply_action(&folder.entry_ref, action, &op)
+                    .apply_action(&folder.entry_ref, action, None, &op)
                     .unwrap_err()
                     .code,
                 "file.conflict"
@@ -452,26 +569,26 @@ mod tests {
         };
         assert!(
             files
-                .apply_action(&file.entry_ref, delete(&file, false), &op)
+                .apply_action(&file.entry_ref, delete(&file, false), None, &op)
                 .is_err()
         );
         assert!(
             files
-                .apply_action(&file.entry_ref, delete(&outside, true), &op)
+                .apply_action(&file.entry_ref, delete(&outside, true), None, &op)
                 .is_err()
         );
         assert!(
             files
-                .apply_action(&folder.entry_ref, delete(&file, true), &op)
+                .apply_action(&folder.entry_ref, delete(&file, true), None, &op)
                 .is_err()
         );
         assert!(Path::new(&file.display_path).exists());
         files
-            .apply_action(&file.entry_ref, delete(&file, true), &op)
+            .apply_action(&file.entry_ref, delete(&file, true), None, &op)
             .unwrap();
         assert!(!Path::new(&file.display_path).exists());
         files
-            .apply_action(&folder.entry_ref, delete(&folder, true), &op)
+            .apply_action(&folder.entry_ref, delete(&folder, true), None, &op)
             .unwrap();
         assert!(!path.exists());
         assert!(Path::new(&outside.display_path).exists());

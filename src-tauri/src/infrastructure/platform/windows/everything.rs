@@ -236,12 +236,24 @@ mod implementation {
         query_sdk2(query, offset, limit, options)
     }
 
+    #[cfg(test)]
+    thread_local! {
+        pub static QUERY_US: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
+    }
+
+    fn client_class() -> PCWSTR {
+        #[cfg(test)]
+        if std::env::var_os("TOOLBOX_INDEX_BENCH").is_some() {
+            return w!("EVERYTHING_TASKBAR_NOTIFICATION_(ToolboxSearchBench)");
+        }
+        w!("EVERYTHING_TASKBAR_NOTIFICATION")
+    }
+
     fn find_client() -> Result<Option<EverythingClient>, String> {
-        let hwnd =
-            match unsafe { FindWindowW(w!("EVERYTHING_TASKBAR_NOTIFICATION"), PCWSTR::null()) } {
-                Ok(hwnd) if !hwnd.0.is_null() => hwnd,
-                _ => return Ok(None),
-            };
+        let hwnd = match unsafe { FindWindowW(client_class(), PCWSTR::null()) } {
+            Ok(hwnd) if !hwnd.0.is_null() => hwnd,
+            _ => return Ok(None),
+        };
         let mut process_id = 0;
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut process_id));
@@ -290,7 +302,7 @@ mod implementation {
         limit: u32,
         options: SearchOptions,
     ) -> Result<RawSearchResponse, String> {
-        let hwnd = unsafe { FindWindowW(w!("EVERYTHING_TASKBAR_NOTIFICATION"), PCWSTR::null()) }
+        let hwnd = unsafe { FindWindowW(client_class(), PCWSTR::null()) }
             .map_err(|_| "Everything IPC 不可用".to_string())?;
         if hwnd.0.is_null() {
             return Err("Everything IPC 不可用".to_string());
@@ -343,6 +355,8 @@ mod implementation {
             unsafe { ChangeWindowMessageFilterEx(reply_window, WM_COPYDATA, MSGFLT_ALLOW, None) };
         let _ = unsafe { SetTimer(Some(reply_window), 1, QUERY_TIMEOUT_MS, None) };
 
+        #[cfg(test)]
+        let ipc_start = std::time::Instant::now();
         let sent = send_query(reply_window, hwnd, query, offset, limit, options);
         if let Err(error) = sent {
             cleanup_query_window(reply_window);
@@ -360,6 +374,8 @@ mod implementation {
                 DispatchMessageW(&message);
             }
         }
+        #[cfg(test)]
+        QUERY_US.set(ipc_start.elapsed().as_micros());
         cleanup_query_window(reply_window);
         state
             .result
@@ -883,3 +899,6 @@ mod implementation {
 }
 
 pub use implementation::{inspect, launch, open_download_page, search};
+
+#[cfg(all(test, windows))]
+pub(crate) use implementation::QUERY_US;
