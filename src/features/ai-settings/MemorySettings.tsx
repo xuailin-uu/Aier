@@ -12,6 +12,7 @@ import {
 } from "../../components/ui";
 import { commands, type AiMemoryChange, type AiMemoryEntry } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
+import { memoryPreferencesChanged } from "../../stores/chat-preferences";
 
 const pageSize = 10;
 const memoryKey = ["ai", "memories"] as const;
@@ -35,6 +36,7 @@ export function MemorySettings() {
   const change = useMutation({
     mutationFn: (request: AiMemoryChange) => commandData(commands.changeAiMemory(request)),
     onSuccess: async (_, request) => {
+      window.dispatchEvent(new Event(memoryPreferencesChanged));
       if (request.action === "forget") {
         if (page && query.data?.entries.length === 1) setPage(page - 1);
         toast.success("已忘记");

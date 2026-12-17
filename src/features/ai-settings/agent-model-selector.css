@@ -1,0 +1,88 @@
+.agent-model-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.ai-agent-settings .agent-model-trigger { max-width: min(17rem, 36vw); }
+.agent-model-trigger svg { flex: none; color: var(--muted-foreground); }
+.agent-model-trigger:hover:not(:disabled) { background: var(--settings-navigation-hover); }
+.agent-model-trigger:is(:active, [data-state="open"]):not(:disabled) { background: var(--settings-navigation-active); }
+.agent-model-trigger span,
+.agent-model-picker [data-slot="select-value"],
+.agent-model-picker .ai-element-model-selector__name > * {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A picker can open over an existing dialog. Keep its backdrop above that dialog. */
+.ai-element-model-selector__overlay:has(+ .agent-model-picker) { z-index: var(--z-dialog); }
+.agent-model-picker .settings-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--menu-muted-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+.agent-model-picker .settings-icon[data-filtered="true"] { color: var(--settings-primary); }
+.agent-model-picker .settings-icon[data-state="open"] { background: var(--menu-item-hover-background); }
+.agent-model-picker.ai-element-model-selector__content,
+.agent-model-picker .ai-element-model-selector__command {
+  height: min(var(--settings-agent-model-height), calc(100vh - 2rem));
+}
+.agent-model-picker .ai-element-model-selector__list { flex: 1; min-height: 0; max-height: none; }
+.agent-model-picker .ai-element-model-selector__name > * { display: block; }
+.agent-model-picker small { font-size: var(--text-xs); color: var(--menu-muted-foreground); }
+.agent-model-picker .model-capabilities { display: flex; }
+.agent-model-picker .model-capabilities > span[data-model-capability] { padding: 0; width: var(--space-6); justify-content: center; }
+.agent-model-picker__filters,
+.agent-model-picker__footer,
+.agent-model-picker__notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  color: var(--menu-muted-foreground);
+  font-size: var(--text-sm);
+}
+.agent-model-picker__filters { border-bottom: 1px solid var(--settings-line); }
+.agent-model-picker__filters [data-slot="select-trigger"] { min-width: 0; flex: 1; color: var(--menu-foreground); }
+.agent-model-picker__footer { border-top: 1px solid var(--settings-line); }
+.agent-model-picker__footer [role="status"] { margin-left: auto; font-variant-numeric: tabular-nums; }
+.agent-model-picker__footer [aria-pressed], .agent-model-picker__notice button {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  background: transparent;
+  color: var(--menu-foreground);
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.agent-model-picker__footer [aria-pressed="true"] { background: var(--settings-navigation-active); }
+.agent-model-picker button:hover:not(:disabled) { background: var(--menu-item-hover-background); }
+.agent-model-picker button:active:not(:disabled) { background: var(--settings-navigation-active); }
+.agent-model-picker button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+.agent-model-picker button:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+@media (max-width: 32rem) {
+  .agent-model-picker .model-capabilities { display: none; }
+  .agent-model-picker__filters, .agent-model-picker__footer { padding-inline: var(--space-2); gap: var(--space-1); }
+}

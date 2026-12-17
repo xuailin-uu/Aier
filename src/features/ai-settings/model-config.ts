@@ -150,14 +150,19 @@ export function createDefaultModelConfig(): AiModelConfig {
   };
 }
 
+export function remoteModelLabel(modelId: string, prefix?: string | null): string {
+  return prefix && modelId.startsWith(prefix) ? modelId.slice(prefix.length) : modelId;
+}
+
 export function createRemoteModelRequest(
   providerId: string,
   modelId: string,
+  prefix?: string | null,
 ): CreateAiModelRequest {
   return {
     providerId,
     modelId,
-    displayName: modelId,
+    displayName: remoteModelLabel(modelId, prefix),
     icon: null,
     category: "text",
     isDefault: false,

@@ -8,6 +8,7 @@ import {
 } from "../../components/ui";
 import type { AiModel, AiProvider, RemoteAiModel } from "../../lib/ipc/bindings";
 import { AiIconName } from "./AiEntityIcon";
+import { remoteModelLabel } from "./model-config";
 import { errorMessage } from "./ipc";
 
 export function RemoteModelDialog({
@@ -102,6 +103,7 @@ export function RemoteModelDialog({
                 </AiIconName>
               </Dialog.Title>
               <Dialog.Description>
+                {catalog.provider.oauthService === "openrouter" ? "已按 OpenRouter 账号偏好和策略筛选。" : ""}
                 共 {catalog.models.length} 个模型，仅在本窗口临时展示。
                 {catalog.truncated ? " 结果已按上限截断。" : ""}
                 添加时先按文本模型进入模型池，可在模型池继续配置与测试。
@@ -140,7 +142,7 @@ export function RemoteModelDialog({
                   return (
                     <div className="remote-model-row" key={remote.id} style={{ transform: `translateY(${item.start}px)` }}>
                       <AiIconName icon={configured?.icon ?? catalog.provider.icon} kind="model">
-                        <code title={remote.id}>{remote.id}</code>
+                        <code title={remote.id}>{remoteModelLabel(remote.id, catalog.provider.modelPrefix)}</code>
                       </AiIconName>
                       {configured ? (
                         <Button

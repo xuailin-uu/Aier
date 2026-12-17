@@ -13,10 +13,12 @@ import { commandData } from "./ipc";
 import { categoryLabels } from "./model-config";
 import { formatContextWindow, ModelCapabilityList, ModelFilterPopover, shortApiFormatLabel, useModelFilters } from "./ModelFilters";
 import { aiProviderQueryKey } from "./queries";
+import "./agent-model-selector.css";
 
 type ModelOptions = {
   models: readonly AiModel[];
   value: string | null;
+  allowInherit?: boolean;
   disabled: boolean;
   onSelect: (value: string | null) => void;
 };
@@ -27,7 +29,9 @@ export function AgentModelSelector({ title, open, onOpenChange, ...options }: Mo
   onOpenChange: (open: boolean) => void;
 }) {
   const selected = options.models.find(model => model.id === options.value);
-  const label = selected ? (selected.displayName || selected.modelId) + " · " + selected.providerName : "沿用主模型";
+  const label = selected ? (selected.displayName || selected.modelId) + " · " + selected.providerName
+    : options.allowInherit !== false ? "沿用主模型"
+    : options.models.length ? "请重新选择模型" : "请先在设置中添加对话模型";
   return (
     <ModelSelector open={open} onOpenChange={onOpenChange}>
       <ModelSelectorTrigger className="agent-model-trigger" aria-label={title} title={label} disabled={options.disabled}>
@@ -45,7 +49,7 @@ export function AgentModelSelector({ title, open, onOpenChange, ...options }: Mo
 }
 
 // Mount only in the open dialog. Filters never change the model pool URL or another tier.
-function AgentModelOptions({ models, value, disabled, onSelect }: ModelOptions) {
+function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = true }: ModelOptions) {
   const input = useRef<HTMLInputElement>(null);
   const providers = useQuery({
     queryKey: aiProviderQueryKey, retry: false,
@@ -90,7 +94,7 @@ function AgentModelOptions({ models, value, disabled, onSelect }: ModelOptions) 
         供应商协议读取失败，暂时无法按 API 格式筛选。
         <button type="button" onClick={() => void providers.refetch()}>重试</button>
       </div>}
-      <ModelSelectorList key={currentPage} aria-label="可用协作模型">
+      <ModelSelectorList key={currentPage} aria-label={allowInherit ? "可用协作模型" : "可用执行模型"}>
         {!items.length && <div className="ai-element-model-selector__empty" role="status">
           {models.length ? "没有符合当前筛选条件的模型。" : "模型池暂无可用的对话模型。"}
         </div>}
@@ -115,9 +119,9 @@ function AgentModelOptions({ models, value, disabled, onSelect }: ModelOptions) 
         })}
       </ModelSelectorList>
       <div className="agent-model-picker__footer" onKeyDown={event => event.stopPropagation()}>
-        <button type="button" disabled={disabled} aria-pressed={value === null} onClick={() => onSelect(null)}>
+        {allowInherit && <button type="button" disabled={disabled} aria-pressed={value === null} onClick={() => onSelect(null)}>
           沿用主模型{value === null && <Check size={15} aria-hidden="true" />}
-        </button>
+        </button>}
         <span role="status">{filteredModels.length} 个模型{pageCount > 1 && " · " + currentPage + " / " + pageCount}</span>
         {pageCount > 1 && <>
           <button type="button" className="settings-icon" aria-label="上一页" disabled={currentPage === 1}

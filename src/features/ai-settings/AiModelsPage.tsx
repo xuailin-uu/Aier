@@ -74,6 +74,7 @@ import {
   type AiModel,
   type AiModelCategory,
   type AiModelConfig,
+  type ImageProtocol,
   type AiIcon,
   type AiProvider,
   type AiProviderTestResult,
@@ -91,6 +92,7 @@ import {
   contextWindowInput,
   createExtraBodyJsonPreview,
   createDefaultModelConfig,
+  createRemoteModelRequest,
   extraBodyArrayBehavior,
   extraBodyArrayBehaviorLabels,
   extraBodyArrayItemTypes,
@@ -285,15 +287,7 @@ export function AiModelsPage() {
 
   const addRemoteModel = async (providerId: string, modelId: string): Promise<AiModel> => {
     const created = await commandData(
-      commands.createAiModel({
-        providerId,
-        modelId,
-        displayName: modelId,
-        icon: null,
-        category: "text",
-        isDefault: false,
-        config: createDefaultModelConfig(),
-      }),
+      commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix)),
     );
     await invalidateModels();
     return created;
@@ -676,6 +670,8 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const extraBodyActions = useRef<HTMLDivElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [imageProtocol, setImageProtocol] = useState<ImageProtocol>(initialConfig.imageProtocol ?? "openAi");
+  const isImage = category === "image";
   const isTextLike = category === "text" || category === "multimodal";
   const extraBodyPreview = useMemo(
     () => createExtraBodyJsonPreview(extraBodyParameters),
@@ -720,7 +716,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
     try {
       if (!providerId || !modelId.trim() || !displayName.trim()) throw new Error("请填写供应商、模型 ID 和显示名称");
       const baseConfig = createDefaultModelConfig();
-      const parameters = isTextLike ? extraBodyDraftsToParameters(extraBodyParameters) : [];
+      const parameters = isTextLike || isImage ? extraBodyDraftsToParameters(extraBodyParameters) : [];
       const parsedContextWindow = isTextLike ? parseContextWindow(contextWindow, contextWindowUnit) : null;
       const parsedMaxTokens = isTextLike ? integerOrNull(maxTokens, "最大输出 Token") : null;
       if (parsedMaxTokens !== null && parsedMaxTokens > 1_000_000) throw new Error("最大输出 Token 不能超过 1,000,000");
@@ -741,6 +737,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
         extraBodyParameters: parameters,
       } : {
         ...baseConfig,
+        ...(isImage ? { imageProtocol, extraBodyParameters: parameters } : {}),
         embeddingDimensions: category === "embedding" ? parseDimensions(dimensions) : [],
       };
       setSubmitting(true);
@@ -822,36 +819,58 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
 
             {category === "embedding" && <section className="model-form-section"><h3>向量配置</h3><label className="field-label">支持的维度列表<input className="settings-field-control" placeholder="例如：768, 1024, 1536" value={dimensions} onChange={(event) => setDimensions(event.target.value)} /><small>正整数，以逗号分隔；保存时排序并去重，最多 64 项。</small></label></section>}
 
-            {isTextLike && (
+            {isImage && (
+              <section className="model-form-section">
+                <div className="field-label">
+                  <span>生图协议</span>
+                  <Select value={imageProtocol} onValueChange={value => setImageProtocol(value as ImageProtocol)}>
+                    <SelectTrigger className="w-full" aria-label="生图协议"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="openAi">OpenAI Images（GPT 生图）</SelectItem>
+                      <SelectItem value="gemini">Google Gemini（generateContent）</SelectItem>
+                      <SelectItem value="custom">自定义参数（兼容 Images 接口）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <small>{imageProtocol === "gemini"
+                    ? "使用 /models/{模型 ID}:generateContent 和 x-goog-api-key。Google 官方地址可填 https://generativelanguage.googleapis.com/v1beta。"
+                    : "文生图使用 /images/generations，参考图使用 /images/edits，返回 b64_json。"}</small>
+                </div>
+              </section>
+            )}
+            {(isTextLike || isImage) && (
               <>
-                <section className="model-form-section">
+                {isTextLike && <section className="model-form-section">
                   <h3>模型能力</h3>
                   <div className="checkbox-grid">
                     <label className="checkbox-field"><input type="checkbox" checked={supportsVision} disabled={category !== "multimodal"} onChange={(event) => setSupportsVision(event.target.checked)} /><span>支持视觉理解</span></label>
                     <label className="checkbox-field"><input type="checkbox" checked={supportsStructuredOutput} onChange={(event) => setSupportsStructuredOutput(event.target.checked)} /><span>结构化输出</span></label>
                     <label className="checkbox-field"><input type="checkbox" checked={supportsFunctionCalling} onChange={(event) => setSupportsFunctionCalling(event.target.checked)} /><span>Function Calling</span></label>
                   </div>
-                </section>
-                <Tabs.Root defaultValue="standard" className="model-parameters">
+                </section>}
+                <Tabs.Root key={isImage ? "image" : "chat"} defaultValue={isImage ? "extra" : "standard"} className="model-parameters">
                   <Tabs.List aria-label="模型参数" className="settings-inline-tabs">
-                    <Tabs.Trigger value="standard">标准参数</Tabs.Trigger>
+                    {isTextLike && <Tabs.Trigger value="standard">标准参数</Tabs.Trigger>}
                     <Tabs.Trigger value="extra">extra_body 参数</Tabs.Trigger>
                   </Tabs.List>
-                  <Tabs.Content value="standard" className="model-parameters__panel">
+                  {isTextLike && <Tabs.Content value="standard" className="model-parameters__panel">
                     <p>拖动滑杆或输入精确值。留空沿用默认值，同名 extra_body 参数优先。</p>
                     <div className="settings-form-grid settings-form-grid--numbers">
                       <ContextWindowField value={contextWindow} unit={contextWindowUnit} onChange={setContextWindow} onUnitChange={setContextWindowUnit} />
-                      <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min={1} max={1_000_000} step={1} initial={1} placeholder="供应商默认" />
+                      <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min={1} max={1_000_000} step={1} initial={1} placeholder={selectedProtocol === "anthropicMessages" ? "应用默认（最多 4096）" : "供应商默认"} />
                       <NumberField label="温度" value={temperature} onChange={setTemperature} min={0} max={2} initial={1} />
                       <NumberField label="top_p" value={topP} onChange={setTopP} min={0} max={1} initial={1} />
                       <NumberField label="频率惩罚" value={frequencyPenalty} onChange={setFrequencyPenalty} min={-2} max={2} initial={0} />
                       <NumberField label="存在惩罚" value={presencePenalty} onChange={setPresencePenalty} min={-2} max={2} initial={0} />
                     </div>
-                  </Tabs.Content>
+                  </Tabs.Content>}
                   <Tabs.Content value="extra" className="model-parameters__panel model-form-section--extra-body">
                     <div className="extra-body-parameters-heading">
                       <div>
-                        <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>
+                        {isImage ? <p>{imageProtocol === "gemini"
+                          ? "可添加 generationConfig 对象，嵌套 imageConfig、temperature 等参数。命令中的比例和分辨率选择“模型默认”时沿用这里的配置，手动选择时优先使用本次选择。"
+                          : imageProtocol === "custom"
+                            ? "仅自动发送 model、prompt 和参考图。按接口需要添加 size、response_format 等字段，数量由生图命令控制。"
+                            : "可配置 size、background 等字段。自定义参数优先，同名的质量和格式控件将隐藏。"} 可选数组会显示在生图命令旁。</p> : <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>}
                       </div>
                       <div className="extra-body-parameters-heading__actions" ref={extraBodyActions}>
                         <Button
@@ -909,7 +928,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                 </Tabs.Root>
               </>
             )}
-            <AlertDialog.Root open={isTextLike && pendingPaste !== null} onOpenChange={(open) => {
+            <AlertDialog.Root open={(isTextLike || isImage) && pendingPaste !== null} onOpenChange={(open) => {
               if (!open) setExtraBodyEditor((current) => ({ ...current, pendingPaste: null }));
             }}>
               <AlertDialog.Portal>

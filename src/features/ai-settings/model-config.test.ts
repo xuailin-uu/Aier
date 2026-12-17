@@ -328,3 +328,10 @@ describe("AI 模型配置", () => {
     expect(modelOrderAfterDrop(models, "chat-a", "chat-b", "before")).toBeNull();
   });
 });
+
+it("加入模型池时保留网关账号路由，只从显示名去除对应前缀", () => {
+  const model = createRemoteModelRequest("example", "dt-abc/vendor/model", "dt-abc/");
+  expect(model.modelId).toBe("dt-abc/vendor/model");
+  expect(model.displayName).toBe("vendor/model");
+  expect(createRemoteModelRequest("example", "vendor/model", null).displayName).toBe("vendor/model");
+});

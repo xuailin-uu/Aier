@@ -120,18 +120,30 @@ export function AiGeneralSettingsPage() {
             </SelectContent>
           </Select>
         </SettingsRow>
-        <SettingsRow title="显示预测消息" description="根据当前对话在本机预测下一条消息。按 Tab 填入，按 Esc 忽略。">
+        <SettingsRow title="显示预测消息" description="使用当前模型根据最近对话和已启用的相关记忆预测下一条消息，会产生额外模型用量。按 Tab 填入，按 Esc 忽略。">
           <Switch aria-label="显示预测消息" checked={preferences.predictions}
             onCheckedChange={predictions => change({ predictions })} />
         </SettingsRow>
-        <SettingsRow title="打开回复中的文件" description="点击蓝色下划线文件名，用默认应用打开，或在文件资源管理器中定位。">
+        <SettingsRow title="打开回复中的文件" description="单击蓝色下划线文件名时执行所选操作。右键可随时选择其他打开方式。">
           <Select value={preferences.fileTarget} onValueChange={value => {
-            if (value === "defaultApp" || value === "fileExplorer") change({ fileTarget: value });
+            if (value === "preview" || value === "defaultApp" || value === "fileExplorer") change({ fileTarget: value });
           }}>
             <SelectTrigger aria-label="打开回复中的文件"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="defaultApp">Default app</SelectItem>
-              <SelectItem value="fileExplorer">File Explorer</SelectItem>
+              <SelectItem value="preview">在右侧预览</SelectItem>
+              <SelectItem value="defaultApp" title="Default app">在默认应用中打开</SelectItem>
+              <SelectItem value="fileExplorer" title="File Explorer">在资源管理器中打开</SelectItem>
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        <SettingsRow title="打开回复中的网页" description="单击网页链接时，在右侧预览或使用系统默认浏览器。">
+          <Select value={preferences.linkTarget} onValueChange={value => {
+            if (value === "preview" || value === "browser") change({ linkTarget: value });
+          }}>
+            <SelectTrigger aria-label="打开回复中的网页"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="preview">在右侧预览</SelectItem>
+              <SelectItem value="browser">在默认浏览器中打开</SelectItem>
             </SelectContent>
           </Select>
         </SettingsRow>
