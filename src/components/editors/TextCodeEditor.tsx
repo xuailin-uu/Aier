@@ -18,6 +18,7 @@ import {
   undo,
   undoDepth,
 } from "@codemirror/commands";
+import { codeLineMarks } from "./code-line-marks";
 import { fileSyntax } from "./editor-language";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
@@ -84,6 +85,7 @@ export type TextCodeEditorHandle = {
 
 type TextCodeEditorProps = {
   extensions?: Extension;
+  showCodeAnnotations?: boolean;
   onCompletionRequest?: (view: EditorView) => void;
   singleLine?: boolean;
   placeholder?: string | undefined;
@@ -142,13 +144,6 @@ const editorTheme = EditorView.theme({
   ".cm-content": { caretColor: "var(--terminal-cursor)" },
   ".cm-placeholder": { color: "var(--input-placeholder-foreground)", opacity: "1" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--terminal-cursor)" },
-  ".cm-gutters": {
-    color: "var(--muted-foreground)",
-    backgroundColor: "var(--muted)",
-    borderRightColor: "var(--border)",
-  },
-  ".cm-activeLine": { backgroundColor: "var(--code-active-line-background, var(--accent))" },
-  ".cm-activeLineGutter": { backgroundColor: "var(--code-active-line-gutter-background, var(--accent))" },
   ".cm-selectionBackground": { backgroundColor: "var(--selection) !important" },
   "&.cm-focused": { outline: "none" },
 });
@@ -177,7 +172,7 @@ function editorMetrics(view: EditorView): TextEditorMetrics {
 
 export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorProps>(
   function TextCodeEditor(
-    { extensions, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, onSearchOpenChange, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, onExecuteSelection, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
+    { extensions, showCodeAnnotations = true, onCompletionRequest, singleLine = false, placeholder, value, externalSearch, onSearchRequest, onSearchOpenChange, readOnly = false, appearance = "default", preserveLineEndings = false, ariaLabel, fileName, initialValue, onChange, onMetricsChange, onReadyChange, onHistoryChange, showHistoryInMenu = true, onSave, onExecute, onExecuteSelection, maxLength, historyDepth, historyByteLimit, acceptChange, onLimitExceeded },
     forwardedRef,
   ) {
     const hostRef = useRef<HTMLDivElement>(null);
@@ -283,6 +278,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
           externalSearchCompartment.of([]),
           ...(extensions ? [extensions] : []),
           fileSyntax(fileName),
+          ...(!singleLine && showCodeAnnotations ? [codeLineMarks(fileName)] : []),
           fontSizeCompartment.of(editorFontSizeTheme(editorFontSize)),
           editorTheme,
           ...(singleLine ? [] : [EditorView.lineWrapping]),
@@ -352,7 +348,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
         searchOpenChangeRef.current?.(false);
         if (viewRef.current === view) viewRef.current = null;
       };
-    }, [ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions]);
+    }, [ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions, showCodeAnnotations]);
 
     useEffect(() => {
       const view = viewRef.current; const compartment = searchCompartment.current;
@@ -360,7 +356,7 @@ export const TextCodeEditor = forwardRef<TextCodeEditorHandle, TextCodeEditorPro
       const query = externalSearch.slice(0, 256);
       view.dispatch({ selection: { anchor: 0 }, effects: [compartment.reconfigure(externalSearchHighlights(query)), setSearchQuery.of(new SearchQuery({ search: query, literal: true }))] });
       if (query) findNext(view);
-    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions]);
+    }, [externalSearch, ariaLabel, fileName, maxLength, historyDepth, historyByteLimit, readOnly, preserveLineEndings, singleLine, extensions, showCodeAnnotations]);
 
     useEffect(() => {
       const view = viewRef.current;
