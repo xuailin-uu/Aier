@@ -52,6 +52,7 @@ pub struct NetworkService {
 }
 
 struct NetworkServiceInner {
+    last_sample: tokio::sync::Mutex<Option<(Instant, NetworkTrafficSnapshot)>>,
     sampler: Arc<Mutex<Option<PlatformNetworkSampler>>>,
     sites: NetworkSiteRepository,
     wifi_targets: Mutex<HashMap<String, WifiProfileRecord>>,
@@ -70,6 +71,7 @@ impl NetworkService {
     pub fn new(blocking_slots: Arc<Semaphore>, sites: NetworkSiteRepository) -> Self {
         Self {
             inner: Arc::new(NetworkServiceInner {
+                last_sample: Default::default(),
                 sampler: Arc::new(Mutex::new(None)),
                 sites,
                 wifi_targets: Mutex::new(HashMap::new()),
@@ -89,9 +91,17 @@ impl NetworkService {
     pub async fn snapshot(&self) -> AppResult<NetworkTrafficSnapshot> {
         self.ensure_running()?;
         let _operation = OperationGuard::new(&self.inner);
+        // Coalesce both views and navigation intent before occupying a blocking slot.
+        let mut last = self.inner.last_sample.lock().await;
+        self.ensure_running()?;
+        if let Some((at, snapshot)) = last.as_ref()
+            && at.elapsed() < Duration::from_millis(900)
+        {
+            return Ok(snapshot.clone());
+        }
         let permit = self.blocking_permit().await?;
         let sampler = self.inner.sampler.clone();
-        tokio::task::spawn_blocking(move || {
+        let sample = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             sampler
                 .lock()
@@ -102,7 +112,9 @@ impl NetworkService {
         .map_err(|error| {
             tracing::error!(%error, "network sampler worker failed");
             AppErrorDto::new("network.sampler_failed", "网络采样线程异常退出")
-        })?
+        })??;
+        *last = Some((Instant::now(), sample.clone()));
+        Ok(sample)
     }
 
     pub async fn details(&self, source: NetworkEgressSource) -> AppResult<NetworkDetailsSnapshot> {
@@ -895,7 +907,7 @@ fn public_socket_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
         .collect()
 }
 
-pub(super) fn is_public_ip(address: &IpAddr) -> bool {
+pub(crate) fn is_public_ip(address: &IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_ipv4(*address),
         IpAddr::V6(address) => is_public_ipv6(*address),

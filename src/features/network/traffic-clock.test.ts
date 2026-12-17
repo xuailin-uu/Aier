@@ -1,0 +1,28 @@
+import { QueryClient } from "@tanstack/react-query";
+import { afterEach, expect, it, vi } from "vitest";
+import { subscribeTraffic } from "./preload";
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+it("uses one timer, pauses while hidden and stops after the final release", () => {
+  vi.useFakeTimers();
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", doc);
+  const client = new QueryClient();
+  const read = vi.spyOn(client, "prefetchQuery").mockResolvedValue();
+  const slow = subscribeTraffic(client, 2000);
+  const fast = subscribeTraffic(client, 1000);
+  vi.advanceTimersByTime(4000);
+  expect(read).toHaveBeenCalledTimes(4);
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  vi.advanceTimersByTime(4000);
+  expect(read).toHaveBeenCalledTimes(4);
+  fast();
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  vi.advanceTimersByTime(4000);
+  expect(read).toHaveBeenCalledTimes(6);
+  slow();
+  expect(vi.getTimerCount()).toBe(0);
+  client.clear();
+});

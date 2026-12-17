@@ -53,7 +53,7 @@ import {
 import { networkCommandData, networkErrorMessage } from "./ipc";
 import { useNetworkTestSeries } from "./use-network-test-series";
 import { NetworkTestCards, NetworkTestLegend } from "./NetworkTestCards";
-import { networkSpeedSitesQueryOptions, networkTrafficQueryOptions } from "./preload";
+import { networkSpeedSitesQueryOptions, useNetworkTraffic } from "./preload";
 import {
   adapterAddresses,
   adapterStatusLabel,
@@ -85,12 +85,7 @@ export function NetworkPage() {
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const refreshLock = useRef(false);
   const [history, setHistory] = useState<TrafficPoint[]>([]);
-  const snapshot = useQuery({
-    ...networkTrafficQueryOptions(),
-    enabled: visible,
-    refetchInterval: visible ? 1_000 : false,
-    retry: 1,
-  });
+  const snapshot = useNetworkTraffic(visible, 1000);
   const details = useQuery({
     queryKey: [...detailsKey, egressSource],
     queryFn: () => networkCommandData(commands.getNetworkDetails({ source: egressSource })),
@@ -139,12 +134,6 @@ export function NetworkPage() {
   return (
     <div className="network-page" ref={pageRef}>
       <header className="network-header">
-        <div className="network-heading">
-          <h1>网络</h1>
-          <button className="network-icon-button" type="button" aria-label="刷新网络信息" title="刷新网络信息" aria-busy={manualRefreshing} disabled={manualRefreshing} onClick={() => void refresh()}>
-            <RefreshCw size={16} aria-hidden="true" />
-          </button>
-        </div>
         <nav className="network-tabs" aria-label="网络功能">
           {(
             [
@@ -163,15 +152,20 @@ export function NetworkPage() {
               {label}
             </button>
           ))}
+        </nav>
+        <div className="network-header-actions">
+          <button className="network-icon-button" type="button" aria-label="刷新网络信息" title="刷新网络信息" aria-busy={manualRefreshing} disabled={manualRefreshing} onClick={() => void refresh()}>
+            <RefreshCw size={16} aria-hidden="true" />
+          </button>
           <Dialog.Root>
             <Dialog.Trigger asChild>
-              <button type="button"><Wifi size={14} aria-hidden="true" />已保存 Wi-Fi</button>
+              <button type="button" className="network-icon-button" title="已保存的 Wi-Fi" aria-label="已保存的 Wi-Fi">
+                <Wifi size={16} aria-hidden="true" />
+              </button>
             </Dialog.Trigger>
             <Dialog.Portal>
               <Dialog.Overlay className="dialog-overlay" />
               <Dialog.Content className="dialog-content workspace-dialog network-wifi-dialog system-scroll-surface">
-                <Dialog.Title>已保存的 Wi-Fi</Dialog.Title>
-                <Dialog.Description className="sr-only">搜索网络名称或网卡，复制所选网络的密码。</Dialog.Description>
                 <WifiPanel />
                 <div className="dialog-actions">
                   <Dialog.Close className="button button--secondary">关闭</Dialog.Close>
@@ -179,7 +173,7 @@ export function NetworkPage() {
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>
-        </nav>
+        </div>
       </header>
 
       <main className="network-content">
@@ -1002,6 +996,11 @@ function WifiPanel() {
   }
 
   return <>
+    <div className="network-wifi-heading">
+      <Dialog.Title>已保存的 Wi-Fi</Dialog.Title>
+      {wifi.data && <span className="badge" role="status">{keyword ? `匹配 ${profiles.length} / ${wifi.data.length}` : `共 ${profiles.length} 个网络`}</span>}
+    </div>
+    <Dialog.Description className="network-wifi-description">密码仅复制到剪贴板，Windows 可能会要求授权。</Dialog.Description>
     <div className="network-wifi-toolbar">
       <label className="search-field feature-sidebar-search">
         <Search size={16} aria-hidden="true" />
@@ -1018,7 +1017,7 @@ function WifiPanel() {
     {wifi.isError && <div className="form-error" role="alert">{networkErrorMessage(wifi.error)}
       <button type="button" className="button button--secondary" onClick={() => void wifi.refetch()}>重试</button>
     </div>}
-    <div className="network-wifi-list" role="list" aria-label="已保存 Wi-Fi 列表" ref={list}>
+    {(!wifi.isError || profiles.length > 0) && <div className="network-wifi-list" role="list" aria-label="已保存 Wi-Fi 列表" ref={list}>
       {wifi.isPending && <div className="network-empty" role="status">正在读取已保存的 Wi-Fi…</div>}
       {!wifi.isError && !wifi.isPending && profiles.length === 0 &&
         <div className="network-empty" role="status">{keyword ? "没有匹配的网络" : "没有已保存的 Wi-Fi"}</div>}
@@ -1037,7 +1036,7 @@ function WifiPanel() {
           </div>;
         })}
       </div>
-    </div>
+    </div>}
   </>;
 }
 
