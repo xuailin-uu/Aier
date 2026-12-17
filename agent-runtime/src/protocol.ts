@@ -27,8 +27,11 @@ export const SKILLS_REPLY_MS = 205_000;
 export const PROJECT_GIT_REPLY_MS = 114_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
 
+const fileData = z.string().regex(/^data:[a-z0-9.+/-]+;base64,desktop-attachment-[a-f0-9]{64}-\d+$/u);
 const contentBlock = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({ type: z.literal("input_file"), filename: z.string(), file_data: fileData }),
+  z.object({ type: z.literal("file"), file: z.object({ filename: z.string(), file_data: fileData }) }),
   z.object({ type: z.literal("image_url"), image_url: z.object({ url: z.string() }) }),
 ]);
 export const contextParts = z.strictObject({
@@ -51,6 +54,7 @@ export type ProjectPreparation = z.infer<typeof projectPreparation>;
 const modelConnection = z.strictObject({
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
+  oauth: z.strictObject({ service: z.enum(["codex", "claude", "antigravity", "xai"]), project: z.string().nullable() }).optional(),
   parameters: z.record(z.string(), z.unknown()),
   supportsVision: z.boolean().optional(),
   contextLimit: z.int().positive(),
@@ -76,6 +80,8 @@ export const configuration = z.strictObject({
   hasConversationSummary: z.boolean().optional(),
   unavailableMcp,
   desktopMemory: z.boolean().optional(),
+  memoryQuestion: z.string().optional(),
+  archiveAccess: z.boolean().optional(),
   steering: z.boolean().optional(),
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
@@ -116,7 +122,7 @@ export type BudgetLimit = {
 };
 
 export class AgentFailure extends Error {
-  constructor(readonly code: string, readonly budget?: readonly BudgetLimit[]) { super(code); }
+  constructor(readonly code: string, readonly budget?: readonly BudgetLimit[], options?: ErrorOptions) { super(code, options); }
 }
 
 const controlFailureCodes = new Set([
@@ -160,7 +166,11 @@ function messageReason(message: unknown) {
   const prefix = message.slice(0, 512);
   if (/you exceeded your current quota|insufficient (?:quota|credits)|credit balance is too low/i.test(prefix)) return "ai.insufficient_quota";
   if (/maximum context length|exceeds the context window|input tokens exceed the configured limit/i.test(prefix)) return "ai.context_length_exceeded";
+  if (/image exceeds [\d.]+\s*(?:MB|MiB) maximum/i.test(prefix)) return "ai.image_payload_too_large";
   if (/unsupported (?:file type|media type|image format)|does not support (?:image|file|pdf) inputs/i.test(prefix)) return "ai.unsupported_media";
+  if (/invalid (?:json )?schema for (?:function|tool)|tools?\[\d+\].*parameters|invalid (?:function|tool) (?:schema|parameters)/i.test(prefix)) return "ai.invalid_tool_schema";
+  if (/no endpoints found .*tool|(?:tool use|tool calls?|function calling) (?:is |are )?not supported|does not support (?:tool|function calling)/i.test(prefix)) return "ai.unsupported_tools";
+  if (/(?:reasoning_content|reasoning_details|thought.signature).*(?:missing|required|must)|missing.*thought.signature/i.test(prefix)) return "ai.missing_reasoning";
   if (/unsupported parameter|does not support (?:the |this )?parameter/i.test(prefix)) return "ai.unsupported_parameter";
   return undefined;
 }
@@ -185,6 +195,14 @@ function errorInfo(value: unknown) {
     if (typeof fields.name === "string" && exceptionKinds.has(fields.name) && name === "unknown") name = fields.name;
     network ||= fields.name === "APIConnectionError" || fields.name === "FetchError" || fields.message === "fetch failed";
     knownMessage ??= messageReason(fields.message);
+    // OpenRouter nests upstream errors inside metadata.raw. Evaluate only
+    // known signals and never forward the raw value to diagnostics.
+    if (fields.metadata && typeof fields.metadata === "object") {
+      const raw = (fields.metadata as Record<string, unknown>).raw;
+      if (typeof raw === "string") {
+        try { pending.push(JSON.parse(raw)); } catch { knownMessage ??= messageReason(raw); }
+      } else if (raw && typeof raw === "object") pending.push(raw);
+    }
     pending.push(fields.error, fields.cause);
   }
   return { status, reason: reason ?? knownMessage, name, network };
@@ -203,10 +221,17 @@ export function errorCode(error: unknown): string {
   return "ai.agent_runtime_interrupted";
 }
 
+export type OutputPolicy = {
+  limit?: number;
+  source: "request" | "provider_default" | "protocol_default" | "summary";
+  reason?: "length" | "missing_end" | "incomplete" | "content_filter" | "interrupted" | "completed";
+  recovery?: "continue_text" | "rebuild_tool" | "retry_step";
+};
+
 export async function diagnostic(emit: Emit, stage: string, outcome: string, step = 0,
-  started = performance.now(), error?: unknown, details?: { input_tokens?: number; output_tokens?: number; tool_name?: string }) {
+  started = performance.now(), error?: unknown, details?: { output_policy?: OutputPolicy; input_tokens?: number; output_tokens?: number; tool_name?: string; queue_ms?: number; parent_call_id?: string }) {
   const info = errorInfo(error);
-  const kind = error instanceof AgentFailure ? "AgentFailure" : info.name;
+  const kind = error instanceof AgentFailure && info.name === "unknown" ? "AgentFailure" : info.name;
   await emit({ type: "diagnostic", stage, outcome, step, ...details, elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
     error_code: error ? errorCode(error) : null, exception_kind: error ? kind : "none", http_status: info.status ?? null });
 }
@@ -241,7 +266,16 @@ export class RunControl {
   private readonly expired = new Map<string, "questionRequest" | "mcpRequest" | "sandboxRequest">();
   private readonly storageRequests = new Map<string, (value: z.infer<typeof storageReply>) => void>();
   readonly abort = new AbortController();
+  private readWidth = runtimeDefaults.MAX_PARALLEL_READS;
   constructor(readonly emit: Emit) {}
+  configureReads(parameters: Configuration["runtimeParameters"]) {
+    const { min, max } = parameterCatalog.MAX_PARALLEL_READS;
+    const width = parameters.MAX_PARALLEL_READS;
+    if (!Number.isInteger(width) || width < min || width > max || this.pending.size || this.expired.size) {
+      throw new AgentFailure("ai.agent_invalid_request");
+    }
+    this.readWidth = width;
+  }
   stop(reason: unknown) {
     this.abort.abort(reason);
     this.resume?.();
@@ -274,8 +308,22 @@ export class RunControl {
       ? { id: result.id, output: "ai.agent_tool_result_too_large: Narrow the request or read a smaller range.", isError: true }
       : result);
   }
-  async storage(request: Record<string, unknown>) {
-    return this.hostValue(id => ({ type: "storage", id, request }));
+  async storage(request: Record<string, unknown>, timeoutMs?: number) {
+    return this.hostValue(id => ({ type: "storage", id, request }), timeoutMs);
+  }
+
+  async oauthAccess(key: string) {
+    const access = await this.hostValue(id => ({ type: "oauthAccess", id, key }), 30000);
+    if (typeof access !== "string" || !access || /[\r\n]/.test(access)) throw new AgentFailure("ai.agent_protocol_error");
+    return access;
+  }
+
+  async inputChunk(key: string, offset: number) {
+    const chunk = await this.hostValue(id => ({ type: "inputChunk", id, key, offset }));
+    if (typeof chunk !== "string" || !chunk.length || chunk.length > 1024 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(chunk)) {
+      throw new AgentFailure("ai.agent_protocol_error");
+    }
+    return chunk;
   }
 
   async saveImage(id: string, data: string) {
@@ -283,7 +331,7 @@ export class RunControl {
     if (saved !== true) throw new AgentFailure("ai.agent_protocol_error");
   }
 
-  private async hostValue(frame: (id: string) => Record<string, unknown>) {
+  private async hostValue(frame: (id: string) => Record<string, unknown>, timeoutMs = 15000) {
     this.abort.signal.throwIfAborted();
     if (this.storageRequests.size >= 64) throw new AgentFailure("ai.agent_protocol_error");
     const id = randomUUID();
@@ -291,7 +339,7 @@ export class RunControl {
     this.storageRequests.set(id, resolve);
     const cancel = () => reject(this.abort.signal.reason);
     this.abort.signal.addEventListener("abort", cancel, { once: true });
-    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_checkpoint_timeout")), 15000);
+    const timer = setTimeout(() => reject(new AgentFailure("ai.agent_checkpoint_timeout")), timeoutMs);
     try {
       const [, result] = await Promise.all([this.emit(frame(id)), promise]);
       if ("error" in result) throw new AgentFailure(result.error);
@@ -333,7 +381,10 @@ export class RunControl {
     return this.hostRequest("questionRequest", "ask_user_question", { questions }, callId);
   }
   private async hostRequest(type: "mcpRequest" | "sandboxRequest" | "questionRequest", name: string, args: Record<string, unknown>, callId: string) {
-    if (this.pending.size + this.expired.size >= 2) {
+    // Each graph has one shared broker. A late acknowledgement still owns its
+    // place. Other operations retain the two-request protocol budget.
+    const capacity = type === "sandboxRequest" ? this.readWidth : 2;
+    if (this.pending.size + this.expired.size >= capacity) {
       throw new AgentFailure(this.expired.size ? "ai.agent_tool_busy" : "ai.agent_protocol_error");
     }
     const id = randomUUID();

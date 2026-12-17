@@ -230,9 +230,19 @@ test("runtime parameter defaults, bounds and incompatible routing thresholds", a
   const { runtimeParameters } = await import("../dist/test-modules/protocol.js");
   const defaults = runtimeParameters.parse({});
   assert.equal(defaults.MAX_SUBAGENTS, 6);
+  assert.equal(runtimeParameters.parse({ MAX_SUBAGENTS: 100, MAX_PARALLEL_SUBAGENTS: 50 }).MAX_PARALLEL_SUBAGENTS, 50);
   assert.equal(defaults.MODEL_TIMEOUT_S, 360);
-  for (const patch of [{ NOT_SUPPORTED: 1 }, { MAX_SUBAGENTS: 7 }, { MAX_PARALLEL_READS: 0 },
+  for (const patch of [{ NOT_SUPPORTED: 1 }, { MAX_SUBAGENTS: 101 }, { MAX_PARALLEL_SUBAGENTS: 51 }, { SUBAGENT_TIMEOUT_S: 1 }, { MAX_PARALLEL_READS: 0 },
     { MODEL_TIMEOUT_S: "60" }, { MODEL_RETRIES: -1 }, { ADVANCED_TASK_CHARS: 32 }]) {
     assert.equal(runtimeParameters.safeParse(patch).success, false);
   }
+});
+
+test("unexpected SDK failures retain only the safe exception category", async () => {
+  const frames = [];
+  const error = new AgentFailure("ai.agent_model_interrupted", undefined, { cause: new TypeError("private sdk data") });
+  await diagnostic(async f => frames.push(f), "model", "failed", 1, performance.now(), error);
+  assert.equal(frames[0].exception_kind, "TypeError");
+  assert.equal(frames[0].error_code, "ai.agent_model_interrupted");
+  assert.doesNotMatch(JSON.stringify(frames), /private sdk data/);
 });

@@ -20,9 +20,46 @@ test("an interrupted stream cannot complete a partial reply", async t => {
   }));
   const { frames, text } = await runSidecar(config(server.url));
   assert.equal(text, "部分");
-  assert.equal(errorIn(frames), "ai.agent_incomplete_response");
+  assert.equal(server.requests.length, 1);
+  assert.ok(!frames.some(f => f.type === "textSnapshot"));
+  assert.equal(errorIn(frames), "ai.agent_missing_end");
   assert.ok(!frames.some(f => f.type === "done"));
 });
+test("an Anthropic-compatible text stop without usage completes once", async t => {
+  const format = "anthropicMessages";
+  const server = await fixture(t, () => ({
+    data: sse(format, { text: "完整的回复" }).data.replace(',"usage":{"output_tokens":3}', ""),
+  }));
+  const result = await runSidecar(config(server.url, { format, model: "gemini-fixture" }));
+  assert.equal(result.frames.at(-1).type, "done");
+  assert.equal(server.requests.length, 1);
+  assert.equal(result.text, "完整的回复");
+  assert.ok(!result.frames.some(f => f.type === "textSnapshot"));
+});
+
+for (const format of ["anthropicMessages", "responses"]) test(format + " keeps visible text on a broken stream without replay", async t => {
+  const server = await fixture(t, () => {
+    const data = sse(format, { text: "保留原文" }).data;
+    const marker = format === "anthropicMessages" ? "event: message_delta" : "event: response.completed";
+    assert.ok(data.includes(marker));
+    return { data: data.split(marker)[0] + (format === "anthropicMessages" ? 'event: error\ndata: {"type":"error","error":{"type":"unknown"}}\n\n' : "") };
+  });
+  const result = await runSidecar(config(server.url, { format }));
+  assert.equal(result.frames.at(-1).type, "error");
+  assert.equal(server.requests.length, 1);
+  assert.equal(result.text, "保留原文");
+  assert.ok(!result.frames.some(f => f.type === "textSnapshot"));
+});
+
+test("image rejection returns a specific safe error without replay", async t => {
+  const server = await fixture(t, () => ({ status: 400, data: JSON.stringify({ type: "error", error: {
+    type: "invalid_request_error", message: "messages.6.content.1.image.source.base64: image exceeds 10 MB maximum: 10913716 bytes > 10485760 bytes",
+  } }) }));
+  const result = await runSidecar(config(server.url, { format: "anthropicMessages" }));
+  assert.equal(errorIn(result.frames), "ai.image_payload_too_large");
+  assert.equal(server.requests.length, 1);
+});
+
 test("visible output is capped before forwarding an oversized delta", async t => {
   const server = await fixture(t, () => sse("chatCompletions", {text: "x".repeat(2 * 1024 * 1024 + 1)}));
   const { frames, text } = await runSidecar(config(server.url));
@@ -34,17 +71,17 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) test
   const server = await fixture(t, () => sse(format, { text: "部分", truncated: true }));
   const result = await runSidecar(config(server.url, { format }));
   assert.equal(result.text, "部分");
-  assert.equal(errorIn(result.frames), "ai.agent_incomplete_response");
+  assert.equal(errorIn(result.frames), "ai.agent_output_limit");
   assert.ok(!result.frames.some(f => f.type === "done"));
 });
 for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
-  test(format + " discards a truncated draft and continues the same model step", async t => {
+  test(format + " continues only from a verified text boundary", async t => {
     const server = await fixture(t, (_request, n) => sse(format, n === 1
-      ? { text: "残缺草稿", truncated: true } : { text: "完成后的回复" }));
+      ? { text: "已验证的正文。\n代码", truncated: true } : { text: "代码如下。" }));
     const result = await runSidecar(config(server.url, { format }));
-    assert.equal(result.text, "完成后的回复");
+    assert.equal(result.text, "已验证的正文。\n代码如下。");
     assert.equal(result.frames.at(-1).type, "done");
-    assert.ok(result.frames.some(frame => frame.type === "textSnapshot" && frame.text === ""));
+    assert.ok(result.frames.some(frame => frame.type === "textSnapshot" && frame.text === "已验证的正文。\n代码如下。"));
     assert.equal(server.requests.length, 2);
   });
 }
@@ -193,4 +230,23 @@ test("a graph completes after 40 model-tool rounds, including corrective retries
   assert.equal(text, "finished");
   assert.equal(server.requests.length, 41);
   assert.equal(frames.filter(f => f.type === "mcpRequest").length, 40);
+});
+
+test("Anthropic keeps a prepared large historical image in one outgoing request", async t => {
+  const data = "A".repeat(9_613_384);
+  const server = await fixture(t, () => sse("anthropicMessages", { text: "ok" }));
+  const result = await runSidecar(config(server.url, {
+    format: "anthropicMessages", contextLimit: 1_000_000, supportsVision: true,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "image" },
+        { type: "image_url", image_url: { url: "data:image/jpeg;base64," + data } }] },
+      { role: "assistant", content: "received" },
+      { role: "user", content: "next" },
+    ],
+  }));
+  assert.equal(result.frames.at(-1).type, "done", JSON.stringify(result.frames.at(-1)));
+  assert.equal(server.requests.length, 1);
+  const source = server.requests[0].body.messages[0].content[1].source;
+  assert.equal(source.media_type, "image/jpeg");
+  assert.equal(source.data.length, data.length);
 });

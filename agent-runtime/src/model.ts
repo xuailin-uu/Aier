@@ -1,9 +1,11 @@
+import { googleBody, googleStream } from "./antigravity.js";
+import { attachRequestData } from "./input-files.js";
 import type { Agent as HttpAgent } from "undici";
 import { ChatOpenAICompletions, ChatOpenAIResponses, type OpenAIClient } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { BaseCallbackHandler, type HandleLLMNewTokenCallbackFields, type NewTokenIndices } from "@langchain/core/callbacks/base";
 import { AIMessage, AIMessageChunk } from "@langchain/core/messages";
-import { AgentFailure, errorCode, isControlFailure, type Configuration, type RunControl } from "./protocol.js";
+import { AgentFailure, errorCode, isControlFailure, type Configuration, type OutputPolicy, type RunControl } from "./protocol.js";
 
 // Only source metadata belongs in a receipt. Anthropic result blocks also contain encrypted page data.
 function sourceRows(value: unknown) {
@@ -36,6 +38,7 @@ export class ModelStream extends BaseCallbackHandler {
   private readonly rejectedImages = new Set<string>();
   imageFailure?: AgentFailure;
   nonReplayableRequests = 0;
+  sawToolFragment = false;
   // Set by the Responses adapter for the actual request, including forced tool choices.
   guardDispatch = false;
   get imageCount() { return this.imageIds.size; }
@@ -53,7 +56,13 @@ export class ModelStream extends BaseCallbackHandler {
   constructor(private readonly control: RunControl, readonly dispatcher: HttpAgent, readonly traceContents = false, private readonly visible = true) {
     super({ _awaitHandler: true, raiseError: true });
   }
+  oauthAccess(key: string) { return this.control.oauthAccess(key); }
+  attachmentBody(body: string) {
+    return attachRequestData(body, this.control);
+  }
   async restoreVisibleText(text: string) {
+    if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw new AgentFailure("ai.response_too_large");
+    if (!this.visible) return;
     this.textBytes = Buffer.byteLength(text);
     this.lastTextStep = text ? this.step : 0;
     await this.control.emit({ type: "textSnapshot", text });
@@ -137,6 +146,7 @@ export class ModelStream extends BaseCallbackHandler {
     }
     // The pinned SDK duplicates tool deltas in OpenAI kwargs and Anthropic content blocks.
     const toolChunks = message && AIMessageChunk.isInstance(message) ? message.tool_call_chunks : undefined;
+    if (toolChunks?.length) this.sawToolFragment = true;
     const content = toolChunks?.length && Array.isArray(message?.content)
       ? message.content.filter(block => block.type !== "input_json_delta") : message?.content;
     const size = JSON.stringify(message ? [content, message.additional_kwargs,
@@ -159,6 +169,26 @@ export class ModelStream extends BaseCallbackHandler {
 class AgentAnthropicModel extends ChatAnthropic {
   constructor(options: ConstructorParameters<typeof ChatAnthropic>[0], private readonly observer: ModelStream) {
     super(options);
+  }
+
+  // LangChain 1.5.13 dereferences message_delta.usage.output_tokens even on
+  // compatible gateways that send only the stop reason. Keep the SDK's SSE
+  // parser and cancellation controller, and never invent a missing stop reason.
+  protected override async createStreamWithRetry(...args: Parameters<ChatAnthropic["createStreamWithRetry"]>) {
+    const stream = await super.createStreamWithRetry(...args);
+    const events = { [Symbol.asyncIterator]: stream[Symbol.asyncIterator].bind(stream) };
+    stream[Symbol.asyncIterator] = async function* () {
+      for await (const event of events) {
+        if (event.type === "message_delta" && event.delta && !event.usage) {
+          // Usage chunks are additive. No reported increment on this frame.
+          yield { ...event, usage: { output_tokens: 0 } } as typeof event;
+        } else {
+          yield event;
+        }
+        if (event.type === "message_stop") return;
+      }
+    };
+    return stream;
   }
 
   override async *_streamResponseChunks(...args: Parameters<ChatAnthropic["_streamResponseChunks"]>) {
@@ -291,14 +321,22 @@ class AgentResponsesModel extends ChatOpenAIResponses {
 const assistantHistory = Symbol("deepseekAssistantHistory");
 type DeepSeekOptions = OpenAIClient.RequestOptions & {
   [assistantHistory]?: AIMessage[];
-  desktopLengthCorrection?: boolean;
 };
 
-class DeepSeekChatModel extends ChatOpenAICompletions {
-  constructor(options: ConstructorParameters<typeof ChatOpenAICompletions>[0], private readonly correctionLimit: number) {
-    super(options);
+// LangChain chooses the token field by model name. A compatible gateway can
+// explicitly require max_completion_tokens even for a custom deployment ID.
+class CompletionLimitModel extends ChatOpenAICompletions {
+  override invocationParams(options?: Parameters<ChatOpenAICompletions["invocationParams"]>[0]) {
+    const params = super.invocationParams(options);
+    if (params.max_tokens !== undefined) {
+      params.max_completion_tokens = params.max_tokens;
+      delete params.max_tokens;
+    }
+    return params;
   }
+}
 
+class DeepSeekChatModel extends ChatOpenAICompletions {
   override async *_streamResponseChunks(...args: Parameters<ChatOpenAICompletions["_streamResponseChunks"]>) {
     const [messages, options, manager] = args;
     const scoped = { ...options, [assistantHistory]: messages.filter(AIMessage.isInstance) };
@@ -310,9 +348,8 @@ class DeepSeekChatModel extends ChatOpenAICompletions {
   override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParamsNonStreaming, options?: DeepSeekOptions):
     Promise<OpenAIClient.Chat.ChatCompletion>;
   override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParams, options?: DeepSeekOptions) {
-    const { [assistantHistory]: history, desktopLengthCorrection, ...clientOptions } = options ?? {};
+    const { [assistantHistory]: history, ...clientOptions } = options ?? {};
     if (!request.stream) return super.completionWithRetry(request, clientOptions);
-    if (desktopLengthCorrection) request.max_tokens = this.correctionLimit;
     const turns = request.messages.filter(message => message.role === "assistant");
     if (history && turns.length === history.length) {
       for (const [index, turn] of turns.entries()) {
@@ -329,43 +366,71 @@ export function isDeepSeekChat(config: Configuration) {
     && /^deepseek-(?:flash|v4-(?:flash|pro))$/i.test(config.model);
 }
 
-export function modelOutputBudget(config: Configuration, fixedBudget = false) {
-  const params = config.parameters;
-  const deepSeek = isDeepSeekChat(config);
-  const configured = params.max_output_tokens ?? params.max_tokens ?? (deepSeek ? params.max_completion_tokens : undefined);
-  if (configured != null) {
-    if (typeof configured !== "number" || !Number.isSafeInteger(configured) || configured < 1) {
-      throw new AgentFailure("ai.agent_invalid_request");
-    }
-    return { initial: configured, reserve: configured, summary: configured };
+const limitKeys = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
+
+export function modelOutputBudget(config: Configuration) {
+  const values = limitKeys.map(key => config.parameters[key]).filter(value => value !== undefined);
+  const [configured] = values;
+  if (values.some(value => value !== configured) || (configured !== undefined &&
+    (typeof configured !== "number" || !Number.isSafeInteger(configured) || configured < 1))) {
+    throw new AgentFailure("ai.agent_invalid_request");
   }
-  const quarter = Math.max(1, Math.floor(config.contextLimit / 4));
-  const summary = Math.min(4096, quarter);
-  // DeepSeek thinking shares the output allowance with text and tool arguments.
-  // Reserve room for one length correction before compacting the input.
-  return deepSeek && !fixedBudget
-    ? { initial: Math.min(16384, quarter), reserve: Math.min(32768, quarter), summary }
-    : { initial: summary, reserve: summary, summary };
+  // The estimate is local to context management. Only Messages requires
+  // an explicit protocol fallback. Internal summaries have their own budget.
+  const summary = Math.min(4096, Math.max(1, Math.floor(config.contextLimit / 4)));
+  const initial = configured ?? (config.format === "anthropicMessages" ? Math.min(4096, config.contextLimit) : undefined);
+  const reserve = initial ?? (isDeepSeekChat(config) ? Math.min(32768, Math.floor(config.contextLimit / 4)) : summary);
+  const source: OutputPolicy["source"] = configured !== undefined ? "request"
+    : initial === undefined ? "provider_default" : "protocol_default";
+  return { initial, reserve, summary, source };
 }
 
 export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string,
-  hostedTools?: Configuration["hostedTools"], fixedBudget = false) {
+  hostedTools?: Configuration["hostedTools"]) {
   const timeout = config.modelTimeoutMs;
   const params = { ...config.parameters };
-  for (const key of ["model", "messages", "input", "stream", "stream_options", "tools"]) delete params[key];
   const deepSeek = isDeepSeekChat(config);
-  const { reserve: output, initial } = modelOutputBudget(config, fixedBudget);
-  if (deepSeek) delete params.max_completion_tokens;
-  delete params.max_output_tokens;
-  delete params.max_tokens;
+  const completionLimit = params.max_completion_tokens !== undefined;
+  const { reserve: output, initial } = modelOutputBudget(config);
+  for (const key of ["model", "messages", "input", "stream", "stream_options", "tools", ...limitKeys]) delete params[key];
   const common = { model: config.model, apiKey: config.apiKey, streaming: true, streamUsage: true,
-    maxRetries: 0, maxConcurrency: 1, maxTokens: initial, callbacks: [stream] };
+    maxRetries: 0, maxConcurrency: 1, ...(initial === undefined ? {} : { maxTokens: initial }), callbacks: [stream] };
   const baseURL = config.baseUrl.replace(/\/+$/, "");
+  const signatures = new Map<string, string>();
   const transport: typeof fetch = async (input, init) => {
     let url = input instanceof Request ? input.url : String(input);
     if (config.format === "anthropicMessages") {
       const suffix = new URL(url).pathname.endsWith("/messages/count_tokens") ? "/messages/count_tokens" : "/messages";
       url = baseURL + suffix;
+    }
+    if (config.oauth) {
+      const { service, project } = config.oauth;
+      const bases = { codex: "https://api.openai.com/v1", xai: "https://cli-chat-proxy.grok.com/v1",
+        claude: "https://api.anthropic.com/v1", antigravity: "https://cloudcode-pa.googleapis.com/v1internal" };
+      if (baseURL !== bases[service] || !url.startsWith(baseURL + "/") || typeof init?.body !== "string") {
+        throw new AgentFailure("ai.agent_invalid_request");
+      }
+      const headers = new Headers(init.headers);
+      headers.delete("x-api-key");
+      headers.delete("content-length");
+      const body = JSON.parse(init.body);
+      if (service === "codex") {
+        if (body.store === true && config.parameters.store === true) throw new AgentFailure("ai.unsupported_parameter");
+        body.store = false;
+        body.stream = true;
+      }
+      if (service === "xai") {
+        if (typeof body.model !== "string" || !body.model.trim() || /[\r\n]/.test(body.model)) {
+          throw new AgentFailure("ai.agent_invalid_request");
+        }
+        headers.set("x-xai-token-auth", "xai-grok-cli");
+        headers.set("x-grok-model-override", body.model);
+      }
+      if (service === "claude") headers.append("anthropic-beta", "oauth-2025-04-20");
+      if (service === "antigravity") url = baseURL + ":streamGenerateContent?alt=sse";
+      const encoded = service === "antigravity" ? googleBody(body, project, signatures) : body;
+      headers.set("authorization", "Bearer " + await stream.oauthAccess(config.apiKey));
+      init = { ...init, headers, body: JSON.stringify(encoded) };
     }
     if ((stream.traceContents || stream.measureContext) && !new URL(url).pathname.endsWith("/count_tokens")) {
       // Only the JSON request body crosses the trace boundary. Headers and client configuration stay in the SDK.
@@ -382,13 +447,22 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     // Count an uncertain attempt only at the transport boundary, after local validation.
     if (stream.guardDispatch) stream.nonReplayableRequests++;
     const request = { ...init, signal, redirect: "manual" as const, dispatcher: stream.dispatcher };
+    if (typeof request.body === "string") {
+      const expanded = stream.attachmentBody(request.body);
+      if (expanded) {
+        Object.assign(request, { body: expanded.stream, duplex: "half" });
+        const headers = new Headers(request.headers);
+        headers.set("content-length", String(expanded.length));
+        request.headers = headers;
+      }
+    }
     const response = await fetch(url, request);
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
       throw new AgentFailure("ai.request_rejected");
     }
     if (!response.ok) stream.retryAfter = response.headers.get("retry-after");
-    return response;
+    return config.oauth?.service === "antigravity" && response.ok ? googleStream(response, config.model, signatures) : response;
   };
   const client = { baseURL, timeout, maxRetries: 0, fetch: transport };
   if (config.format === "anthropicMessages") {
@@ -402,5 +476,6 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
     return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream, hostedTools) };
   }
-  return { output, model: deepSeek ? new DeepSeekChatModel(options, output) : new ChatOpenAICompletions(options) };
+  return { output, model: deepSeek ? new DeepSeekChatModel(options)
+    : completionLimit ? new CompletionLimitModel(options) : new ChatOpenAICompletions(options) };
 }

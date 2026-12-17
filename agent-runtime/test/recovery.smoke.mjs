@@ -8,7 +8,7 @@ function journal() {
   function storage(event, { write }) {
     if (event.type !== "storage") return;
     const r = event.request;
-    let value = null;
+    let value = r.op === "background" && r.action === "restore" ? [] : null;
     if (r.op === "admit") value = ++counters[r.kind];
     if (r.op === "put") {
       checkpoints.set(r.id, r);
@@ -188,4 +188,24 @@ test("a timed-out model resumes after a committed tool without reissuing the too
   assertLocalContinuation(server.requests[2]);
   assert.match(JSON.stringify(server.requests[2].body.input), /saved-25/);
   assert.match(JSON.stringify(server.requests[2].body.input), /1 confirmed image/);
+});
+
+test("joined answer reopens as one answer without replaying a tool or inheriting a limit", async t => {
+  const server = await provider((_, n) => sse("responses", [
+    { calls: [{ name: "current_datetime", args: {}, id: "confirmed" }] },
+    { text: "Verified.\nThe result is", truncated: true },
+    { text: "The result is 42." },
+  ][n - 1] ?? { text: "unexpected replay" }));
+  t.after(() => server.close());
+  const { storage, counters } = journal();
+  const session = { thread: randomUUID(), task: randomUUID(), resume: false };
+  const payload = config(server.url, { format: "responses", parameters: {}, session });
+  const first = await runSidecar(payload, { frame: storage });
+  assert.equal(first.text, "Verified.\nThe result is 42.");
+  const resumed = await runSidecar({ ...payload, session: { ...session, resume: true } }, { frame: storage });
+  assert.equal(resumed.text, first.text);
+  assert.equal(resumed.frames.at(-1).type, "done");
+  assert.deepEqual(counters, { model: 3, tool: 1 });
+  assert.equal(server.requests.length, 3);
+  assert.ok(server.requests.every(({ body }) => !("max_output_tokens" in body)));
 });

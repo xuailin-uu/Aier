@@ -26,7 +26,7 @@ const format = "chatCompletions";
 
 for (const format of ["responses", "chatCompletions", "anthropicMessages"]) {
   test(format + " measures the dispatched context and reports usage on the same snapshot", async t => {
-    const server = await provider(() => sse(format, { text: "done" }));
+    const server = await provider((_, n) => sse(format, { text: n === 1 ? "READ" : "done" }));
     t.after(() => server.close());
     const result = await runSidecar(config(server.url, { format, desktopMemory: true,
       messages: [{ role: "user", content: "Read this attachment.\nfile contents",
@@ -46,7 +46,7 @@ for (const format of ["responses", "chatCompletions", "anthropicMessages"]) {
     assert.ok(before.breakdown.system > 0 && before.breakdown.tools > 0 && before.breakdown.memory > 0);
     assert.equal(before.breakdown.files, 12);
     assert.equal(before.breakdown.chat, 14);
-    assert.ok(!JSON.stringify(server.requests[0].body).includes("desktopContextParts"));
+    assert.ok(!JSON.stringify(server.requests[1].body).includes("desktopContextParts"));
     assert.ok(result.frames.indexOf(receipts[0]) < result.frames.findIndex(frame => frame.type === "delta"));
   });
 }
@@ -59,6 +59,9 @@ for (const api of ["responses", "anthropicMessages"]) {
     assert.equal(result.text, "done");
     const summaries = server.requests.filter(({ body }) => !body.tools?.length);
     assert.equal(summaries.length, 1);
+    const key = api === "responses" ? "max_output_tokens" : "max_tokens";
+    assert.equal(summaries[0].body[key], 2750);
+    assert.equal(server.requests.at(-1).body[key], 128);
     const { instructions, system } = summaries[0].body;
     const instruction = api === "responses" ? instructions : system;
     checkInstructions(Array.isArray(instruction) ? instruction.map(item => item.text).join("\n") : instruction);
@@ -132,7 +135,7 @@ test("a provider context rejection retries with a smaller input and the exact cu
 });
 
 test("an unavailable memory projection does not prevent the model from using the current request", async t => {
-  const server = await provider(() => sse(format, { text: "继续" }));
+  const server = await provider((_, n) => sse(format, { text: n === 1 ? "READ" : "继续" }));
   t.after(() => server.close());
   const result = await runSidecar(config(server.url, { desktopMemory: true }), {
     frame(event, { write }) {

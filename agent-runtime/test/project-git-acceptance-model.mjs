@@ -8,6 +8,9 @@ const transfers = new Set(["fetch", "pull", "push", "remoteStatus"]);
 const versions = new Map();
 
 const server = await provider(({ body }) => {
+  if (!body.tools?.length && body.messages[0].content.includes("Return only READ")) {
+    return sse("chatCompletions", { text: "SKIP" });
+  }
   try {
     const user = body.messages.findLast(message => message.role === "user");
     const scenario = cases.find(item => item.prompt === user?.content);

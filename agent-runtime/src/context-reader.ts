@@ -1,3 +1,4 @@
+import parameterCatalog from "./runtime-parameters.json" with { type: "json" };
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { RunnableLambda } from "@langchain/core/runnables";
@@ -7,7 +8,7 @@ import { AgentFailure, isControlFailure, runtimeDefaults, TOOL_ARGUMENT_LIMIT } 
 
 export const readerCallPrefix = "context-reader:";
 export const delegationCallPrefix = "subagent:";
-export const maxDelegations = runtimeDefaults.MAX_SUBAGENTS;
+export const maxDelegations = parameterCatalog.MAX_SUBAGENTS.max;
 const roles = {
   "context-reader": {
     description: "Find exact facts in scoped files or evidence; isolate long logs and tool output.",
@@ -59,13 +60,13 @@ export function requestedDelegations(text: string): number {
   for (const clause of text.toLowerCase().split(/[，,。！!；;\n]/u)) {
     const instruction = clause.trim().replace(/^(?:(?:请(?:你)?|please\s+|先|帮我|can you\s+)\s*)+/u, "");
     const chinese = /^(?:使用|采用|调用|启动|创建|派出|委派(?:给)?|让|用)\s*(?:至少\s*)?(?:(\d+|[一二两三四五六七八九十多])\s*[个名]?\s*)?(?:并行\s*)?(子(?:智能体|代理)|智能体|agent\b)/u.exec(instruction);
-    const english = /^(?:use|start|create|spawn|run|launch|delegate to)\s+(?:at least\s+)?(?:(\d+|one|two|three|four|five|six|multiple|several|parallel)\s+)?sub[ -]?agent(s)?\b/u.exec(instruction);
+    const english = /^(?:use|start|create|spawn|run|launch|delegate to)\s+(?:at least\s+)?(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten|multiple|several|parallel)\s+)?sub[ -]?agent(s)?\b/u.exec(instruction);
     if (!chinese && !english) continue;
     if (chinese && ((!chinese[1] && !chinese[2]?.startsWith("子"))
       || /^(?:的|是|会|是否|和|与|一词|这个词)/u.test(instruction.slice(chinese[0].length).trimStart()))) continue;
     const quantifier = chinese?.[1] ?? english?.[1];
     if (quantifier && /^\d+$/u.test(quantifier)) return Math.min(maxDelegations, Number(quantifier));
-    const counts = ["一 one", "二 两 two 多 multiple several parallel", "三 three", "四 four", "五 five", "六 six", "七 八 九 十"];
+    const counts = ["一 one", "二 两 two 多 multiple several parallel", "三 three", "四 four", "五 five", "六 six", "七 seven", "八 eight", "九 nine", "十 ten"];
     const index = counts.findIndex(forms => forms.split(" ").some(form => form === quantifier));
     if (index >= 0) return Math.min(maxDelegations, index + 1);
     return english?.[2] ? 2 : 1;
@@ -83,6 +84,11 @@ export function delegationRequests(messages: readonly unknown[]): { count: numbe
     }
     if (AIMessage.isInstance(message)) {
       for (const call of message.tool_calls ?? []) {
+        if(call.name==="background_task" && call.args.action==="start"){
+          const key=JSON.stringify(call.args.job);
+          if(!assignments.has(key))count++;
+          assignments.add(key);
+        }
         if (call.name !== "task") continue;
         count++;
         assignments.add(delegationAssignment(call.args));
@@ -99,29 +105,42 @@ export function delegationAssignment(args: Record<string, unknown>) {
 // The parent's delegation slots and the shared child tool slots stay
 // separate so a child can read while its parent is waiting for its report.
 export function toolSlots(params = runtimeDefaults) {
-  let slots = [Promise.resolve()];
-  let lane: "read" | "task" | "exclusive" = "exclusive";
-  let next = 0;
-  return (kind: typeof lane) => {
+  type Lane = "read" | "task" | "exclusive";
+  const waiting: { lane: Lane; auxiliary: boolean; admit: () => void }[] = [];
+  let auxiliaryReads = 0;
+  let active = 0;
+  let current: Lane | undefined;
+  function pump() {
+    while (waiting.length) {
+      const { lane, auxiliary, admit } = waiting[0];
+      const width = lane === "task" ? params.MAX_PARALLEL_SUBAGENTS : lane === "read" ? params.MAX_PARALLEL_READS : 1;
+      if (active && (current !== lane || active >= width)) return;
+      // Raising local file concurrency must not multiply network requests.
+      if (auxiliary && auxiliaryReads >= 2) return;
+      current = lane;
+      if (auxiliary) auxiliaryReads++;
+      active++;
+      waiting.shift();
+      admit();
+    }
+  }
+  return (lane: Lane, auxiliary = false) => {
     const turn = Promise.withResolvers<void>();
-    if (kind !== lane) {
-      const barrier = Promise.all(slots).then(() => {});
-      const width = kind === "task" ? params.MAX_PARALLEL_SUBAGENTS : kind === "read" ? params.MAX_PARALLEL_READS : 1;
-      slots = Array.from({ length: width }, () => barrier);
-      lane = kind;
-      next = 0;
-    }
-    const previous = kind === "exclusive" ? Promise.all(slots) : slots[next];
-    if (kind === "exclusive") slots = [turn.promise];
-    else {
-      slots[next] = turn.promise;
-      next = (next + 1) % slots.length;
-    }
-    return { previous, release: turn.resolve };
+    waiting.push({ lane, auxiliary, admit: turn.resolve });
+    pump();
+    let released = false;
+    return { previous: turn.promise, release() {
+      if (!released) {
+        released = true;
+        if (auxiliary) auxiliaryReads--;
+        active--;
+        pump();
+      }
+    } };
   };
 }
 
-export const delegationScope = new AsyncLocalStorage<{ id: string; deadline: number }>();
+export const delegationScope = new AsyncLocalStorage<{ id: string }>();
 
 export function scopedReaderArgs(name: string, args: Record<string, unknown>, project: boolean, planning = false) {
   if (name === "read_evidence" || name === "skills" || name === "search_web") return args;
@@ -189,7 +208,7 @@ export function toolCallCorrection(issue: keyof typeof toolCallRepairs) {
 }
 
 export function readerMiddleware(params: typeof runtimeDefaults, model: Parameters<typeof createSubAgentMiddleware>[0]["defaultModel"],
-  buildReader: (description: string, role: DelegationRole, prompt: string, parent: { id: string; deadline: number }) => ReturnType<typeof createAgent>) {
+  buildReader: (description: string, role: DelegationRole, prompt: string, parent: { id: string }) => ReturnType<typeof createAgent>) {
   const subagents = Object.entries(roles).map(([name, role]) => {
     const reportLimit = params[role.limit];
     const prompt = [

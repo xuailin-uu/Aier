@@ -83,7 +83,7 @@ export async function runSidecar(payload, { command = bundled, cwd, frame, initi
     timings.reaped = performance.now() - start;
     const text = frames.reduce((visible, event) =>
       event.type === "textSnapshot" ? event.text : event.type === "delta" ? visible + event.text : visible, "");
-    return { frames, timings, pid: child.pid, text };
+    return { frames, timings, pid: child.pid, text, stderrBytes };
   } finally {
     clearTimeout(timeout);
     lines.close();
@@ -175,6 +175,7 @@ export function sse(format, { text = "", calls = [], truncated = false, serverSe
       response.output.push(item);
     }
     response.status = truncated ? "incomplete" : "completed";
+    if (truncated) response.incomplete_details = { reason: "max_output_tokens" };
     response.usage = { input_tokens: 12, output_tokens: 3, total_tokens: 15 };
     event("response." + response.status, { response });
   }

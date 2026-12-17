@@ -41,7 +41,7 @@ export async function retryModelRequest<T>(
         control.abort.signal.throwIfAborted();
         limit.throwIfAborted();
         const code = errorCode(error);
-        if (code === "ai.agent_runtime_interrupted") throw new AgentFailure("ai.agent_model_interrupted");
+        if (code === "ai.agent_runtime_interrupted") throw new AgentFailure("ai.agent_model_interrupted", undefined, { cause: error });
         if (!transient.has(code) || stream.receivedBytes !== initialBytes) throw error;
         const guarded = stream.nonReplayableRequests !== guardedAttempts;
         if (guarded && (!allowLocalContinuation || stream.continueFromLocalHistory)) throw error;

@@ -108,6 +108,7 @@ async function exercise(sample, delegated) {
     return sse("chatCompletions", response);
   };
   const server = await provider(request => {
+    if (request.body.messages?.[0]?.content?.includes("Return only READ")) return sse("chatCompletions", { text: "READ" });
     try { return respond(request); } catch (error) {
       callbackError ??= error;
       return { status: 400, data: JSON.stringify({ error: { message: "fixture assertion" } }) };
@@ -160,9 +161,9 @@ async function exercise(sample, delegated) {
     if (callbackError) throw callbackError;
     assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-3)));
     const calls = modelCalls.length - before;
-    // The mock advertises 12/3 usage per response. Verify SDK accounting independently of BPE estimates.
-    assert.equal(result.frames.at(-1).input_tokens, calls * 12);
-    assert.equal(result.frames.at(-1).output_tokens, calls * 3);
+    // The mock advertises 12/3 usage per response, including one isolated routing call. Verify SDK accounting independently of BPE estimates.
+    assert.equal(result.frames.at(-1).input_tokens, (calls + 1) * 12);
+    assert.equal(result.frames.at(-1).output_tokens, (calls + 1) * 3);
     return result;
   }
   try {

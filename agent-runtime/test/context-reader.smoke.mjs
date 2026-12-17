@@ -153,7 +153,7 @@ test("rejects provider IDs in the host's private reader receipt namespace", asyn
 });
 
 test("delegation stays registered when MCP tools fill the remaining slots", async t => {
-  for (const count of [16, 17, 18, 20]) {
+  for (const count of [14, 15, 16, 17, 18, 20]) {
     const definitions = Array.from({ length: count }, (_, index) => toolDef("mcp__read_" + String(index).padStart(2, "0")));
     const result = await run(t, "chatCompletions", [{ text: "done" }], { mcpTools: definitions });
     assert.equal(result.text, "done");
@@ -162,8 +162,9 @@ test("delegation stays registered when MCP tools fill the remaining slots", asyn
     assert.ok(names.includes("task"));
     assert.ok(names.includes("render_chart"));
     assert.ok(names.includes("render_ui"));
-    assert.equal(names.includes("selected_mcp"), count > 16);
-    const direct = definitions.slice(0, count > 16 ? 15 : count).map(definition => definition.name);
+    assert.ok(names.includes("background_task") && names.includes("read_batch"));
+    assert.equal(names.includes("selected_mcp"), count > 14);
+    const direct = definitions.slice(0, count > 14 ? 13 : count).map(definition => definition.name);
     assert.deepEqual(names.filter(name => name.startsWith("mcp__")).sort(), direct);
   }
 });
@@ -515,4 +516,66 @@ test("runtime preferences enforce model and tool budgets before dispatch", async
   ], { runtimeParameters: { MAX_TOOL_CALLS: 1 } });
   assert.equal(tools.frames.filter(f => f.call?.status === "running").length, 1);
   assert.equal(tools.frames.at(-1).code, "ai.agent_step_limit");
+});
+
+for (const parameters of [{}, { max_completion_tokens: 789, frequency_penalty: 0, presence_penalty: 0.2 }]) {
+  test("main and delegated calls share generation settings " + JSON.stringify(parameters), async t => {
+    const result = await run(t, "chatCompletions", [
+      { calls: [delegate] }, { text: "verified" }, { text: "parent delivered" },
+    ], { parameters });
+    assert.equal(result.text, "parent delivered");
+    assert.equal(result.requests.length, 3);
+    for (const body of result.requests) {
+      assert.equal(body.max_tokens, undefined);
+      assert.equal(body.max_output_tokens, undefined);
+      assert.equal(body.max_completion_tokens, parameters.max_completion_tokens);
+      assert.equal(body.frequency_penalty, parameters.frequency_penalty);
+      assert.equal(body.presence_penalty, parameters.presence_penalty);
+    }
+  });
+}
+
+test("100 delegated calls run in two waves of 50 without losing graph sends", async t => {
+  let peak = 0, active = 0;
+  let release = Promise.withResolvers();
+  const child = await provider(async () => {
+    const wave = release;
+    peak = Math.max(peak, ++active);
+    if (active === 50) {
+      release = Promise.withResolvers();
+      wave.resolve();
+    }
+    const timer = setTimeout(wave.resolve, 5000);
+    await wave.promise;
+    clearTimeout(timer);
+    active--;
+    return sse("chatCompletions", { text: "verified" });
+  });
+  t.after(() => child.close());
+  const wave = offset => ({ calls: Array.from({ length: 50 }, (_, i) => ({
+    ...delegate, id: "wave_" + (offset + i), args: { ...delegate.args, description: "Read item " + (offset + i) + "." },
+  })) });
+  const result = await run(t, "chatCompletions", [wave(0), wave(50), { text: "joined" }], {
+    runtimeParameters: { MAX_SUBAGENTS: 100, MAX_PARALLEL_SUBAGENTS: 50 }, contextLimit: 128000,
+    delegationModels: { light: { model: "reader", format: "chatCompletions", baseUrl: child.url,
+      apiKey: "test", parameters: {}, contextLimit: 32000 } },
+  });
+  assert.equal(result.text, "joined", JSON.stringify(result.frames.slice(-3)));
+  assert.equal(child.requests.length, 100);
+  assert.equal(peak, 50);
+  assert.ok(!result.requests.at(-1).tools.some(tool => tool.function.name === "task"));
+});
+
+test("child may spend longer than one model deadline waiting for a tool", async t => {
+  const result = await run(t, "chatCompletions", [
+    { calls: [delegate] },
+    { calls: [{ id: "read_inside_child", name: "ls", args: { path: "/work" } }] },
+    { text: "child completed after waiting" }, { text: "joined" },
+  ], { modelTimeoutMs: 2000 }, (event, write) => {
+    if (event.type === "sandboxRequest") {
+      setTimeout(() => sandboxReply(write, event.id), 2150);
+    }
+  });
+  const report = result.frames.find(f => f.call?.name === "task" && f.call.status === "completed");
+  assert.equal(report?.call.output, "child completed after waiting");
 });

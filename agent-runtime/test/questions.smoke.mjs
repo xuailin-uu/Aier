@@ -72,3 +72,16 @@ test("an unsolicited inline request for customer input is corrected before compl
   assert.equal(frames.filter(f=>f.type==="questionRequest").length,1);
   assert.equal(frames.at(-1).type,"done");
 });
+
+for (const format of ["anthropicMessages", "responses", "chatCompletions"]) {
+  test(format + " retains the answer before an optional follow-up question", async t => {
+    const text = "处理完成，文件已保存。你希望继续吗？";
+    const server = await provider(() => sse(format, { text }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format }));
+    assert.equal(result.frames.at(-1).type, "done");
+    assert.equal(result.text, text);
+    assert.equal(server.requests.length, 1);
+    assert.ok(!result.frames.some(frame => frame.type === "textSnapshot"));
+  });
+}

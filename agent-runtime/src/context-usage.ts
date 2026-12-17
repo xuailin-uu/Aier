@@ -7,7 +7,8 @@ const imageTokens = 2048;
 
 function isImageBlock(value: unknown): boolean {
   return !!value && typeof value === "object" && "type" in value
-    && (value.type === "image" || value.type === "image_url" || value.type === "input_image");
+    && (value.type === "image" || value.type === "image_url" || value.type === "input_image" || value.type === "input_file"
+      || (value.type === "file" && "file" in value));
 }
 
 function imageCount(content: unknown): number {

@@ -29,6 +29,9 @@ const requests = [
 let activeState;
 
 function respond({ body }) {
+  if (!body.tools?.length && body.messages[0].content.includes("Return only READ")) {
+    return sse("chatCompletions", { text: "SKIP" });
+  }
   if (!body.tools?.length) {
     assert.match(body.messages[0].content, /Summarize the supplied historical data/);
     return sse("chatCompletions", { text: "<summary>\n任务概览：提交现有暂存\n当前状态：依据最近 Git 回执\n重要发现：项目级身份\n下一步：核对提交状态\n需要保留的上下文：原始 Git 工具回执\n</summary>" });

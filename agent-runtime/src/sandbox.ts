@@ -35,6 +35,18 @@ const transfer = z.object({ error: z.enum(["file_not_found", "invalid_path", "is
   data: z.string().optional() });
 const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; receipt?: string }>();
 
+// BaseSandbox still normalizes offsets, resolves MIME types and parses
+// the response. Attach typed arguments only while it runs the matching tool.
+type ReadQuery = {kind:"read";path:string;offset:number;limit:number}
+  | {kind:"grep";path:string;pattern:string};
+const snapshotQuery = new AsyncLocalStorage<ReadQuery>();
+
+export function currentToolId() {
+  const call = activeCall.getStore();
+  if (!call) throw new AgentFailure("ai.agent_tool_not_allowed");
+  return call.id;
+}
+
 // The SDK owns the seven tools and their schemas. Each private backend request
 // stays bound to its originating desktop tool call.
 export class DesktopSandbox extends BaseSandbox {
@@ -47,11 +59,7 @@ export class DesktopSandbox extends BaseSandbox {
     const result = await activeCall.run(scope, run);
     return { result, ...scope };
   }
-  currentCallId() {
-    const call = activeCall.getStore();
-    if (!call) throw new AgentFailure("ai.agent_tool_not_allowed");
-    return call.id;
-  }
+  currentCallId() { return currentToolId(); }
 
   private async request(operation: string, args: Record<string, unknown>) {
     const call = activeCall.getStore();
@@ -85,7 +93,8 @@ export class DesktopSandbox extends BaseSandbox {
   }
 
   async execute(command: string, timeoutMs?: number): Promise<ExecuteResponse> {
-    return execution.parse(await this.request("run", { command, timeoutMs }));
+    const readQuery = snapshotQuery.getStore();
+    return execution.parse(await this.request("run", { command, timeoutMs, ...(readQuery && {readQuery}) }));
   }
 
   commandTool() {
@@ -104,7 +113,7 @@ export class DesktopSandbox extends BaseSandbox {
       return parts.join("");
     }, {
       name: "execute",
-      description: "Execute shell source. Default wsl-bash uses the isolated task filesystem. For changes on other Windows drives or outside the selected directories, choose a Windows runtime and use the real absolute paths requested by the user. For host CPU, processes and services, choose windows-powershell or windows-cmd, or windows-pwsh for PowerShell 7. Use that shell's native syntax. For Windows diagnostics use the listed direct reads or a local CIM property query. Use windows-powershell for these reads on all Windows hosts. Direct reads with windows-pwsh require the standard machine-wide PowerShell 7 installation. For a current user message starting with /cmd, /powershell or /pwsh followed by a space or newline, pass the remaining command verbatim in the corresponding runtime, without cwd. It executes directly once. Other host commands may require approval based on the desktop task's permission setting. Do not use Windows for staged project verification."
+      description: "Default wsl-bash is isolated. Never use Windows for staged verification. For other drives, locations outside selected directories and host CPU/process/service queries, use native Windows syntax with the requested absolute target or cwd. Direct reads use windows-powershell or machine-wide PowerShell 7 (windows-pwsh). For user /cmd, /powershell or /pwsh followed by whitespace, pass the remaining source verbatim once in that shell without cwd. Other host commands may require approval."
         + "\nDirect CIM queries: Get-CimInstance <class> | Select-Object <comma-separated property names>, optionally followed by | ConvertTo-Json -Compress. Supported local classes: " + windowsReads.cimClasses.join(", ") + ". For physical memory select TotalVisibleMemorySize,FreePhysicalMemory from Win32_OperatingSystem (KiB)."
         + "\nDirect Windows CMD reads: " + windowsReads.cmd.join(" ; ")
         + "\nDirect Windows PowerShell reads (run each separately):\n" + windowsReads.powershell.join("\n"),
@@ -227,7 +236,13 @@ export class DesktopSandbox extends BaseSandbox {
     return { files: found.paths.map(path => ({ path })) };
   }
   override async read(filePath: string, offset = 0, limit = 100) {
-    if (!filePath.startsWith("/conversation/")) return super.read(filePath, offset, limit);
+    if (!filePath.startsWith("/conversation/")) {
+      if (!/^\/(project|external|work)\//.test(filePath) || activeCall.getStore()?.name !== "read_file"
+        || !Number.isSafeInteger(offset) || !Number.isSafeInteger(limit) || offset < 0 || limit < 1) {
+        return super.read(filePath, offset, limit);
+      }
+      return snapshotQuery.run({kind:"read",path:filePath,offset,limit}, () => super.read(filePath, offset, limit));
+    }
     return z.object({ content: z.string().optional(), error: z.string().optional(), totalLines: z.number().optional(),
       startLine: z.number().optional(), endLine: z.number().optional(), nextOffset: z.number().optional() })
       .parse(await this.request("contextRead", { path: filePath, offset, limit: Math.min(limit, 8) }));
@@ -240,7 +255,11 @@ export class DesktopSandbox extends BaseSandbox {
         path, pattern, glob, limit: Math.min(maxCount ?? 8, 8),
       }));
     }
-    return super.grep(pattern, path === "/" ? this.root : path, glob, maxCount);
+    const target = path === "/" ? this.root : path;
+    if (!glob && activeCall.getStore()?.name === "grep" && /^\/(project|external|work)(?:\/|$)/.test(target)) {
+      return snapshotQuery.run({kind:"grep",path:target,pattern}, () => super.grep(pattern, target, glob, maxCount));
+    }
+    return super.grep(pattern, target, glob, maxCount);
   }
   private get root() { return this.project ? "/project" : "/work"; }
 }

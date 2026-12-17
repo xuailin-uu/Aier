@@ -369,7 +369,7 @@ test("Bash Only rejects a hidden file tool before any host dispatch", async t =>
 
 for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["responses", "/responses"], ["anthropicMessages", "/messages"]]) {
   test(format + " acknowledges only delivered memory revisions and redacts traced preferences", async t => {
-    const server = await provider(() => sse(format, { text: "done" }));
+    const server = await provider((_, n) => sse(format, { text: n === 1 ? "READ" : "done" }));
     t.after(() => server.close());
     const sent = [];
     const text = "<desktop_preferences>isolated-private-default</desktop_preferences>";
@@ -387,7 +387,9 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
     });
     assert.equal(result.text, "done");
     assert.deepEqual(sent, [["entry:2"]]);
-    const request = JSON.stringify(server.requests[0].body);
+    assert.ok(!JSON.stringify(server.requests[0].body).includes("isolated-private-default"));
+    assert.ok(!server.requests[0].body.tools?.length);
+    const request = JSON.stringify(server.requests[1].body);
     assert.equal(request.split("isolated-private-default").length, 2);
     assert.match(request, /Omit excluded verification targets from the plan and tool calls/);
     assert.ok(!JSON.stringify(result.frames.filter(f => f.type === "modelTrace")).includes("isolated-private-default"));
@@ -397,7 +399,7 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
     const snapshots = ["report language = French", "report language = Chinese", ""];
     let reads = 0;
     const tool = "current_datetime";
-    const server = await provider((_request, step) => sse(format, step < 3
+    const server = await provider((_request, step) => sse(format, step === 1 ? { text: "READ" } : step < 4
       ? { calls: [{ id: "memory-step-" + step, name: tool, args: { timezone: "UTC" } }] }
       : { text: "done" }));
     t.after(() => server.close());
@@ -410,8 +412,8 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
     });
     assert.equal(result.text, "done", JSON.stringify(result.frames.slice(-5)));
     assert.equal(reads, 3);
-    assert.equal(server.requests.length, 3);
-    for (const [index, { body }] of server.requests.entries()) {
+    assert.equal(server.requests.length, 4);
+    for (const [index, { body }] of server.requests.slice(1).entries()) {
       const system = format === "responses" ? body.instructions : format === "anthropicMessages"
         ? JSON.stringify(body.system) : JSON.stringify(body.messages.filter(message => message.role === "system"));
       for (const snapshot of snapshots.filter(Boolean)) {
@@ -564,4 +566,60 @@ test("committed main graph TODOs replace the whole list and completion still wai
   assert.deepEqual(frames.filter(frame => frame.type === "todoSnapshot").map(frame => frame.todos),
     [list, one, four, updates.at(-1)]);
   assert.equal(frames.at(-1).type, "done");
+});
+
+for (const decision of ["SKIP", "invalid"]) {
+  test("memory routing avoids reads and isolates the decision: " + decision, async t => {
+    const server = await provider((_, n) => sse("chatCompletions", { text: n === 1 ? decision : "answer" }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { desktopMemory: true, messages: [
+      { role: "user", content: "old private data" }, { role: "assistant", content: "previous answer" },
+      { role: "user", content: "2 + 2?" },
+    ] }), { frame(event, { write }) {
+      if (event.type === "storage") write({ storageResult: { id: event.id, value: "" } });
+    } });
+    assert.equal(result.text, "answer");
+    assert.equal(server.requests.length, 2);
+    assert.ok(!JSON.stringify(server.requests[0].body).includes("old private data"));
+    assert.ok(!result.frames.some(e => e.request?.op === "memorySnapshot"));
+  });
+}
+
+test("a session can list and extract only on model request", async t => {
+  const requests = [];
+  const server = await provider((_, step) => sse("chatCompletions", step <= 2 ? { calls: [
+    { id: "unpack" + step, name: "extract_archive", args: { attachmentId: "upload", ...(step === 2 ? { entry: "main.ts" } : {}) } },
+  ] } : { text: "done" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { archiveAccess: true, session: {
+    thread: crypto.randomUUID(), task: crypto.randomUUID(), resume: false,
+  } }), { frame(event, { write }) {
+    if (event.type === "storage") write({ storageResult: { id: event.id, value: event.request.op === "admit" ? 1 : null } });
+    if (event.type === "sandboxRequest") {
+      requests.push(event.arguments);
+      write({ sandboxResult: { id: event.id, isError: false, output: JSON.stringify(event.arguments.entry ?
+        { content: "sample from archive", next: null } : { entries: ["main.ts"], next: null }) } });
+    }
+  } });
+  assert.equal(result.text, "done", JSON.stringify(result.frames.slice(-2)));
+  assert.ok(server.requests[0].body.tools.some(tool => tool.function.name === "extract_archive"));
+  assert.deepEqual(requests, [{ attachmentId: "upload" }, { attachmentId: "upload", entry: "main.ts" }]);
+  assert.ok(JSON.stringify(server.requests[2].body).includes("sample from archive"));
+});
+
+test("SKIP keeps directory rules without reading memory or sharing attachment text", async t => {
+  const server = await provider((_, n) => sse("chatCompletions", { text: n === 1 ? "SKIP" : "answer" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, {
+    desktopMemory: true, memoryQuestion: "2 + 2?",
+    project: { context: "test", timezone: null, tempDirectory: tmpdir(), writable: true },
+    messages: [{ role: "user", content: "2 + 2? secret-attachment-content" }],
+  }), { frame(event, { write }) {
+    if (event.type === "storage") write({ storageResult: { id: event.id,
+      value: event.request.op === "directoryRules" ? "directory-rule-fixture" : "" } });
+  } });
+  assert.equal(result.text, "answer");
+  assert.ok(!JSON.stringify(server.requests[0].body).includes("secret-attachment-content"));
+  assert.ok(JSON.stringify(server.requests[1].body).includes("directory-rule-fixture"));
+  assert.ok(!result.frames.some(e => e.request?.op === "memorySnapshot"));
 });
