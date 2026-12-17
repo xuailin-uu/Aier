@@ -698,7 +698,7 @@ impl TaskTrace {
             return;
         }
         match outcome {
-            Started if state.open.len() < 32 && !state.open.contains_key(&(kind, step)) => {
+            Started if state.open.len() < 128 && !state.open.contains_key(&(kind, step)) => {
                 let id = Uuid::new_v4();
                 let order = format!("{}.{}", self.order, dotted_order(id));
                 let mut data = json!({

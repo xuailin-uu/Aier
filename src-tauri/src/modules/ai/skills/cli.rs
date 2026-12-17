@@ -74,7 +74,7 @@ impl Output {
             "items":found.into_iter().skip(offset).take(PAGE).collect::<Vec<_>>(),
             "nextOffset":(offset.saturating_add(PAGE) < total).then(|| offset + PAGE),
             "exitCode":self.exit_code, "truncated":self.truncated,
-            "stderr":self.stderr.chars().take(800).collect::<String>(),
+            "stderr":self.stderr,
             "notice":(total == 0).then(|| self.stdout.lines().rev().find(|line| !line.is_empty())
                 .unwrap_or_default().chars().take(400).collect::<String>()),
         })
@@ -133,6 +133,26 @@ fn sanitize_cli_log(text: &str) -> String {
 
 impl Cli {
     pub async fn run(&self, args: Vec<String>) -> AppResult<Output> {
+        self.check_cancelled()?;
+        let root = self.runtime.clone();
+        let cwd = self.cwd.clone();
+        blocking(self.slots.clone(), move || {
+            if !cwd.is_dir() {
+                return Err(failure(
+                    "ai.project_directory_invalid",
+                    "技能工作目录不可用，请核对目录授权",
+                ));
+            }
+            let node = root.join(if cfg!(windows) { "node.exe" } else { "node" });
+            if !node.is_file() || !root.join("skills-cli/bin/cli.mjs").is_file() {
+                return Err(failure(
+                    "ai.skill_cli_unavailable",
+                    "技能运行环境缺少 Node 或 CLI 入口，请先核对安装状态",
+                ));
+            }
+            Ok(())
+        })
+        .await?;
         let mut command =
             Command::new(
                 self.runtime

@@ -485,3 +485,71 @@ fn untrusted_and_invented_evidence_is_rejected() {
         assert!(j.validate("以后只看桌面", &[]).is_err());
     }
 }
+
+#[tokio::test]
+async fn prediction_is_read_only_relevant_and_scope_bound() {
+    let pool = setup().await;
+    let repo = Memories(&pool);
+    let event = submit(&pool, "q", "苹果的营养成分").await;
+    let query = "苹果的营养成分";
+    for (topic, key, rule) in [
+        ("营养", "", "营养成分按每百克列出"),
+        ("苹果", event.scope.as_str(), "关注苹果膳食纤维"),
+        ("流程", "", "开发后检查构建"),
+        ("跨项目", "elsewhere", "苹果品种"),
+    ] {
+        sqlx::query("INSERT INTO ai_memory_entries(id,scope,topic,rule,kind,state,confirmed,last_seq,updated)
+        VALUES(?,?,?,?,'explicit','active',1,1,1)").bind(topic).bind(key).bind(topic).bind(rule).execute(&pool).await.unwrap();
+    }
+    let preferences = repo.prediction_preferences(Some("a"), query).await.unwrap();
+    assert_eq!(preferences.len(), 2);
+    assert!(preferences.iter().any(|s| s.contains("膳食纤维")));
+    for thread in [Some("b"), None] {
+        let preferences = repo.prediction_preferences(thread, query).await.unwrap();
+        assert_eq!(preferences, ["营养 · 营养成分按每百克列出"]);
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ai_memory_usage")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        repo.prediction_history("b", "reply-q")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(repo.prediction_history("a", "q").await.unwrap().is_none());
+    assert_eq!(
+        repo.prediction_history("a", "reply-q")
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        2
+    );
+    sqlx::query("UPDATE ai_chat_messages SET status='failed' WHERE id='reply-q'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        repo.prediction_history("a", "reply-q")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    repo.change(AiMemoryChange::Configure {
+        recall: false,
+        contribute: true,
+    })
+    .await
+    .unwrap();
+    assert!(
+        repo.prediction_preferences(Some("a"), query)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

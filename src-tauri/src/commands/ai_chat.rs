@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
+use crate::modules::ai::chat::prediction::PredictionRequest;
 use crate::modules::ai::chat::*;
 use crate::modules::ai::memory::{AiMemoryChange, AiMemoryPage};
 use crate::modules::ai::transient_chat::*;
@@ -163,7 +164,7 @@ pub async fn create_ai_chat_conversation(
                     .resolve_chat_model(request.model_config_id.as_deref())
                     .await?;
             }
-            state.ai_chat.create_conversation(request).await
+            state.ai_chat.open_empty_conversation(request).await
         }
     }
 }
@@ -332,6 +333,110 @@ pub async fn read_ai_agent_diff_files(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn read_ai_agent_diff_preview(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+    path: String,
+) -> AppResult<Option<crate::contracts::FilePreview>> {
+    state
+        .ai_chat
+        .agent_diff_preview(conversation_id, message_id, call_id, path)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn expand_ai_archive<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    name: String,
+    data_base64: String,
+) -> AppResult<Vec<(String, String)>> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.expand_archive(name, data_base64).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn available_ai_reply_files<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    paths: Vec<String>,
+) -> AppResult<Vec<String>> {
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_chat
+        .available_reply_files(conversation_id, paths)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_ai_chat_artifact<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: Option<String>,
+    path: String,
+) -> AppResult<bool> {
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_chat
+        .save_artifact(&window, conversation_id, message_id, call_id, path)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_agent_artifact_bytes<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+    path: String,
+) -> AppResult<String> {
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_chat
+        .agent_artifact_bytes(conversation_id, message_id, call_id, path)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_agent_artifacts(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+) -> AppResult<crate::modules::ai::agent::AgentArtifacts> {
+    state
+        .ai_chat
+        .agent_artifacts(conversation_id, message_id, call_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_agent_image(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    message_id: String,
+    call_id: String,
+) -> AppResult<Option<crate::contracts::FilePreview>> {
+    state
+        .ai_chat
+        .agent_image(conversation_id, message_id, call_id)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn read_ai_agent_diff_text(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -457,6 +562,21 @@ pub async fn cancel_ai_chat_task(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn predict_ai_message(
+    state: State<'_, AppState>,
+    request: PredictionRequest,
+) -> AppResult<Option<String>> {
+    state.ai_chat.predict_message(&state.ai, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_ai_prediction(state: State<'_, AppState>, request_id: String) -> AppResult<()> {
+    state.ai_chat.cancel_prediction(&request_id)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn start_ai_transient_chat(
     state: State<'_, AppState>,
     request: StartAiTransientChatRequest,
@@ -537,12 +657,39 @@ pub async fn open_ai_message_file<R: tauri::Runtime>(
     conversation_id: String,
     path: String,
     target: crate::modules::ai::message_links::ReplyFileTarget,
-) -> AppResult<()> {
+) -> AppResult<Option<AiReplyPreview>> {
     ensure_project_browser_window(window.label())?;
     state
         .ai_chat
         .open_message_file(conversation_id, path, target)
         .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_ai_message_link<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    url: String,
+    preview_id: String,
+) -> AppResult<crate::modules::ai::link_preview::MessageLinkPreview> {
+    crate::modules::ai::message_links::authorize_window(window.label())?;
+    state
+        .link_previews
+        .preview(&state.tasks, state.blocking_slots.clone(), preview_id, url)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_ai_message_link_preview<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    preview_id: String,
+) -> AppResult<()> {
+    crate::modules::ai::message_links::authorize_window(window.label())?;
+    state.link_previews.cancel(&preview_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -558,6 +705,22 @@ pub async fn open_ai_message_link<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn search_ai_project_files<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: AiProjectPathRequest,
+    names: Vec<String>,
+    term: String,
+) -> AppResult<Vec<AiProjectSearchHit>> {
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_chat
+        .search_project_files(request, names, term)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_ai_project_files<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,
@@ -565,6 +728,50 @@ pub async fn list_ai_project_files<R: tauri::Runtime>(
 ) -> AppResult<Vec<AiProjectFileEntry>> {
     ensure_project_browser_window(window.label())?;
     state.ai_chat.list_project_files(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_ai_file_source<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: SaveAiFileSourceRequest,
+) -> AppResult<String> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.save_file_source(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_drop_image<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    url: String,
+    preview_id: String,
+) -> AppResult<Option<String>> {
+    ensure_project_browser_window(window.label())?;
+    Ok(state
+        .link_previews
+        .load_registered(
+            &state.tasks,
+            state.blocking_slots.clone(),
+            preview_id,
+            url,
+            true,
+        )
+        .await?
+        .image_data_url)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_drop_file<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    source: AiFileSource,
+) -> AppResult<String> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_chat.read_drop_file(source).await
 }
 
 #[tauri::command]

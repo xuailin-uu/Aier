@@ -1,4 +1,7 @@
 pub(crate) mod context_files;
+mod evidence;
+mod images;
+mod jobs;
 mod steering;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::ai::{
@@ -8,6 +11,7 @@ use crate::modules::ai::{
     domain::ExtraBodySelection,
 };
 use crate::modules::mcp_plugins::MAX_TOOL_ARGUMENT_BYTES;
+pub(crate) use evidence::EvidenceTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
@@ -54,7 +58,14 @@ type Packed = (String, String);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StorageRequest {
+    Background {
+        action: String,
+        active: Option<String>,
+        handle: Option<String>,
+        data: Option<Value>,
+    },
     MemorySnapshot,
+    DirectoryRules,
     MemoryDelivered {
         versions: Vec<String>,
     },
@@ -76,6 +87,8 @@ pub(crate) enum StorageRequest {
         call: String,
         offset: u32,
         limit: u32,
+        target: Option<EvidenceTarget>,
+        active: Option<String>,
     },
     Admit {
         kind: StepKind,
@@ -229,19 +242,19 @@ impl AgentJournal {
             .app_error("ai.chat_write_failed", "无法提交 Agent 任务")
     }
 
-    pub async fn claim_resume(&self) -> AppResult<()> {
-        self.claim_attempt(false).await.map(drop)
+    pub async fn claim_resume(&self, expected: i32, max: u32) -> AppResult<()> {
+        self.claim_attempt(false, expected, max).await.map(drop)
     }
 
-    pub async fn claim_worker_recovery(&self) -> AppResult<bool> {
-        self.claim_attempt(true).await
+    pub async fn claim_worker_recovery(&self, expected: i32, max: u32) -> AppResult<bool> {
+        self.claim_attempt(true, expected, max).await
     }
 
-    async fn claim_attempt(&self, allow_restart: bool) -> AppResult<bool> {
+    async fn claim_attempt(&self, allow_restart: bool, expected: i32, max: u32) -> AppResult<bool> {
         // Without a checkpoint, only the original, undispatched input can be restarted.
         let resume = sqlx::query_scalar::<_, bool>(
             "UPDATE ai_agent_runs SET attempts = attempts + 1
-             WHERE task_id = ? AND thread_id = ? AND attempts < 3
+             WHERE task_id = ? AND thread_id = ? AND attempts = ? AND attempts - 1 < ?
                AND (EXISTS(SELECT 1 FROM ai_agent_checkpoints WHERE task_id = ?)
                     OR (? AND model_calls = 0 AND tool_calls = 0
                         AND NOT EXISTS(SELECT 1 FROM ai_agent_operations WHERE task_id = ?)))
@@ -251,6 +264,7 @@ impl AgentJournal {
         )
         .bind(&self.task)
         .bind(&self.thread)
+        .bind(expected).bind(max)
         .bind(&self.task)
         .bind(allow_restart)
         .bind(&self.task)
@@ -421,6 +435,7 @@ impl AgentJournal {
             todos: None,
         };
         match request {
+            StorageRequest::Background { .. } => return Err(invalid()),
             StorageRequest::Steering { seen, finish } => {
                 commit.reply = self.steering_updates(seen, finish).await?;
             }
@@ -437,7 +452,9 @@ impl AgentJournal {
                     .usage(&reply, &versions, "sent")
                     .await?;
             }
-            StorageRequest::MemorySnapshot | StorageRequest::PublishSurface { .. } => {
+            StorageRequest::MemorySnapshot
+            | StorageRequest::DirectoryRules
+            | StorageRequest::PublishSurface { .. } => {
                 return Err(invalid());
             }
             StorageRequest::PutEvidence { call, content } => {
@@ -482,7 +499,15 @@ impl AgentJournal {
                 call,
                 offset,
                 limit,
+                target,
+                ..
             } => {
+                if let Some(target) = target {
+                    commit.reply = self
+                        .read_target(source, call, offset, limit, target, None)
+                        .await?;
+                    return Ok(commit);
+                }
                 if call.is_empty() || call.len() > 128 || !(4..=2048).contains(&limit) {
                     return Err(invalid());
                 }

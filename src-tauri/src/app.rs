@@ -84,6 +84,7 @@ pub struct AppState {
     pub quick_drafts: QuickDraftService,
     pub cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService,
     pub port_processes: PortProcessService,
+    pub link_previews: crate::modules::ai::link_preview::LinkPreviews,
     pub tasks: TaskRegistry,
     pub blocking_slots: Arc<Semaphore>,
     pub window_close_guard: crate::app_lifecycle::WindowCloseGuard,
@@ -245,6 +246,7 @@ impl AppState {
             prompts,
             quick_drafts,
             port_processes,
+            link_previews: Default::default(),
             tasks,
             blocking_slots,
             knowledge_documents,
@@ -270,6 +272,7 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        self.link_previews.shutdown();
         self.collection_http.shutdown();
         self.collection_python.shutdown();
         self.api_collections.shutdown();
@@ -295,6 +298,7 @@ impl AppState {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
+                self.link_previews.wait_for_shutdown().await;
                 self.collection_http.wait_for_shutdown().await;
                 self.collection_python.wait_for_shutdown().await;
                 self.api_collections.wait_for_shutdown().await;

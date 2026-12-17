@@ -1,4 +1,5 @@
 use super::*;
+use crate::modules::ai::chat::{AiChatRole, prediction::PredictionTurn};
 use serde::Serialize;
 use std::collections::HashSet;
 
@@ -41,7 +42,97 @@ fn terms(input: &str) -> HashSet<String> {
     }
     words
 }
+async fn revocation_pending(conn: &mut SqliteConnection, key: &str) -> AppResult<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM ai_memory_events e JOIN ai_chat_messages m ON m.id=e.source
+         WHERE e.scope IN ('',?) AND e.state IN ('pending','running','deferred')
+           AND (instr(m.content,'忘掉') OR instr(m.content,'忘记') OR instr(m.content,'更正')
+             OR instr(m.content,'撤销') OR instr(m.content,'改为') OR instr(lower(m.content),'forget ')))",
+    )
+    .bind(key)
+    .fetch_one(conn)
+    .await
+    .map_err(db)
+}
+
 impl Memories<'_> {
+    pub async fn prediction_history(
+        &self,
+        thread: &str,
+        reply: &str,
+    ) -> AppResult<Option<Vec<PredictionTurn>>> {
+        let rows = sqlx::query(
+            "SELECT id,role,status,generation_kind,content FROM ai_chat_messages
+             WHERE conversation_id=? AND is_context_compression=0
+             ORDER BY sequence DESC LIMIT 12",
+        )
+        .bind(thread)
+        .fetch_all(self.0)
+        .await
+        .map_err(db)?;
+        if !rows.first().is_some_and(|row| {
+            row.get::<&str, _>("id") == reply
+                && row.get::<&str, _>("role") == "assistant"
+                && row.get::<&str, _>("status") == "completed"
+                && row.get::<&str, _>("generation_kind") == "chat"
+        }) {
+            return Ok(None);
+        }
+        Ok(Some(
+            rows.into_iter()
+                .rev()
+                .filter(|row| {
+                    row.get::<&str, _>("status") == "completed"
+                        && row.get::<&str, _>("generation_kind") == "chat"
+                })
+                .map(|row| PredictionTurn {
+                    role: if row.get::<&str, _>("role") == "user" {
+                        AiChatRole::User
+                    } else {
+                        AiChatRole::Assistant
+                    },
+                    content: row.get("content"),
+                })
+                .collect(),
+        ))
+    }
+
+    // A suggestion is not an Agent turn. Never change delivery/usage records.
+    pub async fn prediction_preferences(
+        &self,
+        thread: Option<&str>,
+        query: &str,
+    ) -> AppResult<Vec<String>> {
+        let mut conn = self.0.acquire().await.map_err(db)?;
+        let enabled: bool = sqlx::query_scalar("SELECT recall FROM ai_memory_settings")
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db)?;
+        if !enabled {
+            return Ok(Vec::new());
+        }
+        let key = match thread {
+            Some(id) => scope(&mut conn, id).await?,
+            None => String::new(), // A temporary chat has no project identity.
+        };
+        if revocation_pending(&mut conn, &key).await? {
+            return Ok(Vec::new());
+        }
+        drop(conn);
+        let tokens = terms(query);
+        let mut preferences = Vec::new();
+        let mut remaining = 4096;
+        for entry in self.related(&key, query, false).await? {
+            let text = format!("{} · {}", entry.topic, entry.rule);
+            // Main-chat recall also returns pinned rules without a topic match.
+            if text.len() <= remaining && !sensitive(&text) && !tokens.is_disjoint(&terms(&text)) {
+                remaining -= text.len();
+                preferences.push(text);
+            }
+        }
+        Ok(preferences)
+    }
+
     pub async fn related(
         &self,
         scope: &str,
@@ -122,7 +213,7 @@ impl Memories<'_> {
             versions: vec![],
         };
         let key = scope(&mut c, thread).await?;
-        let revoking:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_memory_events e JOIN ai_chat_messages m ON m.id=e.source WHERE e.scope IN ('',?) AND e.state IN ('pending','running','deferred') AND (instr(m.content,'忘掉') OR instr(m.content,'忘记') OR instr(m.content,'更正') OR instr(m.content,'撤销') OR instr(m.content,'改为') OR instr(lower(m.content),'forget ')))").bind(&key).fetch_one(&mut *c).await.map_err(db)?;
+        let revoking = revocation_pending(&mut c, &key).await?;
         if revoking {
             return Ok(view);
         }

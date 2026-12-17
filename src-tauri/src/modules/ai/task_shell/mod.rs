@@ -2,10 +2,11 @@
 use std::{process::Stdio, time::Duration};
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
 };
 
@@ -88,9 +89,35 @@ pub(super) struct TaskShell {
 impl TaskShell {
     pub(super) async fn exchange<T: serde::de::DeserializeOwned>(
         &mut self,
-        mut frame: Value,
+        frame: Value,
     ) -> AppResult<T> {
         let _permit = acquire_slot()?;
+        self.exchange_admitted(frame).await
+    }
+
+    // SDK fallbacks share the existing two WSL processes. A wider read window
+    // must queue here rather than reporting a spurious busy error.
+    pub(super) async fn read_only<T: serde::de::DeserializeOwned>(
+        &mut self,
+        frame: Value,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> AppResult<T> {
+        let _permit = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled","任务已取消")),
+            permit = SLOTS.acquire() => permit.map_err(|_| AppErrorDto::new("ai.cancelled","任务已关闭"))?,
+        };
+        self.exchange_admitted(frame).await
+    }
+
+    async fn exchange_admitted<T: serde::de::DeserializeOwned>(
+        &mut self,
+        mut frame: Value,
+    ) -> AppResult<T> {
+        let framed = frame["capture"] == true;
+        if framed {
+            frame["logFrames"] = serde_json::json!(true);
+        }
         if !self.environment.is_empty() && !frame["command"].is_null() {
             frame["environment"] = serde_json::json!(self.environment);
         }
@@ -150,19 +177,32 @@ impl TaskShell {
                 .write_all(&payload)
                 .await
                 .map_err(|_| unavailable())?;
-            let mut data = Vec::new();
-            child
-                .stdout
-                .as_mut()
-                .ok_or_else(unavailable)?
-                .take(MAX_FRAME + 1)
-                .read_to_end(&mut data)
-                .await
-                .map_err(|_| unavailable())?;
-            if data.len() as u64 > MAX_FRAME {
-                return Err(invalid());
+            let mut input = BufReader::new(child.stdout.as_mut().ok_or_else(unavailable)?);
+            let mut logs = super::tool_logs::Capture::default();
+            loop {
+                let mut data = Vec::new();
+                (&mut input)
+                    .take(MAX_FRAME + 1)
+                    .read_until(b'\n', &mut data)
+                    .await
+                    .map_err(|_| unavailable())?;
+                if data.len() as u64 > MAX_FRAME || data.is_empty() {
+                    return Err(invalid());
+                }
+                if !framed {
+                    return serde_json::from_slice::<T>(&data).map_err(|_| unavailable());
+                }
+                let mut value: Value = serde_json::from_slice(&data).map_err(|_| unavailable())?;
+                if let Some(stream) = value["log"].as_str() {
+                    let bytes = STANDARD
+                        .decode(value["data"].as_str().ok_or_else(invalid)?)
+                        .map_err(|_| invalid())?;
+                    logs.push(stream, &bytes)?;
+                } else {
+                    logs.finish(&mut value);
+                    return serde_json::from_value(value).map_err(|_| unavailable());
+                }
             }
-            serde_json::from_slice::<T>(&data).map_err(|_| unavailable())
         };
         let result = tokio::time::timeout(relay_deadline, exchange).await;
         self.close().await?;
@@ -191,5 +231,47 @@ impl TaskShell {
             self.child.take();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "uses the isolated WSL shell and systemd"]
+    async fn wsl_dual_stream_tail_and_skill_artifact() {
+        use serde_json::json;
+        let mut shell = TaskShell::default();
+        for skill in [false, true] {
+            let mut frame = json!({"capture":true,"project":false,"native":true,"network":false,
+                "files":{},"catalog":{},"layout":{},"verify":false,"timeoutMs":10000,
+                "command":"printf '%050000d\\n' 0; printf '%050000d\\nerror src/中文.ts:42:3\\n' 0 >&2; exit 7"});
+            if skill {
+                frame["skill"] = json!({"cwd":"/work","directory":"/skill","files":{"readme":"YQ=="},"env":{},"outputDir":"/work/output"});
+                frame["command"] = json!(
+                    "printf '%050000d\\n' 0; printf '%050000d\\nerror src/中文.ts:42:3\\n' 0 >&2"
+                );
+            }
+            let receipt: Value = shell.exchange(frame).await.unwrap();
+            assert_eq!(
+                receipt["exitCode"],
+                if skill { 0 } else { 7 },
+                "{:?}",
+                receipt["error"]
+            );
+            assert_eq!(receipt["logTruncated"], false);
+            assert_eq!(receipt["stdout"].as_str().unwrap().len(), 50001);
+            assert!(
+                receipt["stderr"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("src/中文.ts:42:3\n")
+            );
+            assert_eq!(
+                receipt["outputFiles"].as_array().unwrap().len(),
+                if skill { 2 } else { 0 }
+            );
+        }
+        shell.close().await.unwrap();
     }
 }

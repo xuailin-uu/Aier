@@ -116,6 +116,7 @@ impl Default for WebSearchEndpoints {
     }
 }
 
+#[derive(Clone)]
 pub struct WebSearchService {
     repository: WebSearchRepository,
     client: Client,
@@ -307,7 +308,7 @@ impl WebSearchService {
     }
 
     pub async fn search_with_sources(&self, query: &str) -> AppResult<WebSearchOutput> {
-        self.search_queries_with_sources(&[query.to_string()], None, false)
+        self.search_queries_with_sources(&[query.to_string()], None, false, Default::default())
             .await
     }
 
@@ -316,6 +317,7 @@ impl WebSearchService {
         queries: &[String],
         operation_id: Option<&str>,
         deep_search: bool,
+        options: super::domain::WebSearchOptions,
     ) -> AppResult<WebSearchOutput> {
         let operation_id = operation_id.unwrap_or("standalone");
         let pipeline_started = Instant::now();
@@ -331,7 +333,7 @@ impl WebSearchService {
             ));
         }
         let settings_started = Instant::now();
-        let settings = match self.repository.get_settings().await {
+        let mut settings = match self.repository.get_settings().await {
             Ok(settings) => settings,
             Err(error) => {
                 tracing::warn!(
@@ -346,6 +348,13 @@ impl WebSearchService {
                 return Err(error);
             }
         };
+        if let Some(provider) = options.provider {
+            settings.default_provider = Some(provider);
+        }
+        if let Some(limit) = options.result_limit {
+            super::domain::validate_result_limit(limit)?;
+            settings.result_limit = limit;
+        }
         tracing::info!(
             target: "web_search::performance",
             operation_id,
@@ -2050,6 +2059,43 @@ mod tests {
             .await
             .expect("save search preferences");
 
+        service
+            .update_preferences(UpdateWebSearchPreferencesRequest {
+                default_provider: None,
+                result_limit: 10,
+                search_timeout_ms: 1_000,
+            })
+            .await
+            .unwrap();
+        let (endpoint, captured) = serve_once("200 OK",
+            r#"{"results":[{"url":"https://example.org/a","title":"A","content":"One"},{"url":"https://example.org/b","title":"B","content":"Two"}]}"#,
+            Duration::ZERO).await;
+        service.endpoints.tavily = endpoint;
+        let overrides = crate::modules::web_search::domain::WebSearchOptions {
+            provider: Some(WebSearchProviderKind::Tavily),
+            result_limit: Some(1),
+        };
+        let single = service
+            .search_queries_with_sources(&["fixture".into()], None, false, overrides)
+            .await
+            .unwrap();
+        assert_eq!(single.results.len(), 1);
+        assert!(captured.await.unwrap().contains("\"max_results\":1"));
+        let unchanged = service.repository.get_settings().await.unwrap();
+        assert_eq!(unchanged.default_provider, None);
+        assert_eq!(unchanged.result_limit, 10);
+        for limit in [0, 21] {
+            assert!(crate::modules::web_search::domain::validate_result_limit(limit).is_err());
+        }
+        assert!(crate::modules::web_search::domain::validate_result_limit(20).is_ok());
+        service
+            .update_preferences(UpdateWebSearchPreferencesRequest {
+                default_provider: Some(WebSearchProviderKind::Tavily),
+                result_limit: 10,
+                search_timeout_ms: 1_000,
+            })
+            .await
+            .unwrap();
         let (search_endpoint, batch) = serve_search_batch(3).await;
         service.endpoints.tavily = search_endpoint;
         let output = service
@@ -2061,6 +2107,7 @@ mod tests {
                 ],
                 None,
                 true,
+                Default::default(),
             )
             .await
             .expect("concurrent search succeeds");

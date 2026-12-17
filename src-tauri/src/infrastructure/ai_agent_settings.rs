@@ -65,7 +65,10 @@ impl AgentSettingsFile {
                     .map_err(|_| unreadable())?,
             )?,
         );
-        let settings: AiAgentSettings = serde_json::from_slice(&raw).map_err(|_| unreadable())?;
+        let mut settings: AiAgentSettings =
+            serde_json::from_slice(&raw).map_err(|_| unreadable())?;
+        // Retire the old cumulative deadline without invalidating other saved preferences.
+        settings.parameters.remove("SUBAGENT_TIMEOUT_S");
         settings.validate()?;
         Ok(settings)
     }
@@ -88,6 +91,28 @@ impl AgentSettingsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn windows_agent_settings_save_reopen_and_replace_with_user_protection() {
+        use crate::infrastructure::protection::UserDataProtector;
+        let dir = tempfile::tempdir().unwrap();
+        let open = || AgentSettingsFile::new(dir.path(), Arc::new(UserDataProtector));
+        let mut settings = open().load().unwrap();
+        settings.instructions = "中文任务说明".into();
+        settings.parameters.insert("MAX_SUBAGENTS".into(), 100);
+        settings
+            .parameters
+            .insert("MAX_PARALLEL_SUBAGENTS".into(), 50);
+        open().save(&settings).unwrap();
+        let mut saved = open().load().unwrap();
+        assert_eq!(saved.parameters, settings.parameters);
+        assert_eq!(saved.instructions, settings.instructions);
+        saved.parameters.clear();
+        open().save(&saved).unwrap();
+        assert!(open().load().unwrap().parameters.is_empty());
+        assert_eq!(open().load().unwrap().instructions, settings.instructions);
+    }
+
     #[test]
     fn agent_settings_roundtrip_preserves_old_snapshot_and_rejects_corruption() {
         let dir = tempfile::tempdir().unwrap();

@@ -136,3 +136,45 @@ pub async fn reorder_ai_models(
 ) -> AppResult<EmptyResponse> {
     state.ai.reorder_models(request).await
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn authorize_ai_provider<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: crate::modules::ai::domain::ProviderOAuthRequest,
+    device_code: tauri::ipc::Channel<String>,
+) -> AppResult<AiProvider> {
+    crate::modules::ai::message_links::authorize_window(window.label())?;
+    state
+        .ai
+        .authorize_provider(
+            request,
+            &state.tasks,
+            state.blocking_slots.clone(),
+            device_code,
+        )
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_ai_provider_oauth<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> AppResult<EmptyResponse> {
+    crate::modules::ai::message_links::authorize_window(window.label())?;
+    state.ai.cancel_oauth(&session_id);
+    Ok(EmptyResponse { ok: true })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn available_ai_oauth_services() -> Vec<crate::modules::ai::domain::OAuthService> {
+    use crate::modules::ai::domain::OAuthService::*;
+    [Codex, Claude, Antigravity, Xai, OpenRouter]
+        .into_iter()
+        .filter(|s| *s == OpenRouter || s.registration().is_ok())
+        .collect()
+}

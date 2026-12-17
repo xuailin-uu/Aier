@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use crate::modules::ai::{
+    domain::OAuthService,
+    service::provider_oauth::{native::Grant, oauth_client},
+};
 use chrono::Utc;
 use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use zeroize::Zeroizing;
@@ -22,6 +26,7 @@ pub struct AiRepository {
 pub struct AiProviderCredentials {
     pub provider: AiProvider,
     pub api_key: Zeroizing<String>,
+    pub project: Option<String>,
 }
 
 pub struct AiModelInput<'a> {
@@ -85,7 +90,7 @@ impl AiRepository {
 
     pub async fn list_providers(&self) -> AppResult<Vec<AiProvider>> {
         let rows = sqlx::query(
-            "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.created_at, p.updated_at, \
+            "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.oauth_service, p.model_prefix, p.created_at, p.updated_at, \
              COUNT(m.id) AS model_count, \
              COALESCE(MAX(CASE WHEN m.category <> 'image' THEN 1 ELSE 0 END), 0) \
                AS has_testable_model \
@@ -100,7 +105,7 @@ impl AiRepository {
 
     pub async fn get_provider(&self, provider_id: &str) -> AppResult<AiProvider> {
         let row = sqlx::query(
-            "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.created_at, p.updated_at, \
+            "SELECT p.id, p.name, p.icon_json, p.base_url, p.api_format, p.oauth_service, p.model_prefix, p.created_at, p.updated_at, \
              COUNT(m.id) AS model_count, \
              COALESCE(MAX(CASE WHEN m.category <> 'image' THEN 1 ELSE 0 END), 0) \
                AS has_testable_model \
@@ -123,6 +128,19 @@ impl AiRepository {
         api_format: AiApiFormat,
         api_key: &str,
     ) -> AppResult<AiProvider> {
+        self.insert_provider(name, icon, base_url, api_format, api_key, None)
+            .await
+    }
+
+    pub(crate) async fn insert_provider(
+        &self,
+        name: &str,
+        icon: Option<&AiIcon>,
+        base_url: &str,
+        api_format: AiApiFormat,
+        api_key: &str,
+        oauth: Option<(&str, Option<&str>)>,
+    ) -> AppResult<AiProvider> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_providers")
             .fetch_one(self.pool()?)
             .await
@@ -139,8 +157,8 @@ impl AiRepository {
         let protected_key = self.protector.protect(api_key.as_bytes())?;
         sqlx::query(
             "INSERT INTO ai_providers \
-             (id, name, icon_json, base_url, api_format, protected_api_key, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             (id, name, icon_json, base_url, api_format, protected_api_key, oauth_service, model_prefix, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(name)
@@ -148,6 +166,8 @@ impl AiRepository {
         .bind(base_url)
         .bind(api_format.as_storage_key())
         .bind(protected_key)
+        .bind(oauth.map(|v| v.0))
+        .bind(oauth.and_then(|v| v.1))
         .bind(&now)
         .bind(&now)
         .execute(self.pool()?)
@@ -234,23 +254,119 @@ impl AiRepository {
         Ok(())
     }
 
+    pub(crate) async fn oauth_host(&self) -> AppResult<String> {
+        sqlx::query("INSERT OR IGNORE INTO ai_oauth_host(singleton,host_id) VALUES(1,?)")
+            .bind(format!("urn:uuid:{}", uuid::Uuid::new_v4()))
+            .execute(self.pool()?)
+            .await
+            .app_error("ai.storage_write_failed", "无法登记 OAuth 主机")?;
+        sqlx::query_scalar("SELECT host_id FROM ai_oauth_host WHERE singleton=1")
+            .fetch_one(self.pool()?)
+            .await
+            .app_error("ai.storage_read_failed", "无法读取 OAuth 主机")
+    }
+
+    pub(crate) async fn save_authorization(
+        &self,
+        p: &AiProvider,
+        name: &str,
+        icon: Option<&AiIcon>,
+        base: &str,
+        format: AiApiFormat,
+        secret: &str,
+    ) -> AppResult<AiProvider> {
+        let encrypted = self.protector.protect(secret.as_bytes())?;
+        let mut tx = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法保存授权")?;
+        if let Some(prefix) = p.model_prefix.as_deref() {
+            sqlx::query("UPDATE ai_models SET model_id=substr(model_id,length(?)+1) WHERE provider_id=? AND substr(model_id,1,length(?))=?")
+                .bind(prefix).bind(&p.id).bind(prefix).bind(prefix).execute(&mut *tx).await.app_error("ai.storage_write_failed","旧模型 ID 转换冲突，未替换原授权")?;
+        }
+        let changed=sqlx::query("UPDATE ai_providers SET name=?,icon_json=?,base_url=?,api_format=?,protected_api_key=?,model_prefix=NULL,updated_at=? WHERE id=? AND updated_at=? AND oauth_service IS NOT NULL")
+            .bind(name).bind(serialize_icon(icon)?).bind(base).bind(format.as_storage_key()).bind(encrypted).bind(Utc::now().to_rfc3339()).bind(&p.id).bind(&p.updated_at)
+            .execute(&mut *tx).await.app_error("ai.storage_write_failed","保存授权失败")?;
+        if changed.rows_affected() != 1 {
+            return Err(AppErrorDto::new(
+                "ai.oauth_changed",
+                "授权记录已变更，请刷新后重试",
+            ));
+        }
+        tx.commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法提交授权")?;
+        self.get_provider(&p.id).await
+    }
+
+    async fn secret(&self, id: &str) -> AppResult<Zeroizing<String>> {
+        let encrypted: Vec<u8> =
+            sqlx::query_scalar("SELECT protected_api_key FROM ai_providers WHERE id = ?")
+                .bind(id)
+                .fetch_one(self.pool()?)
+                .await
+                .app_error("ai.storage_read_failed", "无法读取凭据")?;
+        String::from_utf8(self.protector.unprotect(&encrypted)?)
+            .map(Zeroizing::new)
+            .map_err(|_| AppErrorDto::new("ai.invalid_stored_key", "模型供应商凭据无效"))
+    }
+    pub(crate) async fn load_grant(&self, p: &AiProvider) -> AppResult<Grant> {
+        let service = p
+            .oauth_service
+            .ok_or_else(|| AppErrorDto::new("ai.oauth_invalid", "授权方式无效"))?;
+        if p.model_prefix.is_some() || service.api() != (p.base_url.as_str(), p.api_format) {
+            return Err(AppErrorDto::new(
+                "ai.oauth_reauth_required",
+                "原授权需在供应商菜单重新登录，已停止访问旧地址",
+            ));
+        }
+        Grant::decode(&self.secret(&p.id).await?, service)
+    }
     pub async fn provider_credentials(
         &self,
         provider_id: &str,
     ) -> AppResult<AiProviderCredentials> {
-        let provider = self.get_provider(provider_id).await?;
-        let protected: Vec<u8> =
-            sqlx::query_scalar("SELECT protected_api_key FROM ai_providers WHERE id = ?")
-                .bind(provider_id)
-                .fetch_one(self.pool()?)
-                .await
-                .app_error("ai.storage_read_failed", "无法读取模型供应商凭据")?;
-        let plaintext = Zeroizing::new(self.protector.unprotect(&protected)?);
-        let api_key = Zeroizing::new(
-            String::from_utf8(plaintext.to_vec())
-                .map_err(|_| AppErrorDto::new("ai.invalid_stored_key", "模型供应商凭据无效"))?,
-        );
-        Ok(AiProviderCredentials { provider, api_key })
+        let mut provider = self.get_provider(provider_id).await?;
+        if matches!(
+            provider.oauth_service,
+            None | Some(OAuthService::OpenRouter)
+        ) {
+            let api_key = self.secret(provider_id).await?;
+            return Ok(AiProviderCredentials {
+                provider,
+                api_key,
+                project: None,
+            });
+        }
+        let mut grant = self.load_grant(&provider).await?;
+        if grant.due() {
+            // Refresh token rotation is single-flight across all repository handles.
+            // No SQLite transaction is held across the network.
+            static ROTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _guard = ROTATION.lock().await;
+            provider = self.get_provider(provider_id).await?;
+            grant = self.load_grant(&provider).await?;
+            if grant.due() {
+                grant.renew(&oauth_client()?).await?;
+                let secret = grant.encode()?;
+                provider = self
+                    .save_authorization(
+                        &provider,
+                        &provider.name,
+                        provider.icon.as_ref(),
+                        &provider.base_url,
+                        provider.api_format,
+                        &secret,
+                    )
+                    .await?;
+            }
+        }
+        Ok(AiProviderCredentials {
+            provider,
+            api_key: grant.token(),
+            project: grant.project.clone(),
+        })
     }
 
     pub async fn provider_delete_impact(&self, provider_id: &str) -> AppResult<(String, u32)> {
@@ -570,6 +686,14 @@ async fn clear_default(
 fn provider_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiProvider> {
     let api_format: String = row.try_get("api_format").map_err(invalid_row)?;
     let model_count: i64 = row.try_get("model_count").map_err(invalid_row)?;
+    let oauth_service = row
+        .try_get::<Option<String>, _>("oauth_service")
+        .map_err(invalid_row)?
+        .map(|value| {
+            serde_json::from_value(serde_json::Value::String(value))
+                .map_err(|_| AppErrorDto::new("ai.invalid_stored_provider", "未知授权服务"))
+        })
+        .transpose()?;
     Ok(AiProvider {
         id: row.try_get("id").map_err(invalid_row)?,
         name: row.try_get("name").map_err(invalid_row)?,
@@ -577,7 +701,9 @@ fn provider_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiProvider> {
         base_url: row.try_get("base_url").map_err(invalid_row)?,
         api_format: AiApiFormat::from_storage_key(&api_format)
             .ok_or_else(|| AppErrorDto::new("ai.invalid_stored_provider", "模型供应商协议无效"))?,
-        has_api_key: true,
+        oauth_service,
+        model_prefix: row.try_get("model_prefix").map_err(invalid_row)?,
+        has_api_key: oauth_service.is_none(),
         model_count: u32::try_from(model_count)
             .map_err(|_| AppErrorDto::new("ai.invalid_stored_provider", "模型供应商统计无效"))?,
         has_testable_model: row

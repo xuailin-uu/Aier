@@ -59,7 +59,7 @@ async fn authorize_session<F: std::future::Future<Output = AppResult<()>>>(
     let address = listener
         .local_addr()
         .map_err(|_| oauth_error("callback_failed", "无法启动 MCP 授权回调"))?;
-    let redirect_uri = format!("http://127.0.0.1:{}/callback", address.port());
+    let redirect_uri = LoopbackRoute::Ipv4.redirect(address.port());
     let mut state = OAuthState::new_with_oauth_http_client(endpoint, client)
         .await
         .map_err(|_| {
@@ -326,6 +326,43 @@ async fn receive_callback(
     state_nonce: &str,
     cancellation: &CancellationToken,
 ) -> AppResult<(String, tokio::net::TcpStream)> {
+    receive_loopback_callback(listener, state_nonce, cancellation, LoopbackRoute::Ipv4).await
+}
+
+// Bind one exact origin and path per attempt, including providers that register localhost.
+#[derive(Clone, Copy)]
+pub(crate) enum LoopbackRoute {
+    Ipv4,
+    Localhost,
+    LocalhostOAuth,
+}
+
+impl LoopbackRoute {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Ipv4 | Self::Localhost => "/callback",
+            Self::LocalhostOAuth => "/oauth-callback",
+        }
+    }
+
+    fn authority(self, port: u16) -> String {
+        match self {
+            Self::Ipv4 => format!("127.0.0.1:{port}"),
+            Self::Localhost | Self::LocalhostOAuth => format!("localhost:{port}"),
+        }
+    }
+
+    pub(crate) fn redirect(self, port: u16) -> String {
+        format!("http://{}{}", self.authority(port), self.path())
+    }
+}
+
+pub(crate) async fn receive_loopback_callback(
+    listener: &tokio::net::TcpListener,
+    state_nonce: &str,
+    cancellation: &CancellationToken,
+    route: LoopbackRoute,
+) -> AppResult<(String, tokio::net::TcpStream)> {
     loop {
         let (mut stream, address) = tokio::select! {
             biased;
@@ -349,23 +386,17 @@ async fn receive_callback(
         let mut parts = first_line.split_whitespace();
         let method = parts.next().unwrap_or_default();
         let target = parts.next().unwrap_or_default();
-        if method != "GET" || !target.starts_with("/callback?") {
+        if method != "GET" || target.split_once('?').map(|(path, _)| path) != Some(route.path()) {
             let response =
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(response).await;
             continue;
         }
-        let callback = format!(
-            "http://127.0.0.1:{}{target}",
-            listener
-                .local_addr()
-                .map_err(|_| { oauth_error("callback_failed", "MCP 授权回调格式无效") })?
-                .port()
-        );
-        let host = stream
+        let address = stream
             .local_addr()
-            .map_err(|_| oauth_error("callback_failed", "回调监听已关闭"))?
-            .to_string();
+            .map_err(|_| oauth_error("callback_failed", "回调监听已关闭"))?;
+        let host = route.authority(address.port());
+        let callback = format!("http://{host}{target}");
         let mut hosts = request
             .lines()
             .skip(1)

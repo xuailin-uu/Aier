@@ -26,12 +26,10 @@ use crate::tasks::{TaskRegistry, TaskState};
 
 const MAX_ACTIVE_TRANSIENT_CHATS: usize = 8;
 const MAX_TRANSIENT_MESSAGES: usize = 100;
-const MAX_TRANSIENT_HISTORY_TEXT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_USER_MESSAGE_BYTES: usize = 64 * 1024;
-const MAX_ASSISTANT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ATTACHMENTS_PER_MESSAGE: usize = 8;
-const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
-const MAX_TRANSIENT_ATTACHMENT_BYTES: usize = 40 * 1024 * 1024;
+pub(super) const MAX_TRANSIENT_HISTORY_TEXT_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_USER_MESSAGE_BYTES: usize = 64 * 1024;
+pub(super) const MAX_ASSISTANT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+use super::attachments::{Budget as AttachmentBudget, PAYLOAD_BYTES};
 const EVENT_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 const STREAM_WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const TRANSIENT_CANCEL_GRACE: Duration = Duration::from_millis(500);
@@ -452,7 +450,7 @@ impl AiTransientChatService {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let mut output = Vec::with_capacity(messages.len());
-            let mut total_attachment_bytes = 0_usize;
+            let mut budget = AttachmentBudget::default();
             for message in messages {
                 if cancellation.is_cancelled() {
                     return Err(cancelled_error());
@@ -463,13 +461,6 @@ impl AiTransientChatService {
                 }
                 for attachment in message.attachments {
                     let file_name = valid_file_name(&attachment.file_name)?;
-                    let encoded_limit = MAX_ATTACHMENT_BYTES.saturating_mul(4) / 3 + 8;
-                    if attachment.data_base64.len() > encoded_limit {
-                        return Err(AppErrorDto::new(
-                            "ai.attachment_too_large",
-                            "单个附件不能超过 5MB",
-                        ));
-                    }
                     let reported_media_type =
                         normalized_attachment_media_type(&file_name, &attachment.media_type);
                     let bytes = base64::engine::general_purpose::STANDARD
@@ -477,21 +468,20 @@ impl AiTransientChatService {
                         .map_err(|_| {
                             AppErrorDto::new("ai.attachment_invalid_base64", "附件数据无效")
                         })?;
-                    if bytes.len() > MAX_ATTACHMENT_BYTES {
-                        return Err(AppErrorDto::new(
-                            "ai.attachment_too_large",
-                            "单个附件不能超过 5MB",
-                        ));
-                    }
-                    total_attachment_bytes = total_attachment_bytes.saturating_add(bytes.len());
-                    if total_attachment_bytes > MAX_TRANSIENT_ATTACHMENT_BYTES {
-                        return Err(AppErrorDto::new(
-                            "ai.attachment_total_limit",
-                            "临时聊天附件总计不能超过 40MB",
-                        ));
-                    }
                     let (kind, media_type) = validate_attachment(&reported_media_type, &bytes)?;
+                    budget.add(kind, &media_type, bytes.len(), false)?;
+                    if super::attachments::is_archive(&media_type) {
+                        parts.extend(super::chat::archive_parts(&file_name, &bytes)?);
+                        continue;
+                    }
                     match kind {
+                        crate::modules::ai::chat::AiChatAttachmentKind::File => {
+                            parts.push(AiChatRequestPart::File {
+                                name: file_name,
+                                mime: media_type,
+                                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                            });
+                        }
                         crate::modules::ai::chat::AiChatAttachmentKind::Image => {
                             parts.push(AiChatRequestPart::ImageDataUrl(format!(
                                 "data:{media_type};base64,{}",
@@ -596,12 +586,6 @@ fn validate_transient_request(request: &StartAiTransientChatRequest) -> AppResul
                 "临时聊天消息或附件无效",
             ));
         }
-        if message.attachments.len() > MAX_ATTACHMENTS_PER_MESSAGE {
-            return Err(AppErrorDto::new(
-                "ai.attachment_count_limit",
-                "一条消息最多上传 8 个附件",
-            ));
-        }
         total_text_bytes = total_text_bytes.saturating_add(message.content.len());
         total_encoded_attachment_bytes = total_encoded_attachment_bytes.saturating_add(
             message
@@ -617,14 +601,10 @@ fn validate_transient_request(request: &StartAiTransientChatRequest) -> AppResul
             "临时聊天文本历史不能超过 2MB",
         ));
     }
-    let encoded_limit = MAX_TRANSIENT_ATTACHMENT_BYTES.saturating_mul(4) / 3
-        + MAX_ATTACHMENTS_PER_MESSAGE
-            .saturating_mul(MAX_TRANSIENT_MESSAGES)
-            .saturating_mul(8);
-    if total_encoded_attachment_bytes > encoded_limit {
+    if total_encoded_attachment_bytes > PAYLOAD_BYTES {
         return Err(AppErrorDto::new(
             "ai.attachment_total_limit",
-            "临时聊天附件总计不能超过 40MB",
+            "图片及文件编码后请求不能超过 512 MB",
         ));
     }
     Ok(())

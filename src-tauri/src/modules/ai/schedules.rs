@@ -578,6 +578,7 @@ impl AiChatService {
             attachment_ids: vec![],
             regenerate_assistant_message_id: None,
             web_search_enabled: input.web_search,
+            web_search_options: None,
             generation_kind: AiChatGenerationKind::Chat,
             context_compression: false,
             extra_body_selections: input.selections.clone(),

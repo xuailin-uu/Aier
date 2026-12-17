@@ -25,13 +25,14 @@ use crate::{
     contracts::ShellKind,
     error::{AppErrorDto, AppResult},
     infrastructure::{
+        ai_agent_repository::AgentJournal,
         platform::windows::ai_project_files::lock_directory,
         process_job::{ProcessJob, resume_suspended_child},
     },
     modules::terminal::profiles::executable_for,
 };
 
-const OUTPUT_BYTES: usize = 32 * 1024;
+const OUTPUT_BYTES: usize = crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES;
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
@@ -325,7 +326,12 @@ pub(super) async fn dispatch(
             if !cwd.is_absolute() || cwd.as_os_str().len() > 512 {
                 return Err(invalid());
             }
-            let (cwd, handles) = lock_directory(&cwd).map_err(|_| invalid())?;
+            let (cwd, handles) = lock_directory(&cwd).map_err(|_| {
+                AppErrorDto::new(
+                    "ai.project_directory_invalid",
+                    "命令工作目录不可访问或超出允许范围，请核对后再试",
+                )
+            })?;
             Ok((program, cwd, direct, command, handles, executable))
         })
         .await?;
@@ -371,7 +377,8 @@ pub(super) async fn dispatch(
             Source::Shell(command)
         };
         scope.store.verify_owner(true).await?;
-        let receipt = run(program, cwd, runtime, source, timeout, (scope.slots.clone(), scope.cancellation), environment.clone()).await?;
+        let mut receipt = run(program, cwd, runtime, source, timeout, (scope.slots.clone(), scope.cancellation, Some(scope.store)), environment.clone()).await?;
+        super::tool_logs::archive(scope.store,&mut receipt.stdout,&mut receipt.stderr,!receipt.truncated).await;
         let output = if receipt.stderr.is_empty() {
             receipt.stdout.clone()
         } else {
@@ -387,14 +394,14 @@ pub(super) async fn dispatch(
     result
 }
 
-async fn read_output(mut pipe: impl AsyncRead + Unpin) -> AppResult<(Vec<u8>, bool)> {
-    let mut data = Vec::new();
+// Keep the prefix in the owner even when select drops a blocked pipe reader.
+async fn read_output(mut pipe: impl AsyncRead + Unpin, data: &mut Vec<u8>) -> AppResult<bool> {
     let mut truncated = false;
     let mut chunk = [0; 4096];
     loop {
         let count = pipe.read(&mut chunk).await.map_err(|_| io_failed())?;
         if count == 0 {
-            return Ok((data, truncated));
+            return Ok(truncated);
         }
         let keep = count.min(OUTPUT_BYTES - data.len());
         data.extend_from_slice(&chunk[..keep]);
@@ -432,7 +439,11 @@ async fn run(
     runtime: Runtime,
     source: Source,
     timeout: u64,
-    (slots, cancellation): (Arc<Semaphore>, &tokio_util::sync::CancellationToken),
+    (slots, cancellation, store): (
+        Arc<Semaphore>,
+        &tokio_util::sync::CancellationToken,
+        Option<&AgentJournal>,
+    ),
     environment: std::collections::BTreeMap<String, String>,
 ) -> AppResult<Receipt> {
     let _permit = SLOTS
@@ -558,6 +569,7 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
     let job = job.ok_or_else(io_failed)?;
     let stdout = child.stdout.take().ok_or_else(io_failed)?;
     let stderr = child.stderr.take().ok_or_else(io_failed)?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
     let collect = async {
         tokio::try_join!(
             async {
@@ -565,8 +577,8 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
                 job.terminate();
                 Ok(status)
             },
-            read_output(stdout),
-            read_output(stderr)
+            read_output(stdout, &mut out),
+            read_output(stderr, &mut err)
         )
     };
     let outcome = tokio::select! {
@@ -583,7 +595,23 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
         .await
         .map_err(|_| io_failed())?
         .map_err(|_| io_failed())?;
-    let (status, (out, out_cut), (err, err_cut)) = outcome?;
+    let (status, out_cut, err_cut) = match outcome {
+        Ok(receipt) => receipt,
+        Err(mut error) => {
+            if let Some(store) = store {
+                let (mut stdout, mut stderr) = (decode(&out), decode(&err));
+                let references =
+                    super::tool_logs::archive(store, &mut stdout, &mut stderr, false).await;
+                if !references.is_empty() {
+                    // The error carries only references. Never expose partial output here.
+                    error
+                        .message
+                        .push_str(&format!("（部分日志 {}）", json!(references)));
+                }
+            }
+            return Err(error);
+        }
+    };
     Ok(Receipt {
         runtime,
         cwd,
@@ -681,6 +709,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn windows_execute_cancelled_pipes_retain_prefix() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, reader) = tokio::io::duplex(256);
+        writer.write_all("前缀\n".as_bytes()).await.unwrap();
+        let mut prefix = Vec::new();
+        tokio::select! {
+            biased;
+            _ = read_output(reader, &mut prefix) => panic!("writer still open"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(decode(&prefix), "前缀\n");
+    }
+
+    #[tokio::test]
     async fn windows_execute_bounds_output_timeout_and_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let shell = PathBuf::from(executable_for(ShellKind::WindowsPowerShell).unwrap());
@@ -692,7 +734,7 @@ mod tests {
                 Runtime::PowerShell,
                 Source::Shell(command.to_owned()),
                 timeout,
-                (slots.clone(), token),
+                (slots.clone(), token, None),
                 Default::default(),
             )
         };
@@ -700,8 +742,8 @@ mod tests {
         let limited = invoke("Write-Output ('x' * 40000)", 10_000, &token)
             .await
             .unwrap();
-        assert!(limited.truncated);
-        assert_eq!(limited.stdout.len(), OUTPUT_BYTES);
+        assert!(!limited.truncated);
+        assert_eq!(limited.stdout.trim_end().len(), 40000);
         let timed = invoke("Start-Sleep -Seconds 10", 200, &token).await;
         assert_eq!(timed.err().unwrap().code, "ai.windows_command_timeout");
 

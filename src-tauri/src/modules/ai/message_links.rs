@@ -9,6 +9,7 @@ use crate::infrastructure::ai_scope_repository::BoundDirectory;
 #[derive(serde::Deserialize, specta::Type, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 pub enum ReplyFileTarget {
+    Preview,
     DefaultApp,
     FileExplorer,
 }

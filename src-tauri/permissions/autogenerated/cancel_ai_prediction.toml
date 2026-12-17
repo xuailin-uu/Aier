@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-ai-prediction"
+description = "Enables the cancel_ai_prediction command without any pre-configured scope."
+commands.allow = ["cancel_ai_prediction"]
+
+[[permission]]
+identifier = "deny-cancel-ai-prediction"
+description = "Denies the cancel_ai_prediction command without any pre-configured scope."
+commands.deny = ["cancel_ai_prediction"]

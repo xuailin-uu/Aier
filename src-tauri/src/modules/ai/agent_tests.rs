@@ -155,6 +155,7 @@ pub(super) fn request(conversation_id: &str, content: &str) -> StartAiChatGenera
         attachment_ids: vec![],
         regenerate_assistant_message_id: None,
         web_search_enabled: false,
+        web_search_options: None,
         generation_kind: AiChatGenerationKind::Chat,
         context_compression: false,
         extra_body_selections: vec![],
@@ -274,6 +275,90 @@ pub(crate) async fn project_mcp_roundtrip(
         "{message:?}"
     );
     message
+}
+
+#[tokio::test]
+async fn first_title_is_visible_while_foreground_answer_is_pending() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: false,
+            title: None,
+            group_id: None,
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let release = CancellationToken::new();
+    let hold = release.clone();
+    let server = tokio::spawn(async move {
+        let mut pending = JoinSet::new();
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let gate = hold.clone();
+            pending.spawn(async move {
+                let mut bytes = Vec::new();
+                let mut buf = [0; 4096];
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(end) = bytes.windows(4).position(|s| s == b"\r\n\r\n")
+                        && serde_json::from_slice::<Value>(&bytes[end+4..]).is_ok() {
+                        break;
+                    }
+                }
+                let title = String::from_utf8_lossy(&bytes).contains("<conversation>");
+                let text = if title { "<title>异步命名</title>" } else {
+                    gate.cancelled().await;
+                    "complete"
+                };
+                let data = format!("data: {}\n\ndata: [DONE]\n\n",json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]}));
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",data.len(),data);
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+        while let Some(done) = pending.join_next().await {
+            done.unwrap();
+        }
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let sink = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            if event["payload"]["type"] == "titleUpdated" {
+                tx.try_send(event["payload"]["title"].clone()).unwrap();
+            }
+        }
+        Ok(())
+    });
+    let task = chat
+        .start_generation(ai, None, request(&conv.id, "新建一个示例项目"), sink)
+        .await
+        .unwrap();
+    let title = tokio::time::timeout(Duration::from_secs(12), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(title, "异步命名");
+    assert_eq!(chat.conversation(&conv.id).await.unwrap().title, "异步命名");
+    assert_eq!(
+        chat.message(&task.assistant_message_id)
+            .await
+            .unwrap()
+            .status,
+        AiChatMessageStatus::Streaming
+    );
+    release.cancel();
+    assert_eq!(
+        terminal_message(&chat, &task).await.status,
+        AiChatMessageStatus::Completed
+    );
+    server.await.unwrap();
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
 }
 
 #[tokio::test]
@@ -2938,7 +3023,7 @@ async fn g06_process_loss_releases_conversation_lease_and_preserves_the_journal(
     assert!(chat.lock_agent_thread(&conv.id).await.unwrap().is_none());
     child.kill().await.unwrap();
     let _lease = chat.lock_agent_thread(&conv.id).await.unwrap().unwrap();
-    store.claim_resume().await.unwrap();
+    store.claim_resume(1, 3).await.unwrap();
     assert_eq!(store.admit_model().await.unwrap(), 2);
     assert_eq!(
         store
@@ -3502,7 +3587,10 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
         .start(&user.id, &assistant.id, &options)
         .await
         .unwrap();
-    assert!(!journal.claim_worker_recovery().await.unwrap());
+    assert!(journal.claim_worker_recovery(1, 0).await.is_err());
+    assert!(!journal.claim_worker_recovery(1, 3).await.unwrap());
+    assert!(journal.claim_worker_recovery(1, 3).await.is_err());
+    assert!(journal.claim_worker_recovery(2, 1).await.is_err());
     let checkpoint = uuid::Uuid::new_v4().to_string();
     let put = |id: &str, todos: Value| {
         serde_json::from_value::<StorageRequest>(
@@ -3594,9 +3682,10 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
             .code,
         "ai.agent_checkpoint_invalid"
     );
-    assert!(journal.claim_worker_recovery().await.unwrap());
+    assert!(journal.claim_worker_recovery(2, 3).await.unwrap());
+    assert!(journal.claim_resume(3, 3).await.is_ok());
     assert_eq!(
-        journal.claim_worker_recovery().await.unwrap_err().code,
+        journal.claim_worker_recovery(4, 3).await.unwrap_err().code,
         "ai.agent_recovery_unavailable"
     );
     let mut args = json!({"target": "fixture", "value": ""});
@@ -4190,5 +4279,66 @@ async fn configured_agent_deadline_drains_the_worker_without_cancelling_the_conv
         message.agent_failure_code.as_deref(),
         Some("ai.agent_timeout"),
         "{message:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled TypeScript Agent runtime and a local loopback server"]
+async fn agent_pdf_reaches_loopback() {
+    let (base, requests, server) = mock_provider().await;
+    let (_directory, chat, ai, mut model, _) = fixture(&base).await;
+    model.config.capabilities.supports_vision = true;
+    ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
+        id: model.id.clone(),
+        provider_id: model.provider_id,
+        model_id: model.model_id,
+        display_name: model.display_name,
+        icon: None,
+        category: AiModelCategory::Multimodal,
+        is_default: true,
+        config: model.config,
+    })
+    .await
+    .unwrap();
+    let conversation = conversation(&chat, true, &model.id).await;
+    let data = base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.7\n%%EOF");
+    let attachment = chat
+        .upload_attachment(UploadAiChatAttachmentRequest {
+            conversation_id: conversation.id.clone(),
+            file_name: "report.pdf".into(),
+            media_type: "application/pdf".into(),
+            data_base64: data.clone(),
+        })
+        .await
+        .unwrap();
+    let mut input = request(&conversation.id, "Read the PDF");
+    input.attachment_ids.push(attachment.id);
+    let task = chat
+        .start_generation(ai, None, input, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{:?} {:?}",
+        message.agent_failure_code,
+        message.agent_failure_message
+    );
+    let captured = requests.lock();
+    let file = captured[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .find(|part| part["type"] == "file")
+        .unwrap();
+    assert_eq!(file["file"]["filename"], "report.pdf");
+    assert_eq!(
+        file["file"]["file_data"],
+        format!("data:application/pdf;base64,{data}")
     );
 }

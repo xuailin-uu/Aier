@@ -1,4 +1,8 @@
+#[path = "provider_oauth.rs"]
+pub(crate) mod provider_oauth;
 use super::chat_activity::ChatStreamObserver;
+#[path = "anthropic_images.rs"]
+mod anthropic_images;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,6 +67,7 @@ pub struct AiInvocationService {
     model_test_slots: Arc<Semaphore>,
     background_slots: Arc<Semaphore>,
     shutdown: CancellationToken,
+    oauth_sessions: Mutex<HashMap<String, provider_oauth::ActiveLogin>>,
     delete_confirmations: Mutex<HashMap<String, DeleteConfirmation>>,
 }
 
@@ -156,6 +161,7 @@ enum StreamSlotPolicy {
     Foreground,
     ModelTest,
     Background,
+    Prediction,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,6 +172,7 @@ enum StreamCompletionPolicy {
 
 #[derive(Clone, Copy)]
 enum HttpAuthStrategy {
+    GoogleKey,
     ProviderDefault,
     BearerOnly,
 }
@@ -173,6 +180,7 @@ enum HttpAuthStrategy {
 impl HttpAuthStrategy {
     fn label(self, format: AiApiFormat) -> &'static str {
         match self {
+            Self::GoogleKey => "x-goog-api-key",
             Self::ProviderDefault => http_auth_scheme(format),
             Self::BearerOnly => "bearer",
         }
@@ -207,6 +215,9 @@ pub struct AiImageGenerationRequest {
     pub quality: String,
     pub output_format: String,
     pub images: Vec<AiImageInput>,
+    pub aspect_ratio: Option<String>,
+    pub image_size: Option<String>,
+    pub selections: Vec<ExtraBodySelection>,
 }
 
 #[derive(Debug, Clone)]
@@ -215,13 +226,18 @@ pub enum AiChatRequestPart {
     FileText(String),
     Memory(String),
     ImageDataUrl(String),
+    File {
+        name: String,
+        mime: String,
+        data: String,
+    },
 }
 
 impl AiChatRequestPart {
     pub(super) fn text(&self) -> Option<&str> {
         match self {
             Self::Text(text) | Self::FileText(text) | Self::Memory(text) => Some(text),
-            Self::ImageDataUrl(_) => None,
+            Self::ImageDataUrl(_) | Self::File { .. } => None,
         }
     }
 }
@@ -238,9 +254,9 @@ impl super::chat::ContextTokenBreakdown {
             let count = super::chat::estimate_parts(std::slice::from_ref(part));
             let bucket = match part {
                 AiChatRequestPart::Memory(_) => &mut self.memory,
-                AiChatRequestPart::FileText(_) | AiChatRequestPart::ImageDataUrl(_) => {
-                    &mut self.files
-                }
+                AiChatRequestPart::FileText(_)
+                | AiChatRequestPart::ImageDataUrl(_)
+                | AiChatRequestPart::File { .. } => &mut self.files,
                 AiChatRequestPart::Text(_) if message.role == "system" => &mut self.system,
                 AiChatRequestPart::Text(_) => &mut self.chat,
             };
@@ -336,6 +352,7 @@ impl AiInvocationService {
             model_test_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_MODEL_TESTS)),
             background_slots: Arc::new(Semaphore::new(1)),
             shutdown: CancellationToken::new(),
+            oauth_sessions: Mutex::new(HashMap::new()),
             delete_confirmations: Mutex::new(HashMap::new()),
         })
     }
@@ -381,6 +398,17 @@ impl AiInvocationService {
 
     pub async fn update_provider(&self, request: UpdateAiProviderRequest) -> AppResult<AiProvider> {
         let icon = normalize_icon(request.icon)?;
+        let current = self.repository.get_provider(&request.id).await?;
+        if current.oauth_service.is_some()
+            && (request.base_url != current.base_url
+                || request.api_format != current.api_format
+                || !matches!(request.api_key_change, ApiKeyChange::Unchanged))
+        {
+            return Err(AppErrorDto::new(
+                "ai.oauth_locked",
+                "授权供应商不能更换地址、协议或手填密钥",
+            ));
+        }
         let replacement = match request.api_key_change {
             ApiKeyChange::Unchanged => None,
             ApiKeyChange::Replace { value } => Some(Zeroizing::new(value)),
@@ -410,6 +438,9 @@ impl AiInvocationService {
             .repository
             .provider_credentials(&request.provider_id)
             .await?;
+        if credentials.provider.oauth_service.is_some() {
+            return Err(AppErrorDto::new("ai.oauth_locked", "授权凭据不可导出"));
+        }
         Ok(RevealedAiProviderApiKey {
             api_key: credentials.api_key.to_string(),
         })
@@ -509,7 +540,14 @@ impl AiInvocationService {
             .repository
             .provider_credentials(&request.provider_id)
             .await?;
-        let url = format!("{}/models", credentials.provider.base_url);
+        if credentials.provider.oauth_service == Some(super::domain::OAuthService::Antigravity) {
+            return provider_oauth::google_catalog(&self.client, &credentials).await;
+        }
+        let endpoint = match credentials.provider.oauth_service {
+            Some(super::domain::OAuthService::OpenRouter) => "/models/user",
+            _ => "/models",
+        };
+        let url = format!("{}{endpoint}", credentials.provider.base_url);
         let body = match self
             .request_json(
                 &credentials,
@@ -520,7 +558,7 @@ impl AiInvocationService {
                     multipart: None,
                     max_bytes: MAX_MODEL_LIST_BYTES,
                     action: "fetch_provider_models",
-                    endpoint: "/models",
+                    endpoint,
                     auth_strategy: HttpAuthStrategy::ProviderDefault,
                     cancellation: None,
                 },
@@ -563,7 +601,7 @@ impl AiInvocationService {
             }
             Err(error) => return Err(error),
         };
-        parse_model_list(&body)
+        provider_oauth::catalog(body, credentials.provider.oauth_service)
     }
 
     pub async fn test_model(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
@@ -802,50 +840,131 @@ impl AiInvocationService {
             .repository
             .provider_credentials(&model.provider_id)
             .await?;
+        use super::domain::ImageProtocol;
         let editing = !request.images.is_empty();
-        let endpoint_path = if editing {
-            "/images/edits"
-        } else {
-            "/images/generations"
-        };
-        let endpoint = format!("{}{endpoint_path}", credentials.provider.base_url);
-        let (body, multipart) = if editing {
-            let mut form = Form::new()
-                .text("model", model.model_id.clone())
-                .text("prompt", request.prompt.clone())
-                .text("n", "1")
-                .text("size", request.size.clone())
-                .text("quality", request.quality.clone())
-                .text("output_format", request.output_format.clone())
-                .text("response_format", "b64_json");
-            let multiple = request.images.len() > 1;
-            for image in request.images {
-                let field_name = if multiple { "image[]" } else { "image" };
-                let part = Part::bytes(image.data)
-                    .file_name(image.file_name)
-                    .mime_str(&image.media_type)
-                    .map_err(|_| {
-                        AppErrorDto::new("ai.image_edit_media_type_invalid", "参考图格式无效")
-                    })?;
-                form = form.part(field_name, part);
+        let protocol = model.config.image_protocol.unwrap_or(ImageProtocol::OpenAi);
+        let gemini = protocol == ImageProtocol::Gemini;
+        let mut fields = render_extra_body_with_selections(
+            &model.config,
+            &SemanticAiOptions::default(),
+            &request.selections,
+        )?;
+        let (endpoint_path, body, multipart) = if gemini {
+            use base64::Engine;
+            let id = model
+                .model_id
+                .strip_prefix("models/")
+                .unwrap_or(&model.model_id);
+            if id.is_empty() || id == "." || id == ".." || id.contains(['/', '?', '#', '\\', '%']) {
+                return Err(AppErrorDto::new(
+                    "ai.image_invalid_request",
+                    "Google 生图模型 ID 应为单个模型名",
+                ));
             }
-            (None, Some(form))
+            let mut parts = vec![json!({"text":request.prompt})];
+            for image in request.images {
+                parts.push(json!({"inlineData":{"mimeType":image.media_type,
+                    "data":base64::engine::general_purpose::STANDARD.encode(image.data)}}));
+            }
+            if fields.contains_key("contents") {
+                return Err(AppErrorDto::new(
+                    "ai.image_invalid_request",
+                    "contents 由提示词和参考图生成，请移除同名扩展参数",
+                ));
+            }
+            fields.insert("contents".into(), json!([{"role":"user","parts":parts}]));
+            let config = fields
+                .entry("generationConfig")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or_else(|| {
+                    AppErrorDto::new("ai.image_invalid_request", "generationConfig 必须是对象")
+                })?;
+            config
+                .entry("responseModalities")
+                .or_insert_with(|| json!(["TEXT", "IMAGE"]));
+            if request.aspect_ratio.is_some() || request.image_size.is_some() {
+                let image = config
+                    .entry("imageConfig")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| {
+                        AppErrorDto::new("ai.image_invalid_request", "imageConfig 必须是对象")
+                    })?;
+                if let Some(ratio) = request.aspect_ratio {
+                    image.insert("aspectRatio".into(), json!(ratio));
+                }
+                if let Some(size) = request.image_size {
+                    image.insert("imageSize".into(), json!(size));
+                }
+            }
+            (
+                format!("/models/{id}:generateContent"),
+                Some(Value::Object(fields)),
+                None,
+            )
         } else {
-            let mut body = render_extra_body_with_selections(
-                &model.config,
-                &SemanticAiOptions::default(),
-                &[],
-            )?;
-            body.insert("model".into(), Value::String(model.model_id.clone()));
-            body.insert("prompt".into(), Value::String(request.prompt));
-            // Quantity is deliberately kept at one here: the chat service launches one
-            // independently cancellable provider request per requested image.
-            body.insert("n".into(), json!(1));
-            body.insert("size".into(), Value::String(request.size));
-            body.insert("quality".into(), Value::String(request.quality));
-            body.insert("output_format".into(), Value::String(request.output_format));
-            body.insert("response_format".into(), Value::String("b64_json".into()));
-            (Some(Value::Object(body)), None)
+            if request.aspect_ratio.is_some() || request.image_size.is_some() {
+                return Err(AppErrorDto::new(
+                    "ai.image_invalid_request",
+                    "当前生图协议不支持 Gemini 专用参数",
+                ));
+            }
+            if ["model", "prompt", "image", "image[]"]
+                .iter()
+                .any(|key| fields.contains_key(*key))
+                || fields.get("n").is_some_and(|n| n.as_u64() != Some(1))
+            {
+                return Err(AppErrorDto::new(
+                    "ai.image_invalid_request",
+                    "模型、提示词、参考图和生成数量由生图命令控制，请移除冲突参数",
+                ));
+            }
+            fields.insert("model".into(), json!(model.model_id));
+            fields.insert("prompt".into(), json!(request.prompt));
+            if protocol == ImageProtocol::OpenAi {
+                fields.insert("n".into(), json!(1));
+                fields.entry("size").or_insert(json!(request.size));
+                fields.entry("quality").or_insert(json!(request.quality));
+                fields
+                    .entry("output_format")
+                    .or_insert(json!(request.output_format));
+                fields.entry("response_format").or_insert(json!("b64_json"));
+            }
+            if editing {
+                let mut form = Form::new();
+                for (key, value) in fields {
+                    let text = match value {
+                        Value::String(text) => text,
+                        other => other.to_string(),
+                    };
+                    form = form.text(key, text);
+                }
+                let multiple = request.images.len() > 1;
+                for image in request.images {
+                    let field_name = if multiple { "image[]" } else { "image" };
+                    let part = Part::bytes(image.data)
+                        .file_name(image.file_name)
+                        .mime_str(&image.media_type)
+                        .map_err(|_| {
+                            AppErrorDto::new("ai.image_edit_media_type_invalid", "参考图格式无效")
+                        })?;
+                    form = form.part(field_name, part);
+                }
+                ("/images/edits".to_string(), None, Some(form))
+            } else {
+                (
+                    "/images/generations".to_string(),
+                    Some(Value::Object(fields)),
+                    None,
+                )
+            }
+        };
+        let base = &credentials.provider.base_url;
+        let endpoint = if gemini && base == "https://generativelanguage.googleapis.com" {
+            format!("{base}/v1beta{endpoint_path}")
+        } else {
+            format!("{base}{endpoint_path}")
         };
         let response = self
             .request_json(
@@ -861,23 +980,45 @@ impl AiInvocationService {
                     } else {
                         "generate_image"
                     },
-                    endpoint: endpoint_path,
-                    auth_strategy: HttpAuthStrategy::ProviderDefault,
+                    endpoint: if gemini {
+                        "/models/{model}:generateContent"
+                    } else if editing {
+                        "/images/edits"
+                    } else {
+                        "/images/generations"
+                    },
+                    auth_strategy: if gemini {
+                        HttpAuthStrategy::GoogleKey
+                    } else {
+                        HttpAuthStrategy::ProviderDefault
+                    },
                     cancellation: Some(cancellation),
                 },
             )
             .await?;
-        let data_base64 = response
-            .get("data")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-            .and_then(|item| item.get("b64_json"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                AppErrorDto::new("ai.image_invalid_response", "图片模型未返回可用的图片数据")
-            })?
-            .to_string();
+        let data_base64 = if gemini {
+            response["candidates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|candidate| {
+                    candidate["content"]["parts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                })
+                .filter(|part| part["thought"] != true)
+                .filter_map(|part| part.get("inlineData").or_else(|| part.get("inline_data")))
+                .filter_map(|inline| inline["data"].as_str())
+                .find(|data| !data.is_empty())
+        } else {
+            response["data"][0]["b64_json"].as_str()
+        }
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppErrorDto::new("ai.image_invalid_response", "图片模型未返回可用的图片数据")
+        })?
+        .to_string();
         Ok(AiImageGenerationResult { model, data_base64 })
     }
 
@@ -889,6 +1030,17 @@ impl AiInvocationService {
         configured_model_id: Option<&str>,
         prompt: &str,
         options: &TextInvocationOptions,
+    ) -> AppResult<PreparedTextInvocation> {
+        self.prepare_text_request(configured_model_id, |format, model| {
+            build_text_request_body(format, &model.model_id, prompt, &model.config, options)
+        })
+        .await
+    }
+
+    async fn prepare_text_request(
+        &self,
+        configured_model_id: Option<&str>,
+        build: impl FnOnce(AiApiFormat, &AiModel) -> AppResult<Value>,
     ) -> AppResult<PreparedTextInvocation> {
         let model = self
             .repository
@@ -908,8 +1060,7 @@ impl AiInvocationService {
                 format!("{}/messages", credentials.provider.base_url)
             }
         };
-        let body =
-            build_text_request_body(format, &model.model_id, prompt, &model.config, options)?;
+        let body = build(format, &model)?;
         Ok(PreparedTextInvocation {
             credentials,
             endpoint,
@@ -1005,6 +1156,50 @@ impl AiInvocationService {
             return Err(super::memory::invalid());
         }
         Ok(result)
+    }
+
+    pub(super) async fn predict_message(
+        &self,
+        model: &str,
+        instructions: &str,
+        context: &str,
+        cancel: &CancellationToken,
+    ) -> AppResult<String> {
+        let mut prepared = self
+            .prepare_text_request(Some(model), |format, model| {
+                prediction_body(
+                    format,
+                    &model.model_id,
+                    model.config.context_window,
+                    instructions,
+                    context,
+                )
+            })
+            .await?;
+        configure_text_stream_body(&mut prepared.body, prepared.format)?;
+        let result = self
+            .stream_prepared(
+                prepared,
+                cancel,
+                StreamSlotPolicy::Prediction,
+                StreamCompletionPolicy::CompleteText,
+                "predict_message",
+                None,
+                None,
+                |_| Ok(()),
+            )
+            .await?;
+        if result
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason != "stop")
+        {
+            return Err(AppErrorDto::new(
+                "ai.prediction_incomplete",
+                "模型未完整生成输入建议",
+            ));
+        }
+        Ok(result.text)
     }
 
     pub async fn invoke_title_text(
@@ -1123,6 +1318,7 @@ impl AiInvocationService {
             .await?;
         let options = TextInvocationOptions {
             generation: image_chat.1.scheduled.clone().unwrap_or_default(),
+            defer_protocol_defaults: true,
             use_model_generation_defaults: true,
             use_model_semantic_defaults: true,
             ..TextInvocationOptions::default()
@@ -1134,13 +1330,18 @@ impl AiInvocationService {
             &model.config,
             &options,
         )?;
-        configure_chat_stream_body(
+        let prepared =
+            anthropic_images::prepare(credentials.provider.api_format, messages, cancellation)
+                .await?;
+        let messages = prepared.as_ref();
+        configure_chat_payload(
             &mut body,
             credentials.provider.api_format,
             messages,
             &model.config,
             &options,
             selections,
+            false,
         )?;
         // Only provider-executed tools can be added here. Local functions remain owned by the Agent registry.
         let mut hosted_tools: Vec<_> = body["tools"]
@@ -1264,6 +1465,8 @@ impl AiInvocationService {
                 "git": (!plan_mode).then_some(&run.git_layout),
             })
         });
+        let mut input_files = HashMap::new();
+        let mut grants = HashMap::new();
         let mut configuration = json!({
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
@@ -1277,12 +1480,15 @@ impl AiInvocationService {
             "contextLimit": model.config.effective_chat_context_window(),
             "hasConversationSummary": has_conversation_summary,
             "desktopMemory": !read_only_command,
+            "memoryQuestion": user_message,
+            "archiveAccess": messages.iter().flat_map(|message| &message.parts)
+                .any(|part| matches!(part, AiChatRequestPart::FileText(text) if text.starts_with("extract_archive attachmentId="))),
             "steering": !read_only_command,
             "windowsShell": cfg!(windows) && !read_only_command,
             "mcpManagement": mcp_manager.is_some(),
             "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
             "messages": messages.iter().map(|message| {
-                let mut rendered = render_chat_request_message(AiApiFormat::ChatCompletions, message)?;
+                let mut rendered = render_agent_message(credentials.provider.api_format, message, &mut input_files)?;
                 let mut counts = super::chat::ContextTokenBreakdown::default();
                 counts.add_message(message);
                 rendered["contextParts"] = json!(counts);
@@ -1355,6 +1561,9 @@ impl AiInvocationService {
                             key.as_str(),
                             "max_output_tokens"
                                 | "max_tokens"
+                                | "max_completion_tokens"
+                                | "frequency_penalty"
+                                | "presence_penalty"
                                 | "temperature"
                                 | "top_p"
                                 | "top_k"
@@ -1374,8 +1583,14 @@ impl AiInvocationService {
                     "supportsVision": child.config.capabilities.supports_vision,
                     "parameters": parameters
                 });
+                provider_oauth::agent_connection(
+                    &mut configuration["delegationModels"][tier],
+                    &provider,
+                    &mut grants,
+                );
             }
         }
+        provider_oauth::agent_connection(&mut configuration, &credentials, &mut grants);
         // Never log configuration; credentials travel only over the inherited stdin pipe.
         let encoded =
             Zeroizing::new(serde_json::to_string(&configuration).map_err(|_| {
@@ -1393,10 +1608,11 @@ impl AiInvocationService {
             cancellation,
             control,
             super::agent::RuntimeLaunch {
+                input_files,
+                grants,
                 ai: Some(self),
                 chat: image_chat,
                 image_model: image_enabled.then_some(&model),
-                #[cfg(windows)]
                 user_message,
                 command_permission,
                 journal: Some((journal, tool_calls)),
@@ -1470,10 +1686,11 @@ impl AiInvocationService {
         };
         let mut body =
             build_text_request_body(format, &model.model_id, "", &model.config, &options)?;
+        let prepared = anthropic_images::prepare(format, messages, cancellation).await?;
         configure_chat_stream_body(
             &mut body,
             format,
-            messages,
+            &prepared,
             &model.config,
             &options,
             extra_body_selections,
@@ -1591,7 +1808,7 @@ impl AiInvocationService {
 
     async fn stream_prepared<F>(
         &self,
-        prepared: PreparedTextInvocation,
+        mut prepared: PreparedTextInvocation,
         cancellation: &CancellationToken,
         slot_policy: StreamSlotPolicy,
         completion_policy: StreamCompletionPolicy,
@@ -1603,6 +1820,11 @@ impl AiInvocationService {
     where
         F: FnMut(&str) -> AppResult<()> + Send,
     {
+        provider_oauth::prepare_stream(
+            &prepared.credentials,
+            &mut prepared.endpoint,
+            &mut prepared.body,
+        )?;
         let queued_at = Instant::now();
         // Emit the request before any semaphore wait so a saturated or stalled queue is
         // observable immediately from the parent CMD log.
@@ -1611,7 +1833,10 @@ impl AiInvocationService {
         } else {
             (STREAM_FIRST_TOKEN_TIMEOUT, STREAM_IDLE_TIMEOUT)
         };
-        let private = matches!(action, "judge_memory" | "stream_memory_chat");
+        let private = matches!(
+            action,
+            "judge_memory" | "stream_memory_chat" | "predict_message"
+        );
         let request_id = if private {
             uuid::Uuid::new_v4().to_string()
         } else {
@@ -1619,6 +1844,13 @@ impl AiInvocationService {
         };
         let _background_permit = match slot_policy {
             StreamSlotPolicy::Foreground | StreamSlotPolicy::ModelTest => None,
+            // Titles and memory reviews often own this slot when the answer finishes.
+            StreamSlotPolicy::Prediction => Some(tokio::select! {
+                _ = cancellation.cancelled() => return Err(cancelled_error()),
+                _ = self.shutdown.cancelled() => return Err(cancelled_error()),
+                permit = self.background_slots.clone().acquire_owned() =>
+                    permit.map_err(|_| background_request_deferred())?,
+            }),
             StreamSlotPolicy::Background => Some(
                 self.background_slots
                     .clone()
@@ -1637,7 +1869,9 @@ impl AiInvocationService {
                     ))?
                 }
             }),
-            StreamSlotPolicy::Foreground | StreamSlotPolicy::Background => None,
+            StreamSlotPolicy::Foreground
+            | StreamSlotPolicy::Background
+            | StreamSlotPolicy::Prediction => None,
         };
         let permit = match slot_policy {
             StreamSlotPolicy::Foreground | StreamSlotPolicy::ModelTest => tokio::select! {
@@ -1650,7 +1884,7 @@ impl AiInvocationService {
                     ))?
                 }
             },
-            StreamSlotPolicy::Background => {
+            StreamSlotPolicy::Background | StreamSlotPolicy::Prediction => {
                 if self.request_slots.available_permits() <= 1 {
                     return Err(background_request_deferred());
                 }
@@ -1679,12 +1913,23 @@ impl AiInvocationService {
             auth_scheme: http_auth_scheme(prepared.format),
             slot_wait_ms,
         });
-        let request = with_provider_auth(
+        let request = provider_oauth::stream_auth(
             self.client.post(&prepared.endpoint),
-            prepared.format,
-            prepared.credentials.api_key.as_str(),
-        )
-        .json(&prepared.body);
+            &prepared.credentials,
+            &prepared.body,
+        )?
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+        let encoded = serde_json::to_vec(&prepared.body)
+            .map_err(|_| AppErrorDto::new("ai.invalid_request", "无法编码模型请求"))?;
+        if prepared.format != AiApiFormat::AnthropicMessages
+            && encoded.len() > super::attachments::PAYLOAD_BYTES
+        {
+            return Err(AppErrorDto::new(
+                "ai.attachment_total_limit",
+                "编码后请求超过 512 MB，请减少附件后重试",
+            ));
+        }
+        let request = request.body(encoded);
         let request = if action == "summarize_chat_context" {
             request.timeout(AGENT_MODEL_TIMEOUT)
         } else {
@@ -2035,11 +2280,13 @@ impl AiInvocationService {
             slot_wait_ms: elapsed_millis(queued_at),
         });
         let mut request = match auth_strategy {
-            HttpAuthStrategy::ProviderDefault => with_provider_auth(
-                self.client.request(method, url),
-                credentials.provider.api_format,
-                credentials.api_key.as_str(),
-            ),
+            HttpAuthStrategy::GoogleKey => self
+                .client
+                .request(method, url)
+                .header("x-goog-api-key", credentials.api_key.as_str()),
+            HttpAuthStrategy::ProviderDefault => {
+                provider_oauth::auth(self.client.request(method, url), credentials)
+            }
             HttpAuthStrategy::BearerOnly => self
                 .client
                 .request(method, url)
@@ -2156,6 +2403,26 @@ fn configure_chat_stream_body(
     options: &TextInvocationOptions,
     extra_body_selections: &[ExtraBodySelection],
 ) -> AppResult<()> {
+    configure_chat_payload(
+        body,
+        format,
+        messages,
+        config,
+        options,
+        extra_body_selections,
+        true,
+    )
+}
+
+fn configure_chat_payload(
+    body: &mut Value,
+    format: AiApiFormat,
+    messages: &[AiChatRequestMessage],
+    config: &AiModelConfig,
+    options: &TextInvocationOptions,
+    extra_body_selections: &[ExtraBodySelection],
+    render_history: bool,
+) -> AppResult<()> {
     let semantic = resolve_semantic_options(
         &config.thinking,
         &options.semantic,
@@ -2195,6 +2462,35 @@ fn configure_chat_stream_body(
     } else {
         messages
     };
+    // Apply the provider limits to the actual history, including regenerated and temporary turns.
+    let mut budget = super::attachments::Budget::default();
+    for part in messages.iter().flat_map(|m| &m.parts) {
+        use super::chat::AiChatAttachmentKind as Kind;
+        let decoded = |data: &str| {
+            let padding = data.len() - data.trim_end_matches('=').len();
+            (data.len() / 4 * 3).saturating_sub(padding)
+        };
+        match part {
+            AiChatRequestPart::File { mime, data, .. } => {
+                super::attachments::check_format(
+                    format,
+                    mime,
+                    config.capabilities.supports_vision,
+                )?;
+                budget.add(Kind::File, mime, decoded(data), false)?;
+            }
+            AiChatRequestPart::ImageDataUrl(url) => {
+                let (mime, data) = parse_base64_data_url(url)?;
+                budget.add(Kind::Image, mime, decoded(data), false)?;
+            }
+            _ => {}
+        }
+    }
+    // The Agent supplies its own history with per-turn references. Avoid a second
+    // full copy of the binary payload just to extract its provider parameters.
+    if !render_history {
+        return Ok(());
+    }
     let rendered: Vec<Value> = messages
         .iter()
         .map(|message| render_chat_request_message(format, message))
@@ -2215,6 +2511,35 @@ fn configure_chat_stream_body(
     Ok(())
 }
 
+// Reuse protocol defaults, but never inherit chat IDs, tools or extra_body.
+fn prediction_body(
+    format: AiApiFormat,
+    model: &str,
+    context_window: Option<u32>,
+    instructions: &str,
+    context: &str,
+) -> AppResult<Value> {
+    let config = AiModelConfig {
+        context_window,
+        ..Default::default()
+    };
+    let mut body = build_text_request_body(format, model, context, &config, &Default::default())?;
+    match format {
+        AiApiFormat::Responses => {
+            body["instructions"] = json!(instructions);
+            body["store"] = json!(false);
+        }
+        AiApiFormat::ChatCompletions => {
+            body["messages"]
+                .as_array_mut()
+                .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造预测消息"))?
+                .insert(0, json!({"role": "system", "content": instructions}));
+        }
+        AiApiFormat::AnthropicMessages => body["system"] = json!(instructions),
+    }
+    Ok(body)
+}
+
 fn configure_text_stream_body(body: &mut Value, format: AiApiFormat) -> AppResult<()> {
     let object = body
         .as_object_mut()
@@ -2224,6 +2549,70 @@ fn configure_text_stream_body(body: &mut Value, format: AiApiFormat) -> AppResul
         object.insert("stream_options".into(), json!({"include_usage": true}));
     }
     Ok(())
+}
+
+// Keep binary data off the graph, checkpoints and model traces. Only a reference
+// crosses the SDK. Pull bounded chunks from this turn's messages on demand.
+fn render_agent_message<'a>(
+    format: AiApiFormat,
+    message: &'a AiChatRequestMessage,
+    files: &mut HashMap<String, &'a str>,
+) -> AppResult<Value> {
+    use sha2::{Digest, Sha256};
+    let mut compact = AiChatRequestMessage {
+        role: message.role,
+        parts: Vec::new(),
+    };
+    for part in &message.parts {
+        let (mime, data) = match part {
+            AiChatRequestPart::File { mime, data, .. } => (mime.as_str(), data.as_str()),
+            AiChatRequestPart::ImageDataUrl(url) if format != AiApiFormat::AnthropicMessages => {
+                parse_base64_data_url(url)?
+            }
+            _ => {
+                compact.parts.push(part.clone());
+                continue;
+            }
+        };
+        let id = format!("{:x}", Sha256::digest(data.as_bytes()));
+        files.insert(id.clone(), data);
+        let token = format!("desktop-attachment-{id}-{}", data.len());
+        compact
+            .parts
+            .push(if let AiChatRequestPart::File { name, .. } = part {
+                AiChatRequestPart::File {
+                    name: name.clone(),
+                    mime: mime.to_owned(),
+                    data: token,
+                }
+            } else {
+                AiChatRequestPart::ImageDataUrl(format!("data:{mime};base64,{token}"))
+            });
+    }
+    // LangChain consumes text/image_url for both protocols. Native files
+    // are already in the provider's wire shape.
+    let mut rendered = render_chat_request_message(
+        if format == AiApiFormat::Responses {
+            format
+        } else {
+            AiApiFormat::ChatCompletions
+        },
+        &compact,
+    )?;
+    if format == AiApiFormat::Responses
+        && let Some(parts) = rendered["content"].as_array_mut()
+    {
+        for part in parts {
+            match part["type"].as_str() {
+                Some("input_text") => part["type"] = json!("text"),
+                Some("input_image") => {
+                    *part = json!({"type":"image_url","image_url":{"url":part["image_url"]}})
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(rendered)
 }
 
 fn render_chat_request_message(
@@ -2244,6 +2633,15 @@ fn render_chat_request_message(
         .parts
         .iter()
         .map(|part| match (format, part) {
+            (_, AiChatRequestPart::File { name, mime, data }) => {
+                super::attachments::check_format(format, mime, true)?;
+                let url = format!("data:{mime};base64,{data}");
+                if format == AiApiFormat::Responses {
+                    Ok(json!({"type":"input_file","filename":name,"file_data":url}))
+                } else {
+                    Ok(json!({"type":"file","file":{"filename":name,"file_data":url}}))
+                }
+            }
             (
                 AiApiFormat::ChatCompletions,
                 AiChatRequestPart::Text(text)
@@ -2548,7 +2946,7 @@ fn truncate_log_text(serialized: String, max_bytes: usize, label: &str) -> Strin
 }
 
 fn sanitize_request_log_value(value: &Value, key: Option<&str>) -> Value {
-    if key.is_some_and(is_sensitive_request_key) {
+    if key == Some("file_data") || key.is_some_and(is_sensitive_request_key) {
         return Value::String("[redacted]".to_string());
     }
     match value {
@@ -2782,6 +3180,13 @@ where
     }
     let value: Value = serde_json::from_str(&data)
         .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 SSE 数据"))?;
+    let value = if format == AiApiFormat::ChatCompletions
+        && value.pointer("/response/candidates").is_some()
+    {
+        provider_oauth::google_delta(&value)?
+    } else {
+        value
+    };
     let event_type = value
         .get("type")
         .and_then(Value::as_str)
@@ -3324,6 +3729,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn image_generation_selects_non_default_gemini_and_sends_native_reference() {
+        use crate::modules::ai::domain::{ImageProtocol, validate_model_input};
+        let (url, request) = spawn_mock(MockResponse {
+            status: 200, headers:vec![], delay:Duration::ZERO,
+            body: json!({"candidates":[{"content":{"parts":[{"text":"ok"},{"thought":true,"inlineData":{"data":"skip"}},{"inlineData":{"mimeType":"image/png","data":"iVBORw0KGgo="}}]}}]}).to_string(),
+        }).await;
+        let (_directory, service, provider, default_model) = test_service_for_category(
+            &url,
+            AiApiFormat::ChatCompletions,
+            AiModelConfig::default(),
+            AiModelCategory::Image,
+        )
+        .await;
+        let mut config = AiModelConfig {
+            image_protocol: Some(ImageProtocol::Gemini),
+            extra_body_parameters:serde_json::from_value(json!([
+              {"key":"generationConfig","value":{"valueType":"object","objectItems":[
+                {"key":"temperature","value":{"valueType":"number","numberValue":0.0}},
+                {"key":"imageConfig","value":{"valueType":"object","objectItems":[
+                  {"key":"aspectRatio","value":{"valueType":"string","stringValue":"1:1"}}
+                ]}}
+              ]}},
+              {"key":"customFlag","value":{"valueType":"boolean","booleanValue":false}},
+              {"key":"style","value":{"valueType":"array","arrayItemType":"string","arraySelectionMode":"single","arrayControlId":"style","arrayItems":[
+                {"valueType":"string","stringValue":"one","itemId":"first","itemLabel":"First","itemDefaultSelected":true},
+                {"valueType":"string","stringValue":"two","itemId":"second","itemLabel":"Second"}
+              ]}}
+            ])).unwrap(),
+            ..Default::default()
+        };
+        validate_model_input(
+            "gemini-image",
+            "Gemini",
+            AiModelCategory::Image,
+            &mut config,
+        )
+        .unwrap();
+        let selected = service
+            .repository
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                model_id: "gemini-image",
+                display_name: "Gemini",
+                icon: None,
+                category: AiModelCategory::Image,
+                is_default: false,
+                config: &config,
+            })
+            .await
+            .unwrap();
+        let result = service
+            .generate_image(
+                Some(&selected.id),
+                AiImageGenerationRequest {
+                    prompt: "edit".into(),
+                    size: "auto".into(),
+                    quality: "high".into(),
+                    output_format: "png".into(),
+                    images: vec![AiImageInput {
+                        file_name: "ref.png".into(),
+                        media_type: "image/png".into(),
+                        data: vec![1, 2, 3],
+                    }],
+                    aspect_ratio: Some("16:9".into()),
+                    image_size: Some("2K".into()),
+                    selections: vec![ExtraBodySelection {
+                        control_id: "style".into(),
+                        selected_item_ids: vec!["second".into()],
+                    }],
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.model.id, selected.id);
+        assert_eq!(result.data_base64, "iVBORw0KGgo=");
+        assert_eq!(
+            service.resolve_image_model(None).await.unwrap().id,
+            default_model.id
+        );
+        let raw = request.await.unwrap();
+        assert!(raw.starts_with("POST /v1/models/gemini-image:generateContent HTTP/1.1"));
+        assert!(
+            raw.to_ascii_lowercase()
+                .contains("x-goog-api-key: mock-secret")
+        );
+        assert!(!raw.to_ascii_lowercase().contains("authorization:"));
+        let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "contents":[{"role":"user","parts":[{"text":"edit"},{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}],
+                "generationConfig":{"temperature":0.0,"responseModalities":["TEXT","IMAGE"],"imageConfig":{"aspectRatio":"16:9","imageSize":"2K"}},
+                "customFlag":false,"style":"two"
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn image_generation_uses_standard_endpoint_and_base64_response() {
         let (base_url, request) = spawn_mock(MockResponse {
             status: 200,
@@ -3348,6 +3852,9 @@ mod tests {
             .generate_image(
                 None,
                 AiImageGenerationRequest {
+                    aspect_ratio: None,
+                    image_size: None,
+                    selections: Vec::new(),
                     prompt: "蓝色机械鸟".into(),
                     size: "1536x1024".into(),
                     quality: "high".into(),
@@ -3368,7 +3875,7 @@ mod tests {
         assert_eq!(body["prompt"], "蓝色机械鸟");
         assert_eq!(body["n"], 1);
         assert_eq!(body["response_format"], "b64_json");
-        assert_eq!(body["size"], "1536x1024");
+        assert_eq!(body["size"], "1024x1024");
         assert_eq!(body["quality"], "high");
         assert_eq!(body["output_format"], "webp");
         assert_eq!(result.data_base64, "iVBORw0KGgo=");
@@ -3396,6 +3903,9 @@ mod tests {
             .generate_image(
                 None,
                 AiImageGenerationRequest {
+                    aspect_ratio: None,
+                    image_size: None,
+                    selections: Vec::new(),
                     prompt: "改成夜景".into(),
                     size: "1024x1024".into(),
                     quality: "medium".into(),
@@ -3890,6 +4400,128 @@ mod tests {
         assert_eq!(Memories(&reopened).page(0).await.unwrap().requests, 1);
     }
 
+    #[test]
+    fn prediction_keeps_instructions_separate_and_uses_protocol_defaults() {
+        for format in [
+            AiApiFormat::Responses,
+            AiApiFormat::AnthropicMessages,
+            AiApiFormat::ChatCompletions,
+        ] {
+            let body = prediction_body(format, "selected", Some(2048), "rules", "history").unwrap();
+            assert_eq!(body["model"], "selected");
+            assert!(body.get("tools").is_none() && body.get("previous_response_id").is_none());
+            match format {
+                AiApiFormat::Responses => {
+                    assert_eq!(body["input"], "history");
+                    assert_eq!(body["instructions"], "rules");
+                    assert_eq!(body["store"], false);
+                    assert!(body.get("max_output_tokens").is_none());
+                }
+                AiApiFormat::AnthropicMessages => {
+                    assert_eq!(body["system"], "rules");
+                    assert_eq!(body["messages"][0]["content"], "history");
+                    assert_eq!(body["max_tokens"], 2048);
+                }
+                AiApiFormat::ChatCompletions => {
+                    assert_eq!(body["messages"][0]["content"], "rules");
+                    assert_eq!(body["messages"][1]["content"], "history");
+                    assert!(body.get("max_tokens").is_none());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn prediction_sends_context_and_preferences_to_the_selected_model_only() {
+        use crate::modules::ai::chat::{
+            AiChatService,
+            prediction::{PredictionRequest, PredictionSource},
+        };
+        let answer = "一个中等大小的苹果含多少膳食纤维？";
+        let delta = json!({"choices":[{"delta":{"content":json!({"suggestion":answer}).to_string()},"finish_reason":"stop"}]});
+        let (url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: format!("data: {delta}\n\ndata: [DONE]\n\n"),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (dir, service, _, model) =
+            test_service(&url, AiApiFormat::ChatCompletions, AiModelConfig::default()).await;
+        let persistence =
+            Persistence::for_test(&dir.path().join("chat.sqlite"), Arc::new(TestDataProtector))
+                .await;
+        let pool = persistence.pool_handle().unwrap();
+        sqlx::query("INSERT INTO ai_chat_conversations(id,title,model_config_id,created_at,updated_at) VALUES('a','test',?,'1','1')")
+            .bind(&model.id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,content,created_at,updated_at) VALUES
+            ('u','a',0,'user','苹果有哪些营养成分？','1','1'),('r','a',1,'assistant','主要有膳食纤维和维生素。','1','1'),
+            ('u2','a',2,'user','具体一点','1','1'),('r2','a',3,'assistant','每百克苹果约有2.4克膳食纤维。','1','1')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_memory_entries(id,scope,topic,rule,kind,state,confirmed,last_seq,updated)
+            VALUES('m','','苹果','苹果营养按整颗算','explicit','active',1,1,1)")
+            .execute(&pool).await.unwrap();
+        let tasks = crate::tasks::TaskRegistry::default();
+        let chat = AiChatService::new(
+            &persistence,
+            dir.path(),
+            tasks.clone(),
+            Arc::new(Semaphore::new(4)),
+            None,
+        );
+        let make = |reply_id: &str| PredictionRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            model_config_id: model.id.clone(),
+            source: PredictionSource::Conversation {
+                conversation_id: "a".into(),
+                reply_id: reply_id.into(),
+            },
+        };
+        assert!(
+            chat.predict_message(&service, make("r"))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let suggestion = chat.predict_message(&service, make("r2")).await.unwrap();
+        assert_eq!(suggestion.as_deref(), Some(answer));
+        let request = request.await.unwrap();
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["model"], "mock-model");
+        assert!(body.get("tools").is_none() && body.get("max_tokens").is_none());
+        assert_eq!(body["messages"][0]["role"], "system");
+        let context: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(context["messages"][0]["content"], "苹果有哪些营养成分？");
+        assert_eq!(context["messages"][2]["content"], "具体一点");
+        assert_eq!(
+            context["messages"][3]["content"],
+            "每百克苹果约有2.4克膳食纤维。"
+        );
+        assert_eq!(context["preferences"][0], "苹果 · 苹果营养按整颗算");
+        assert!(tasks.active_counts().is_empty());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ai_chat_messages")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            4
+        );
+
+        // A queued prediction must release its registration when the user starts typing.
+        let _permit = service.background_slots.acquire().await.unwrap();
+        let pending = make("r2");
+        let id = pending.request_id.clone();
+        let running = chat.predict_message(&service, pending);
+        let cancel = async {
+            tokio::task::yield_now().await;
+            chat.cancel_prediction(&id).unwrap();
+        };
+        let (result, ()) = tokio::join!(running, cancel);
+        assert!(result.unwrap().is_none());
+        assert!(tasks.active_counts().is_empty());
+    }
+
     #[tokio::test]
     async fn title_request_disables_adapted_thinking_and_ignores_reasoning_content() {
         let (base_url, request) = spawn_mock(MockResponse {
@@ -4104,6 +4736,36 @@ mod tests {
         assert_eq!(error.code, "ai.streaming_unsupported");
         assert!(!error.request_id.is_empty());
         request.await.expect("mock request");
+    }
+
+    #[test]
+    fn attachment_file_protocol_and_redaction() {
+        let mut message = AiChatRequestMessage {
+            role: "user",
+            parts: vec![AiChatRequestPart::File {
+                name: "report.pdf".into(),
+                mime: "application/pdf".into(),
+                data: "JVBERi0=".into(),
+            }],
+        };
+        let chat = render_chat_request_message(AiApiFormat::ChatCompletions, &message).unwrap();
+        assert_eq!(
+            chat["content"][0]["file"]["file_data"],
+            "data:application/pdf;base64,JVBERi0="
+        );
+        assert!(!request_body_for_log(&chat).contains("JVBERi0="));
+        message.parts[0] = AiChatRequestPart::File {
+            name: "table.csv".into(),
+            mime: "text/csv".into(),
+            data: "YSxi".into(),
+        };
+        assert!(render_chat_request_message(AiApiFormat::ChatCompletions, &message).is_err());
+        let wire = render_chat_request_message(AiApiFormat::Responses, &message).unwrap();
+        assert_eq!(wire["content"][0]["type"], "input_file");
+        let mut chunks = HashMap::new();
+        let graph = render_agent_message(AiApiFormat::Responses, &message, &mut chunks).unwrap();
+        assert_eq!(chunks.values().next(), Some(&"YSxi"));
+        assert!(!graph.to_string().contains("YSxi"));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-expand-ai-archive"
+description = "Enables the expand_ai_archive command without any pre-configured scope."
+commands.allow = ["expand_ai_archive"]
+
+[[permission]]
+identifier = "deny-expand-ai-archive"
+description = "Denies the expand_ai_archive command without any pre-configured scope."
+commands.deny = ["expand_ai_archive"]

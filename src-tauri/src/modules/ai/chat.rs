@@ -16,8 +16,12 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+pub use super::projects::browser::AiProjectSearchHit;
 use super::projects::{self, NewProject, ProjectRun};
-pub use super::projects::{AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest};
+pub use super::projects::{
+    AiFileSource, AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest, AiReplyPreview,
+    SaveAiFileSourceRequest,
+};
 pub use super::skills::InstalledSkill;
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
@@ -35,12 +39,19 @@ use crate::modules::ai::service::{
 use crate::modules::mcp_plugins::McpPluginService;
 use crate::modules::web_search::WebSearchService;
 use crate::modules::web_search::domain::{
-    WebSearchOutput, WebSearchProviderKind, WebSearchSource, WebSourceParseStatus,
+    WebSearchOptions, WebSearchOutput, WebSearchProviderKind, WebSearchSource, WebSourceParseStatus,
 };
 use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 
 #[path = "schedules.rs"]
 pub mod schedules;
+
+#[path = "prediction.rs"]
+pub mod prediction;
+
+#[path = "chat_archive.rs"]
+mod archive;
+pub(super) use archive::request_parts as archive_parts;
 
 #[path = "chat_image_export.rs"]
 mod image_export;
@@ -67,16 +78,13 @@ const MAX_WEB_SEARCH_QUERY_CANDIDATES: usize = 6;
 const MAX_SIMPLE_WEB_SEARCH_PROMPT_TOKENS: u32 = 8_192;
 const MAX_DEEP_WEB_SEARCH_PROMPT_TOKENS: u32 = 16_384;
 const MIN_WEB_SEARCH_PROMPT_TOKENS: u32 = 512;
-const MAX_ATTACHMENTS_PER_MESSAGE: i64 = 8;
-const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
+pub(super) use super::attachments::normalized_attachment_media_type;
+use super::attachments::{Budget as AttachmentBudget, PAYLOAD_BYTES};
 const MAX_GENERATED_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_IMAGE_GENERATION_COUNT: u8 = 4;
 const MAX_GENERATED_IMAGE_PAGE_SIZE: u16 = 24;
-const MAX_IMAGE_EDIT_ATTACHMENTS: usize = 4;
-const MAX_IMAGE_EDIT_ATTACHMENT_BYTES: i64 = 20 * 1024 * 1024;
 const DEFAULT_IMAGE_GENERATION_SIZE: &str = "1024x1024";
-const MAX_MESSAGE_ATTACHMENT_BYTES: i64 = 40 * 1024 * 1024;
-const MAX_STAGED_ATTACHMENT_BYTES: i64 = 256 * 1024 * 1024;
+const MAX_STAGED_ATTACHMENT_BYTES: i64 = 16 * 50 * 1024 * 1024;
 const MAX_PERSISTENT_ATTACHMENT_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 const STAGED_ATTACHMENT_TTL: Duration = Duration::from_secs(30 * 60);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_millis(500);
@@ -271,6 +279,7 @@ impl AiChatMessageStatus {
 pub enum AiChatAttachmentKind {
     Image,
     Text,
+    File,
 }
 
 impl AiChatAttachmentKind {
@@ -278,6 +287,7 @@ impl AiChatAttachmentKind {
         match self {
             Self::Image => "image",
             Self::Text => "text",
+            Self::File => "file",
         }
     }
 
@@ -285,6 +295,7 @@ impl AiChatAttachmentKind {
         match value {
             "image" => Ok(Self::Image),
             "text" => Ok(Self::Text),
+            "file" => Ok(Self::File),
             _ => Err(AppErrorDto::new("ai.chat_invalid_data", "附件类型无效")),
         }
     }
@@ -380,6 +391,8 @@ pub struct AiChatWebSearchResult {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatWebSearch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<WebSearchOptions>,
     pub query: String,
     pub status: AiChatWebSearchStatus,
     pub results: Vec<AiChatWebSearchResult>,
@@ -398,6 +411,8 @@ pub struct SteeringPosition {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatMessage {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_selected: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steering_positions: Vec<SteeringPosition>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -706,6 +721,8 @@ pub struct StartAiChatGenerationRequest {
     #[serde(default)]
     pub web_search_enabled: bool,
     #[serde(default)]
+    pub web_search_options: Option<WebSearchOptions>,
+    #[serde(default)]
     pub generation_kind: AiChatGenerationKind,
     #[serde(default)]
     pub context_compression: bool,
@@ -780,9 +797,13 @@ impl AiImageGenerationFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiImageGenerationOptions {
+    #[serde(default)]
+    pub aspect_ratio: Option<String>,
+    #[serde(default)]
+    pub image_size: Option<String>,
     #[serde(default)]
     pub quality: AiImageGenerationQuality,
     #[serde(default)]
@@ -794,6 +815,8 @@ pub struct AiImageGenerationOptions {
 impl Default for AiImageGenerationOptions {
     fn default() -> Self {
         Self {
+            aspect_ratio: None,
+            image_size: None,
             quality: AiImageGenerationQuality::default(),
             output_format: AiImageGenerationFormat::default(),
             count: default_image_generation_count(),
@@ -807,6 +830,22 @@ const fn default_image_generation_count() -> u8 {
 
 impl AiImageGenerationOptions {
     fn validate(self) -> AppResult<Self> {
+        if self.aspect_ratio.as_deref().is_some_and(|ratio| {
+            !ratio.split_once(':').is_some_and(|(w, h)| {
+                [w, h]
+                    .into_iter()
+                    .all(|x| x.parse::<u32>().is_ok_and(|n| n > 0))
+            })
+        }) || self
+            .image_size
+            .as_deref()
+            .is_some_and(|size| !matches!(size, "512" | "1K" | "2K" | "4K"))
+        {
+            return Err(AppErrorDto::new(
+                "ai.image_invalid_request",
+                "生图比例或分辨率无效",
+            ));
+        }
         if !(1..=MAX_IMAGE_GENERATION_COUNT).contains(&self.count) {
             return Err(AppErrorDto::new(
                 "ai.image_count_invalid",
@@ -842,6 +881,7 @@ impl AiGeneratedImageQualityFilter {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAiGeneratedImagesRequest {
+    pub search: Option<String>,
     pub page: u32,
     pub page_size: u16,
     pub created_at_from: Option<String>,
@@ -905,6 +945,10 @@ struct AiChatInner {
     project_picker: Arc<Semaphore>,
     project_browser_slots: Arc<Semaphore>,
     mcp_plugins: Option<McpPluginService>,
+    predictions: prediction::Predictions,
+    background_tasks: tokio_util::task::TaskTracker,
+    background_stop: CancellationToken,
+    titling: Mutex<std::collections::HashSet<String>>,
     shutting_down: AtomicBool,
     pool: Option<SqlitePool>,
     attachment_root: PathBuf,
@@ -925,6 +969,7 @@ pub(crate) struct ActiveChatTask {
     sequence: Arc<AtomicU32>,
     todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
     pub(super) resume: bool,
+    recovered: Option<(i32, i64)>,
     trace: Option<Arc<super::agent_trace::TaskTrace>>,
     task: AiChatTask,
     cancellation: CancellationToken,
@@ -941,6 +986,7 @@ pub(crate) struct ActiveChatTask {
     mcp_plugin_ids: Arc<Vec<String>>,
     command_permission: AgentCommandPermission,
     web_search_query: Option<String>,
+    web_search_options: Option<WebSearchOptions>,
     image_generation_options: AiImageGenerationOptions,
     generation_kind: AiChatGenerationKind,
     agent_mode: bool,
@@ -1005,6 +1051,7 @@ impl ActiveChatTask {
             cancellation,
             trace: None,
             resume: false,
+            recovered: None,
             sequence: Default::default(),
             todos: Default::default(),
             abort_handle: Default::default(),
@@ -1020,6 +1067,7 @@ impl ActiveChatTask {
             mcp_plugin_ids: Default::default(),
             command_permission: Default::default(),
             web_search_query: None,
+            web_search_options: None,
             image_generation_options: Default::default(),
             agent_mode: false,
             memory_action: None,
@@ -1098,6 +1146,10 @@ impl AiChatService {
                 // Keep a small fixed queue while sharing the global blocking budget.
                 project_browser_slots: Arc::new(Semaphore::new(16)),
                 mcp_plugins,
+                predictions: Default::default(),
+                background_tasks: tokio_util::task::TaskTracker::new(),
+                background_stop: CancellationToken::new(),
+                titling: Default::default(),
                 shutting_down: AtomicBool::new(false),
                 pool: persistence.pool_handle(),
                 attachment_root: app_data.join("ai-chat-attachments"),
@@ -1150,6 +1202,7 @@ impl AiChatService {
         crate::infrastructure::ai_memory_repository::Memories(self.pool()?)
             .change(request)
             .await?;
+        self.inner.predictions.invalidate();
         if stop {
             self.inner.memory_worker.cancel_current()
         }
@@ -1161,6 +1214,8 @@ impl AiChatService {
         self.inner.memory_worker.shutdown();
         self.inner.prewarm.shutdown();
         self.inner.shutting_down.store(true, Ordering::Release);
+        self.inner.background_stop.cancel();
+        self.inner.background_tasks.close();
         for starting in self.inner.starting.lock().values() {
             self.inner.tasks.cancel(&starting.registration.id);
             starting.registration.cancellation.cancel();
@@ -1198,6 +1253,7 @@ impl AiChatService {
                 }
             }
         }
+        self.inner.background_tasks.wait().await;
         self.inner.trace_exporter.shutdown().await;
     }
 
@@ -1270,8 +1326,10 @@ impl AiChatService {
                     }
                     let message = self.message(&assistant).await?;
                     let reservation = self.reserve_task(&thread, id.clone())?;
+                    let agent_settings = Arc::new(self.agent_settings().await?);
+                    let attempts = row.get::<i32, _>("attempts");
                     AgentJournal::new(self.pool()?, &thread, &id)
-                        .claim_resume()
+                        .claim_resume(attempts, agent_settings.host_parameters()?.max_recoveries)
                         .await?;
                     let task = AiChatTask {
                         task_id: id,
@@ -1286,7 +1344,6 @@ impl AiChatService {
                         context_compression: false,
                         status: AiChatTaskStatus::Running,
                     };
-                    let agent_settings = Arc::new(self.agent_settings().await?);
                     let trace = match options
                         .trace_order
                         .filter(|_| agent_settings.allow_tracing())
@@ -1317,6 +1374,7 @@ impl AiChatService {
                         )),
                         scheduled: options.scheduled,
                         resume: true,
+                        recovered: Some((attempts + 1, row.get("created_at"))),
                         agent_mode: true,
                         project,
                         additional,
@@ -1440,7 +1498,106 @@ impl AiChatService {
         conversation_id: String,
         path: String,
         target: super::message_links::ReplyFileTarget,
-    ) -> AppResult<()> {
+    ) -> AppResult<Option<AiReplyPreview>> {
+        self.with_reply_file(conversation_id, path, move |root, parts| {
+            projects::browser::open_reply_file(root, parts, target)
+        })
+        .await
+    }
+
+    pub async fn read_drop_file(&self, source: AiFileSource) -> AppResult<String> {
+        match source {
+            AiFileSource::Project {
+                project_id,
+                relative_path,
+            } => {
+                self.browse_project(
+                    AiProjectPathRequest {
+                        project_id,
+                        relative_path,
+                    },
+                    projects::browser::attachment_bytes,
+                )
+                .await
+            }
+            AiFileSource::Reply {
+                conversation_id,
+                path,
+            } => {
+                self.with_reply_file(conversation_id, path, projects::browser::attachment_bytes)
+                    .await
+            }
+        }
+    }
+
+    pub async fn save_file_source(&self, request: SaveAiFileSourceRequest) -> AppResult<String> {
+        let SaveAiFileSourceRequest {
+            source,
+            expected_revision,
+            content,
+        } = request;
+        let save = move |root: &BoundDirectory, parts: &[String]| {
+            projects::browser::save(root, parts, &expected_revision, &content)
+        };
+        match source {
+            AiFileSource::Project {
+                project_id,
+                relative_path,
+            } => {
+                self.browse_project(
+                    AiProjectPathRequest {
+                        project_id,
+                        relative_path,
+                    },
+                    save,
+                )
+                .await
+            }
+            AiFileSource::Reply {
+                conversation_id,
+                path,
+            } => self.with_reply_file(conversation_id, path, save).await,
+        }
+    }
+
+    pub async fn available_reply_files(
+        &self,
+        conversation_id: String,
+        paths: Vec<String>,
+    ) -> AppResult<Vec<String>> {
+        self.with_reply_roots(conversation_id, move |project, additional| {
+            Ok(paths
+                .into_iter()
+                .filter(|path| {
+                    super::message_links::reply_file_path(project, additional, path).is_ok_and(
+                        |(root, parts)| projects::browser::reply_file_exists(root, &parts),
+                    )
+                })
+                .collect())
+        })
+        .await
+    }
+
+    async fn with_reply_file<T: Send + 'static>(
+        &self,
+        conversation_id: String,
+        path: String,
+        action: impl FnOnce(&BoundDirectory, &[String]) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        self.with_reply_roots(conversation_id, move |project, additional| {
+            let (root, parts) = super::message_links::reply_file_path(project, additional, &path)?;
+            action(root, &parts)
+        })
+        .await
+    }
+
+    async fn with_reply_roots<T: Send + 'static>(
+        &self,
+        conversation_id: String,
+        action: impl FnOnce(Option<&BoundDirectory>, Option<&BoundDirectory>) -> AppResult<T>
+        + Send
+        + 'static,
+    ) -> AppResult<T> {
         let conversation = self.conversation(&conversation_id).await?;
         let scopes = AiScopeRepository(self.pool()?);
         let project = match conversation.group_id {
@@ -1449,12 +1606,19 @@ impl AiChatService {
         };
         let additional = scopes.additional(&conversation_id).await?;
         projects::blocking(self.inner.blocking_slots.clone(), move || {
-            let (root, parts) = super::message_links::reply_file_path(
-                project.as_ref(),
-                additional.as_ref(),
-                &path,
-            )?;
-            projects::browser::open_reply_file(root, &parts, target)
+            action(project.as_ref(), additional.as_ref())
+        })
+        .await
+    }
+
+    pub async fn search_project_files(
+        &self,
+        request: AiProjectPathRequest,
+        names: Vec<String>,
+        term: String,
+    ) -> AppResult<Vec<AiProjectSearchHit>> {
+        self.browse_project(request, move |root, parts| {
+            projects::browser::search(root, parts, &names, &term)
         })
         .await
     }
@@ -2055,8 +2219,50 @@ impl AiChatService {
         &self,
         request: CreateAiChatConversationRequest,
     ) -> AppResult<AiChatConversation> {
+        self.insert_conversation(request, false).await
+    }
+
+    pub async fn open_empty_conversation(
+        &self,
+        request: CreateAiChatConversationRequest,
+    ) -> AppResult<AiChatConversation> {
+        self.insert_conversation(request, true).await
+    }
+
+    async fn insert_conversation(
+        &self,
+        request: CreateAiChatConversationRequest,
+        reuse_empty: bool,
+    ) -> AppResult<AiChatConversation> {
+        if let Some(group_id) = request.group_id.as_deref() {
+            self.group(group_id).await?;
+        }
+        // Serialize concurrent New Chat clicks, including sessions outside the loaded sidebar page.
+        let mut tx = self
+            .pool()?
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .app_error("ai.chat_write_failed", "无法创建会话")?;
+        if reuse_empty && request.title.is_none() {
+            let existing: Option<String> = sqlx::query_scalar(
+                "SELECT c.id FROM ai_chat_conversations c \
+                 WHERE c.group_id IS ? AND c.title_source='automatic' \
+                 AND NOT EXISTS (SELECT 1 FROM ai_chat_messages m WHERE m.conversation_id=c.id) \
+                 ORDER BY c.updated_at DESC,c.id DESC LIMIT 1",
+            )
+            .bind(request.group_id.as_deref())
+            .fetch_optional(&mut *tx)
+            .await
+            .app_error("ai.chat_read_failed", "无法读取空会话")?;
+            if let Some(id) = existing {
+                tx.commit()
+                    .await
+                    .app_error("ai.chat_write_failed", "无法打开空会话")?;
+                return self.conversation(&id).await;
+            }
+        }
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_chat_conversations")
-            .fetch_one(self.pool()?)
+            .fetch_one(&mut *tx)
             .await
             .app_error("ai.chat_read_failed", "无法创建会话")?;
         if count >= MAX_CONVERSATIONS {
@@ -2064,9 +2270,6 @@ impl AiChatService {
                 "ai.chat_conversation_limit",
                 "会话数量已达到上限",
             ));
-        }
-        if let Some(group_id) = request.group_id.as_deref() {
-            self.group(group_id).await?;
         }
         let title = request
             .title
@@ -2083,7 +2286,10 @@ impl AiChatService {
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO ai_chat_conversations(id,agent_mode,group_id,title,title_source,model_config_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)")
             .bind(&id).bind(request.agent_mode).bind(request.group_id).bind(title).bind(source).bind(request.model_config_id).bind(&now).bind(&now)
-            .execute(self.pool()?).await.app_error("ai.chat_write_failed", "无法创建会话")?;
+            .execute(&mut *tx).await.app_error("ai.chat_write_failed", "无法创建会话")?;
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法创建会话")?;
         self.conversation(&id).await
     }
 
@@ -2281,7 +2487,7 @@ impl AiChatService {
             return Err(AppErrorDto::new("ai.chat_not_found", "会话不存在"));
         }
         let limit = usize::from(request.limit.clamp(1, 100));
-        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,charts_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
+        let rows = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,charts_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at,EXISTS(SELECT 1 FROM ai_agent_runs r WHERE r.assistant_id=ai_chat_messages.id AND json_array_length(r.options,'$.plugins')>0) AS mcp_selected FROM ai_chat_messages WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?")
             .bind(&request.conversation_id).bind(i64::from(request.before_sequence.unwrap_or(u32::MAX)))
             .bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)).fetch_all(self.pool()?).await
             .app_error("ai.chat_read_failed", "无法读取消息")?;
@@ -2501,6 +2707,74 @@ impl AiChatService {
         .await
     }
 
+    pub async fn agent_diff_preview(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+        path: String,
+    ) -> AppResult<Option<crate::contracts::FilePreview>> {
+        if path.len() > 4096 {
+            return Err(super::sandbox::diff_unavailable());
+        }
+        self.agent_diff(conversation, message, call, move |snapshot| {
+            snapshot.diff_preview(&path)
+        })
+        .await
+    }
+
+    pub async fn agent_artifact_bytes(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+        path: String,
+    ) -> AppResult<String> {
+        if path.len() > 4096 {
+            return Err(super::sandbox::diff_unavailable());
+        }
+        self.agent_diff(conversation, message, call, move |snapshot| {
+            snapshot
+                .created_file(&path)?
+                .cloned()
+                .ok_or_else(super::sandbox::diff_unavailable)
+        })
+        .await
+    }
+
+    pub async fn agent_artifacts(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+    ) -> AppResult<super::agent::AgentArtifacts> {
+        self.agent_diff(conversation, message, call, |snapshot| snapshot.artifacts())
+            .await
+    }
+
+    pub async fn agent_image(
+        &self,
+        conversation: String,
+        message: String,
+        call: String,
+    ) -> AppResult<Option<crate::contracts::FilePreview>> {
+        use crate::infrastructure::ai_agent_repository::AgentJournal;
+        let pool = self.pool()?.clone();
+        let runtime = tokio::runtime::Handle::current();
+        projects::blocking(self.inner.blocking_slots.clone(), move || {
+            let image = runtime.block_on(AgentJournal::reply_image(
+                &pool,
+                &conversation,
+                &message,
+                &call,
+            ))?;
+            image
+                .map(|(path, encoded)| super::sandbox::snapshot_preview(&path, &encoded))
+                .transpose()
+        })
+        .await
+    }
+
     pub async fn agent_diff_text(
         &self,
         conversation: String,
@@ -2547,76 +2821,76 @@ impl AiChatService {
             .and_then(AiGeneratedImageQualityFilter::stored_value);
         let page_size = request.page_size.clamp(1, MAX_GENERATED_IMAGE_PAGE_SIZE);
 
-        let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) \
-             FROM ai_chat_attachments a \
+        let search = request
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        // Use the same nearest user turn for search and the displayed prompt.
+        let prompt = "COALESCE(( \
+                 SELECT prompt.content FROM ai_chat_messages prompt \
+                 WHERE prompt.conversation_id=m.conversation_id \
+                   AND prompt.role='user' AND prompt.sequence<m.sequence \
+                 ORDER BY prompt.sequence DESC LIMIT 1 \
+               ),'')";
+        let filters = format!(
+            "FROM ai_chat_attachments a \
              JOIN ai_chat_messages m ON m.id=a.message_id \
-             WHERE a.state='attached' AND a.kind='image' \
-               AND m.role='assistant' \
+             JOIN ai_chat_conversations c ON c.id=a.conversation_id \
+             WHERE a.state='attached' AND a.kind='image' AND m.role='assistant' \
                AND (? IS NULL OR a.created_at>=?) \
                AND (? IS NULL OR a.created_at<?) \
                AND (? IS NULL OR a.media_type=?) \
                AND (?=0 OR (?=1 AND a.generation_quality IS NULL) \
-                    OR (?=0 AND a.generation_quality=?))",
-        )
-        .bind(created_at_from.as_deref())
-        .bind(created_at_from.as_deref())
-        .bind(created_at_before.as_deref())
-        .bind(created_at_before.as_deref())
-        .bind(output_media_type)
-        .bind(output_media_type)
-        .bind(quality_filter_enabled)
-        .bind(quality_filter_unknown)
-        .bind(quality_filter_unknown)
-        .bind(quality_value)
-        .fetch_one(self.pool()?)
-        .await
-        .app_error("ai.image_history_read_failed", "无法读取生图历史")?;
-        let total = u32::try_from(total)
-            .map_err(|_| AppErrorDto::new("ai.image_history_invalid_data", "生图历史数量无效"))?;
-        let page_count = total.div_ceil(u32::from(page_size)).max(1);
-        let page = request.page.max(1).min(page_count);
-        let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
-        let rows = sqlx::query(
+                    OR (?=0 AND a.generation_quality=?)) \
+               AND (? IS NULL OR instr(lower(c.title),lower(?))>0 \
+                    OR instr(lower({prompt}),lower(?))>0)"
+        );
+        let count_sql = format!("SELECT COUNT(*) {filters}");
+        let rows_sql = format!(
             "SELECT \
                a.id attachment_id,a.message_id,a.file_name,a.media_type,a.byte_size, \
                a.created_at,a.generation_quality, \
                c.id,c.additional_directory,c.agent_mode,c.group_id,c.title,c.model_config_id,c.is_pinned,c.created_at conversation_created_at, \
                c.updated_at, \
                (SELECT COUNT(*) FROM ai_chat_messages cm WHERE cm.conversation_id=c.id) message_count, \
-               COALESCE(( \
-                 SELECT prompt.content FROM ai_chat_messages prompt \
-                 WHERE prompt.conversation_id=m.conversation_id \
-                   AND prompt.role='user' AND prompt.sequence<m.sequence \
-                 ORDER BY prompt.sequence DESC LIMIT 1 \
-               ),'') prompt \
-             FROM ai_chat_attachments a \
-             JOIN ai_chat_messages m ON m.id=a.message_id \
-             JOIN ai_chat_conversations c ON c.id=a.conversation_id \
-             WHERE a.state='attached' AND a.kind='image' \
-               AND m.role='assistant' \
-               AND (? IS NULL OR a.created_at>=?) \
-               AND (? IS NULL OR a.created_at<?) \
-               AND (? IS NULL OR a.media_type=?) \
-               AND (?=0 OR (?=1 AND a.generation_quality IS NULL) \
-                    OR (?=0 AND a.generation_quality=?)) \
-             ORDER BY a.created_at DESC,a.id DESC LIMIT ? OFFSET ?",
-        )
-        .bind(created_at_from.as_deref())
-        .bind(created_at_from.as_deref())
-        .bind(created_at_before.as_deref())
-        .bind(created_at_before.as_deref())
-        .bind(output_media_type)
-        .bind(output_media_type)
-        .bind(quality_filter_enabled)
-        .bind(quality_filter_unknown)
-        .bind(quality_filter_unknown)
-        .bind(quality_value)
-        .bind(i64::from(page_size))
-        .bind(offset)
-        .fetch_all(self.pool()?)
-        .await
-        .app_error("ai.image_history_read_failed", "无法读取生图历史")?;
+               {prompt} prompt {filters} \
+             ORDER BY a.created_at DESC,a.id DESC LIMIT ? OFFSET ?"
+        );
+        // SQL fragments above are fixed literals. All request values are bound below.
+        let query = |sql: String| {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(created_at_from.as_deref())
+                .bind(created_at_from.as_deref())
+                .bind(created_at_before.as_deref())
+                .bind(created_at_before.as_deref())
+                .bind(output_media_type)
+                .bind(output_media_type)
+                .bind(quality_filter_enabled)
+                .bind(quality_filter_unknown)
+                .bind(quality_filter_unknown)
+                .bind(quality_value)
+                .bind(search)
+                .bind(search)
+                .bind(search)
+        };
+        let total: i64 = query(count_sql)
+            .fetch_one(self.pool()?)
+            .await
+            .app_error("ai.image_history_read_failed", "无法读取生图历史")?
+            .try_get(0)
+            .app_error("ai.image_history_invalid_data", "生图历史数量无效")?;
+        let total = u32::try_from(total)
+            .map_err(|_| AppErrorDto::new("ai.image_history_invalid_data", "生图历史数量无效"))?;
+        let page_count = total.div_ceil(u32::from(page_size)).max(1);
+        let page = request.page.max(1).min(page_count);
+        let offset = i64::from(page.saturating_sub(1)) * i64::from(page_size);
+        let rows = query(rows_sql)
+            .bind(i64::from(page_size))
+            .bind(offset)
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("ai.image_history_read_failed", "无法读取生图历史")?;
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
             let byte_size: i64 = row
@@ -2812,11 +3086,11 @@ impl AiChatService {
         self.conversation(&request.conversation_id).await?;
         self.cleanup_expired_staged().await?;
         let file_name = valid_file_name(&request.file_name)?;
-        let encoded_limit = MAX_ATTACHMENT_BYTES.saturating_mul(4) / 3 + 8;
+        let encoded_limit = PAYLOAD_BYTES;
         if request.data_base64.len() > encoded_limit {
             return Err(AppErrorDto::new(
                 "ai.attachment_too_large",
-                "单个附件不能超过 5MB",
+                "图片编码后请求不能超过 512 MB",
             ));
         }
         let encoded = request.data_base64;
@@ -2842,19 +3116,7 @@ impl AiChatService {
             tracing::error!(%error, "attachment validation worker failed");
             AppErrorDto::new("ai.attachment_validation_failed", "无法校验附件")
         })??;
-        if bytes.len() > MAX_ATTACHMENT_BYTES {
-            return Err(AppErrorDto::new(
-                "ai.attachment_too_large",
-                "单个附件不能超过 5MB",
-            ));
-        }
-        let staged_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM ai_chat_attachments WHERE conversation_id=? AND state='staged'",
-        )
-        .bind(&request.conversation_id)
-        .fetch_one(self.pool()?)
-        .await
-        .app_error("ai.chat_read_failed", "无法暂存附件")?;
+        AttachmentBudget::default().add(kind, &media_type, bytes.len(), false)?;
         let staged_total: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM(byte_size),0) FROM ai_chat_attachments WHERE state='staged'",
         )
@@ -2867,17 +3129,11 @@ impl AiChatService {
         .fetch_one(self.pool()?)
         .await
         .app_error("ai.chat_read_failed", "无法暂存附件")?;
-        if staged_count >= MAX_ATTACHMENTS_PER_MESSAGE {
-            return Err(AppErrorDto::new(
-                "ai.attachment_count_limit",
-                "一条消息最多上传 8 个附件",
-            ));
-        }
         let byte_size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
         if staged_total.saturating_add(byte_size) > MAX_STAGED_ATTACHMENT_BYTES {
             return Err(AppErrorDto::new(
                 "ai.staged_storage_limit",
-                "暂存附件已达到 256MB 上限",
+                "暂存附件已达到 800 MB 上限",
             ));
         }
         if persistent_total
@@ -2936,33 +3192,28 @@ impl AiChatService {
     }
 
     pub async fn read_attachment_preview(&self, id: &str) -> AppResult<AiChatAttachmentPreview> {
-        let row = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE id=? AND state='attached'")
+        let row = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE id=? AND state='attached' AND (kind='image' OR EXISTS(SELECT 1 FROM ai_chat_messages m WHERE m.id=ai_chat_attachments.message_id AND m.role='assistant'))")
             .bind(id)
             .fetch_optional(self.pool()?)
             .await
-            .app_error("ai.attachment_read_failed", "无法读取图片附件")?
-            .ok_or_else(|| AppErrorDto::new("ai.attachment_not_found", "图片附件不存在"))?;
+            .app_error("ai.attachment_read_failed", "无法读取附件")?
+            .ok_or_else(|| AppErrorDto::new("ai.attachment_not_found", "附件不存在"))?;
         let attachment = stored_attachment_from_row(&row)?;
-        if attachment.public.kind != AiChatAttachmentKind::Image {
-            return Err(AppErrorDto::new(
-                "ai.attachment_preview_unsupported",
-                "仅图片附件支持预览",
-            ));
-        }
-        if attachment.public.byte_size > MAX_GENERATED_IMAGE_BYTES as u64 {
+        let expected_kind = attachment.public.kind;
+        if attachment.public.byte_size > PAYLOAD_BYTES as u64 {
             return Err(AppErrorDto::new(
                 "ai.attachment_too_large",
-                "图片附件超过 20MB，无法预览",
+                "附件超过预览预算",
             ));
         }
 
         let bytes = tokio::fs::read(self.attachment_path(&attachment.storage_key)?)
             .await
-            .app_error("ai.attachment_read_failed", "无法读取图片附件")?;
-        if bytes.len() > MAX_GENERATED_IMAGE_BYTES {
+            .app_error("ai.attachment_read_failed", "无法读取附件")?;
+        if bytes.len() > PAYLOAD_BYTES {
             return Err(AppErrorDto::new(
                 "ai.attachment_too_large",
-                "图片附件超过 20MB，无法预览",
+                "附件超过预览预算",
             ));
         }
 
@@ -2977,10 +3228,10 @@ impl AiChatService {
         let (media_type, data_base64) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let (kind, media_type) = validate_attachment(&expected_media_type, &bytes)?;
-            if kind != AiChatAttachmentKind::Image {
+            if kind != expected_kind {
                 return Err(AppErrorDto::new(
                     "ai.attachment_preview_invalid",
-                    "图片附件内容无效",
+                    "附件内容无效",
                 ));
             }
             Ok::<_, AppErrorDto>((
@@ -2991,7 +3242,7 @@ impl AiChatService {
         .await
         .map_err(|error| {
             tracing::error!(%error, "attachment preview worker failed");
-            AppErrorDto::new("ai.attachment_read_failed", "无法读取图片附件")
+            AppErrorDto::new("ai.attachment_read_failed", "无法读取附件")
         })??;
 
         Ok(AiChatAttachmentPreview {
@@ -3059,6 +3310,7 @@ impl AiChatService {
             if request.generation_kind == AiChatGenerationKind::ImageGeneration {
                 request
                     .image_generation_options
+                    .clone()
                     .unwrap_or_default()
                     .validate()?
             } else {
@@ -3073,10 +3325,10 @@ impl AiChatService {
         if request.context_compression {
             validate_message(&request.content, MAX_USER_MESSAGE_BYTES)?;
         } else if request.generation_kind == AiChatGenerationKind::ImageGeneration {
-            if request.web_search_enabled || !request.extra_body_selections.is_empty() {
+            if request.web_search_enabled {
                 return Err(AppErrorDto::new(
                     "ai.image_invalid_request",
-                    "生图命令不支持联网搜索或对话扩展参数",
+                    "生图命令不支持联网搜索命令",
                 ));
             }
             if request.regenerate_assistant_message_id.is_some() {
@@ -3098,6 +3350,17 @@ impl AiChatService {
             }
         } else {
             validate_message_or_attachments(&request.content, &request.attachment_ids)?;
+        }
+        if let Some(options) = request.web_search_options {
+            if !request.web_search_enabled {
+                return Err(AppErrorDto::new(
+                    "ai.web_search_disabled",
+                    "搜索参数仅适用于联网搜索",
+                ));
+            }
+            if let Some(limit) = options.result_limit {
+                crate::modules::web_search::domain::validate_result_limit(limit)?;
+            }
         }
         if request.web_search_enabled
             && request.regenerate_assistant_message_id.is_none()
@@ -3212,7 +3475,10 @@ impl AiChatService {
                 ));
             }
             let model = match request.generation_kind {
-                AiChatGenerationKind::ImageGeneration => ai.resolve_image_model(None).await?,
+                AiChatGenerationKind::ImageGeneration => {
+                    ai.resolve_image_model(request.model_config_id.as_deref())
+                        .await?
+                }
                 AiChatGenerationKind::Chat if request.model_config_id.is_some() => {
                     ai.resolve_chat_model(request.model_config_id.as_deref())
                         .await?
@@ -3248,25 +3514,27 @@ impl AiChatService {
             } else {
                 self.validate_staged_selection(&request).await?
             };
-            if request.generation_kind == AiChatGenerationKind::ImageGeneration {
-                if attachments.len() > MAX_IMAGE_EDIT_ATTACHMENTS
-                    || attachments
-                        .iter()
-                        .any(|item| item.public.kind != AiChatAttachmentKind::Image)
-                {
-                    return Err(AppErrorDto::new(
-                        "ai.image_edit_attachments_invalid",
-                        "图像编辑最多支持 4 张图片，且不能包含其他文件",
-                    ));
-                }
-                let total_bytes = attachments.iter().fold(0_i64, |total, item| {
-                    total.saturating_add(i64::try_from(item.public.byte_size).unwrap_or(i64::MAX))
-                });
-                if total_bytes > MAX_IMAGE_EDIT_ATTACHMENT_BYTES {
-                    return Err(AppErrorDto::new(
-                        "ai.image_edit_attachments_too_large",
-                        "图像编辑参考图总计不能超过 20MB",
-                    ));
+            if attachments
+                .iter()
+                .any(|a| a.public.kind == AiChatAttachmentKind::File)
+            {
+                let provider = ai
+                    .list_providers()
+                    .await?
+                    .into_iter()
+                    .find(|p| p.id == model.provider_id)
+                    .ok_or_else(|| AppErrorDto::new("ai.provider_not_found", "找不到模型供应商"))?;
+                for a in &attachments {
+                    if a.public.kind == AiChatAttachmentKind::File
+                        && !(agent_mode && super::attachments::is_opaque(&a.public.media_type))
+                        && !super::attachments::is_archive(&a.public.media_type)
+                    {
+                        super::attachments::check_format(
+                            provider.api_format,
+                            &a.public.media_type,
+                            model.config.capabilities.supports_vision,
+                        )?;
+                    }
                 }
             }
             render_extra_body_with_selections(
@@ -3357,6 +3625,7 @@ impl AiChatService {
             .web_search_enabled
             .then(|| user.content.trim().to_string());
         let initial_web_search = web_search_query.as_ref().map(|query| AiChatWebSearch {
+            options: request.web_search_options,
             query: query.clone(),
             status: AiChatWebSearchStatus::Searching,
             results: Vec::new(),
@@ -3445,6 +3714,7 @@ impl AiChatService {
                 Arc::new(request.mcp_plugin_ids)
             },
             web_search_query,
+            web_search_options: request.web_search_options,
             image_generation_options,
             generation_kind: request.generation_kind,
             agent_mode,
@@ -3479,6 +3749,34 @@ impl AiChatService {
                 task: active.task.clone(),
             },
         );
+        // The first user row has committed. Do not wait for the answer or hold its lease for titling.
+        if !active.task.context_compression
+            && active.memory_action.is_none()
+            && !active.memory_only
+            && !self.inner.background_stop.is_cancelled()
+            && self
+                .inner
+                .titling
+                .lock()
+                .insert(active.task.conversation_id.clone())
+        {
+            let service = self.clone();
+            let input = active.clone();
+            let client = ai.clone();
+            let title_model = model.clone();
+            tauri::async_runtime::spawn(self.inner.background_tasks.track_future(async move {
+                tokio::select! {
+                    biased;
+                    _ = service.inner.background_stop.cancelled() => {}
+                    _ = service.maybe_generate_title(&client, &input, &title_model) => {}
+                }
+                service
+                    .inner
+                    .titling
+                    .lock()
+                    .remove(&input.task.conversation_id);
+            }));
+        }
         let service = self.clone();
         let worker_active = active.clone();
         let mut handle = active.abort_handle.lock();
@@ -3898,6 +4196,12 @@ impl AiChatService {
             async {
                 let params = active.agent_settings.host_parameters()?;
                 let mut attempt = active.clone();
+                let epoch=active.recovered.map_or(1,|r|r.0);
+                let elapsed=active.recovered.map_or(0,|r|chrono::Utc::now().timestamp().saturating_sub(r.1).max(0) as u64);
+                let remaining=u64::from(params.task_timeout_s).saturating_sub(elapsed);
+                if params.task_timeout_s>0 && remaining==0{
+                    return Err(AppErrorDto::new("ai.agent_timeout","原任务执行时限已用尽"));
+                }
                 // Use a child token so expiry is reported as a failure, while user cancellation
                 // still reaches every host operation. Drain before releasing the reservation.
                 attempt.cancellation = active.cancellation.child_token();
@@ -3921,7 +4225,7 @@ impl AiChatService {
                                 &active.task.conversation_id,
                                 &active.task.task_id,
                             )
-                            .claim_worker_recovery()
+                            .claim_worker_recovery(epoch+recoveries as i32,params.max_recoveries)
                             .await
                         }
                         .await;
@@ -3954,7 +4258,7 @@ impl AiChatService {
                 tokio::select! {
                     biased;
                     result = &mut execution => result,
-                    _ = tokio::time::sleep(Duration::from_secs(params.task_timeout_s.into())), if params.task_timeout_s > 0 => {
+                    _ = tokio::time::sleep(Duration::from_secs(remaining)), if params.task_timeout_s > 0 => {
                         attempt.cancellation.cancel();
                         let _ = execution.await;
                         Err(AppErrorDto::new("ai.agent_timeout", "Agent 已达到本轮执行时限，已停止后续操作"))
@@ -4076,19 +4380,6 @@ impl AiChatService {
                         }
                         Err(error) => self.send_terminal_read_failure(&active, error),
                     }
-                    if !active.task.context_compression
-                        && active.memory_action.is_none()
-                        && !active.memory_only
-                    {
-                        let service = self.clone();
-                        let title_ai = ai.clone();
-                        let title_active = active.clone();
-                        tauri::async_runtime::spawn(async move {
-                            let _ = service
-                                .maybe_generate_title(&title_ai, &title_active, &model_id)
-                                .await;
-                        });
-                    }
                 }
             }
             Err(error) if matches!(error.code.as_str(), "ai.cancelled" | "app.shutting_down") => {
@@ -4120,13 +4411,16 @@ impl AiChatService {
                 return;
             }
         };
-        let options = active.image_generation_options;
+        let options = &active.image_generation_options;
         let request = AiImageGenerationRequest {
             prompt: prompt.clone(),
             size: DEFAULT_IMAGE_GENERATION_SIZE.to_string(),
             quality: options.quality.api_value().to_string(),
             output_format: options.output_format.api_value().to_string(),
             images: image_inputs,
+            aspect_ratio: options.aspect_ratio.clone(),
+            image_size: options.image_size.clone(),
+            selections: active.extra_body_selections.as_ref().clone(),
         };
         tracing::info!(
             target: "ai::task",
@@ -4197,29 +4491,6 @@ impl AiChatService {
                     .set_state(&active.task.task_id, TaskState::Completed);
                 self.finish_task(&active, AiChatTaskStatus::Completed);
                 send_active(&active, AiChatStreamPayload::Completed { message });
-                let generated_title = auto_title(&prompt);
-                let title_updated = if let Ok(pool) = self.pool() {
-                    sqlx::query(
-                        "UPDATE ai_chat_conversations SET title=?,updated_at=? \
-                         WHERE id=? AND title_source='automatic' AND title='新会话'",
-                    )
-                    .bind(&generated_title)
-                    .bind(Utc::now().to_rfc3339())
-                    .bind(&active.task.conversation_id)
-                    .execute(pool)
-                    .await
-                    .is_ok_and(|result| result.rows_affected() > 0)
-                } else {
-                    false
-                };
-                if title_updated {
-                    send_active(
-                        &active,
-                        AiChatStreamPayload::TitleUpdated {
-                            title: generated_title,
-                        },
-                    );
-                }
             }
             Err(error) if error.code == "ai.cancelled" => {
                 self.finish_cancelled_generation(&active).await;
@@ -4915,6 +5186,7 @@ impl AiChatService {
         {
             let web_search_started = Instant::now();
             let searching = AiChatWebSearch {
+                options: active.web_search_options,
                 query: query.to_string(),
                 status: AiChatWebSearchStatus::Searching,
                 results: Vec::new(),
@@ -4944,6 +5216,7 @@ impl AiChatService {
                             &plan.queries,
                             Some(&active.task.task_id),
                             plan.deep,
+                            active.web_search_options.unwrap_or_default(),
                         )
                     };
                     if active.agent_mode {
@@ -4998,7 +5271,12 @@ impl AiChatService {
                         .count();
                     let snippet_source_count =
                         output.sources.len().saturating_sub(firecrawl_success_count);
-                    let search = completed_web_search(query, &output, included_urls);
+                    let search = completed_web_search(
+                        query,
+                        active.web_search_options,
+                        &output,
+                        included_urls,
+                    );
                     self.publish_web_search(active, &search).await;
                     if let Some((material, _)) = material {
                         append_web_search_material(&mut messages, material.clone());
@@ -5024,7 +5302,7 @@ impl AiChatService {
                     );
                 }
                 Ok(_) => {
-                    let failed = failed_web_search(query);
+                    let failed = failed_web_search(query, active.web_search_options);
                     self.publish_web_search(active, &failed).await;
                     if active.agent_mode {
                         append_web_search_material(&mut messages,
@@ -5051,7 +5329,7 @@ impl AiChatService {
                         code = %error.code,
                         "web search failed; continuing with the original chat request"
                     );
-                    let failed = failed_web_search(query);
+                    let failed = failed_web_search(query, active.web_search_options);
                     self.publish_web_search(active, &failed).await;
                     if active.cancellation.is_cancelled() {
                         return Err(chat_cancelled_error());
@@ -5585,6 +5863,9 @@ impl AiChatService {
         let first_id: String = first
             .try_get("id")
             .app_error("ai.chat_invalid_data", "消息无效")?;
+        if first_id != active.task.user_message_id {
+            return Ok(());
+        }
         let content: String = first
             .try_get("content")
             .app_error("ai.chat_invalid_data", "消息无效")?;
@@ -5610,7 +5891,10 @@ impl AiChatService {
              <conversation>\n{}\n</conversation>",
             content
         );
-        let generated = if review_title {
+        let generated = if review_title
+            || content.trim().is_empty()
+            || active.generation_kind == AiChatGenerationKind::ImageGeneration
+        {
             fallback
         } else {
             ai.invoke_title_text(model_id, &prompt)
@@ -5715,6 +5999,26 @@ impl AiChatService {
                 parts.push(AiChatRequestPart::Text(content.clone()));
             }
             for attachment in attachments {
+                // A later search or manual summary cannot call the Agent attachment tool.
+                if !allow_unreadable_attachments
+                    && super::attachments::is_opaque(&attachment.public.media_type)
+                {
+                    parts.push(AiChatRequestPart::FileText(format!(
+                        "历史二进制附件 {:?} 仅可由 Agent 按需读取，本次未附带文件内容。",
+                        attachment.public.file_name
+                    )));
+                    continue;
+                }
+                if allow_unreadable_attachments
+                    && (super::attachments::is_archive(&attachment.public.media_type)
+                        || super::attachments::is_opaque(&attachment.public.media_type))
+                {
+                    parts.push(AiChatRequestPart::FileText(format!(
+                        "extract_archive attachmentId={} filename={:?} (list or extract entries only when needed)",
+                        attachment.public.id, attachment.public.file_name
+                    )));
+                    continue;
+                }
                 let raw = tokio::fs::read(self.attachment_path(&attachment.storage_key)?)
                     .await
                     .app_error("ai.attachment_read_failed", "无法读取聊天附件");
@@ -5727,6 +6031,27 @@ impl AiChatService {
                             attachment.public.media_type, encoded
                         )))
                     }
+                    (AiChatAttachmentKind::File, Ok(bytes))
+                        if super::attachments::is_archive(&attachment.public.media_type) =>
+                    {
+                        let name = attachment.public.file_name.clone();
+                        match projects::blocking(self.inner.blocking_slots.clone(), move || {
+                            archive_parts(&name, &bytes)
+                        })
+                        .await
+                        {
+                            Ok(entries) => {
+                                parts.extend(entries);
+                                continue;
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }
+                    (AiChatAttachmentKind::File, Ok(bytes)) => Ok(AiChatRequestPart::File {
+                        name: attachment.public.file_name.clone(),
+                        mime: attachment.public.media_type.clone(),
+                        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                    }),
                     (AiChatAttachmentKind::Text, Ok(bytes)) => String::from_utf8(bytes)
                         .map(|text| {
                             AiChatRequestPart::FileText(format!(
@@ -6211,7 +6536,7 @@ impl AiChatService {
     }
 
     async fn message(&self, id: &str) -> AppResult<AiChatMessage> {
-        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,charts_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at FROM ai_chat_messages WHERE id=?")
+        let row = sqlx::query("SELECT id,conversation_id,sequence,role,status,generation_kind,is_context_compression,content,web_search_json,tool_calls_json,todos_json,charts_json,is_steering,steering_positions_json,agent_failure_code,agent_failure_message,input_tokens,output_tokens,context_limit,retained_context_tokens,context_breakdown_json,trimmed_turns,created_at,updated_at,EXISTS(SELECT 1 FROM ai_agent_runs r WHERE r.assistant_id=ai_chat_messages.id AND json_array_length(r.options,'$.plugins')>0) AS mcp_selected FROM ai_chat_messages WHERE id=?")
             .bind(id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取消息")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_message_not_found", "聊天消息不存在"))?;
         self.message_from_row(&row).await
@@ -6281,16 +6606,9 @@ impl AiChatService {
         &self,
         request: &StartAiChatGenerationRequest,
     ) -> AppResult<Vec<StoredAttachment>> {
-        if request.attachment_ids.len() > usize::try_from(MAX_ATTACHMENTS_PER_MESSAGE).unwrap_or(8)
-        {
-            return Err(AppErrorDto::new(
-                "ai.attachment_count_limit",
-                "一条消息最多上传 8 个附件",
-            ));
-        }
         let mut unique = std::collections::HashSet::new();
         let mut values = Vec::with_capacity(request.attachment_ids.len());
-        let mut total = 0_i64;
+        let mut budget = AttachmentBudget::default();
         for id in &request.attachment_ids {
             if !unique.insert(id) {
                 return Err(AppErrorDto::new("ai.attachment_duplicate", "附件不能重复"));
@@ -6299,14 +6617,13 @@ impl AiChatService {
                 .bind(id).bind(&request.conversation_id).fetch_optional(self.pool()?).await.app_error("ai.chat_read_failed", "无法读取暂存附件")?
                 .ok_or_else(|| AppErrorDto::new("ai.attachment_not_found", "暂存附件不存在或不属于当前会话"))?;
             let value = stored_attachment_from_row(&row)?;
-            total = total.saturating_add(i64::try_from(value.public.byte_size).unwrap_or(i64::MAX));
+            budget.add(
+                value.public.kind,
+                &value.public.media_type,
+                value.public.byte_size as usize,
+                request.generation_kind == AiChatGenerationKind::ImageGeneration,
+            )?;
             values.push(value);
-        }
-        if total > MAX_MESSAGE_ATTACHMENT_BYTES {
-            return Err(AppErrorDto::new(
-                "ai.attachment_total_limit",
-                "一条消息的附件总计不能超过 40MB",
-            ));
         }
         Ok(values)
     }
@@ -6645,6 +6962,9 @@ fn compression_source_text(message: &RequestHistoryMessage) -> String {
             AiChatRequestPart::Text(text)
             | AiChatRequestPart::Memory(text)
             | AiChatRequestPart::FileText(text) => content.push_str(text),
+            AiChatRequestPart::File { name, .. } => {
+                content.push_str(&format!("[文件附件：{name}]"))
+            }
             AiChatRequestPart::ImageDataUrl(_) => {
                 content.push_str("[图片附件；仅保留其在本轮对话中存在这一事实]");
             }
@@ -7049,8 +7369,9 @@ fn push_unique_search_query(queries: &mut Vec<String>, query: &str) {
     queries.push(query.to_string());
 }
 
-fn failed_web_search(query: &str) -> AiChatWebSearch {
+fn failed_web_search(query: &str, options: Option<WebSearchOptions>) -> AiChatWebSearch {
     AiChatWebSearch {
+        options,
         query: query.to_string(),
         status: AiChatWebSearchStatus::Failed,
         results: Vec::new(),
@@ -7059,6 +7380,7 @@ fn failed_web_search(query: &str) -> AiChatWebSearch {
 
 fn completed_web_search(
     query: &str,
+    options: Option<WebSearchOptions>,
     output: &WebSearchOutput,
     included_urls: &[String],
 ) -> AiChatWebSearch {
@@ -7086,6 +7408,7 @@ fn completed_web_search(
         })
         .collect();
     AiChatWebSearch {
+        options,
         query: query.to_string(),
         status: AiChatWebSearchStatus::Completed,
         results,
@@ -7541,7 +7864,7 @@ pub(super) fn estimate_parts(parts: &[AiChatRequestPart]) -> u64 {
             AiChatRequestPart::Text(text)
             | AiChatRequestPart::Memory(text)
             | AiChatRequestPart::FileText(text) => estimate_text_tokens(text),
-            AiChatRequestPart::ImageDataUrl(_) => 2_048,
+            AiChatRequestPart::ImageDataUrl(_) | AiChatRequestPart::File { .. } => 2_048,
         })
         .sum()
 }
@@ -7666,36 +7989,12 @@ pub(super) fn validate_attachment(
 ) -> AppResult<(AiChatAttachmentKind, String)> {
     let media_type = media_type.to_ascii_lowercase();
     if let Some(detected_media_type) = detect_image_media_type(bytes) {
+        if detected_media_type == "image/gif" {
+            return super::attachments::validate_file(detected_media_type, bytes);
+        }
         return Ok((AiChatAttachmentKind::Image, detected_media_type.to_string()));
     }
-    if is_supported_text_attachment_media_type(&media_type) && std::str::from_utf8(bytes).is_ok() {
-        return Ok((AiChatAttachmentKind::Text, media_type));
-    }
-    Err(AppErrorDto::new(
-        "ai.attachment_invalid_type",
-        "附件 MIME、文件签名或 UTF-8 内容无效",
-    ))
-}
-
-fn is_supported_image_attachment_media_type(media_type: &str) -> bool {
-    matches!(
-        media_type,
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-    )
-}
-
-fn is_supported_text_attachment_media_type(media_type: &str) -> bool {
-    matches!(
-        media_type,
-        "text/plain"
-            | "text/markdown"
-            | "text/javascript"
-            | "text/css"
-            | "application/json"
-            | "application/typescript"
-            | "application/javascript"
-            | "application/yaml"
-    )
+    super::attachments::validate_file(&media_type, bytes)
 }
 
 fn detect_image_media_type(bytes: &[u8]) -> Option<&'static str> {
@@ -7710,43 +8009,6 @@ fn detect_image_media_type(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-pub(super) fn normalized_attachment_media_type(
-    file_name: &str,
-    reported_media_type: &str,
-) -> String {
-    let reported = reported_media_type.trim().to_ascii_lowercase();
-    if is_supported_image_attachment_media_type(&reported)
-        || is_supported_text_attachment_media_type(&reported)
-    {
-        return reported;
-    }
-
-    let extension = file_name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase());
-    let inferred = match extension.as_deref() {
-        Some("png") => Some("image/png"),
-        Some("jpg" | "jpeg") => Some("image/jpeg"),
-        Some("gif") => Some("image/gif"),
-        Some("webp") => Some("image/webp"),
-        Some("json") => Some("application/json"),
-        Some("ts" | "tsx") => Some("application/typescript"),
-        Some("js" | "jsx") => Some("application/javascript"),
-        Some("yaml" | "yml") => Some("application/yaml"),
-        Some("css") => Some("text/css"),
-        Some("md") => Some("text/markdown"),
-        Some("txt" | "rs" | "py" | "java" | "go") => Some("text/plain"),
-        _ => None,
-    };
-    inferred
-        .unwrap_or(if reported.is_empty() {
-            "application/octet-stream"
-        } else {
-            reported.as_str()
-        })
-        .to_string()
 }
 
 fn auto_title(value: &str) -> String {
@@ -7918,6 +8180,9 @@ fn message_from_row_with_attachments(
         super::agent::AgentTodo::settle(&mut todos);
     }
     Ok(AiChatMessage {
+        mcp_selected: row
+            .try_get("mcp_selected")
+            .app_error("ai.chat_invalid_data", "无法读取 MCP 选择")?,
         steering_positions: serde_json::from_str(
             row.try_get("steering_positions_json")
                 .app_error("ai.chat_invalid_data", "无法读取引导消息位置")?,
@@ -8235,6 +8500,7 @@ mod tests {
 
         let search = completed_web_search(
             "question",
+            None,
             &WebSearchOutput {
                 results: vec![result],
                 sources: vec![source],
@@ -8321,6 +8587,7 @@ mod tests {
             .set_web_search(
                 &message.id,
                 Some(&AiChatWebSearch {
+                    options: None,
                     query: "question".into(),
                     status: AiChatWebSearchStatus::Searching,
                     results: Vec::new(),
@@ -8357,7 +8624,7 @@ mod tests {
             Ok((AiChatAttachmentKind::Text, "text/plain".into()))
         );
         assert!(validate_attachment("text/plain", &[0xff]).is_err());
-        assert!(validate_attachment("text/html", b"<p>unsupported</p>").is_err());
+        assert!(validate_attachment("text/html", b"<p>supported</p>").is_ok());
     }
 
     #[test]
@@ -8511,6 +8778,21 @@ mod tests {
             })
             .await
             .expect("create image model");
+        let selected = repository
+            .create_model(crate::infrastructure::ai_repository::AiModelInput {
+                provider_id: &provider.id,
+                model_id: "chosen-image",
+                display_name: "Chosen image",
+                icon: None,
+                category: AiModelCategory::Image,
+                is_default: false,
+                config: &AiModelConfig {
+                    image_protocol: Some(crate::modules::ai::domain::ImageProtocol::Custom),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
         let ai = Arc::new(AiService::new(repository).expect("ai service"));
         let service = AiChatService::new(
             &persistence,
@@ -8535,12 +8817,13 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
-                    model_config_id: None,
+                    model_config_id: Some(selected.id.clone()),
                     conversation_id: conversation.id,
                     content: "三只苹果".into(),
                     attachment_ids: Vec::new(),
                     regenerate_assistant_message_id: None,
                     web_search_enabled: false,
+                    web_search_options: None,
                     generation_kind: AiChatGenerationKind::ImageGeneration,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
@@ -8573,6 +8856,14 @@ mod tests {
         .expect("image batch must finish");
         let requests = server.await.expect("image server");
         assert_eq!(requests.len(), EXPECTED_REQUESTS);
+        for request in &requests {
+            let body: serde_json::Value =
+                serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"model":"chosen-image","prompt":"三只苹果"})
+            );
+        }
         assert!(
             requests
                 .iter()
@@ -8650,6 +8941,7 @@ mod tests {
             attachment_ids: Vec::new(),
             regenerate_assistant_message_id: None,
             web_search_enabled: false,
+            web_search_options: None,
             generation_kind,
             context_compression: false,
             extra_body_selections: Vec::new(),
@@ -8749,6 +9041,7 @@ mod tests {
         for page_size in [3, 15] {
             let page = service
                 .generated_images(ListAiGeneratedImagesRequest {
+                    search: None,
                     page: 1,
                     page_size,
                     created_at_from: None,
@@ -8819,6 +9112,7 @@ mod tests {
 
         let first_page = service
             .generated_images(ListAiGeneratedImagesRequest {
+                search: None,
                 page: 1,
                 page_size: 1,
                 created_at_from: None,
@@ -8838,8 +9132,26 @@ mod tests {
         );
         assert_eq!(first_page.items[0].conversation.title, "新会话");
 
+        for (term, expected) in [(" 机械 ", 2), ("新会话", 2), ("%", 0), ("无匹配", 0)] {
+            let matches = service
+                .generated_images(ListAiGeneratedImagesRequest {
+                    search: Some(term.into()),
+                    page: 1,
+                    page_size: 1,
+                    created_at_from: None,
+                    created_at_before: None,
+                    output_format: Some(AiImageGenerationFormat::Png),
+                    quality: Some(AiGeneratedImageQualityFilter::Auto),
+                })
+                .await
+                .unwrap();
+            assert_eq!(matches.total, expected);
+            assert_eq!(matches.items.len(), usize::from(expected > 0));
+        }
+
         let second_page = service
             .generated_images(ListAiGeneratedImagesRequest {
+                search: None,
                 page: 2,
                 page_size: 1,
                 created_at_from: None,
@@ -8857,6 +9169,7 @@ mod tests {
 
         let unknown_quality = service
             .generated_images(ListAiGeneratedImagesRequest {
+                search: None,
                 page: 1,
                 page_size: 12,
                 created_at_from: None,
@@ -9407,6 +9720,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_chat_is_reused_only_in_the_same_project() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
+        let persistence =
+            Persistence::for_test(&directory.path().join("chat.sqlite"), protector).await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+            None,
+        );
+        service.recover_interrupted().await.expect("recover");
+        let group = service
+            .create_group(CreateAiChatGroupRequest {
+                existing_directory: None,
+                create_directory: false,
+                name: "工作".into(),
+                parent_directory: service
+                    .select_project_parent(directory.path().to_owned())
+                    .expect("parent"),
+                existing_group_id: None,
+            })
+            .await
+            .expect("create group");
+        let open = |group_id| {
+            service.open_empty_conversation(CreateAiChatConversationRequest {
+                agent_mode: true,
+                title: None,
+                group_id,
+                model_config_id: None,
+            })
+        };
+        let (first, second) = tokio::join!(open(None), open(None));
+        let first = first.unwrap();
+        assert_eq!(first.id, second.unwrap().id);
+        let project = open(Some(group.id.clone())).await.unwrap();
+        assert_ne!(first.id, project.id);
+        assert_eq!(project.id, open(Some(group.id)).await.unwrap().id);
+        assert_eq!(first.id, open(None).await.unwrap().id);
+    }
+
+    #[tokio::test]
     async fn conversation_group_and_attachment_lifecycle_is_persistent() {
         let directory = tempfile::tempdir().expect("tempdir");
         let protector: Arc<dyn DataProtector> = Arc::new(TestDataProtector);
@@ -9492,6 +9848,7 @@ mod tests {
                 attachment_ids: vec![attachment.id.clone()],
                 regenerate_assistant_message_id: None,
                 web_search_enabled: false,
+                web_search_options: None,
                 generation_kind: AiChatGenerationKind::Chat,
                 context_compression: false,
                 extra_body_selections: Vec::new(),
@@ -9510,6 +9867,7 @@ mod tests {
                     attachment_ids: vec![attachment.id],
                     regenerate_assistant_message_id: None,
                     web_search_enabled: false,
+                    web_search_options: None,
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
@@ -9594,6 +9952,7 @@ mod tests {
             attachment_ids: vec![attachment.id.clone()],
             regenerate_assistant_message_id: None,
             web_search_enabled: false,
+            web_search_options: None,
             generation_kind: AiChatGenerationKind::Chat,
             context_compression: false,
             extra_body_selections: Vec::new(),
@@ -9677,6 +10036,7 @@ mod tests {
                     attachment_ids: vec![],
                     regenerate_assistant_message_id: None,
                     web_search_enabled: false,
+                    web_search_options: None,
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: true,
                     extra_body_selections: vec![],
@@ -10079,6 +10439,7 @@ mod tests {
             sequence: Default::default(),
             todos: Default::default(),
             resume: false,
+            recovered: None,
             trace: None,
             task: task.clone(),
             cancellation: registration.cancellation,
@@ -10098,6 +10459,7 @@ mod tests {
             mcp_plugin_ids: Arc::new(Vec::new()),
             command_permission: Default::default(),
             web_search_query: None,
+            web_search_options: None,
             image_generation_options: AiImageGenerationOptions::default(),
             generation_kind: AiChatGenerationKind::Chat,
             agent_mode: false,
@@ -10229,6 +10591,7 @@ mod tests {
                     attachment_ids: Vec::new(),
                     regenerate_assistant_message_id: None,
                     web_search_enabled: false,
+                    web_search_options: None,
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: false,
                     extra_body_selections: Vec::new(),
@@ -10362,6 +10725,7 @@ mod tests {
                     attachment_ids: Vec::new(),
                     regenerate_assistant_message_id: None,
                     web_search_enabled: false,
+                    web_search_options: None,
                     generation_kind: AiChatGenerationKind::Chat,
                     context_compression: false,
                     extra_body_selections: Vec::new(),

@@ -60,7 +60,7 @@ export function selectModel(protocol: Protocol, model: string, apiKey: string) {
 
 **网页大纲**　`invoke` 获取完整消息，`stream` 获取增量，`batch` 处理相互独立的输入；`bindTools` 声明工具，`withStructuredOutput` 约束结果。`AIMessage` 同时可携带文本、工具调用、usage 和供应商元数据。模型和协议各自决定可接受的图片、音频、视频、文件类型与大小。[中文 Models](https://langchain-zh.cn/oss/javascript/langchain/models) · [官方 Models](https://docs.langchain.com/oss/javascript/langchain/models)
 
-**示例 `screenshot.ts`**　让模型解释用户附上的报错截图。`png` 是宿主已核验 MIME、尺寸和字节预算的附件内容；当前子进程输入协议接受文本与 `image_url` 块。后续接入音频、PDF 等格式时先扩展 Rust DTO、私有管道校验与对应适配器夹具。选定模型缺少视觉能力时，发送前提示用户切换模型或提供文字。[当前输入校验](../../agent-runtime/src/protocol.ts)
+**示例 `screenshot.ts`**　让模型解释用户附上的报错截图。`png` 是宿主已核验 MIME、尺寸和字节预算的附件内容；当前子进程输入协议接受文本、`image_url` 和按接口区分的 `input_file`、`file` 块。OpenAI 二进制附件由宿主按本轮引用分块提供。后续接入音频等格式时先扩展 Rust DTO、私有管道校验与对应适配器夹具。选定模型缺少视觉能力时，发送前提示用户切换模型或提供文字。[当前输入校验](../../agent-runtime/src/protocol.ts)
 
 ```ts
 import { HumanMessage } from "@langchain/core/messages";

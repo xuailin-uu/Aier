@@ -586,11 +586,11 @@ impl Memory {
 
     #[cfg(all(test, windows))]
     pub fn snapshot(&self) -> String {
-        self.snapshot_with_rules().0
+        self.snapshot_with_rules(true).0
     }
 
     /// Unmanaged directory instructions also apply when memory recall is off.
-    pub fn snapshot_with_rules(&self) -> (String, String) {
+    pub fn snapshot_with_rules(&self, recall: bool) -> (String, String) {
         let mut text = String::new();
         let mut required = String::new();
         let mut push = |part: &str| {
@@ -598,7 +598,7 @@ impl Memory {
                 text.push_str(part);
             }
         };
-        if let Ok((_, personal)) = self.read_personal() {
+        if recall && let Ok((_, personal)) = self.read_personal() {
             for (key, value) in personal {
                 push(&format!("本机偏好 {} = {value}\n", key.label()));
             }
@@ -639,14 +639,15 @@ impl Memory {
                     }
                     push(&directory);
                 }
-                if let Ok(entries) = project_entries(body) {
+                if recall && let Ok(entries) = project_entries(body) {
                     for (key, value) in entries {
                         push(&format!("/{mount}/{path} {} = {value}\n", key.label()));
                     }
                 }
             }
         }
-        if let Ok(name) = self.repair_file()
+        if recall
+            && let Ok(name) = self.repair_file()
             && let Ok((_, list)) = self.repairs(&name)
         {
             for r in list.entries.iter().rev() {

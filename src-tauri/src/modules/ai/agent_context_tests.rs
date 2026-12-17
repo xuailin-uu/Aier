@@ -25,6 +25,19 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
     let last = messages.last()?;
     let content = last["content"].as_str().unwrap_or("");
     let text = |s: String| json!({"role":"assistant","content":s});
+    if wire.contains("EFF_MIXED_READS") {
+        if last["role"] == "tool" {
+            return Some(text("mixed verified".into()));
+        }
+        let batch=(0..32).map(|i|{
+            let path=format!("/project/test{i:02}.txt");
+            let (name,args)=if i%2==0 {
+                ("read_file",json!({"file_path":path,"offset":1,"limit":1}))
+            } else {("grep",json!({"path":path,"pattern":"a+b","output_mode":"content"}))};
+            json!({"index":i,"id":format!("mixed-{i}"),"type":"function","function":{"name":name,"arguments":args.to_string()}})
+        }).collect::<Vec<_>>();
+        return Some(json!({"role":"assistant","tool_calls":batch}));
+    }
     if wire.contains("WINDOW_POLICY") {
         let answer = if wire.contains("END_DATA_JSON") {
             "<summary>\n任务概览：WINDOW_POLICY\n当前状态：已登记\n重要发现：E4\n下一步：继续\n需要保留的上下文：原证据\n</summary>"
@@ -45,6 +58,37 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
     };
     if body.get("tools").is_none() && wire.contains("T09_SOURCE=") {
         return source().map(|id| text(format!("<summary>\n任务概览：复核 E4\n当前状态：日志已保存 T09_SOURCE={id}\n重要发现：失败字段待回读\n下一步：read_evidence source={id} call=E4\n需要保留的上下文：保留证据编号\n</summary>")));
+    }
+    if wire.contains("EFF_CHECK") {
+        let task = source()?;
+        return Some(match last["tool_call_id"].as_str() {
+            None => call(
+                "eff_plan",
+                "write_todos",
+                json!({"todos":[{"content":"核对字段","status":"in_progress"}]}),
+            ),
+            Some("eff_plan") => call(
+                "eff_job",
+                "background_task",
+                json!({"action":"start","job":{"kind":"evidence","source":task,"call":"E4","offset":0,"target":{"kind":"until","literal":"item_date EMPTY"}},"completeTodo":"核对字段"}),
+            ),
+            Some("eff_job") => call(
+                "eff_batch",
+                "read_batch",
+                json!({"items":[{"path":"/project/events.log","literal":"EMPTY"},{"path":"/project/missing.txt"}]}),
+            ),
+            Some("eff_batch") => {
+                let job = messages.iter().find(|m| m["tool_call_id"] == "eff_job")?;
+                let receipt: Value = serde_json::from_str(job["content"].as_str()?).ok()?;
+                call(
+                    "eff_collect",
+                    "background_task",
+                    json!({"action":"collect","handle":receipt["handle"]}),
+                )
+            }
+            Some("eff_collect") if content.contains("matched") => text("verified".into()),
+            _ => text("unverified".into()),
+        });
     }
     if wire.contains("T09_RECALL") {
         let id = source()?;
@@ -306,6 +350,179 @@ async fn t09_context_receipt_roundtrip() {
 }
 
 #[tokio::test]
+#[ignore = "requires the bundled Node runtime and isolated loopback provider"]
+async fn efficiency_host_receipts() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let project = root.path().join("t09");
+    std::fs::create_dir(&project).unwrap();
+    let log = format!(
+        "{}item_date EMPTY\n{}",
+        "ok observation\n".repeat(120),
+        "ok observation\n".repeat(240)
+    );
+    std::fs::write(project.join("events.log"), &log).unwrap();
+    let scope = chat.bind_scope(project).await.unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("T09".into()),
+            group_id: Some(scope.id),
+            model_config_id: Some(model.id.clone()),
+        })
+        .await
+        .unwrap();
+    let send = |prompt: &str| {
+        chat.start_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, prompt),
+            Channel::new(|_| Ok(())),
+        )
+    };
+    let first = send("T09_CAPTURE 读取原始日志").await.unwrap();
+    let captured = terminal_message(&chat, &first).await;
+    assert_eq!(
+        captured.content,
+        format!("T09_SOURCE={} E4", first.task_id),
+        "{captured:?}"
+    );
+    assert!(
+        captured.tool_calls[0]
+            .output
+            .as_ref()
+            .unwrap()
+            .contains("item_date EMPTY")
+    );
+    let task = send(&format!("EFF_CHECK T09_SOURCE={}", first.task_id))
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    assert_eq!(
+        message.content, "verified",
+        "{:?} {:?}",
+        message.status, message.tool_calls
+    );
+    assert_eq!(message.tool_calls.len(), 4);
+    assert!(
+        message.tool_calls[2]
+            .output
+            .as_ref()
+            .unwrap()
+            .contains("\"matches\":[121]")
+    );
+    assert!(
+        message.tool_calls[2]
+            .output
+            .as_ref()
+            .unwrap()
+            .contains("file_not_found")
+    );
+    assert_eq!(
+        serde_json::to_value(&message.todos).unwrap()[0]["status"],
+        "completed"
+    );
+    let journal = AgentJournal::new(chat.pool().unwrap(), &conv.id, &task.task_id);
+    assert_eq!(journal.recorded_job_states().await.unwrap(), ["consumed"]);
+    assert_eq!(
+        journal.open_jobs().await.unwrap_err().code,
+        "ai.agent_task_mismatch"
+    );
+    assert!(requests.lock().iter().any(|q| {
+        q["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["tool_call_id"] == "eff_collect")
+    }));
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, local model fixture, isolated project and SQLite"]
+async fn mixed_read_concurrency_roundtrip() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let mut settings = chat.agent_settings().await.unwrap();
+    settings.parameters.insert("MAX_PARALLEL_READS".into(), 32);
+    chat.save_agent_settings(&ai, settings).await.unwrap();
+    assert_eq!(
+        chat.agent_settings().await.unwrap().parameters["MAX_PARALLEL_READS"],
+        32
+    );
+    let project = root.path().join("mixed");
+    std::fs::create_dir(&project).unwrap();
+    for i in 0..32 {
+        std::fs::write(
+            project.join(format!("test{i:02}.txt")),
+            format!("skip this\na+b 位置-{i:02}\nnot a hit\n"),
+        )
+        .unwrap();
+    }
+    let scope = chat.bind_scope(project).await.unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("mixed".into()),
+            group_id: Some(scope.id),
+            model_config_id: Some(model.id.clone()),
+        })
+        .await
+        .unwrap();
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "EFF_MIXED_READS 检查本地文件"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        message.content, "mixed verified",
+        "{:?} {:?}",
+        message.status, message.tool_calls
+    );
+    assert_eq!(message.tool_calls.len(), 32);
+    let captured = requests.lock();
+    assert_eq!(captured.len(), 2);
+    let messages = captured[1]["messages"].as_array().unwrap();
+    for i in 0..32 {
+        let id = format!("mixed-{i}");
+        let tool = messages.iter().find(|m| m["tool_call_id"] == id).unwrap();
+        let body = tool["content"].to_string();
+        assert!(body.contains(&format!("位置-{i:02}")), "{id} {body}");
+        assert!(!body.contains("skip this") && !body.contains("not a hit"));
+    }
+}
+
+#[tokio::test]
 async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
     use crate::infrastructure::ai_agent_repository::StorageRequest;
     let (_dir, chat, _, model, _) = fixture("http://127.0.0.1:1").await;
@@ -356,6 +573,77 @@ API_KEY=private-fixture-value",
         .unwrap();
     let owner = run(&chat, &thread.id, &model.id).await;
     let foreign = run(&chat, &other.id, &model.id).await;
+    let spec = json!({"kind":"search","query":"rust"});
+    let epoch = owner.generation().await.unwrap();
+    let job = owner.register_job("a", &spec, 2, epoch).await.unwrap();
+    let key = job["handle"].as_str().unwrap();
+    assert_eq!(owner.register_job("b", &spec, 2, epoch).await.unwrap(), job);
+    assert!(foreign.job(key).await.is_err());
+    assert!(
+        owner
+            .transition_job(key, epoch + 1, "accepted", "received", None)
+            .await
+            .is_err()
+    );
+    owner
+        .transition_job(key, epoch, "accepted", "received", Some(&json!(["result"])))
+        .await
+        .unwrap();
+    let reopened = AgentJournal::new(chat.pool().unwrap(), &thread.id, &owner.task);
+    assert_eq!(reopened.open_jobs().await.unwrap(), vec![key]);
+    assert_eq!(
+        reopened.job(key).await.unwrap()["payload"],
+        json!(["result"])
+    );
+    reopened
+        .transition_job(key, epoch, "received", "completed", Some(&json!("report")))
+        .await
+        .unwrap();
+    reopened
+        .transition_job(key, epoch, "completed", "consumed", None)
+        .await
+        .unwrap();
+    assert_eq!(owner.job(key).await.unwrap()["report"], "report");
+    let second = owner
+        .register_job("c", &json!({"kind":"search","query":"other"}), 2, epoch)
+        .await
+        .unwrap();
+    let key = second["handle"].as_str().unwrap();
+    owner
+        .append_part(key, epoch, 0, "v1", b"first")
+        .await
+        .unwrap();
+    assert!(
+        owner
+            .append_part(key, epoch, 4, "v1", b"wrong")
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .append_part(key, epoch + 1, 5, "v1", b"late")
+            .await
+            .is_err()
+    );
+    reopened
+        .append_part(key, epoch, 5, "v1", b"next")
+        .await
+        .unwrap();
+    assert_eq!(owner.part(key, 5).await.unwrap().unwrap().1, b"next");
+    owner
+        .transition_job(key, epoch, "accepted", "cancelled", None)
+        .await
+        .unwrap();
+    owner.discard_parts(key, epoch).await.unwrap();
+    assert!(owner.part(key, 0).await.unwrap().is_none());
+    assert!(
+        owner
+            .transition_job(key, epoch, "accepted", "received", None)
+            .await
+            .is_err()
+    );
+    assert!(owner.open_jobs().await.unwrap().is_empty());
+    assert!(owner.register_job("d", &json!({}), 2, epoch).await.is_err());
     let put = |text: &str| StorageRequest::PutEvidence {
         call: "E4".into(),
         content: text.into(),
@@ -365,6 +653,8 @@ API_KEY=private-fixture-value",
         call: "E4".into(),
         offset,
         limit: 4,
+        target: None,
+        active: None,
     };
     let raw = "ab测\0🛠x";
     owner.storage(put(raw)).await.unwrap();
@@ -390,6 +680,121 @@ API_KEY=private-fixture-value",
         cursor = u32::try_from(next).unwrap();
     }
     assert_eq!(text, raw);
+    let goal = |target: Value| {
+        serde_json::from_value::<StorageRequest>(json!({
+            "op":"readEvidence","source":owner.task,"call":"E4","limit":4,"offset":0,"target":target
+        }))
+        .unwrap()
+    };
+    let whole = goal(json!({"kind":"end"}));
+    assert_eq!(owner.storage(whole).await.unwrap().reply["text"], raw);
+    let until = goal(json!({"kind":"until","literal":"测\0🛠"}));
+    let reply = owner.storage(until).await.unwrap().reply;
+    assert_eq!(reply["matchOffset"], 2);
+    assert_eq!(reply["next"], raw.len() - 1);
+    assert_eq!(
+        foreign
+            .storage(goal(json!({"kind":"end"})))
+            .await
+            .unwrap()
+            .reply["error"],
+        "ai.agent_evidence_unavailable"
+    );
+    assert!(
+        owner
+            .storage(goal(json!({"kind":"range","end":3})))
+            .await
+            .unwrap()
+            .reply["error"]
+            .is_string()
+    );
+    let logs = "a".repeat(65534) + "测ERROR尾";
+    owner
+        .storage(StorageRequest::PutEvidence {
+            call: "big".into(),
+            content: logs.clone(),
+        })
+        .await
+        .unwrap();
+    let query=serde_json::from_value::<StorageRequest>(json!({"op":"readEvidence","source":owner.task,"call":"big","limit":2048,"offset":0,"target":{"kind":"until","literal":"aa测ERROR"}})).unwrap();
+    let full = owner.storage(query).await.unwrap().reply;
+    let spec = json!({"kind":"evidence","source":owner.task,"call":"big","offset":0,"target":{"kind":"until","literal":"aa测ERROR"}});
+    let saved = owner.register_job("read", &spec, 6, epoch).await.unwrap();
+    let key = saved["handle"].as_str().unwrap();
+    owner
+        .append_part(
+            key,
+            epoch,
+            0,
+            &format!("{}/big/0", owner.task),
+            &logs.as_bytes()[..65534],
+        )
+        .await
+        .unwrap();
+    let proof = reopened
+        .read_target(
+            owner.task.parse().unwrap(),
+            "big".into(),
+            0,
+            2048,
+            crate::infrastructure::ai_agent_repository::EvidenceTarget::Until {
+                literal: "aa测ERROR".into(),
+            },
+            Some((key, epoch)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(proof["resumedBytes"], 65534);
+    assert_eq!(proof["text"], full["text"]);
+    let spec = json!({"kind":"download","url":"https://example.org/file"});
+    let file = owner
+        .register_job("download", &spec, 6, epoch)
+        .await
+        .unwrap();
+    let key = file["handle"].as_str().unwrap();
+    crate::modules::ai::background::check_transfer(&owner, epoch, key).await;
+    assert!(reopened.download_bytes(key, 8).await.is_err());
+    let meta = json!({"bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"});
+    owner
+        .transition_job(key, epoch, "accepted", "received", Some(&meta))
+        .await
+        .unwrap();
+    owner
+        .transition_job(key, epoch, "received", "completed", Some(&json!("done")))
+        .await
+        .unwrap();
+    assert_eq!(reopened.download_bytes(key, 8).await.unwrap(), b"abc");
+    assert!(foreign.download_bytes(key, 8).await.is_err());
+    assert_eq!(full["matchOffset"], 65532);
+    let mut partial = "API_KEY=fixture-private\npartial text".to_string();
+    let refs =
+        crate::modules::ai::tool_logs::archive(&owner, &mut partial, &mut String::new(), false)
+            .await;
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0]["read_evidence"]["complete"], false);
+    assert!(refs[0]["read_evidence"]["call"].is_string());
+    assert!(!partial.contains("fixture-private"));
+    assert!(!json!(refs).to_string().contains("partial text"));
+    let mut stdout = logs.clone();
+    let mut stderr = "x\n".repeat(19000) + "API_KEY=fixture-private\nerror src/中文.ts:45:2";
+    crate::modules::ai::tool_logs::archive(&owner, &mut stdout, &mut stderr, true).await;
+    for stream in [&stdout, &stderr] {
+        let info: Value =
+            serde_json::from_str(stream.rsplit_once("\n[").unwrap().1.trim_end_matches("]\n"))
+                .unwrap();
+        let read=serde_json::from_value::<StorageRequest>(json!({"op":"readEvidence","source":owner.task,"call":info["read_evidence"]["call"],"limit":1024,"offset":0,"target":{"kind":"end"}})).unwrap();
+        let restored = owner.storage(read).await.unwrap().reply;
+        if info["stream"] == "stdout" {
+            assert_eq!(restored["text"], logs);
+        } else {
+            assert_eq!(info["reportedLocation"], "src/中文.ts:45:2");
+            assert_eq!(
+                restored["text"],
+                "x\n".repeat(19000) + "[redacted]\nerror src/中文.ts:45:2"
+            );
+        }
+    }
+    assert_eq!(full["text"], &logs[..logs.len() - 3]);
     use crate::modules::ai::{context_files, sandbox::Scope};
     let cancel = CancellationToken::new();
     let scope = Scope {
@@ -398,6 +803,7 @@ API_KEY=private-fixture-value",
         slots: chat.inner.blocking_slots.clone(),
         cancellation: &cancel,
     };
+    crate::modules::ai::sandbox::Sandbox::check_batch(&scope).await;
     let other_scope = Scope {
         store: &foreign,
         project: None,

@@ -17,6 +17,17 @@ MAX_FRAME_BYTES = 6 << 20
 STAGING_MIB = 6
 
 
+def emit_log(stream, chunk, skill, logs, overflow):
+    print(json.dumps({"log": stream, "data": base64.b64encode(chunk).decode("ascii")}), flush=True)
+    # Only duplicate an entire small skill artifact. The command log travels separately.
+    if skill and stream not in overflow:
+        if len(logs[stream]) + len(chunk) > 128 * 1024:
+            overflow.add(stream)
+            logs[stream].clear()
+        else:
+            logs[stream].extend(chunk)
+
+
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
     service_seconds = int(sys.argv.pop())
@@ -216,6 +227,9 @@ def command(request):
     else:
         args.extend(["/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", request["command"]])
     logs = {"stdout": bytearray(), "stderr": bytearray()}
+    # Private pipe, not a model result. Preserve stream identity and raw UTF-8 boundaries.
+    overflow = set()
+    streaming = request.get("logFrames") and request["capture"] and not (download or lookup)
     failure = None
     until = time.monotonic() + request["timeoutMs"] / 1000
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -238,6 +252,9 @@ def command(request):
                         if not chunk:
                             poll.unregister(key.fd)
                         else:
+                            if streaming:
+                                emit_log(key.data, chunk, skill, logs, overflow)
+                                continue
                             limit = (3 << 20 if download and key.data == "stdout"
                                      else 128 * 1024 if skill else 32768)
                             if len(logs[key.data]) + len(chunk) > limit:
@@ -261,7 +278,7 @@ def command(request):
     output_files = []
     if skill and not failure and child.returncode == 0:
         for stream, log in logs.items():
-            if len(log) <= 8192:
+            if len(log) <= 8192 or re.search(rb"(?i)authorization\s*:|cookie:|bearer\s+|api[_-]?key|password|token|secret|://[^\s/]+:[^/\s]+@|PRIVATE KEY", log):
                 continue
             virtual = skill["outputDir"] + "/" + stream + ".log"
             path = local_path(virtual)
@@ -321,6 +338,20 @@ def command(request):
             "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace")}
 
 
+def preflight(request):
+    # Never evaluate shell text or launch probes. Check only actual staging requirements.
+    for entry in ("/usr/bin/bwrap", "/bin/bash", "/usr/bin/python3"):
+        if not os.access(entry, os.X_OK):
+            return "ai.task_runtime_unavailable", "Required WSL executable unavailable: " + entry
+    files = request["files"].values()
+    skill_files = (request.get("skill") or {}).get("files", {}).values()
+    required = sum(len(data.rstrip("=")) * 6 // 8 for data in (*files, *skill_files))
+    disk = os.statvfs("/tmp")
+    if required > disk.f_bavail * disk.f_frsize:
+        return "ai.task_disk_full", "ENOSPC: not enough space to stage the requested files"
+    return None
+
+
 def main():
     if len(sys.argv) == 4:
         launch()
@@ -329,7 +360,9 @@ def main():
         raw = sys.stdin.buffer.readline(MAX_FRAME_BYTES)
         if not raw.endswith(b"\n"):
             raise ValueError("request")
-        receipt = command(json.loads(raw))
+        request = json.loads(raw)
+        problem = preflight(request)
+        receipt = {"error": problem[0], "exitCode": None, "stdout": "", "stderr": problem[1]} if problem else command(request)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         receipt = {"error": "ai.task_shell_unavailable", "exitCode": None, "stdout": "",
                    "stderr": "WSL task isolation or its required tools are unavailable.", "artifacts": []}

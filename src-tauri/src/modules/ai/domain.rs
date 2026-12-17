@@ -509,9 +509,19 @@ pub struct ThinkingDefaults {
     pub effort: Option<ReasoningEffort>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ImageProtocol {
+    OpenAi,
+    Gemini,
+    Custom,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiModelConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_protocol: Option<ImageProtocol>,
     pub schema_version: u32,
     pub capabilities: AiModelCapabilities,
     pub context_window: Option<u32>,
@@ -539,6 +549,7 @@ impl Default for AiModelConfig {
     fn default() -> Self {
         Self {
             schema_version: AI_CONFIG_SCHEMA_VERSION,
+            image_protocol: None,
             capabilities: AiModelCapabilities::default(),
             context_window: None,
             generation: GenerationDefaults::default(),
@@ -585,6 +596,8 @@ pub struct AiProvider {
     pub icon: Option<AiIcon>,
     pub base_url: String,
     pub api_format: AiApiFormat,
+    pub oauth_service: Option<OAuthService>,
+    pub model_prefix: Option<String>,
     pub has_api_key: bool,
     pub model_count: u32,
     pub has_testable_model: bool,
@@ -755,6 +768,8 @@ pub struct TextInvocationOptions {
     pub standard_tools: Vec<Value>,
     pub use_model_generation_defaults: bool,
     pub use_model_semantic_defaults: bool,
+    // The Agent SDK must distinguish an unset Messages limit from a user limit.
+    pub defer_protocol_defaults: bool,
 }
 
 pub const DEFAULT_CONTEXT_COMPRESSION_MAX_TOKENS: u32 = 8_000;
@@ -1006,7 +1021,14 @@ pub fn validate_model_input(
             "config.capabilities.supportsVision",
         ));
     }
-    if !category.supports_text_test() && has_text_generation_config(config) {
+    if category != AiModelCategory::Image && config.image_protocol.is_some() {
+        return Err(field_error(
+            "ai.invalid_config_for_category",
+            "只有图像模型可以设置生图协议",
+            "config.imageProtocol",
+        ));
+    }
+    if !category.supports_text_test() && has_text_generation_config(config, category) {
         return Err(field_error(
             "ai.invalid_config_for_category",
             "该模型分类本期只支持通用元数据",
@@ -1033,7 +1055,7 @@ pub fn validate_model_input(
     Ok((model_id.to_string(), display_name.to_string()))
 }
 
-fn has_text_generation_config(config: &AiModelConfig) -> bool {
+fn has_text_generation_config(config: &AiModelConfig, category: AiModelCategory) -> bool {
     config.capabilities != AiModelCapabilities::default()
         || config.context_window.is_some()
         || config.generation != GenerationDefaults::default()
@@ -1042,7 +1064,7 @@ fn has_text_generation_config(config: &AiModelConfig) -> bool {
         || !config.built_in_tools.is_empty()
         || config.static_extra_body != json!({})
         || !config.extra_body_rules.is_empty()
-        || !config.extra_body_parameters.is_empty()
+        || (category != AiModelCategory::Image && !config.extra_body_parameters.is_empty())
 }
 
 pub(super) fn validate_generation(
@@ -1552,7 +1574,23 @@ pub fn apply_extra_body_with_selections(
     let object = body
         .as_object_mut()
         .ok_or_else(|| AppErrorDto::new("ai.request_build_failed", "无法构造模型请求"))?;
-    for (key, value) in render_extra_body_with_selections(config, semantic, selections)? {
+    let extra = render_extra_body_with_selections(config, semantic, selections)?;
+    // A selected alias overrides the generation field as a group, before the
+    // protocol adapter maps it. Conflicting aliases have no defined ordering.
+    let limits = ["max_tokens", "max_output_tokens", "max_completion_tokens"];
+    let mut selected = limits.iter().filter_map(|key| extra.get(*key));
+    if let Some(first) = selected.next() {
+        if selected.any(|value| value != first) {
+            return Err(AppErrorDto::new(
+                "ai.invalid_max_tokens",
+                "extra_body 中的最大输出 Token 参数互相冲突，请仅保留一个上限",
+            ));
+        }
+        for key in limits {
+            object.remove(key);
+        }
+    }
+    for (key, value) in extra {
         object.insert(key, value);
     }
     Ok(())
@@ -1922,7 +1960,10 @@ pub fn build_text_request_body(
         }),
     };
     let mut generation = generation;
-    if format == AiApiFormat::AnthropicMessages && generation.max_tokens.is_none() {
+    if format == AiApiFormat::AnthropicMessages
+        && generation.max_tokens.is_none()
+        && !options.defer_protocol_defaults
+    {
         generation.max_tokens = Some(
             config
                 .context_window
@@ -2698,6 +2739,54 @@ mod tests {
     }
 
     #[test]
+    fn extra_output_alias_replaces_generation_and_rejects_conflicts() {
+        let mut config = AiModelConfig {
+            static_extra_body: json!({"max_completion_tokens": 789, "temperature": 0}),
+            ..AiModelConfig::default()
+        };
+        let mut body = json!({"max_tokens": 256});
+        apply_extra_body(&mut body, &config, &SemanticAiOptions::default()).unwrap();
+        assert_eq!(body, config.static_extra_body);
+        config.static_extra_body["max_tokens"] = json!(321);
+        let error =
+            apply_extra_body(&mut body, &config, &SemanticAiOptions::default()).unwrap_err();
+        assert_eq!(error.code, "ai.invalid_max_tokens");
+    }
+
+    #[test]
+    fn agent_output_settings_round_trip_and_clear_for_each_protocol() {
+        let mut config = AiModelConfig::default();
+        let options = TextInvocationOptions {
+            use_model_generation_defaults: true,
+            defer_protocol_defaults: true,
+            ..Default::default()
+        };
+        for value in [None, Some(1), Some(8192), None] {
+            config.generation.max_tokens = value;
+            let saved = serde_json::to_string(&config).unwrap();
+            let loaded: AiModelConfig = serde_json::from_str(&saved).unwrap();
+            for (format, key) in [
+                (AiApiFormat::ChatCompletions, "max_tokens"),
+                (AiApiFormat::Responses, "max_output_tokens"),
+                (AiApiFormat::AnthropicMessages, "max_tokens"),
+            ] {
+                let body =
+                    build_text_request_body(format, "fixture", "", &loaded, &options).unwrap();
+                assert_eq!(body.get(key), value.map(Value::from).as_ref());
+            }
+        }
+        let direct = build_text_request_body(
+            AiApiFormat::AnthropicMessages,
+            "fixture",
+            "",
+            &config,
+            &TextInvocationOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(direct["max_tokens"], 4096);
+    }
+
+    #[test]
     fn extra_body_is_applied_after_standard_request_fields() {
         let mut config = AiModelConfig {
             static_extra_body: json!({
@@ -2777,4 +2866,24 @@ mod tests {
             .is_err()
         );
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum OAuthService {
+    Codex,
+    Claude,
+    Antigravity,
+    Xai,
+    OpenRouter,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderOAuthRequest {
+    pub session_id: String,
+    pub provider_id: Option<String>,
+    pub name: String,
+    pub icon: Option<AiIcon>,
+    pub service: OAuthService,
 }

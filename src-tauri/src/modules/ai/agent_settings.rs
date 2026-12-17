@@ -62,6 +62,9 @@ pub(super) struct HostParameters {
     pub dependency_timeout_s: u32,
     pub retry_base_ms: u32,
     pub max_recoveries: u32,
+    pub max_parallel_reads: u32,
+    pub max_parallel_subagents: u32,
+    pub max_subagents: u32,
     pub search_timeout_s: u32,
     pub evidence_threshold_bytes: u32,
     pub search_results: u32,
@@ -254,6 +257,13 @@ mod tests {
         let mut first = AiAgentSettings::default();
         assert_eq!(first.host_parameters().unwrap().model_timeout_s, 360);
         let mut next = first.clone();
+        next.parameters.insert("MAX_SUBAGENTS".into(), 100);
+        next.parameters.insert("MAX_PARALLEL_SUBAGENTS".into(), 50);
+        let upper = next.host_parameters().unwrap();
+        assert_eq!(
+            (upper.max_subagents, upper.max_parallel_subagents),
+            (100, 50)
+        );
         next.parameters.insert("MODEL_TIMEOUT_S".into(), 720);
         assert_eq!(next.host_parameters().unwrap().model_timeout_s, 720);
         assert_eq!(first.host_parameters().unwrap().model_timeout_s, 360);
@@ -271,6 +281,28 @@ mod tests {
             assert!(first.validate().is_err());
             first.parameters.clear();
         }
+    }
+
+    #[test]
+    fn configured_file_width_roundtrip() {
+        let mut current = AiAgentSettings::default();
+        let default = current.host_parameters().unwrap().max_parallel_reads;
+        assert!((4..=32).contains(&default));
+        for width in [1, 2, 4, 8, 16, 32, 0, 33] {
+            current
+                .parameters
+                .insert("MAX_PARALLEL_READS".into(), width);
+            if (1..=32).contains(&width) {
+                assert_eq!(current.host_parameters().unwrap().max_parallel_reads, width);
+            } else {
+                assert!(current.host_parameters().is_err());
+            }
+        }
+        current.parameters.clear();
+        assert_eq!(
+            current.host_parameters().unwrap().max_parallel_reads,
+            default
+        );
     }
 
     #[test]

@@ -13,7 +13,10 @@ use tokio::sync::Semaphore;
 use crate::error::{AppErrorDto, AppResult};
 
 pub(in crate::modules::ai) mod browser;
-pub use browser::{AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest};
+pub use browser::{
+    AiFileSource, AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest, AiReplyPreview,
+    SaveAiFileSourceRequest,
+};
 
 pub(super) fn browse_only(path: &Path) -> bool {
     path.parent().is_none() || crate::modules::windows_path::normalize_wsl_unc_path(path).is_some()

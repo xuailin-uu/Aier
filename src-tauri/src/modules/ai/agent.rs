@@ -80,6 +80,17 @@ pub struct AgentChangeSummary {
     pub added: u32,
     pub removed: u32,
     pub uncounted: u32,
+    /// Missing on historical receipts whose totals still included images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_count: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentArtifacts {
+    pub summary: AgentChangeSummary,
+    pub images: Vec<String>,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -266,6 +277,16 @@ pub struct ControlAgentRequest {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum AgentEvent {
+    #[serde(rename = "oauthAccess")]
+    OAuthAccess {
+        id: uuid::Uuid,
+        key: String,
+    },
+    InputChunk {
+        id: uuid::Uuid,
+        key: String,
+        offset: usize,
+    },
     QuestionRequest {
         id: uuid::Uuid,
         #[serde(rename = "callId")]
@@ -302,9 +323,12 @@ pub(crate) enum AgentEvent {
         error_code: Option<String>,
         exception_kind: String,
         http_status: Option<u16>,
+        output_policy: Option<OutputPolicy>,
         input_tokens: Option<u32>,
         output_tokens: Option<u32>,
         tool_name: Option<String>,
+        queue_ms: Option<u64>,
+        parent_call_id: Option<String>,
     },
     ModelTracePart {
         part: u32,
@@ -399,6 +423,43 @@ pub enum TraceField {
     Outputs,
 }
 
+// Do not log free-form provider strings, partial text or tool arguments.
+#[derive(Deserialize)]
+pub(crate) struct OutputPolicy {
+    limit: Option<u64>,
+    source: LimitSource,
+    reason: Option<OutputReason>,
+    recovery: Option<OutputRecovery>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LimitSource {
+    ProviderDefault,
+    Request,
+    ProtocolDefault,
+    Summary,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OutputReason {
+    Length,
+    MissingEnd,
+    Incomplete,
+    ContentFilter,
+    Interrupted,
+    Completed,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OutputRecovery {
+    ContinueText,
+    RebuildTool,
+    RetryStep,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DiagnosticStage {
@@ -415,7 +476,7 @@ pub enum DiagnosticOutcome {
     Failed,
 }
 
-// Two delegated models can overlap. A completed sibling or a provider event
+// The parent and up to 50 delegated models can overlap. A completed sibling or a provider event
 // must not shorten the other model's wait. The worker owns the hard deadline.
 #[derive(Default)]
 struct ProtocolWait {
@@ -427,7 +488,7 @@ struct ProtocolWait {
 impl ProtocolWait {
     fn model(&mut self, step: u32, outcome: &DiagnosticOutcome) -> AppResult<()> {
         if matches!(outcome, DiagnosticOutcome::Started) {
-            if self.models.len() >= 32 || !self.models.insert(step) {
+            if self.models.len() >= 51 || !self.models.insert(step) {
                 return Err(AppErrorDto::new(
                     "ai.agent_protocol_error",
                     "模型调用序号无效",
@@ -695,13 +756,14 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
+    pub input_files: HashMap<String, &'a str>,
+    pub grants: HashMap<String, (String, super::domain::OAuthService)>,
     pub ai: Option<&'a super::AiService>,
     pub(crate) chat: (
         &'a super::chat::AiChatService,
         &'a super::chat::ActiveChatTask,
     ),
     pub(crate) image_model: Option<&'a super::domain::AiModel>,
-    #[cfg(windows)]
     pub user_message: &'a str,
     pub command_permission: super::chat::AgentCommandPermission,
     pub skills: Option<super::skills::Launch<'a>>,
@@ -754,7 +816,11 @@ fn mcp_tool_name(
 }
 
 fn parallel_read(name: &str) -> bool {
-    review_tool(name) || matches!(name, "ls" | "read_file" | "glob" | "grep" | "search_web")
+    review_tool(name)
+        || matches!(
+            name,
+            "ls" | "read_file" | "glob" | "grep" | "read_evidence" | "search_web"
+        )
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -791,6 +857,7 @@ fn begin_tool(
     call: &AgentToolCall,
     allow_delegation: bool,
     allow_search: bool,
+    limits: (u32, u32),
 ) -> AppResult<()> {
     let parent = call.parent_call_id.as_deref();
     let subagent = call.name == "task";
@@ -826,9 +893,11 @@ fn begin_tool(
             tool.subagent_role.is_none()
         }
     });
+    let auxiliary = |name: &str| matches!(name, "read_evidence" | "search_web");
     if !valid
+        || (auxiliary(&call.name) && peers.clone().filter(|t| auxiliary(&t.name)).count() >= 2)
         || tools.contains_key(&call.id)
-        || peers.clone().count() >= 2
+        || peers.clone().count() >= (if subagent { limits.1 } else { limits.0 }) as usize
         || peers.any(|tool| {
             if subagent {
                 tool.subagent_role.is_none()
@@ -894,7 +963,12 @@ fn finish_tool(tools: &mut HashMap<String, ActiveCall>, call: &mut AgentToolCall
 fn plan_tool(name: &str) -> bool {
     matches!(
         name,
-        "ls" | "read_file" | "glob" | "grep" | "read_evidence" | "ask_user_question"
+        "ls" | "read_file"
+            | "glob"
+            | "grep"
+            | "read_evidence"
+            | "extract_archive"
+            | "ask_user_question"
     )
 }
 
@@ -1008,10 +1082,11 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
+        input_files,
+        grants,
         ai,
         chat,
         image_model,
-        #[cfg(windows)]
         user_message,
         command_permission,
         journal,
@@ -1031,7 +1106,8 @@ where
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
     let started = std::time::Instant::now();
-    tracing::info!(target: "ai_agent::diagnostics", "Agent runtime starting");
+    let execution_id = uuid::Uuid::new_v4();
+    tracing::info!(target: "ai_agent::diagnostics", %execution_id, "Agent runtime starting");
     if cancellation.is_cancelled() {
         if let Some(mut worker) = prepared {
             worker.stop().await?;
@@ -1076,6 +1152,12 @@ where
     let mut active_tools = HashMap::<String, ActiveCall>::new();
     let mut completed_evidence = HashSet::new();
     let mut reads = FuturesUnordered::new();
+    // The frame reader may be waiting for a checkpoint transaction while a
+    // background read owns the only connection. Poll them independently.
+    let mut evidence_reads = tokio::task::JoinSet::new();
+    let mut jobs = tokio::task::JoinSet::new();
+    let mut running_jobs = HashMap::<String, CancellationToken>::new();
+    let mut generation = None;
     let mut question_batches = 0;
     let child = &mut worker.child;
     let managing = std::sync::atomic::AtomicBool::new(false);
@@ -1111,6 +1193,7 @@ where
         let mut trace_parts = String::new();
         let mut next_trace_part = 0_u32;
         let mut failed_step: Option<AppErrorDto> = None;
+        let mut limited_step = None;
         let mut mcp_request_ids = std::collections::HashSet::new();
         let mut wait = ProtocolWait {
             model_timeout: Some(Duration::from_secs(params.model_timeout_s.into())),
@@ -1138,6 +1221,17 @@ where
                     tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "protocol_idle",
                         limit_seconds = idle_window.as_secs(), "Agent timed out");
                     return Err(AppErrorDto::new("ai.agent_process_lost", "Agent 运行时长时间无响应"));
+                }
+                Some(joined) = jobs.join_next(), if !jobs.is_empty()=>{
+                    let (key,reply)=joined.map_err(|_|invalid_tool_order())?;
+                    running_jobs.remove(&key);
+                    send_storage_reply(&mut input,reply).await?;
+                    continue;
+                }
+                Some(joined) = evidence_reads.join_next(), if !evidence_reads.is_empty() => {
+                    let reply=joined.map_err(|_|invalid_tool_order())?;
+                    send_storage_reply(&mut input, reply).await?;
+                    continue;
                 }
                 Some((id, result)) = reads.next(), if !reads.is_empty() => {
                     send_sandbox_reply(&mut input, id, result).await?;
@@ -1204,6 +1298,33 @@ where
                 }
             }
             match event {
+                AgentEvent::OAuthAccess { id, key } => {
+                    let (provider, service) = grants.get(&key).ok_or_else(|| {
+                        AppErrorDto::new("ai.oauth_invalid", "此授权不属于当前任务")
+                    })?;
+                    let token = ai
+                        .ok_or_else(|| AppErrorDto::new("ai.oauth_invalid", "授权服务不可用"))?
+                        .agent_access(provider, *service)
+                        .await?;
+                    send_storage_reply(
+                        &mut input,
+                        serde_json::json!({"id":id,"value":token.as_str()}),
+                    )
+                    .await?;
+                }
+                AgentEvent::InputChunk { id, key, offset } => {
+                    // Only already-authorized data in this model turn is addressable.
+                    let data = input_files
+                        .get(&key)
+                        .and_then(|file| file.get(offset..))
+                        .filter(|tail| !tail.is_empty())
+                        .ok_or_else(|| {
+                            AppErrorDto::new("ai.attachment_not_found", "本轮附件引用已失效")
+                        })?;
+                    let chunk = &data[..data.len().min(1024 * 1024)];
+                    send_storage_reply(&mut input, serde_json::json!({"id":id,"value":chunk}))
+                        .await?;
+                }
                 AgentEvent::GeneratedImage {
                     id,
                     data,
@@ -1277,6 +1398,113 @@ where
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
                     })?;
+                    if let StorageRequest::Background {
+                        action,
+                        active,
+                        handle,
+                        data,
+                    } = request
+                    {
+                        if security_review || plan_mode || params.max_subagents == 0 {
+                            return Err(invalid_tool_order());
+                        }
+                        let parent = active.as_deref().unwrap_or_default();
+                        if matches!(action.as_str(), "start" | "collect" | "cancel") {
+                            let call = active_tools
+                                .get_mut(parent)
+                                .filter(|c| {
+                                    c.name == "background_task"
+                                        && c.parent.is_none()
+                                        && c.requests == 0
+                                })
+                                .ok_or_else(invalid_tool_order)?;
+                            call.requests += 1;
+                        }
+                        let epoch = match generation {
+                            Some(g) => g,
+                            None => {
+                                let g = store.generation().await?;
+                                generation = Some(g);
+                                g
+                            }
+                        };
+                        let context = super::background::Context {
+                            store,
+                            epoch,
+                            params,
+                            user: user_message,
+                            search: delegation_web_search,
+                        };
+                        let key = handle.unwrap_or_default();
+                        if action == "execute" {
+                            if running_jobs.contains_key(&key)
+                                || running_jobs.len() >= params.max_parallel_subagents as usize
+                            {
+                                return Err(invalid_tool_order());
+                            }
+                            let token = cancellation.child_token();
+                            running_jobs.insert(key.clone(), token.clone());
+                            idle_window = idle_window.max(Duration::from_secs(
+                                u64::from(params.dependency_timeout_s) + 15,
+                            ));
+                            let slots = blocking_slots.clone();
+                            let owner = store.clone();
+                            let user = user_message.to_owned();
+                            let search = delegation_web_search.cloned();
+                            jobs.spawn(async move {
+                                let context = super::background::Context {
+                                    store: &owner,
+                                    epoch,
+                                    params,
+                                    user: &user,
+                                    search: search.as_ref(),
+                                };
+                                let reply = match context.execute(&key, token, slots, data).await {
+                                    Ok(value) => serde_json::json!({"id":id,"value":value}),
+                                    Err(error) => {
+                                        serde_json::json!({"id":id,"error":error.code})
+                                    }
+                                };
+                                (key, reply)
+                            });
+                            continue;
+                        }
+                        if action == "cancel"
+                            && let Some(token) = running_jobs.get(&key)
+                        {
+                            token.cancel();
+                        }
+                        let reply = match context.action(&action, parent, &key, data).await {
+                            Ok(value) => serde_json::json!({"id":id,"value":value}),
+                            Err(error) => serde_json::json!({"id":id,"error":error.code}),
+                        };
+                        send_storage_reply(&mut input, reply).await?;
+                        continue;
+                    }
+                    if let StorageRequest::ReadEvidence {
+                        target: Some(_),
+                        active,
+                        ..
+                    } = &request
+                    {
+                        let tool = active
+                            .as_ref()
+                            .and_then(|key| active_tools.get_mut(key))
+                            .filter(|tool| tool.name == "read_evidence" && tool.requests == 0)
+                            .ok_or_else(invalid_tool_order)?;
+                        tool.requests += 1;
+                        if evidence_reads.len() >= params.max_parallel_reads.min(2) as usize {
+                            return Err(invalid_tool_order());
+                        }
+                        let store = store.clone();
+                        evidence_reads.spawn(async move {
+                            match store.storage(request).await {
+                                Ok(c) => serde_json::json!({"id":id,"value":c.reply}),
+                                Err(e) => serde_json::json!({"id":id,"error":e.code}),
+                            }
+                        });
+                        continue;
+                    }
                     let optional_error = match &request {
                         StorageRequest::PutEvidence { .. }
                         | StorageRequest::ReadEvidence { .. } => {
@@ -1400,17 +1628,18 @@ where
                             reply,
                             todos: None,
                         }
-                    } else if matches!(request, StorageRequest::MemorySnapshot) {
+                    } else if matches!(request, StorageRequest::MemorySnapshot | StorageRequest::DirectoryRules) {
+                        let recall = matches!(request, StorageRequest::MemorySnapshot);
                         store.verify_owner(true).await?;
                         let memory = memory.cloned().ok_or_else(|| {
                             AppErrorDto::new("ai.agent_protocol_error", "本轮无记忆范围")
                         })?;
                         let (text, rules) = super::projects::blocking(blocking_slots.clone(), move || {
-                            Ok(memory.snapshot_with_rules())
+                            Ok(memory.snapshot_with_rules(recall))
                         })
                         .await?;
-                        let view = store.memory_view(&text, &rules).await?;
-                        if view.as_str().is_none_or(|v| !v.is_empty()) && !reported_memory {
+                        let view = if recall { store.memory_view(&text, &rules).await? } else { serde_json::Value::String(rules) };
+                        if recall && view.as_str().is_none_or(|v| !v.is_empty()) && !reported_memory {
                             reported_memory = true;
                             on_event(AgentEvent::Tool {
                                 step: None,
@@ -1503,20 +1732,36 @@ where
                     error_code,
                     exception_kind,
                     http_status,
+                    output_policy,
                     input_tokens,
                     output_tokens,
                     tool_name,
+                    queue_ms,
+                    parent_call_id,
                 } => {
-                    if matches!(stage, DiagnosticStage::Model)
-                        && matches!(outcome, DiagnosticOutcome::Started)
-                    {
-                        completed_evidence.clear();
-                    }
                     let http_status = http_status.filter(|status| (100..=599).contains(status));
                     let exception_kind = diagnostic_exception_kind(&exception_kind);
-                    let code = error_code
+                    let mut code = error_code
                         .as_deref()
                         .map(|code| step_error(code, &stage, step, http_status, exception_kind));
+                    if matches!(stage, DiagnosticStage::Model) && parent_call_id.is_none() {
+                        if matches!(outcome, DiagnosticOutcome::Failed) {
+                            if let Some(previous) = limited_step.take()
+                                && http_status == Some(400)
+                                && let Some(error) = code.as_mut()
+                            {
+                                error.message = format!(
+                                    "第 {previous} 次调用遇到限流（HTTP 429）。重试后{}",
+                                    error.message
+                                );
+                            }
+                            if http_status == Some(429) {
+                                limited_step = Some(step);
+                            }
+                        } else if matches!(outcome, DiagnosticOutcome::Completed) {
+                            limited_step = None;
+                        }
+                    }
                     match outcome {
                         DiagnosticOutcome::Failed
                             if failed_step.is_none()
@@ -1529,9 +1774,19 @@ where
                         }
                         _ => {}
                     }
+                    let parent = parent_call_id.as_deref().filter(|v| {
+                        v.strip_prefix("subagent:").is_some_and(|s| {
+                            s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    });
                     tracing::info!(target: "ai_agent::diagnostics", ?stage, ?outcome, step,
+                        %execution_id, relative_ms=started.elapsed().as_millis() as u64, queue_ms, parent,
                         elapsed_ms, error_code = code.as_ref().map(|error| error.code.as_str()),
-                        exception_kind, http_status,
+                        exception_kind, http_status, input_tokens, output_tokens,
+                        output_limit = output_policy.as_ref().and_then(|p| p.limit),
+                        output_source = ?output_policy.as_ref().map(|p| &p.source),
+                        output_reason = ?output_policy.as_ref().and_then(|p| p.reason.as_ref()),
+                        output_recovery = ?output_policy.as_ref().and_then(|p| p.recovery.as_ref()),
                         "Agent runtime step");
                     let summary = matches!(stage, DiagnosticStage::Model)
                         && tool_name.as_deref() == Some("context_summary");
@@ -1557,11 +1812,16 @@ where
                     let tool_name = tool_name.filter(|name| {
                         summary
                             || name == "task"
+                            || name == "background_task"
+                                && params.max_subagents > 0
+                                && !plan_mode
+                                && !security_review
                             || name == "ask_user_question"
                             || name == "manage_mcp" && mcp_manager.is_some()
                             || name == "current_datetime"
                             || name == "create_scheduled_task"
                             || name == "read_evidence"
+                            || name == "extract_archive" && !security_review
                             || matches!(name.as_str(), "render_chart" | "render_ui")
                                 && !security_review
                                 && !plan_mode
@@ -1584,9 +1844,12 @@ where
                         error_code: code.map(|e| e.code),
                         exception_kind: exception_kind.into(),
                         http_status,
+                        output_policy,
                         input_tokens,
                         output_tokens,
                         tool_name,
+                        queue_ms,
+                        parent_call_id,
                     })?;
                 }
                 AgentEvent::QuestionRequest {
@@ -1752,6 +2015,14 @@ where
                         continue;
                     }
                     active.requests += 1;
+                    if name == "extract_archive" {
+                        if security_review || active.parent.is_some() || active.requests != 1 {
+                            return Err(invalid_tool_order());
+                        }
+                        let result = chat.0.extract_archive(chat.1, arguments).await;
+                        send_sandbox_reply(&mut input, id, result).await?;
+                        continue;
+                    }
                     if plan_mode
                         && !(parallel_read(&name)
                             && matches!(arguments["operation"].as_str(), Some("run" | "download")))
@@ -1803,7 +2074,7 @@ where
                             .await?;
                             continue;
                         };
-                        if reads.len() >= 2 {
+                        if reads.len() >= params.max_parallel_reads as usize {
                             return Err(invalid_tool_order());
                         }
                         #[derive(Deserialize)]
@@ -1853,8 +2124,36 @@ where
                         slots: blocking_slots.clone(),
                         cancellation,
                     };
+                    if name == "read_batch" {
+                        if active.parent.is_some()
+                            || security_review
+                            || plan_mode
+                            || active.requests != 1
+                        {
+                            return Err(invalid_tool_order());
+                        }
+                        let view = sandbox.read_view(&scope, None).await;
+                        reads.push(
+                            async move {
+                                let result = match view {
+                                    Ok(view) => {
+                                        view.batch(
+                                            &scope,
+                                            arguments,
+                                            params.max_parallel_reads as usize,
+                                        )
+                                        .await
+                                    }
+                                    Err(error) => Err(error),
+                                };
+                                (id, result)
+                            }
+                            .boxed(),
+                        );
+                        continue;
+                    }
                     if parallel_read(&name) {
-                        if reads.len() >= 2 {
+                        if reads.len() >= params.max_parallel_reads as usize {
                             return Err(AppErrorDto::new(
                                 "ai.agent_protocol_error",
                                 "只读并发超过上限",
@@ -2250,6 +2549,10 @@ where
                                 call,
                                 !security_review && !plan_mode && journal.is_some(),
                                 delegation_web_search.is_some(),
+                                (
+                                    params.max_parallel_reads,
+                                    params.max_parallel_subagents.min(params.max_subagents),
+                                ),
                             )?;
                         } else {
                             finish_tool(&mut active_tools, call)?;
@@ -2285,6 +2588,19 @@ where
                     input_tokens,
                     output_tokens,
                 } => {
+                    if !running_jobs.is_empty()
+                        || generation.is_some()
+                            && !journal
+                                .ok_or_else(invalid_tool_order)?
+                                .open_jobs()
+                                .await?
+                                .is_empty()
+                    {
+                        return Err(AppErrorDto::new(
+                            "ai.agent_background_pending",
+                            "存在未收取的后台结果",
+                        ));
+                    }
                     let context = last_context;
                     if text.is_empty() {
                         return Err(AppErrorDto::new(
@@ -2362,7 +2678,9 @@ where
     tracing::info!(target: "ai_agent::diagnostics", elapsed_ms = started.elapsed().as_millis() as u64,
         error_code = result.as_ref().err().map(|error| error.code.as_str()),
         request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
-        "Agent runtime execution finished");
+        %execution_id, "Agent runtime execution finished");
+    jobs.shutdown().await;
+    evidence_reads.shutdown().await;
     let skill_cleanup = match skill_session.as_mut() {
         Some(session) => session.close().await,
         None => Ok(()),
@@ -2431,6 +2749,10 @@ fn runtime_error(code: &str) -> AppErrorDto {
         }
         "ai.authentication_failed" => ("ai.authentication_failed", "模型鉴权失败，请检查 API Key"),
         "ai.model_dns_failed" => ("ai.model_dns_failed", "无法通过 DNS 解析模型服务的地址"),
+        "ai.image_payload_too_large" => (
+            "ai.image_payload_too_large",
+            "图片编码后超过模型接口的单图限制，请缩小当前或历史消息中的图片",
+        ),
         "ai.unsupported_media" => (
             "ai.unsupported_media",
             "所选模型不接受请求中的文件或媒体格式",
@@ -2464,11 +2786,22 @@ fn runtime_error(code: &str) -> AppErrorDto {
         "ai.rate_limited" => ("ai.rate_limited", "模型请求频率受限"),
         "ai.provider_unavailable" => ("ai.provider_unavailable", "模型服务暂不可用"),
         "ai.network_failed" => ("ai.network_failed", "无法连接模型服务"),
+        "ai.invalid_tool_schema" => ("ai.invalid_tool_schema", "供应商不接受本轮的工具参数定义"),
+        "ai.unsupported_tools" => ("ai.unsupported_tools", "当前模型或路由不支持本轮工具调用"),
+        "ai.missing_reasoning" => ("ai.missing_reasoning", "上游要求保留此前工具调用的推理信息"),
         "ai.request_rejected" => (
             "ai.request_rejected",
-            "模型拒绝了 Agent 请求，请检查协议与参数",
+            "供应商未接受 Agent 请求，未返回可识别的具体原因",
         ),
         "ai.response_too_large" => ("ai.response_too_large", "Agent 回复超过大小上限"),
+        "ai.attachment_total_limit" => (
+            "ai.attachment_total_limit",
+            "编码后请求超过 512 MB，请减少附件后重试",
+        ),
+        "ai.attachment_not_found" => (
+            "ai.attachment_not_found",
+            "本轮附件引用已失效，请重新添加附件",
+        ),
         "ai.agent_timeout" => ("ai.agent_timeout", "Agent 响应超时"),
         "ai.agent_model_timeout" => (
             "ai.agent_model_timeout",
@@ -2485,12 +2818,24 @@ fn runtime_error(code: &str) -> AppErrorDto {
         "ai.agent_tool_limit" => ("ai.agent_tool_limit", "Agent 注册的工具数量超过上限"),
         "ai.agent_tool_batch_limit" => (
             "ai.agent_tool_batch_limit",
-            "单次模型响应最多可请求 32 个工具调用",
+            "单次模型响应的工具调用数超过当前配置上限",
         ),
         "ai.agent_step_limit" => ("ai.agent_step_limit", "Agent 已达到执行步数上限"),
+        "ai.agent_missing_end" => (
+            "ai.agent_missing_end",
+            "模型流未返回结束标记，已保留收到的部分内容",
+        ),
+        "ai.agent_continuation_mismatch" => (
+            "ai.agent_continuation_mismatch",
+            "续写与已有正文无法可靠衔接，已保留未完成的内容",
+        ),
+        "ai.agent_output_limit" => (
+            "ai.agent_output_limit",
+            "模型达到单次输出上限，未能完成回复，请检查最大输出 Token 设置",
+        ),
         "ai.agent_incomplete_response" => (
             "ai.agent_incomplete_response",
-            "模型响应被截断，请调整输出参数后重试",
+            "模型返回未完成的响应，未提供明确的截断原因",
         ),
         "ai.agent_tool_not_allowed" => ("ai.agent_tool_not_allowed", "Agent 请求了未注册的工具"),
         "ai.agent_protocol_error" => ("ai.agent_protocol_error", "Agent 内部通信格式无效"),
@@ -2540,6 +2885,21 @@ fn runtime_error(code: &str) -> AppErrorDto {
 #[cfg(test)]
 mod runtime_path_tests {
     use super::{AgentEvent, AgentToolCall, AgentToolStatus, HashMap, begin_tool, finish_tool};
+
+    #[test]
+    fn accepts_fifty_concurrent_children_and_their_parent() {
+        let mut wait = super::ProtocolWait::default();
+        for step in 1..=51 {
+            wait.model(step, &super::DiagnosticOutcome::Started)
+                .unwrap();
+        }
+        assert!(wait.model(52, &super::DiagnosticOutcome::Started).is_err());
+        for step in 1..=51 {
+            wait.model(step, &super::DiagnosticOutcome::Completed)
+                .unwrap();
+        }
+        assert!(wait.models.is_empty());
+    }
 
     #[test]
     fn model_wait_survives_parallel_completion_and_retry_after() {
@@ -2595,25 +2955,43 @@ mod runtime_path_tests {
         let mut research = task("a", "researcher");
         let verify = task("b", "verifier");
         let third = task("c", "general-purpose");
-        assert!(begin_tool(&mut tools, &research, false, true).is_err());
-        begin_tool(&mut tools, &research, true, true).unwrap();
-        begin_tool(&mut tools, &verify, true, true).unwrap();
-        assert!(begin_tool(&mut tools, &third, true, true).is_err());
-        assert!(begin_tool(&mut tools, &child("search_web", &verify), true, true).is_err());
-        assert!(begin_tool(&mut tools, &child("write_file", &research), true, true).is_err());
-        assert!(begin_tool(&mut tools, &child("read_file", &third), true, true).is_err());
+        assert!(begin_tool(&mut tools, &research, false, true, (2, 2)).is_err());
+        begin_tool(&mut tools, &research, true, true, (2, 2)).unwrap();
+        begin_tool(&mut tools, &verify, true, true, (2, 2)).unwrap();
+        assert!(begin_tool(&mut tools, &third, true, true, (2, 2)).is_err());
+        assert!(
+            begin_tool(
+                &mut tools,
+                &child("search_web", &verify),
+                true,
+                true,
+                (2, 2)
+            )
+            .is_err()
+        );
+        assert!(
+            begin_tool(
+                &mut tools,
+                &child("write_file", &research),
+                true,
+                true,
+                (2, 2)
+            )
+            .is_err()
+        );
+        assert!(begin_tool(&mut tools, &child("read_file", &third), true, true, (2, 2)).is_err());
         let mut search = child("search_web", &research);
         let mut read = child("read_file", &verify);
-        assert!(begin_tool(&mut tools, &search, true, false).is_err());
-        begin_tool(&mut tools, &search, true, true).unwrap();
-        begin_tool(&mut tools, &read, true, true).unwrap();
-        assert!(begin_tool(&mut tools, &child("grep", &verify), true, true).is_err());
+        assert!(begin_tool(&mut tools, &search, true, false, (2, 2)).is_err());
+        begin_tool(&mut tools, &search, true, true, (2, 2)).unwrap();
+        begin_tool(&mut tools, &read, true, true, (2, 2)).unwrap();
+        assert!(begin_tool(&mut tools, &child("grep", &verify), true, true, (2, 2)).is_err());
         research.status = AgentToolStatus::Completed;
         assert!(finish_tool(&mut tools, &mut research).is_err());
         search.status = AgentToolStatus::Completed;
         finish_tool(&mut tools, &mut search).unwrap();
         finish_tool(&mut tools, &mut research).unwrap();
-        begin_tool(&mut tools, &third, true, true).unwrap();
+        begin_tool(&mut tools, &third, true, true, (2, 2)).unwrap();
         read.status = AgentToolStatus::Completed;
         finish_tool(&mut tools, &mut read).unwrap();
     }
@@ -2640,6 +3018,12 @@ mod runtime_path_tests {
             serde_json::from_str::<AgentEvent>(raw),
             Ok(AgentEvent::Diagnostic { step: 2, .. })
         ));
+        let policy = r#""output_policy":{"source":"provider_default","reason":"length","recovery":"continue_text"}"#;
+        let with_policy = raw.replace(r#""http_status":null"#, policy);
+        assert!(serde_json::from_str::<AgentEvent>(&with_policy).is_ok());
+        assert!(
+            serde_json::from_str::<AgentEvent>(&with_policy.replace("length", "SECRET")).is_err()
+        );
         assert!(serde_json::from_str::<AgentEvent>(&raw.replace("model", "SECRET")).is_err());
         assert_eq!(
             super::diagnostic_exception_kind("Bearer SECRET\nforged"),
@@ -2659,6 +3043,10 @@ mod runtime_path_tests {
             "ai.agent_tool_result_too_large",
             "ai.agent_protocol_error",
             "ai.agent_empty_response",
+            "ai.agent_output_limit",
+            "ai.agent_missing_end",
+            "ai.agent_continuation_mismatch",
+            "ai.image_payload_too_large",
         ] {
             assert_eq!(super::runtime_error(code).code, code);
         }

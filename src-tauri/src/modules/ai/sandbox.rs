@@ -192,10 +192,15 @@ pub(super) struct SkillBackgroundResult {
     changes: BTreeMap<String, (Option<String>, Option<String>)>,
 }
 
+mod batch;
+mod file_workers;
+mod snapshot_query;
+
 pub(super) fn native(name: &str) -> bool {
     matches!(
         name,
         "ls" | "glob"
+            | "read_batch"
             | "grep"
             | "read_file"
             | "write_file"
@@ -234,6 +239,13 @@ fn digest(bytes: &[u8]) -> String {
 fn decode(data: &str) -> AppResult<Vec<u8>> {
     STANDARD.decode(data).map_err(|_| invalid())
 }
+pub(super) fn snapshot_preview(
+    path: &str,
+    encoded: &str,
+) -> AppResult<crate::contracts::FilePreview> {
+    crate::modules::file_browser::FileBrowserService::preview_snapshot(path, decode(encoded)?)
+}
+
 fn path_scope(path: &str) -> AppResult<(&str, &str)> {
     let (root, name) = path
         .strip_prefix('/')
@@ -429,6 +441,31 @@ impl<'a> FileChanges<'a> {
     }
 }
 
+// Presentation only. Images remain in the task journal and writeback transaction.
+fn image_path(path: &str) -> bool {
+    matches!(
+        path.rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "bmp"
+                | "ico"
+                | "svg"
+                | "avif"
+                | "heic"
+                | "heif"
+                | "tif"
+                | "tiff"
+                | "jxl"
+        )
+    )
+}
+
 // Count net changes against the task origin, including staged edits and /work.
 fn change_summary(
     before: &Files,
@@ -445,6 +482,10 @@ fn change_summary(
     };
     for path in changes.paths() {
         if let Some(file) = changes.changed_file(path)? {
+            if image_path(path) {
+                *summary.image_count.get_or_insert(0) += 1;
+                continue;
+            }
             summary.files += 1;
             if let Some((added, removed)) = file.line_counts()? {
                 summary.added += added;
@@ -453,6 +494,9 @@ fn change_summary(
                 summary.uncounted += 1;
             }
         }
+    }
+    if summary.files > 0 {
+        summary.image_count.get_or_insert(0);
     }
     Ok(summary)
 }
@@ -638,6 +682,33 @@ impl Sandbox {
         }
     }
 
+    pub(super) fn artifacts(&self) -> AppResult<super::agent::AgentArtifacts> {
+        let changes = self.file_changes();
+        let summary = change_summary(
+            changes.before,
+            changes.after,
+            changes.old_catalog,
+            changes.catalog,
+        )?;
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        // A reply can only deliver a retained file it created, never a pre-existing input.
+        for path in changes.after.keys() {
+            if !changes.before.contains_key(path) && !changes.old_catalog.contains_key(path) {
+                if image_path(path) {
+                    images.push(path.clone());
+                } else {
+                    files.push(path.clone());
+                }
+            }
+        }
+        Ok(super::agent::AgentArtifacts {
+            summary,
+            images,
+            files,
+        })
+    }
+
     pub(super) fn diff_page(&self, offset: u32) -> AppResult<AgentDiffPage> {
         const PAGE_SIZE: usize = 5;
         let changes = self.file_changes();
@@ -645,6 +716,9 @@ impl Sandbox {
         let mut remaining_skip = offset;
         let mut next_offset = None;
         for path in changes.paths() {
+            if image_path(path) {
+                continue;
+            }
             let Some(file) = changes.changed_file(path)? else {
                 continue;
             };
@@ -667,7 +741,31 @@ impl Sandbox {
         Ok(AgentDiffPage { items, next_offset })
     }
 
+    pub(super) fn created_file(&self, path: &str) -> AppResult<Option<&String>> {
+        path_scope(path).map_err(|_| diff_unavailable())?;
+        let file = self
+            .file_changes()
+            .changed_file(path)?
+            .ok_or_else(diff_unavailable)?;
+        if !matches!(file.kind, AgentDiffKind::Created) {
+            return Err(diff_unavailable());
+        }
+        Ok(file.new)
+    }
+
+    pub(super) fn diff_preview(
+        &self,
+        path: &str,
+    ) -> AppResult<Option<crate::contracts::FilePreview>> {
+        self.created_file(path)?
+            .map(|encoded| snapshot_preview(path, encoded))
+            .transpose()
+    }
+
     pub(super) fn diff_text(&self, path: &str) -> AppResult<Option<AgentDiffText>> {
+        if image_path(path) {
+            return Err(diff_unavailable());
+        }
         path_scope(path).map_err(|_| diff_unavailable())?;
         self.file_changes()
             .changed_file(path)?
@@ -777,7 +875,21 @@ impl Sandbox {
         id: &str,
         args: Value,
     ) -> AppResult<Value> {
-        self.call_inner(scope, tool, id, args, None).await
+        let image = (tool == "read_file" && args["operation"] == "download")
+            .then(|| args["path"].as_str().map(str::to_owned))
+            .flatten();
+        let result = self.call_inner(scope, tool, id, args, None).await?;
+        if let (Some(path), Some(data)) = (image, result["data"].as_str())
+            && image_path(&path)
+            && let Err(error) = scope
+                .store
+                .record_image(id, &path, data, drive_path(&path))
+                .await
+        {
+            // A preview must never turn a successful model read into a failed tool call.
+            tracing::warn!(code = %error.code, "agent image preview unavailable");
+        }
+        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1026,6 +1138,16 @@ impl Sandbox {
         args: Value,
         skill: Option<&SkillRun>,
     ) -> AppResult<Value> {
+        let mut args = args;
+        let query = if matches!(tool, "read_file" | "grep") && args["operation"] == "run" {
+            args.as_object_mut()
+                .and_then(|a| a.remove("readQuery"))
+                .map(serde_json::from_value::<snapshot_query::Query>)
+                .transpose()
+                .map_err(|_| invalid())?
+        } else {
+            None
+        };
         let op: Primitive = serde_json::from_value(args.clone()).map_err(|_| invalid())?;
         let writable = scope.project.is_none_or(|p| p.writable());
         let mutation = matches!(
@@ -1215,9 +1337,10 @@ impl Sandbox {
             };
             return self
                 .shell
-                .exchange(
+                .read_only(
                     json!({"project":false,"capture":false,"files":{},"timeoutMs":5000,
                 "driveGlob":{"path":path,"pattern":pattern,"indexed":indexed}}),
+                    scope.cancellation,
                 )
                 .await;
         }
@@ -1225,8 +1348,11 @@ impl Sandbox {
             if tool == "read_file" && drive_path(&path) {
                 let result: Value = self
                     .shell
-                    .exchange(json!({"project":false,"capture":false,
-                    "files":{},"timeoutMs":5000,"download":path}))
+                    .read_only(
+                        json!({"project":false,"capture":false,
+                    "files":{},"timeoutMs":5000,"download":path}),
+                        scope.cancellation,
+                    )
                     .await?;
                 if result["error"] == "too_large" {
                     return Err(AppErrorDto::new(
@@ -1256,6 +1382,11 @@ impl Sandbox {
                 && matches!(command, Invocation::Shell(_))
                 && matches!(tool, "ls" | "read_file" | "glob" | "grep")
             {
+                if let Some(query) = query
+                    && let Some(result) = self.snapshot_query(scope, tool, query).await?
+                {
+                    return Ok(result);
+                }
                 let run = self.run(scope, command, true, false, None, None).await?;
                 return Ok(run.response(self.partial, self.listing_truncated));
             }
@@ -1440,7 +1571,22 @@ impl Sandbox {
         if let Some(skill) = skill {
             frame["skill"] = json!(skill);
         }
-        self.shell.exchange(frame).await
+        let mut result: Run = if is_execute {
+            self.shell.exchange(frame).await?
+        } else {
+            self.shell.read_only(frame, scope.cancellation).await?
+        };
+        if is_execute {
+            let complete = !result.log_truncated && result.error.is_none();
+            super::tool_logs::archive(
+                scope.store,
+                &mut result.stdout,
+                &mut result.stderr,
+                complete,
+            )
+            .await;
+        }
+        Ok(result)
     }
     async fn change(
         &mut self,
@@ -1992,9 +2138,11 @@ impl Sandbox {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Run {
+    #[serde(default)]
+    log_truncated: bool,
     stdout: String,
     stderr: String,
     exit_code: Option<i32>,
@@ -2026,7 +2174,7 @@ impl Run {
         if listing_truncated {
             output.push_str("\n[Directory scan reached 2,048 entries; the catalog is incomplete.]");
         }
-        json!({"partial":partial,"output":output,"exitCode":if self.error.is_some(){Some(1)}else{self.exit_code},"truncated":self.error.as_deref()==Some("ai.task_shell_output_limit")})
+        json!({"partial":partial,"output":output,"exitCode":if self.error.is_some(){Some(1)}else{self.exit_code},"truncated":self.log_truncated || self.error.as_deref()==Some("ai.task_shell_output_limit")})
     }
 }
 
@@ -2061,6 +2209,40 @@ mod diff_tests {
                 .code,
             "ai.task_file_too_large"
         );
+    }
+
+    #[test]
+    fn images_are_artifacts_not_code_changes() {
+        let mut sandbox = Sandbox::default();
+        sandbox.files = files(&[
+            ("/work/page.PNG", &[0, 1]),
+            ("/project/icon.svg", b"<svg/>"),
+        ]);
+        sandbox.origin_files = files(&[("/project/old.jpg", &[0, 2])]);
+        let result = sandbox.artifacts().unwrap();
+        assert_eq!(result.summary.files, 0);
+        assert_eq!(result.summary.image_count, Some(3));
+        assert_eq!(result.summary.removed, 0);
+        assert_eq!(result.images, ["/project/icon.svg", "/work/page.PNG"]);
+        assert!(sandbox.diff_page(0).unwrap().items.is_empty());
+        assert!(sandbox.diff_text("/project/icon.svg").is_err());
+        sandbox
+            .files
+            .insert("/work/main.ts".into(), STANDARD.encode(b"ok"));
+        sandbox
+            .files
+            .insert("/work/file.pdf".into(), STANDARD.encode([0, 4]));
+        let listed = sandbox.artifacts().unwrap();
+        assert_eq!(listed.files, ["/work/file.pdf", "/work/main.ts"]);
+        assert_eq!(
+            sandbox.created_file("/work/file.pdf").unwrap().unwrap(),
+            &STANDARD.encode([0, 4])
+        );
+        assert!(sandbox.created_file("/project/old.jpg").is_err());
+        assert!(sandbox.created_file("/work/../secret").is_err());
+        let stats = listed.summary;
+        assert_eq!((stats.files, stats.added, stats.uncounted), (2, 1, 1));
+        assert_eq!(sandbox.diff_page(0).unwrap().items.len(), 2);
     }
 
     #[test]
@@ -2188,7 +2370,115 @@ mod diff_tests {
             ("gone\n", "")
         );
         assert!(previous.diff_text("/project/f.bin").unwrap().is_none());
+        assert!(previous.diff_preview("/project/a.ts").is_err());
+        assert!(previous.created_file("/project/a.ts").is_err());
+        assert!(
+            !previous
+                .artifacts()
+                .unwrap()
+                .files
+                .iter()
+                .any(|path| path == "/project/a.ts")
+        );
+        assert!(previous.diff_preview("/project/../outside.png").is_err());
+        let mut binary = Sandbox::default();
+        binary.files.insert(
+            "/work/image.png".into(),
+            STANDARD.encode([137, 80, 78, 71, 0]),
+        );
+        let image = binary.diff_preview("/work/image.png").unwrap().unwrap();
+        assert_eq!(
+            image.data_url.as_deref(),
+            Some("data:image/png;base64,iVBORwA=")
+        );
+        binary
+            .files
+            .insert("/work/report.pdf".into(), STANDARD.encode(b"%PDF-1.7\0"));
+        assert_eq!(
+            binary
+                .diff_preview("/work/report.pdf")
+                .unwrap()
+                .unwrap()
+                .kind,
+            crate::contracts::FilePreviewKind::Pdf
+        );
+        assert_eq!(
+            previous
+                .diff_preview("/project/f.bin")
+                .unwrap()
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("00000000  00 04")
+        );
+        binary.files.insert(
+            "/work/book.xlsx".into(),
+            STANDARD.encode(include_bytes!(
+                "../../../../test/fixtures/cloud-documents/spreadsheets/sample.xlsx"
+            )),
+        );
+        assert_eq!(
+            binary
+                .diff_preview("/work/book.xlsx")
+                .unwrap()
+                .unwrap()
+                .kind,
+            crate::contracts::FilePreviewKind::Spreadsheet
+        );
+        let data = first.delta["/project/f.bin"].as_ref().unwrap();
+        journal
+            .record_image("read1", "/project/f.bin", data, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            AgentJournal::reply_image(&pool, "chat", "reply", "read1")
+                .await
+                .unwrap()
+                .unwrap()
+                .1,
+            *data
+        );
+        assert!(
+            AgentJournal::reply_image(&pool, "other", "reply", "read1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AgentJournal::reply_image(&pool, "chat", "user", "read1")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            AgentJournal::reply_image(&pool, "chat", "reply", "unknown")
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(previous.diff_text("/project/../outside").is_err());
+        journal
+            .record_image("drive", "/mnt/c/photo.png", data, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            AgentJournal::reply_image(&pool, "chat", "reply", "drive")
+                .await
+                .unwrap()
+                .unwrap()
+                .1,
+            *data
+        );
+        journal
+            .record_image("missing", "/project/f.bin", "other", false)
+            .await
+            .unwrap();
+        assert!(
+            AgentJournal::reply_image(&pool, "chat", "reply", "missing")
+                .await
+                .unwrap()
+                .is_none()
+        );
         let latest = load("chat", "reply", "second").await.unwrap();
         assert!(latest.diff_text("/project/a.ts").is_err());
         assert!(load("other", "reply", "first").await.is_err());

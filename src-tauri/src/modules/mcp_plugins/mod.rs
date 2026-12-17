@@ -3,8 +3,9 @@ pub mod domain;
 #[cfg(test)]
 mod install_matrix;
 mod installer;
-mod oauth;
+pub(crate) mod oauth;
 mod resolver;
+pub(crate) use resolver::is_private_or_reserved;
 mod runtime;
 mod service;
 

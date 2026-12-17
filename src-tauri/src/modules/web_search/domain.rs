@@ -223,14 +223,28 @@ pub struct WebSearchOutput {
     pub sources: Vec<WebSearchSource>,
 }
 
-pub fn validate_preferences(request: &UpdateWebSearchPreferencesRequest) -> AppResult<()> {
-    if !(1..=20).contains(&request.result_limit) {
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebSearchOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<WebSearchProviderKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_limit: Option<u8>,
+}
+
+pub fn validate_result_limit(limit: u8) -> AppResult<()> {
+    if !(1..=20).contains(&limit) {
         return Err(field_error(
             "web_search.invalid_result_limit",
             "保留结果数必须在 1 到 20 之间",
             "resultLimit",
         ));
     }
+    Ok(())
+}
+
+pub fn validate_preferences(request: &UpdateWebSearchPreferencesRequest) -> AppResult<()> {
+    validate_result_limit(request.result_limit)?;
     if !(1_000..=60_000).contains(&request.search_timeout_ms) {
         return Err(field_error(
             "web_search.invalid_search_timeout",
