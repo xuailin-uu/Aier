@@ -6,9 +6,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
-import { FolderTree, Radio, RotateCcw, Save, Send, Square, X } from "lucide-react";
+import { Folder, FolderOpen, FolderTree, Globe, Radio, RotateCcw, Save, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
-import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
+import { ConfirmDialog, PathBreadcrumb, PathBreadcrumbs, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
 import { commands, type CaptureStatus, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind, type MutateCollectionNavigationRequest } from "../../lib/ipc/bindings";
 import { CollectionSidebar } from "./CollectionSidebar";
@@ -25,9 +25,11 @@ import "./collections.css";
 import "./environment.css";
 
 const methods: CollectionHttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE"];
-type Props = { active: boolean; sidebarSlot: HTMLElement | null; capture: CaptureStatus };
+type Props = { active: boolean; sidebarSlot: HTMLElement | null; capture: CaptureStatus;
+  search: string; newCollectionId: string | null; onNewCollectionClose: () => void; onBusyChange: (busy: boolean) => void;
+};
 
-export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props) {
+export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, newCollectionId, onNewCollectionClose, onBusyChange }: Props) {
   const queryClient = useQueryClient();
   const http = useCollectionHttp();
   const environments = useCollectionEnvironments();
@@ -38,11 +40,15 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
   const releaseInFlight = useRef(new Set<string>());
   const [tabs, setTabs] = useState<CollectionEditorTab[]>([]);
   const [selected, setSelected] = useState<string>("");
-  const [creating, setCreating] = useState<{ id: string; parentId: string | null; kind: CollectionNodeKind } | null>(null);
+  const [newChild, setNewChild] = useState<{ id: string; parentId: string; kind: CollectionNodeKind } | null>(null);
+  const creating = newCollectionId ? { id: newCollectionId, parentId: null, kind: "collection" as const } : newChild;
+  const closeCreation = () => newCollectionId ? onNewCollectionClose() : setNewChild(null);
   const [busy, setBusy] = useState(false);
   const mutationInFlight = useRef(false);
   type PendingDeletion = { request: MutateCollectionNavigationRequest; node: CollectionNode };
   const [pendingDeletion, setPendingDeletion] = useState<PendingDeletion | null>(null);
+  const navigationBusy = busy || !!releasing || !!pendingDeletion;
+  useEffect(() => onBusyChange(navigationBusy), [navigationBusy, onBusyChange]);
   const pendingDeletionRef = useRef(pendingDeletion); pendingDeletionRef.current = pendingDeletion;
   const [closing, setClosing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<CollectionNode | null>(null);
@@ -193,7 +199,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
     mutationInFlight.current = true; setBusy(true);
     try {
       const node = await collectionData(commands.createApiCollectionNode({ ...creating, name }));
-      setCreating(null);
+      closeCreation();
       await queryClient.invalidateQueries({ queryKey: collectionKeys.all });
       await openNode(node);
       showSaveSuccessToast("创建成功");
@@ -205,17 +211,24 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
   const leftSlot = statusTargets?.left;
   const rightSlot = statusTargets?.right;
   return <CollectionEnvironmentScope catalog={environments.data} selected={tab?.draft.configuration.environmentId ?? null}><div className="api-collections" hidden={!active} onKeyDown={event => { if (active && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }}>
-    {sidebarSlot && createPortal(<CollectionSidebar active={active} busy={busy || !!releasing || !!pendingDeletion} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setCreating({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
+    {sidebarSlot && createPortal(<CollectionSidebar active={active} search={search} busy={navigationBusy} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setNewChild({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={selected} onValueChange={setSelected}>
-      <Tabs.List ref={tabList} className="collection-tab-list" hidden={!tabs.length} aria-label="集合工作标签页">{tabs.map(item => <div className="collection-tab" data-node-id={item.saved.node.id} data-selected={selected === item.saved.node.id} key={item.saved.node.id}>
-        <Tabs.Trigger value={item.saved.node.id} aria-label={`${item.draft.node.kind === "http" ? item.draft.method : collectionNodeLabel(item.draft.node)} ${item.draft.node.name}${isCollectionDirty(item) ? "，未保存" : ""}`}><span>{item.draft.node.name}</span>{isCollectionDirty(item) && <span aria-label="未保存">•</span>}</Tabs.Trigger>
-        <button type="button" className="icon-button" aria-label={`关闭 ${item.draft.node.name}`} disabled={releaseInFlight.current.has(item.saved.node.id)} onClick={() => isCollectionDirty(item) ? setClosing(item.saved.node.id) : void closeTab(item.saved.node.id)}><X size={13} /></button>
+      <Tabs.List ref={tabList} className="terminal-tabs terminal-tabs__list collection-tab-list" hidden={!tabs.length} aria-label="集合工作标签页">{tabs.map(item => <div className={selected === item.saved.node.id ? "terminal-tab is-active" : "terminal-tab"} data-node-id={item.saved.node.id} key={item.saved.node.id}>
+        <Tabs.Trigger className="terminal-tab__select" value={item.saved.node.id} aria-label={`${item.draft.node.kind === "http" ? item.draft.method : collectionNodeLabel(item.draft.node)} ${item.draft.node.name}${isCollectionDirty(item) ? "，未保存" : ""}`}>{item.draft.node.kind === "http" ? <Globe size={14} /> : item.draft.node.kind === "websocket" ? <Radio size={14} /> : item.saved.node.id === selected ? <FolderOpen className="collection-folder" size={14} /> : <Folder className="collection-folder" size={14} />}<span title={item.draft.node.name}>{item.draft.node.name}</span>{isCollectionDirty(item) && <span aria-label="未保存">•</span>}</Tabs.Trigger>
+        <button type="button" className="terminal-tab__close" aria-label={`关闭 ${item.draft.node.name}`} disabled={releaseInFlight.current.has(item.saved.node.id)} onClick={() => isCollectionDirty(item) ? setClosing(item.saved.node.id) : void closeTab(item.saved.node.id)}><X size={13} /></button>
       </div>)}</Tabs.List>
       {tab ? <Tabs.Content className="collection-tab-content" data-kind={tab.draft.node.kind} value={selected} key={selected}>
-        <div className="collection-breadcrumb" aria-label="接口层级">{[...tab.draft.ancestors, tab.draft.node].map((node, index) => <span key={node.id}>{index > 0 && <span aria-hidden="true"> / </span>}{node.name}</span>)}<span className="collection-spacer" /><CollectionEnvironmentSelector catalog={environments.data} selected={tab.draft.configuration.environmentId ?? null} disabled={busy || !!releasing || running || preparing || !!socket && ["connecting", "connected", "closing"].includes(socket.state)} onChange={environmentId => update(value => ({ ...value, configuration: { ...value.configuration, environmentId } }))} /><CollectionHistoryDialog key={tab.draft.node.collectionId} collectionId={tab.draft.node.collectionId} /><button type="button" className="icon-button" aria-label="保存接口配置" title="保存 (Ctrl+S)" disabled={busy || !!releasing || preparing || !isCollectionDirty(tab)} onClick={() => void save()}><Save size={16} /></button></div>
+        <div className="collection-breadcrumb">
+          <PathBreadcrumbs aria-label="接口层级">
+            {tab.draft.ancestors.map((node, index) => <PathBreadcrumb key={node.id} separator={index > 0}>
+              <button type="button" onClick={() => void openNode(node)}>{node.name}</button>
+            </PathBreadcrumb>)}
+            <PathBreadcrumb separator={tab.draft.ancestors.length > 0}><span aria-current="page">{tab.draft.node.name}</span></PathBreadcrumb>
+          </PathBreadcrumbs>
+          <CollectionEnvironmentSelector catalog={environments.data} selected={tab.draft.configuration.environmentId ?? null} disabled={busy || !!releasing || running || preparing || !!socket && ["connecting", "connected", "closing"].includes(socket.state)} onChange={environmentId => update(value => ({ ...value, configuration: { ...value.configuration, environmentId } }))} /><CollectionHistoryDialog key={tab.draft.node.collectionId} collectionId={tab.draft.node.collectionId} /><button type="button" className="icon-button" aria-label="保存接口配置" title="保存 (Ctrl+S)" disabled={busy || !!releasing || preparing || !isCollectionDirty(tab)} onClick={() => void save()}><Save size={16} /></button></div>
         {tab.draft.node.kind === "http" ? <>
           <form className="collection-request-address collection-http-address" onSubmit={event => { event.preventDefault(); void requestAction(); }}>
-            <Select value={tab.draft.method} onValueChange={method => { if (methods.includes(method as CollectionHttpMethod)) update(value => ({ ...value, method: method as CollectionHttpMethod })); }}><SelectTrigger aria-label="请求方法"><SelectValue /></SelectTrigger><SelectContent>{methods.map(method => <SelectItem value={method} key={method}>{method}</SelectItem>)}</SelectContent></Select>
+            <Select value={tab.draft.method} onValueChange={method => { if (methods.includes(method as CollectionHttpMethod)) update(value => ({ ...value, method: method as CollectionHttpMethod })); }}><SelectTrigger aria-label="请求方法"><SelectValue /></SelectTrigger><SelectContent>{methods.map(method => <SelectItem value={method} key={method}><span className="collection-method" data-method={method}>{method}</span></SelectItem>)}</SelectContent></Select>
             <CollectionUrlInput key={selected} collectionId={tab.draft.node.collectionId} value={tab.draft.url} enabled={tab.draft.http?.settings.urlSuggestions ?? false} onChange={url => update(value => ({ ...value, url }))} />
             <button type="button" className="icon-button collection-follow" aria-label="跟随调试" aria-pressed={follow} title={followReason || (follow ? "已开启跟随调试，自动使用 HTTP/1.1" : "开启跟随调试")} disabled={!follow && !!followReason || preparing} onClick={() => update(value => value.http ? { ...value, http: { ...value.http, settings: { ...value.http.settings, followDebug: !follow } } } : value)}><Radio size={16} /></button>
             {http.problem ? <button type="button" className="button button--primary" onClick={http.reconnect}>重新连接</button> : <button type="submit" className="button button--primary" disabled={busy || !!releasing || !!pendingRequest || !http.owner || execution?.state === "cancelling" || !running && follow && !!followReason} title={!running && follow ? followReason : undefined} aria-label={running ? "取消请求" : "发送请求"}>{running ? <Square size={15} /> : <Send size={15} />}{running ? "取消" : "发送"}</button>}
@@ -233,7 +246,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture }: Props)
     {leftSlot && (http.activeCount > 0 || pendingDeletion) && createPortal(<span>{http.activeCount > 0 ? `正在执行 ${http.activeCount} 个请求` : ""}{pendingDeletion ? `${http.activeCount > 0 ? " · " : ""}删除操作待完成` : ""}</span>, leftSlot)}
     {rightSlot && createPortal(<><span>{socket ? `${collectionWsLabels[socket.state]} · 发送 ${socket.sentMessages} · 接收 ${socket.receivedMessages}` : execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>{pendingDeletion && <button type="button" className="bottom-status-bar__toggle collection-cleanup-retry" title="重试删除与资源清理" aria-label="重试集合清理" disabled={busy || !!releasing} onClick={() => void mutate(pendingDeletion.node, pendingDeletion.request.action)}><RotateCcw size={14} /></button>}</>, rightSlot)}
     <CollectionSecretDialog entry={secretEntry} onClose={() => setSecretEntry(null)} onDirty={setSecretDirty} />
-    <TextEntryDialog open={creating !== null} title={`新建${creating?.kind === "collection" ? "集合" : creating?.kind === "folder" ? "文件夹" : creating?.kind === "websocket" ? "WebSocket" : "HTTP"}`} label="名称" confirmLabel="创建" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setCreating(null); }} onConfirm={name => void create(name)} />
+    <TextEntryDialog open={creating !== null} title={`新建${creating?.kind === "collection" ? "集合" : creating?.kind === "folder" ? "文件夹" : creating?.kind === "websocket" ? "WebSocket" : "HTTP"}`} label="名称" confirmLabel="创建" maxLength={128} pending={busy} onOpenChange={open => { if (!open) closeCreation(); }} onConfirm={name => void create(name)} />
     <TextEntryDialog open={renaming !== null} title="重命名" label="名称" initialValue={renaming?.name ?? ""} confirmLabel="保存" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => { if (renaming) void mutate(renaming, { type: "rename", name }); }} />
     <ConfirmDialog open={deleting !== null} title="删除目录与接口" description={deleting ? `将删除“${deleting.node.name}”及其后代，共 ${deleting.count} 个节点。${tabs.some(item => (item.saved.node.id === deleting.node.id || item.saved.ancestors.some(ancestor => ancestor.id === deleting.node.id)) && isCollectionDirty(item)) ? "受影响标签的未保存修改也将丢弃。" : ""}此操作无法撤销。` : ""} pending={busy} onOpenChange={open => { if (!open) setDeleting(null); }} onConfirm={async () => { if (deleting) await mutate(deleting.node, { type: "delete", expectedCount: deleting.count }); }} />
     <Dialog.Root open={closing !== null} onOpenChange={open => { if (!open && !busy && !releasing) setClosing(null); }}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small collection-close-dialog"><Dialog.Title>关闭未保存标签</Dialog.Title><Dialog.Description>保存修改后关闭，或放弃此标签页的修改。</Dialog.Description><div className="dialog-actions"><button type="button" className="button button--secondary" disabled={busy || !!releasing} onClick={() => setClosing(null)}>取消</button><button type="button" className="button button--destructive" disabled={busy || !!releasing} onClick={() => void (async () => { if (closing && await closeTab(closing)) setClosing(null); })()}>放弃并关闭</button><button type="button" className="button button--primary" disabled={busy || !!releasing} onClick={() => void (async () => { const target = currentTabs.current.find(item => item.saved.node.id === closing); if (target && await save(target)) { if (await closeTab(target.saved.node.id)) setClosing(null); } })()}>保存并关闭</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>

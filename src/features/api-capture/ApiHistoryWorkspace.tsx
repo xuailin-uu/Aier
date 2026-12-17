@@ -10,9 +10,10 @@ import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, Contex
 import { commands, type CaptureHistoryEntry, type CollectionRequestHistoryEntry } from "../../lib/ipc/bindings";
 import { CaptureInspector } from "./CaptureInspector";
 import { captureData, captureError } from "./api";
-import { captureColumns, displayCaptureUrl, filterCaptures, formatSize, initialFilters, serverIp, stateLabels } from "./model";
+import { captureColumns, filterCaptures, initialFilters, stateLabels } from "./model";
 import { emptyHistoryWorkspace, historyTab, historyTabLimit, historyWorkspaceReducer, historyRows } from "./history-model";
 import "../api-collections/collections.css";
+import { captureSearchPattern, renderCaptureCells } from "./capture-cells";
 import "./history.css";
 
 const CollectionHistoryDetail = lazy(() => import("../api-collections").then(module => ({ default: module.CollectionHistoryDetailView })));
@@ -100,9 +101,9 @@ export function ApiHistoryWorkspace({ kind, sidebarSlot, active, onKindChange }:
   return <div className="api-history-workspace api-collections" hidden={!active}>
     {sidebarSlot && createPortal(sidebar, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={workspace.selected} onValueChange={selectTab}>
-      <Tabs.List className="collection-tab-list" hidden={!workspace.tabs.length} aria-label="历史工作标签页">{workspace.tabs.map(tab => <div className="collection-tab" data-selected={workspace.selected === tab.key} key={tab.key}>
-        <Tabs.Trigger value={tab.key} title={tab.kind === "debug" ? title(tab) : tab.value.url} aria-label={`${tab.kind === "debug" ? "调试" : "接口"}历史 ${title(tab)}`}>{tab.kind === "debug" ? <Activity size={14} /> : <Globe size={14} />}<span>{title(tab)}</span></Tabs.Trigger>
-        <button type="button" className="icon-button" aria-label={`关闭历史 ${title(tab)}`} onClick={() => dispatch({ type: "close", keys: [tab.key] })}><X size={13} /></button>
+      <Tabs.List className="terminal-tabs terminal-tabs__list collection-tab-list" hidden={!workspace.tabs.length} aria-label="历史工作标签页">{workspace.tabs.map(tab => <div className={workspace.selected === tab.key ? "terminal-tab is-active" : "terminal-tab"} key={tab.key}>
+        <Tabs.Trigger className="terminal-tab__select" value={tab.key} title={tab.kind === "debug" ? title(tab) : tab.value.url} aria-label={`${tab.kind === "debug" ? "调试" : "接口"}历史 ${title(tab)}`}>{tab.kind === "debug" ? <Activity size={14} /> : <Globe size={14} />}<span>{title(tab)}</span></Tabs.Trigger>
+        <button type="button" className="terminal-tab__close" aria-label={`关闭历史 ${title(tab)}`} onClick={() => dispatch({ type: "close", keys: [tab.key] })}><X size={13} /></button>
       </div>)}</Tabs.List>
       {selected ? <Tabs.Content className="api-history-content" value={selected.key} key={selected.key} aria-label={selected.kind === "debug" ? "调试历史工作区" : "接口历史工作区"}>
         {active && (selected.kind === "debug" ? <CaptureSessionDetail id={selected.value.id} /> : <Suspense fallback={<div className="capture-empty">正在加载历史接口…</div>}><CollectionHistoryDetail collectionId={selected.value.collectionId} id={selected.value.entry.id} layout="workspace" /></Suspense>)}
@@ -120,13 +121,14 @@ function CaptureSessionDetail({ id }: { id: string }) {
   const scroll = useRef<HTMLDivElement>(null);
   const records = session.data?.records ?? [];
   const selectedRecord = records.find(record => record.summary.id === selected);
+  const pattern = useMemo(() => captureSearchPattern(search), [search]);
   const rows = useMemo(() => filterCaptures(session.data?.records.map(record => record.summary) ?? [], { ...initialFilters, search }), [session.data, search]);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 10, getItemKey: index => rows[index]!.id });
   return <><div className="api-history-detail-heading"><label className="search-field api-history-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索历史捕获请求" placeholder="搜索 URL、方法、状态码或应用…" value={search} onChange={event => setSearch(event.target.value)} /></label><span>{rows.length} / {records.length} 条请求</span></div>
     {session.error ? <div className="capture-empty" role="alert">{captureError(session.error)}</div> : <div className="capture-results" ref={setContainer}><div className="capture-table-scroll" ref={scroll}>
       <Table className="capture-table api-history-capture-table" aria-label="历史调试请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{captureColumns.map(column => <col key={column.key} style={{ width: column.width }} />)}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{captureColumns.map(column => <TableHead key={column.key}>{column.label}</TableHead>)}</TableRow></TableHeader><TableBody>
         {!!virtual.getVirtualItems().length && <TableRow aria-hidden="true"><TableCell colSpan={captureColumns.length + 1} style={{ height: virtual.getVirtualItems()[0]!.start, padding: 0, border: 0 }} /></TableRow>}
-        {virtual.getVirtualItems().map(item => { const row = rows[item.index]!; return <TableRow key={row.id} data-capture-row="true" data-highlight={row.highlight} data-stripe={item.index % 2 === 1} aria-selected={selected === row.id} aria-rowindex={item.index + 2} tabIndex={0} onClick={() => setSelected(row.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(row.id); } }}><TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>●</span></TableCell>{captureColumns.map(column => <TableCell key={column.key} title={column.key === "url" ? row.url : undefined}>{column.key === "id" ? row.id : column.key === "methods" ? row.method : column.key === "url" ? displayCaptureUrl(row.url) : column.key === "statuses" ? row.status ?? "—" : column.key === "servers" ? serverIp(row.serverAddress) || "—" : column.key === "applications" ? row.application ?? "未知应用" : column.key === "duration" ? `${row.durationMs} ms` : formatSize(row.size)}</TableCell>)}</TableRow>; })}
+        {virtual.getVirtualItems().map(item => { const row = rows[item.index]!; return <TableRow key={row.id} data-capture-row="true" data-highlight={row.highlight} data-stripe={item.index % 2 === 1} aria-selected={selected === row.id} aria-rowindex={item.index + 2} tabIndex={0} onClick={() => setSelected(row.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(row.id); } }}><TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>●</span></TableCell>{renderCaptureCells(row, pattern)}</TableRow>; })}
         {!!virtual.getVirtualItems().length && <TableRow aria-hidden="true"><TableCell colSpan={captureColumns.length + 1} style={{ height: Math.max(0, virtual.getTotalSize() - virtual.getVirtualItems().at(-1)!.end), padding: 0, border: 0 }} /></TableRow>}
       </TableBody></Table>
       {!rows.length && <div className="capture-empty">{session.isPending ? "正在加载捕获会话…" : "没有匹配的历史请求"}</div>}

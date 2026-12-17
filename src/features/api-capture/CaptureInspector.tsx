@@ -3,17 +3,14 @@ import { Dialog, Tabs, ToggleGroup } from "radix-ui";
 import { Search, Star, X } from "lucide-react";
 import Tree from "antd/es/tree";
 import { useQuery } from "@tanstack/react-query";
-import { CopyButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { CopyButton } from "../../components/ui";
+import { InspectorPairs } from "./InspectorPairs";
 import { closeEditorSearchOnEscape, TextCodeEditor, jsonTreeNodes, type TextCodeEditorHandle } from "../../components/editors";
 import { commands, type CaptureHeader, type CaptureRecord } from "../../lib/ipc/bindings";
 import { captureHttpHighlighting } from "./http-highlighting";
 import { captureData, captureError } from "./api";
 import { cookiePairs, headersText, queryPairs, stateLabels, formatSize, displayCaptureUrl, serverIp, captureUrlSegments } from "./model";
 
-function PairTable({ pairs, search }: { pairs: CaptureHeader[]; search: string }) {
-  const values = pairs.filter(h => `${h.name} ${h.value}`.toLowerCase().includes(search.toLowerCase()));
-  return <div className="capture-pairs"><Table><TableHeader><TableRow><TableHead>名称</TableHead><TableHead>值</TableHead></TableRow></TableHeader><TableBody>{values.map((h, i) => <TableRow key={`${i}-${h.name}`}><TableCell>{h.name}</TableCell><TableCell>{h.value || "—"}</TableCell></TableRow>)}</TableBody></Table>{values.length === 0 && <p className="capture-empty">没有匹配的数据</p>}</div>;
-}
 function InspectorPanel({ record, response = false, actions }: { record: CaptureRecord; response?: boolean; actions?: ReactNode }) {
   const [tab, setTab] = useState(response ? "raw" : "overview");
   const [mode, setMode] = useState("text");
@@ -62,7 +59,7 @@ function InspectorPanel({ record, response = false, actions }: { record: Capture
       <CopyButton className="icon-button" text={isText ? text : headersText(pairs)} idleLabel="复制当前内容" />
     </div>}
     {tabs.map(([value]) => <Tabs.Content key={value} value={value} className="capture-inspector__content">
-      {isText ? tree ? <div className="capture-json-tree"><Tree key={`${summary.id}-${response}`} treeData={nodes} defaultExpandedKeys={["root"]} virtual height={260} selectable={false} filterTreeNode={node => !!search && String(node.title).toLowerCase().includes(search.toLowerCase())} /></div> : <TextCodeEditor key={`${summary.id}-${tab}-${mode}-${response}`} ref={editor} readOnly appearance="document" {...(tab === "raw" ? { extensions: captureHttpHighlighting } : {})} onSearchOpenChange={setSearching} ariaLabel={response ? "响应内容" : "请求内容"} fileName={tab === "body" && parsed.valid ? "capture.json" : "capture.txt"} initialValue={text} onChange={() => undefined} onSave={() => undefined} maxLength={262144} /> : <PairTable pairs={pairs} search={search} />}
+      {isText ? tree ? <div className="capture-json-tree"><Tree key={`${summary.id}-${response}`} treeData={nodes} defaultExpandedKeys={["root"]} virtual height={260} selectable={false} filterTreeNode={node => !!search && String(node.title).toLowerCase().includes(search.toLowerCase())} /></div> : <TextCodeEditor key={`${summary.id}-${tab}-${mode}-${response}`} ref={editor} readOnly appearance="document" {...(tab === "raw" ? { extensions: captureHttpHighlighting } : {})} onSearchOpenChange={setSearching} ariaLabel={response ? "响应内容" : "请求内容"} fileName={tab === "body" && parsed.valid ? "capture.json" : "capture.txt"} initialValue={text} onChange={() => undefined} onSave={() => undefined} maxLength={262144} /> : <InspectorPairs pairs={pairs} search={search} />}
     </Tabs.Content>)}
   </Tabs.Root>;
 }

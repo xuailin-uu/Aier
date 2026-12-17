@@ -50,12 +50,6 @@
 .capture-history-settings .field-label { margin-top: 0; min-width: 0; }
 .capture-history-settings .field-label input:focus-visible { border-color: var(--ring); outline: 0; box-shadow: none; }
 
-.api-history-workspace .collection-tab-list { min-height: var(--api-history-tab-height); }
-.api-history-workspace .collection-tab > [role=tab] { height: var(--api-history-tab-height); align-items: center; }
-.api-history-workspace .collection-tab > [role=tab] > svg { flex-shrink: 0; }
-.api-history-workspace .collection-tab > [role=tab] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.api-history-workspace .collection-tab > [role=tab]:focus-visible, .api-history-workspace .collection-tab .icon-button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
-.api-history-workspace .api-history-content { overflow: hidden; }
 .api-history-workspace .collection-history-http { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .api-history-workspace .collection-history-http .collection-request-address { display: flex; flex-wrap: nowrap; }
 .api-history-workspace .api-history-url { flex: 1; min-width: 0; }

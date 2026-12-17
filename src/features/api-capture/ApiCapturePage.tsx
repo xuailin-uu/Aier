@@ -1,3 +1,4 @@
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { hasDragDistance } from "../../lib/drag-input";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -7,7 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
 import { Collapsible, ToggleGroup } from "radix-ui";
-import { History, Activity, ChevronRight, Folder, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Check, ListChecks } from "lucide-react";
+import { History, Activity, ChevronRight, Folder, FolderOpen, Plus, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, Ellipsis, Copy, ExternalLink, RotateCw, Paintbrush, Check, ListChecks } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubTrigger, DropdownMenuSubContent, ToggleGroup as HistoryToggleGroup, ToggleGroupItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type CaptureStatus, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
@@ -16,8 +17,9 @@ const CaptureReplayDialog = lazy(() => import("./CaptureReplayDialog").then(modu
 const CaptureInspector = lazy(() => import("./CaptureInspector").then(module => ({ default: module.CaptureInspector })));
 const CaptureSettings = lazy(() => import("./CaptureSettings").then(module => ({ default: module.CaptureSettings })));
 import { captureData, captureError, connectCapture } from "./api";
-import { copyCaptureRows, captureSelectionRange, matchingCaptureIds, type CaptureCopyKind, captureColumns as columns, captureColumnLayout, captureAddresses, filterCaptures, formatSize, initialFilters, stateLabels, displayCaptureUrl, serverIp, type CaptureFilters } from "./model";
+import { copyCaptureRows, captureSelectionRange, matchingCaptureIds, type CaptureCopyKind, captureColumns as columns, captureColumnLayout, captureAddresses, filterCaptures, initialFilters, stateLabels, serverIp, type CaptureFilters } from "./model";
 import "./capture.css";
+import { captureSearchPattern, renderCaptureCells } from "./capture-cells";
 import "./history.css";
 
 const ApiHistoryWorkspace = lazy(() => import("./ApiHistoryWorkspace").then(module => ({ default: module.ApiHistoryWorkspace })));
@@ -48,6 +50,10 @@ export function ApiCapturePage() {
   const [historyKind, setHistoryKind] = useState<"debug" | "api">("api");
   const [historySidebar, setHistorySidebar] = useState<HTMLDivElement | null>(null);
   const [collectionsOpened, setCollectionsOpened] = useState(false);
+  const [collectionSearch, setCollectionSearch] = useState("");
+  const [newCollectionId, setNewCollectionId] = useState<string | null>(null);
+  const [collectionBusy, setCollectionBusy] = useState(false);
+  const collectionsExpanded = navigationBranch === "collections";
   const [collectionSidebar, setCollectionSidebar] = useState<HTMLDivElement | null>(null);
   const [ip, setIp] = useState("");
   const [systemProxy, setSystemProxy] = useState(true);
@@ -115,6 +121,7 @@ export function ApiCapturePage() {
   const list = useQuery({ queryKey: ["api-capture", "list"], queryFn: () => captureData(commands.listApiCaptures()), enabled: isTauri() && connected, retry: false, gcTime: 0 });
   const statusQuery = useQuery<CaptureStatus>({ queryKey: ["api-capture", "status"], queryFn: () => emptyStatus, enabled: false, initialData: emptyStatus, gcTime: 0 });
   const status = statusQuery.data;
+  useWorkspaceLease("/api", status.running || pending || replaying || collectionsOpened);
   const interfaces = useQuery({ queryKey: ["capture-interfaces"], queryFn: () => captureData(commands.getNetworkSnapshot()), enabled: isTauri() && !status.running, staleTime: 60_000, retry: false });
   const addresses = useMemo(() => captureAddresses(interfaces.data?.adapters ?? []), [interfaces.data]);
   useEffect(() => { if (!status.running && addresses.length && !addresses.some(address => address.ip === ip)) setIp(addresses[0]!.ip); }, [addresses, ip, status.running]);
@@ -131,6 +138,7 @@ export function ApiCapturePage() {
       }
     }, error => { setConnected(false); toast.error(captureError(error)); });
   }, [client, connectionEpoch]);
+  const pattern = useMemo(() => captureSearchPattern(filters.search), [filters.search]);
   const rows = useMemo(() => filterCaptures(list.data ?? [], filters), [list.data, filters]);
   const facets = useMemo(() => {
     const data = list.data ?? [];
@@ -252,10 +260,25 @@ export function ApiCapturePage() {
       </div>
       <div className="capture-navigation__menus" hidden={historyNavigation}>
         <button type="button" className="split-pane-list-item" aria-current={page === "debug" ? "page" : undefined} onClick={() => showPage("debug")}><Activity size={16} />调试</button>
-        <Collapsible.Root className="capture-navigation-group" open={navigationBranch === "collections"} onOpenChange={open => { if (open) showPage("collections"); else setNavigationBranch(null); }}>
+        <label className="search-field capture-collection-search">
+          <Search size={16} aria-hidden="true" />
+          <input type="search" value={collectionSearch} maxLength={256} aria-label="搜索集合名称或 URL" placeholder="搜索名称或 URL"
+            onChange={event => { setCollectionSearch(event.target.value); showPage("collections"); }}
+            onKeyDown={event => {
+              if (event.key === "Escape") setCollectionSearch("");
+              if (event.key === "Enter") showPage("collections");
+            }} />
+        </label>
+        <Collapsible.Root className="capture-navigation-group" open={collectionsExpanded} onOpenChange={open => { if (open) showPage("collections"); else setNavigationBranch(null); }}>
           <div className="split-pane-list-item capture-navigation-row" aria-current={page === "collections" ? "page" : undefined}>
-            <button type="button" className="capture-navigation-label capture-collection" aria-current={page === "collections" ? "page" : undefined} onClick={() => showPage("collections")}><Folder size={16} />集合</button>
-            <Collapsible.Trigger asChild><button type="button" className="icon-button split-pane-list-action capture-navigation-toggle" aria-label={navigationBranch === "collections" ? "收起集合" : "展开集合"} title={navigationBranch === "collections" ? "收起集合" : "展开集合"}><ChevronRight size={14} /></button></Collapsible.Trigger>
+            <Collapsible.Trigger className="capture-navigation-label" aria-label={collectionsExpanded ? "收起集合" : "展开集合"}>
+              <ChevronRight size={14} aria-hidden="true" />
+              {collectionsExpanded ? <FolderOpen className="collection-folder" size={16} /> : <Folder className="collection-folder" size={16} />}集合
+            </Collapsible.Trigger>
+            <button type="button" className="icon-button split-pane-list-action" title="新建集合" aria-label="新建集合" disabled={!isTauri() || collectionBusy}
+              onClick={() => { showPage("collections"); setNewCollectionId(crypto.randomUUID()); }}>
+              <Plus size={16} />
+            </button>
           </div>
           <Collapsible.Content forceMount className="capture-navigation-children"><div className="capture-collection-sidebar" ref={setCollectionSidebar} /></Collapsible.Content>
         </Collapsible.Root>
@@ -269,7 +292,8 @@ export function ApiCapturePage() {
     <ResizableHandle aria-label="调整接口侧栏宽度" />
     <ResizablePanel id="capture-content" minSize="320px">
     <section className="capture-workspace" aria-label="接口工作区">
-      {collectionsOpened && <Suspense fallback={<div className="capture-empty">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status} /></Suspense>}
+      {collectionsOpened && <Suspense fallback={<div className="capture-empty">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status}
+        search={collectionSearch} newCollectionId={newCollectionId} onNewCollectionClose={() => setNewCollectionId(null)} onBusyChange={setCollectionBusy} /></Suspense>}
       {historyOpened && <Suspense fallback={page === "history" ? <div className="capture-empty">正在加载历史…</div> : null}><ApiHistoryWorkspace active={page === "history" && visible} kind={historyKind} onKindChange={setHistoryKind} sidebarSlot={historySidebar} /></Suspense>}
       {settingsOpened && <Suspense fallback={<div className="capture-empty">正在加载配置…</div>}><CaptureSettings active={page === "settings"} /></Suspense>}
       {page !== "debug" ? null : <>
@@ -337,7 +361,8 @@ export function ApiCapturePage() {
               if (event.key === "Enter") { event.preventDefault(); setChecked(new Set([row.id])); setSelected(row.id); }
               if (event.key === " ") { event.preventDefault(); setChecked(previous => { const next = new Set(previous); if (next.has(row.id)) next.delete(row.id); else next.add(row.id); return next; }); }
             }}>
-            <TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>{row.state === "failed" ? "!" : "●"}</span></TableCell><TableCell>{row.id}</TableCell><TableCell>{row.method}</TableCell><TableCell title={displayCaptureUrl(row.url)}>{displayCaptureUrl(row.url)}</TableCell><TableCell>{row.status ?? "—"}</TableCell><TableCell title={serverIp(row.serverAddress)}>{serverIp(row.serverAddress) || "—"}</TableCell><TableCell title={row.collectionSource ? `集合接口 ${row.collectionSource.nodeId} · 执行 ${row.collectionSource.executionId}` : row.application ?? "无法识别发起请求的应用程序"}>{row.collectionSource ? "集合 · 跟随调试" : row.application ?? "未知应用"}</TableCell><TableCell>{row.durationMs} ms</TableCell><TableCell>{formatSize(row.size)}</TableCell>{layout.trailingWidth > 0 && <TableCell className="capture-table-fill" aria-hidden="true" />}</TableRow>; })}
+            <TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>{row.state === "failed" ? "!" : "●"}</span></TableCell>
+            {renderCaptureCells(row, pattern)}{layout.trailingWidth > 0 && <TableCell className="capture-table-fill" aria-hidden="true" />}</TableRow>; })}
           {items.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={tableColumnCount} style={{ height: virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0), padding: 0, border: 0 }} /></TableRow>}
         </TableBody></Table>
         {rows.length === 0 && <div className="capture-empty"><Activity size={28} /><strong>{list.error ? "捕获列表加载失败" : filters.favorites ? "没有收藏的捕获" : (list.data?.length ?? 0) > 0 ? "没有匹配的捕获" : "等待捕获请求"}</strong><p>{list.error ? captureError(list.error) : status.running ? status.systemProxy ? "系统代理已接管，等待应用发送请求。" : `代理地址 ${status.address}` : interfaces.error ? captureError(interfaces.error) : "启动捕获以查看请求"}</p></div>}
