@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
-import { Cable, Braces, Eye, PanelsTopLeft, ListTree, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, Link2, Palette, Pencil, Play, Plug, Plus, RefreshCw, Search, Star, X, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
+import { Cable, Braces, Eye, PanelsTopLeft, ListTree, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, FolderOpen, Link2, Palette, Pencil, Play, Plug, Plus, RefreshCw, Search, Star, X, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuTrigger } from "../../components/ui";
 import { commands, type DatabaseConnectionView, type DatabaseObjectKind, type DatabaseObjectPage } from "../../lib/ipc/bindings";
@@ -313,7 +313,7 @@ export function ObjectBrowser(props: Props) {
     if (entry.kind === "favorites") return <button type="button" className="database-navigation__menu feature-sidebar-menu database-navigation__favorites" data-kind="favorites" aria-expanded={favoritesExpanded} onClick={(event) => { event.stopPropagation(); setFavoritesExpanded((value) => !value); }}><Star size={19} /><span>收藏夹</span><ChevronRight className="database-tree__chevron" size={12} data-expanded={favoritesExpanded} /></button>;
     const { connectionId, database, schema, table } = entry.target;
     const connection = connections.find((value) => value.id === connectionId);
-    const Icon = entry.kind === "connection" ? Plug : entry.kind === "database" ? Database : entry.kind === "schema" ? Folder : entry.objectKind === "functions" ? Braces : entry.objectKind === "views" ? PanelsTopLeft : entry.objectKind === "indexes" ? ListTree : entry.kind === "tables" || entry.kind === "table" || entry.objectKind === "collections" ? Table2 : entry.objectKind === "foreignKeys" ? Link2 : Columns3;
+    const Icon = entry.kind === "connection" ? Plug : entry.kind === "database" ? Database : entry.kind === "schema" ? (expandedKeys.includes(entry.key) ? FolderOpen : Folder) : entry.objectKind === "functions" ? Braces : entry.objectKind === "views" ? PanelsTopLeft : entry.objectKind === "indexes" ? ListTree : entry.kind === "tables" || entry.kind === "table" || entry.objectKind === "collections" ? Table2 : entry.objectKind === "foreignKeys" ? Link2 : Columns3;
     const preferenceKey = database ? databasePreferenceKey(connectionId, database, schema, table) : null;
     const favorite = entry.kind === "database" && preferenceKey !== null && preferences.favorites.includes(preferenceKey);
     const objectCount = entry.kind === "tables" && entry.objectKind ? pages[cacheId(entry.target, entry.objectKind)]?.page.total : null;

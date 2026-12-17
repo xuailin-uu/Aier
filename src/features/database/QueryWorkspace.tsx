@@ -1,3 +1,5 @@
+import { useEditorPanes } from "../../components/editors/EditorPanes";
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
@@ -21,7 +23,7 @@ import { formatSql } from "./format-sql";
 import { DatabaseCommandLine } from "./DatabaseCommandLine";
 
 const SqlEditor = lazy(() => import("../../components/editors/TextCodeEditor").then((module) => ({ default: module.TextCodeEditor })));
-type Tab = { id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number; view?: boolean; objectStatement?: boolean };
+type Tab = { history?: { undo: boolean; redo: boolean }; searchOpen?: boolean; id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number; view?: boolean; objectStatement?: boolean };
 type CommandLineTab = { id: string; title: string; connectionId: string; database: string | null; commandLine: true };
 type DesignTab = { id: string; title: string; connectionId: string; database: string; schema: string | null; table: string; category: TableDesignCategory; engine: DatabaseConnectionView["config"]["engine"] };
 type Handle = { sessionId: string | null; taskId: string | null; generation: number; stopping: boolean; cancelRequested: boolean; opened: Promise<DatabaseSessionView> | null; submitted: Promise<string> | null; streamRejected: boolean; finish: () => void };
@@ -57,10 +59,9 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     const observer = new ResizeObserver(measure); observer.observe(header); measure();
     return () => observer.disconnect();
   }, []);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [editorHistory, setEditorHistory] = useState({ undo: false, redo: false });
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [designTabs, setDesignTabs] = useState<DesignTab[]>([]);
+  useWorkspaceLease("/database", tabs.length > 0 || designTabs.length > 0 || commandLineTabs.length > 0);
   const designTabsRef = useRef(designTabs); designTabsRef.current = designTabs;
   const designStates = useRef(new Map<string, TableDesignState>());
   const tabsRef = useRef(tabs); tabsRef.current = tabs;
@@ -77,6 +78,9 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   const mounted = useRef(false);
   const nextTitle = useRef(1);
   const tab = tabs.find((value) => value.id === selected) ?? null;
+  const editorHistory = tab?.history ?? { undo: false, redo: false };
+  const searchOpen = !!tab?.searchOpen;
+  const sqlPanes = useEditorPanes(tabs.filter(item => !item.table).map(item => item.id), tab && !tab.table ? tab.id : "", setSelected);
   const commandLineTab = commandLineTabs.find((value) => value.id === selected);
   const designTab = designTabs.find((value) => value.id === selected);
   const connection = connections.find((value) => value.id === tab?.connectionId);
@@ -445,6 +449,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
           <button type="button" className="button button--primary" aria-label="新建查询" onClick={() => open()}>新建查询</button>
           </div>
           <div className="database-query-toolbar__editor" role="group" aria-label="SQL 编辑器操作">
+            {sqlPanes.actions}
             <button type="button" className="icon-button" title="撤销" aria-label="撤销 SQL 编辑" disabled={!editorHistory.undo} onClick={() => editor.current?.undo()}><Undo2 size={16} /></button>
             <button type="button" className="icon-button" title="重做" aria-label="重做 SQL 编辑" disabled={!editorHistory.redo} onClick={() => editor.current?.redo()}><Redo2 size={16} /></button>
             <button type="button" className="icon-button" title="SQL 美化" aria-label="SQL 美化" aria-busy={formatting} disabled={formatting || !tab.sql.trim()} onClick={() => { void beautifySql(); }}>{formatting ? <LoaderCircle className="is-spinning" size={16} /> : <WandSparkles size={16} />}</button>
@@ -456,7 +461,20 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
         {tab.table ? <TableDataView key={tab.id} id={tab.id} result={data} drafts={drafts.current} offset={tab.offset} pageSize={tab.pageSize ?? 200} canNewQuery={true} onNewQuery={() => open(tab.database ?? undefined, undefined, tab.schema ?? undefined, tab.connectionId)} active={active} onAutoRefresh={async () => { const status = client.getQueryData<DatabaseTransactionStatus>(statusKey(tab.id)); if (status?.state === "active" || status?.mode === "manual") return true; if (!cellEditing.current && !drafts.current.isDirty(tab.id) && !results.current.entries.get(tab.id)?.busy && !handles.current.get(tab.id)?.stopping) await run(tab.id, undefined, false, undefined, { type: "browse" }); return results.current.entries.get(tab.id)?.summary?.outcome === "completed"; }} onCommit={transactionActive ? () => { void controlTransaction(tab.id, "commit"); } : undefined} onRollback={transactionActive ? () => { void controlTransaction(tab.id, "rollback"); } : undefined} disabled={!!pending || connection?.state !== "connected" || !protection.closeReady} onChange={repaint} onRefresh={(offset, pageSize) => refreshTable(tab.id, offset, pageSize)} onSave={() => saveTable(tab.id)} onCancel={() => setConfirmation({ title: "放弃未保存修改", description: "放弃当前表的全部未保存修改？已写入事务的变更仍需通过事务回滚撤销。", label: "放弃修改", destructive: true, action: async () => { drafts.current.clear(tab.id); repaint(); } })} onEditing={(editing) => { cellEditing.current = editing; }} onPreview={async (identity, column) => {
           await run(tab.id, undefined, false, undefined, { type: "preview", identity, column });
           return results.current.entries.get(tab.id)?.preview ?? null;
-        }} onClearPreview={() => { results.current.clearPreview(tab.id); }} /> : <ResizablePanelGroup orientation="vertical"><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><Suspense fallback={<span className="database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}><SqlEditor ref={editor} onSearchOpenChange={setSearchOpen} appearance="document" showHistoryInMenu={false} onHistoryChange={(undo, redo) => setEditorHistory({ undo, redo })} maxLength={1024 * 1024} historyDepth={8} onLimitExceeded={() => toast.warning("内容过长，请缩小 SQL。")} key={tab.id} ariaLabel="SQL 编辑器" fileName="query.sql" initialValue={tab.sql} onChange={(sql) => patchTab(tab.id, { sql })} onSave={() => undefined} onExecute={() => { void run(tab.id); }} onExecuteSelection={(sql) => { void run(tab.id, undefined, false, undefined, undefined, sql); }} onMetricsChange={setMetrics} /></Suspense></ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><QueryResultsView key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}
+        }} onClearPreview={() => { results.current.clearPreview(tab.id); }} /> : <ResizablePanelGroup orientation="vertical"><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px">{sqlPanes.render(id => {
+            const query = tabs.find(item => item.id === id);
+            if (!query) return null;
+            const focused = id === tab.id;
+            return <Suspense fallback={<span className="database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}>
+              <SqlEditor ref={focused ? editor : null} key={id} ariaLabel="SQL 编辑器" fileName="query.sql" initialValue={query.sql}
+                onSearchOpenChange={searchOpen => patchTab(id, { searchOpen })} appearance="document" showHistoryInMenu={false}
+                onHistoryChange={(undo, redo) => patchTab(id, { history: { undo, redo } })}
+                maxLength={1024 * 1024} historyDepth={8} onLimitExceeded={() => toast.warning("内容过长，请缩小 SQL。")}
+                onChange={sql => patchTab(id, { sql })} onSave={() => undefined} onExecute={() => { void run(id); }}
+                onExecuteSelection={sql => { void run(id, undefined, false, undefined, undefined, sql); }}
+                onMetricsChange={metrics => { if (focused) setMetrics(metrics); }} />
+            </Suspense>;
+          })}</ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><QueryResultsView key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}
       </Tabs.Content>}
       {commandLineTabs.map((item) => {
         const target = connections.find((value) => value.id === item.connectionId);
