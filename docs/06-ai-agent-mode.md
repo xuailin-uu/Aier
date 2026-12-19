@@ -147,6 +147,8 @@ Windows 已安装并可用的 ego-browser 支持 `skills` 的 `browse` 操作。
 
 用户选定的项目目录和会话操作目录默认可信，分别映射到 `/project` 和 `/external`。Agent 可以在任务要求的范围内创建、编辑、移动、重命名和删除普通文件及目录，文本和二进制文件采用相同的路径校验。已有的显式只读项目配置继续生效。宿主保护项目标记，拒绝越界路径、重解析点和多链接文件。`/work` 保存本轮交付物。
 
+依据《技术参考》第 14 节与《常见生产实践》第 3 节，Rust 负责启动任务，WSL 监督进程在 systemd 切换身份前定位当前发行版中的 Node、pnpm、rustup 及已安装 Linux 工具链。只读挂载程序和工具链，临时 Rust 配置仅沿用已安装的默认工具链名。项目快照含 `rust-toolchain.toml` 时由 rustup 选择项目指定版本，禁用自动安装。宿主的 Cargo 凭据、用户配置和缓存目录不随工具链导入。快照可能没有完整锁文件和依赖树，工具可执行与完整工程可构建需分别验证。离线回归覆盖只读快照运行 pnpm 无依赖脚本、Cargo 编译执行和写保护。
+
 `execute` 可执行 Shell 命令、`python3 -c` 和 `node -e`。独立的 `run_script` 接受解释器、脚本虚拟绝对路径和参数数组，由解释器直接执行文件。默认的 `execute({command})` 和 `run_script` 从当前任务副本启动 WSL 2 沙盒。Python 来自发行版。Node.js 支持发行版的系统安装和当前 WSL 用户通过 nvm 安装的项目锁定版本 24.18.0。命令共享 WSL 的网络，可访问 WSL 能到达的公网、内网和回环服务。宿主以只读方式提供域名解析配置和系统 CA 证书包，供 curl、wget 和 Python 等命令解析域名与校验 HTTPS。文件系统与进程仍使用独立的命名空间。项目命令的 `/tmp` 单独限额 64 MiB、4,096 个 inode，依赖和缓存随调用释放。启动检查应在同一次调用中安装临时依赖、启动服务、探测回环地址并结束服务。
 
 Windows 桌面的可写 Agent 会话使用同一个 `execute` 工具选择解释器。省略 `runtime` 或指定 `wsl-bash` 沿用原来的 Bash、工作目录和写回语义。指定 `windows-cmd`、`windows-powershell`（Windows PowerShell 5.1）或 `windows-pwsh`（PowerShell 7）时，Rust 在宿主查询该解释器。命令正文使用目标解释器的语法，例如 `{"runtime":"windows-cmd","command":"ver"}`。CMD 使用原生单行 `/C` 语义，支持管道、重定向、命令组合和调用批处理文件。PowerShell 支持多行脚本。Windows 可选参数 `cwd` 接受本地盘目录，`timeoutMs` 默认为 10000，上限为 60000。不可用的解释器会返回错误。

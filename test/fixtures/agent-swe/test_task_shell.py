@@ -68,6 +68,36 @@ class TaskShell(unittest.TestCase):
         linked = run("ln -s /inputs/project-files.json /tmp/project-operations.json", project=True)
         self.assertEqual(linked["error"], "ai.task_file_operation_invalid")
 
+    @unittest.skipUnless((Path.home() / ".cargo/bin/rustup").is_file() and
+                         (Path.home() / ".nvm/versions/node/v24.18.0/lib/node_modules/pnpm/bin/pnpm.mjs").is_file(),
+                         "requires the WSL development toolchains")
+    def test_offline_toolchains_in_readonly_snapshot(self):
+        sources = {
+            "package.json": '{"packageManager":"pnpm@11.14.0","scripts":{"check":"node -v"}}',
+            "rust-toolchain.toml": '[toolchain]\nchannel = "1.97.1"\n',
+            "Cargo.toml": '[package]\nname="probe"\nversion="0.1.0"\nedition="2024"\n',
+            "src/main.rs": 'fn main() { println!("rust-ok"); }',
+        }
+        files = {"/project/" + name: base64.b64encode(data.encode()).decode() for name, data in sources.items()}
+        result = run("""
+            set -eu
+            test ! -e /root/.cargo && test ! -e /root/.nvm
+            test ! -w /opt/pnpm/bin/pnpm.mjs
+            test ! -w "$(rustc --print sysroot)/bin/rustc"
+            test "$CARGO_HOME" = /tmp/cargo
+            pnpm --version
+            pnpm_config_verify_deps_before_run=false pnpm run check
+            cargo --version
+            rustc --version
+            cp -r /project /tmp/check
+            cd /tmp/check
+            cargo run --offline --quiet -j1
+        """, project=True, files=files, network=False, verify=True, timeoutMs=15000)
+        self.assertEqual(result["exitCode"], 0, result)
+        for line in ("11.14.0", "v24.18.0", "cargo 1.97.1", "rustc 1.97.1", "rust-ok"):
+            self.assertIn(line, result["stdout"])
+        self.assertEqual(result["files"], files)
+
     def test_scoped_mounts(self):
         self.assertEqual(run("test ! -e /mnt/wsl && test ! -e /etc/passwd && test ! -e /init && ! touch /project/forbidden")["exitCode"],0)
 

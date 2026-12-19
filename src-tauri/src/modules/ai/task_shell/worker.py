@@ -28,24 +28,86 @@ def emit_log(stream, chunk, skill, logs, overflow):
             logs[stream].extend(chunk)
 
 
+def tool_bindings(home):
+    # Only fixed Linux installation paths. Never interpolate a project path, command,
+    # environment value or unvalidated symlink into a systemd mount specification.
+    result = []
+
+    def bind(source, name):
+        if (not re.fullmatch(r"/[a-zA-Z0-9_./+-]+", str(source))
+                or not source.exists() or source.resolve() != source):
+            return False
+        result.extend(["-p", f"BindReadOnlyPaths={source}:/run/tools-desktop-{name}"])
+        return True
+
+    nvm = home / ".nvm/versions/node/v24.18.0"
+    for prefix in (nvm, Path("/usr/local"), Path("/usr")):
+        binary = prefix / "bin/node"
+        if binary.is_file() and os.access(binary, os.X_OK) and bind(binary, "node"):
+            break
+    for prefix in (nvm, Path("/usr/local"), Path("/usr")):
+        package = prefix / "lib/node_modules/pnpm"
+        if (package / "bin/pnpm.mjs").is_file() and bind(package, "pnpm"):
+            break
+    rustup = home / ".cargo/bin/rustup"
+    installed = home / ".rustup/toolchains"
+    if rustup.is_file() and installed.is_dir() and bind(rustup, "rustup"):
+        available = set()
+        for toolchain in installed.iterdir():
+            if (re.fullmatch(r"(?:stable|beta|nightly|[0-9]+[.][0-9]+(?:[.][0-9]+)?)(?:-[0-9-]+)?-[a-z0-9_]+-unknown-linux-(?:gnu|musl)", toolchain.name)
+                    and (toolchain / "bin/rustc").is_file() and bind(toolchain, "rust-" + toolchain.name)):
+                available.add(toolchain.name)
+        # Extract only the default name. Do not expose overrides or host Cargo credentials.
+        settings = home / ".rustup/settings.toml"
+        if settings.is_file() and settings.resolve() == settings:
+            match = re.search(r'^default_toolchain = "([a-z0-9_.-]+)"$', settings.read_text(errors="replace"), re.M)
+            if match and match[1] in available:
+                result.extend(["--setenv=TOOLS_DESKTOP_RUST_DEFAULT=" + match[1]])
+    return result
+
+
+def tool_mounts(scratch):
+    mounts = []
+    # Keep the compiler at its /usr/bin location so it can find GCC plugins.
+    cc = Path("/etc/alternatives/cc").resolve()
+    if cc.parent == Path("/usr/bin") and cc.is_file():
+        mounts.extend(["--symlink", str(cc), "/etc/alternatives/cc"])
+    if Path("/run/tools-desktop-node").is_file():
+        mounts.extend(["--ro-bind", "/run/tools-desktop-node", "/usr/local/bin/node",
+                       "--symlink", "node", "/usr/local/bin/nodejs",
+                       "--ro-bind-try", "/usr/share/nodejs", "/usr/share/nodejs"])
+        if Path("/run/tools-desktop-pnpm").is_dir():
+            mounts.extend(["--ro-bind", "/run/tools-desktop-pnpm", "/opt/pnpm",
+                           "--symlink", "/opt/pnpm/bin/pnpm.mjs", "/usr/local/bin/pnpm"])
+    if Path("/run/tools-desktop-rustup").is_file():
+        root = scratch / "rustup"
+        root.mkdir()
+        default = os.environ.get("TOOLS_DESKTOP_RUST_DEFAULT", "")
+        if re.fullmatch(r"[a-z0-9_.-]+", default):
+            (root / "settings.toml").write_text(f'version = "12"\ndefault_toolchain = "{default}"\n')
+        mounts.extend(["--ro-bind", "/run/tools-desktop-rustup", "/usr/local/bin/rustup",
+                       "--setenv", "RUSTUP_HOME", "/tmp/rustup",
+                       "--setenv", "RUSTUP_AUTO_INSTALL", "0",
+                       "--setenv", "CARGO_HOME", "/tmp/cargo"])
+        for source in Path("/run").glob("tools-desktop-rust-*"):
+            name = source.name.removeprefix("tools-desktop-rust-")
+            mounts.extend(["--ro-bind", str(source), "/tmp/rustup/toolchains/" + name])
+        for proxy in ("cargo", "rustc", "rustdoc", "rustfmt", "cargo-fmt", "cargo-clippy", "clippy-driver"):
+            mounts.extend(["--symlink", "rustup", "/usr/local/bin/" + proxy])
+    return mounts
+
+
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
     service_seconds = int(sys.argv.pop())
     if not 1 <= service_seconds <= 63:
         raise ValueError("service deadline")
     manager = ["--user"] if os.geteuid() else ["-p", "DynamicUser=yes"]
-    # Resolve the caller's WSL installation before systemd switches to DynamicUser.
-    # Only the Linux executable is mounted into the unit, never the nvm home.
-    node_bind = []
-    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    for binary in (Path("/usr/bin/node"), Path("/usr/local/bin/node"),
-                   home / ".nvm/versions/node/v24.18.0/bin/node"):
-        if binary.is_file() and os.access(binary, os.X_OK) and ":" not in str(binary):
-            node_bind = ["-p", f"BindReadOnlyPaths={binary}:/run/tools-desktop-node"]
-            break
+    # Discover tools before DynamicUser loses access to the caller's home.
+    bindings = tool_bindings(Path(pwd.getpwuid(os.getuid()).pw_dir))
     args = ["/usr/bin/systemd-run", *manager, "--quiet", "--pipe", "--wait",
             "--collect", "--service-type=exec", "-p", "TasksMax=32",
-            *node_bind,
+            *bindings,
             "-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%",
             "-p", f"RuntimeMaxSec={service_seconds}", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
             "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
@@ -180,11 +242,7 @@ def command(request):
     else:
         for letter, source in drive_mounts().items():
             drives.extend(["--ro-bind", source, "/mnt/" + letter])
-    node = []
-    if Path("/run/tools-desktop-node").is_file():
-        node = ["--ro-bind", "/run/tools-desktop-node", "/usr/local/bin/node",
-                "--symlink", "node", "/usr/local/bin/nodejs",
-                "--ro-bind-try", "/usr/share/nodejs", "/usr/share/nodejs"]
+    tools = tool_mounts(scratch)
     # Apply user values after defaults. Skill-specific bindings below stay authoritative.
     environment = []
     for key, value in request.get("environment", {}).items():
@@ -208,7 +266,7 @@ def command(request):
             "--dev-bind", "/dev/urandom", "/dev/urandom",
             "--symlink", "/proc/self/fd", "/dev/fd", "--symlink", "/proc/self/fd/0", "/dev/stdin",
             "--symlink", "/proc/self/fd/1", "/dev/stdout", "--symlink", "/proc/self/fd/2", "/dev/stderr",
-            "--ro-bind", str(helper), "/usr/local/bin/wslpath", *node,
+            "--ro-bind", str(helper), "/usr/local/bin/wslpath", *tools,
             "--symlink", "/usr/bin/python3", "/usr/local/bin/python",
             *skill_mount, "--remount-ro", "/", "--chdir", working_dir]
     download = request.get("download")
@@ -219,7 +277,7 @@ def command(request):
         args.extend(["/usr/bin/python3", "-I", "/inputs/drive_files.py", "glob", json.dumps(lookup)])
     elif isinstance(request["command"], dict):
         script = request["command"]
-        if script["runtime"] == "node" and not node:
+        if script["runtime"] == "node" and not Path("/run/tools-desktop-node").is_file():
             return {"error": "ai.task_runtime_unavailable", "exitCode": None, "stdout": "",
                     "stderr": "Node.js is unavailable in this WSL distribution."}
         program = {"python": "/usr/bin/python3", "node": "/usr/local/bin/node", "bash": "/bin/bash"}[script["runtime"]]
