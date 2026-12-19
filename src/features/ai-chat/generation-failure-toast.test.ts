@@ -67,6 +67,7 @@ describe("AI 文本生成失败 Toast", () => {
   });
 
   it("分别展示模型等待、运行时中断和工具待核对", () => {
+    expect(messageFailureReason("ai.agent_todos_pending", null)).toBe("Agent 任务尚未完成");
     expect(messageFailureReason("ai.agent_model_timeout", null)).toBe("模型响应超时");
     expect(messageFailureReason("ai.agent_process_lost", null)).toBe("Agent 运行时中断");
     expect(messageFailureReason("ai.agent_operation_uncertain", null)).toBe("工具执行结果待核对");

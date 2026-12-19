@@ -4336,8 +4336,18 @@ impl AiChatService {
                     },
                     trimmed_turns,
                 };
-                let mut todos = active.todos.lock().clone();
-                super::agent::AgentTodo::settle(&mut todos);
+                let todos = active.todos.lock().clone();
+                if todos
+                    .iter()
+                    .any(|item| item.status != super::agent::TodoStatus::Completed)
+                {
+                    self.finish_failed_generation(
+                        &active,
+                        super::agent::runtime_error("ai.agent_todos_pending"),
+                    )
+                    .await;
+                    return;
+                }
                 let completion = self.complete_assistant(
                     &active.task.assistant_message_id,
                     &result.text,

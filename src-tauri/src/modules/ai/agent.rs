@@ -2726,7 +2726,7 @@ pub(super) fn step_error(
     error
 }
 
-fn runtime_error(code: &str) -> AppErrorDto {
+pub(super) fn runtime_error(code: &str) -> AppErrorDto {
     let (code, message) = match code {
         "ai.agent_checkpoint_missing" => ("ai.agent_checkpoint_missing", "缺少本轮已提交的检查点"),
         "ai.agent_checkpoint_invalid" => ("ai.agent_checkpoint_invalid", "检查点格式或版本不兼容"),
@@ -2778,6 +2778,10 @@ fn runtime_error(code: &str) -> AppErrorDto {
         "ai.agent_command_network_interrupted" => (
             "ai.agent_command_network_interrupted",
             "命令因网络连接中断而停止，请核对已执行的操作后再继续",
+        ),
+        "ai.agent_todos_pending" => (
+            "ai.agent_todos_pending",
+            "仍有未完成的待办事项，已保留当前进度和回复",
         ),
         "ai.agent_no_new_evidence" => (
             "ai.agent_no_new_evidence",
@@ -3043,6 +3047,7 @@ mod runtime_path_tests {
             "ai.agent_tool_result_too_large",
             "ai.agent_protocol_error",
             "ai.agent_empty_response",
+            "ai.agent_todos_pending",
             "ai.agent_output_limit",
             "ai.agent_missing_end",
             "ai.agent_continuation_mismatch",

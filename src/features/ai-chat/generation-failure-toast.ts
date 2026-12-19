@@ -75,6 +75,7 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_command_network_interrupted": "命令的网络连接中断",
   "ai.agent_dependency_timeout": "等待网络服务恢复超时",
   "ai.agent_artifact_invalid": "产物未通过校验",
+  "ai.agent_todos_pending": "Agent 任务尚未完成",
   "ai.agent_no_new_evidence": "重复读取未获得新证据",
   "web_search.network_failed": "无法连接联网搜索服务",
   "web_search.timeout": "联网搜索请求超时",

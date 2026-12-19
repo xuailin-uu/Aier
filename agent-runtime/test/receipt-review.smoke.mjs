@@ -21,3 +21,11 @@ test("stale, incomplete, repeated and unverified work remains pending",()=>{
     assert.equal(review.take("key",list,kind==="user"?"new":"user"),undefined,kind);
   }
 });
+
+test("a background receipt cannot skip an earlier open item",()=>{
+  const review=new ReceiptReview();
+  const list=[...items,{content:"next",status:"pending"}];
+  review.bind("call",list,"next","user");
+  review.check("call","key",1);
+  assert.equal(review.take("key",list,"user"),undefined);
+});

@@ -32,7 +32,7 @@ test("a killed graph resumes the committed tool call and a finished checkpoint p
   const name = "mcp__fixture__record";
   const todos = [{ content: "核对 D17", status: "in_progress" }, { content: "人工确认 D18", status: "pending" }];
   const reviewedTodos = [{ ...todos[0], status: "completed" }, todos[1]];
-  const answer = "D17 保留 30 天。D18 待人工确认。";
+  const answer = "D17 保留 30 天。D18 已确认。";
   const server = await provider((request, n) => {
     if (n === 1) return sse("chatCompletions", { calls: [{ id: "plan", name: "write_todos", args: { todos } }] });
     if (n === 2) return sse("chatCompletions", { calls: [{ id: "record-a", name, args: { value: 17 } }] });
@@ -43,6 +43,24 @@ test("a killed graph resumes the committed tool call and a finished checkpoint p
     if (n === 4) {
       assert.match(request.body.messages.at(-1).content, /Reconcile the open todo list/);
       return sse("chatCompletions", { calls: [{ id: "review-todos", name: "write_todos", args: { todos: reviewedTodos } }] });
+    }
+    if (n === 6) {
+      assert.match(request.body.messages.at(-1).content, /Continue step 2/);
+      return sse("chatCompletions", { text: answer });
+    }
+    if (n === 7) {
+      assert.equal(request.body.tool_choice, "required");
+      return sse("chatCompletions", { calls: [{ id: "confirm", name: "ask_user_question", args: {
+        questions: [{ question: "D18 保留多久？", options: [
+          { label: "十天", description: "保留十天" }, { label: "三十天", description: "保留三十天" },
+        ], recommendedIndex: 0 }],
+      } }] });
+    }
+    if (n === 8) {
+      assert.match(request.body.messages.at(-1).content, /十天/);
+      return sse("chatCompletions", { calls: [{ id: "finish", name: "write_todos", args: {
+        todos: todos.map(item => ({ ...item, status: "completed" })),
+      } }] });
     }
     return sse("chatCompletions", { text: answer });
   });
@@ -55,6 +73,7 @@ test("a killed graph resumes the committed tool call and a finished checkpoint p
     return runSidecar(config(server.url, { session: { thread, resume }, mcpTools: [toolDef(name)] }), {
       onSpawn(child) { pid = child; }, expectCrash: !!interruptAt,
       frame(event, { write }) {
+        if (event.type === "questionRequest") write({questionResult:{id:event.id,output:"十天",isError:false}});
         if (event.type === "mcpRequest") {
           if (!receipts.has(event.callId)) { effects++; receipts.set(event.callId, "D17:30"); }
           if (interruptAt === "record") { process.kill(pid, "SIGKILL"); return; }
@@ -84,9 +103,9 @@ test("a killed graph resumes the committed tool call and a finished checkpoint p
   assert.equal(resumed.frames.filter(event => event.type === "textSnapshot").at(-1)?.text, answer);
   assert.equal(effects, 1);
   const finished = await attempt(true);
-  assert.equal(finished.frames.at(-1).type, "done", JSON.stringify(finished.frames.slice(-3)));
+  assert.equal(finished.frames.at(-1).type, "done");
   assert.equal(finished.frames.filter(event => event.type === "textSnapshot").at(-1)?.text, answer);
-  assert.equal(server.requests.length, 5);
+  assert.equal(server.requests.length, 9);
 });
 
 const tools = [{ type: "web_search" }, { type: "image_generation" }];

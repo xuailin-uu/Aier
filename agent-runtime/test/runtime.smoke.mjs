@@ -535,7 +535,7 @@ test("an early final draft gives the Agent one more chance to finish and update 
   assert.equal(server.requests.length, 4);
 });
 
-test("a failed todo reconciliation keeps a usable answer and does not complete blocked work", async t => {
+test("failed reconciliation preserves the draft and surfaces the provider error", async t => {
   const plan = [{ content: "浏览器验收", status: "pending" }];
   const partial = "接口已核验，浏览器验收仍待处理。";
   const server = await provider((_request, step) => {
@@ -546,7 +546,7 @@ test("a failed todo reconciliation keeps a usable answer and does not complete b
   t.after(() => server.close());
 
   const { frames, text } = await runSidecar(config(server.url));
-  assert.equal(frames.at(-1)?.type, "done");
+  assert.deepEqual(frames.at(-1), { type: "error", code: "ai.request_rejected" });
   assert.equal(text, partial);
   assert.deepEqual(frames.filter(frame => frame.type === "todoSnapshot").map(frame => frame.todos), [plan]);
   assert.equal(server.requests.length, 3);
@@ -555,8 +555,8 @@ test("a failed todo reconciliation keeps a usable answer and does not complete b
 test("committed main graph TODOs replace the whole list and completion still waits for text", async t => {
   const list = ["配置", "说明", "记录"].map(content => ({ content, status: "pending" }));
   const one = list.map((item, index) => index === 0 ? { ...item, status: "completed" } : item);
-  const four = [...one, { content: "例外", status: "in_progress" }];
-  const updates = [list, one, one, four, four.map(item => ({ ...item, status: "completed" }))];
+  const four = [...one, { content: "例外", status: "pending" }];
+  const updates = [list, one, four, four.map(item => ({ ...item, status: "completed" }))];
   const server = await provider((_req, n) => sse("chatCompletions", n <= updates.length
     ? { calls: [{ id: "plan-" + n, name: "write_todos", args: { todos: updates[n - 1] } }] }
     : { text: "K-23" }));
@@ -623,3 +623,102 @@ test("SKIP keeps directory rules without reading memory or sharing attachment te
   assert.ok(JSON.stringify(server.requests[1].body).includes("directory-rule-fixture"));
   assert.ok(!result.frames.some(e => e.request?.op === "memorySnapshot"));
 });
+
+test("successive early drafts resume the first open step and reject skipped or replaced todos", async t => {
+  const first = {content:"核对",status:"in_progress"};
+  const second = {content:"验证",status:"pending"};
+  const done = item => ({...item,status:"completed"});
+  const plan = (id,...todos) => ({calls:[{id,name:"write_todos",args:{todos}}]});
+  const sequence = [
+    plan("begin",first,second),
+    plan("skip",first,done(second)),
+    plan("swap",second,{...first,status:"pending"}),
+    { calls: [{ id: "evidence", name: "current_datetime", args: { timezone: "UTC" } }] },
+    plan("drop",done(first)),
+    {text:"过早结束"},
+    plan("next",done(first),{...second,status:"in_progress"}),
+    {text:"再次提前结束"},
+    plan("finish",done(first),done(second)),
+    {text:"验证完成"},
+  ];
+  const server = await provider((_,n) => sse("chatCompletions", sequence[n-1]));
+  t.after(() => server.close());
+  const {frames,text} = await runSidecar(config(server.url));
+  assert.equal(frames.at(-1).type,"done",JSON.stringify(frames.slice(-3)));
+  assert.equal(text,"验证完成");
+  assert.deepEqual(frames.filter(f=>f.type==="todoSnapshot").map(f=>f.todos),
+    [sequence[0],sequence[6],sequence[8]].map(step=>step.calls[0].args.todos));
+  assert.match(server.requests[6].body.messages.at(-1).content,/Continue step 1/);
+  assert.match(server.requests[8].body.messages.at(-1).content,/Continue step 2/);
+});
+
+test("two of five verified steps cannot produce a successful terminal frame", async t => {
+  const todos = ["写回","回读","Vitest","Cargo","桌面"].map((content,i)=>({content,status:i<2?"completed":"pending"}));
+  const server = await provider((_,n) => sse("chatCompletions",n===1
+    ? {calls:[{id:"plan",name:"write_todos",args:{todos}}]}
+    : {text:n===2?"提前结束":"工具链不可用，剩余三项未验证"}));
+  t.after(() => server.close());
+  const {frames,text} = await runSidecar(config(server.url,{runtimeParameters:{TOOL_CORRECTIONS:1}}));
+  assert.equal(server.requests.length,4);
+  assert.ok(server.requests.slice(1).every(req=>req.body.tool_choice==="required"));
+  assert.deepEqual(frames.at(-1),{type:"error",code:"ai.agent_todos_pending"});
+  assert.equal(text,"工具链不可用，剩余三项未验证");
+  assert.ok(!frames.some(f=>f.type==="done"));
+});
+
+test("reconciliation can do real work before another check of the same open step", async t => {
+  const plan = status => ({ calls: [{ id: status, name: "write_todos",
+    args: { todos: [{ content: "核对 UTC 时间", status }] } }] });
+  const server = await provider((request, n) => {
+    if (n === 1) return sse("chatCompletions", plan("in_progress"));
+    if (n === 3) return sse("chatCompletions", { calls: [
+      { id: "clock", name: "current_datetime", args: { timezone: "UTC" } },
+    ] });
+    if (n === 4) assert.equal(request.body.messages.at(-1).tool_call_id, "clock");
+    if (n === 5) {
+      assert.match(request.body.messages.at(-1).content, /Continue step 1/);
+      return sse("chatCompletions", plan("completed"));
+    }
+    return sse("chatCompletions", { text: n === 6 ? "时间已核对" : "提前结束" });
+  });
+  t.after(() => server.close());
+  const { frames, text } = await runSidecar(config(server.url));
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(text, "时间已核对");
+  assert.equal(server.requests.length, 6);
+});
+
+for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
+  test(format + " keeps working from 2/5 through repeated text stops until every tool returns", async t => {
+    const steps = ["写回", "回读", "pnpm", "Cargo", "rustc"];
+    const update = count => ({ calls: [{ id: "plan-" + count, name: "write_todos", args: {
+      todos: steps.map((content, i) => ({ content, status: i < count ? "completed" : "pending" })),
+    } }] });
+    const actions = [update(2)];
+    for (const [i, command] of ["pnpm -v", "cargo -V", "rustc -V"].entries()) {
+      actions.push({ text: "停止草稿" }, { text: "仍想提前结束" },
+        { calls: [{ id: "check-" + i, name: "execute", args: { command } }] }, update(i + 3));
+    }
+    actions.push({ text: "全部核对完成" });
+    const server = await provider((_, n) => sse(format, actions[n - 1]));
+    t.after(() => server.close());
+    const checks = [];
+    const { frames, text } = await runSidecar(config(server.url, { format, contextLimit: 128000 }), {
+      frame(event, { write }) {
+        if (event.type !== "sandboxRequest") return;
+        checks.push(event.callId);
+        write({ sandboxResult: { id: event.id, isError: false,
+          output: JSON.stringify({ output: "verified", exitCode: 0, truncated: false }) } });
+      },
+    });
+    assert.equal(frames.at(-1).type, "done", JSON.stringify(frames.slice(-2)));
+    assert.equal(text, "全部核对完成");
+    assert.deepEqual(checks, ["check-0", "check-1", "check-2"]);
+    assert.deepEqual(frames.filter(f => f.type === "todoSnapshot").map(f =>
+      f.todos.filter(item => item.status === "completed").length), [2, 3, 4, 5]);
+    for (const {body} of server.requests.slice(1, -1)) {
+      assert.deepEqual(body.tool_choice, format === "anthropicMessages" ? { type: "any" } : "required");
+    }
+    assert.notEqual(server.requests.at(-1).body.tool_choice, "required");
+  });
+}

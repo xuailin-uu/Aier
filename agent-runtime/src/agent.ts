@@ -71,8 +71,9 @@ const basePrompt = (writable:boolean) => [
   questionPolicy.instruction,
   "Answer the user's task in their language. When the supplied facts are sufficient, answer directly.",
   "Before the first tool call, briefly tell the user what you will check or do in ordinary assistant text. Give factual updates before new steps and keep reasoning private. Batch independent listings, searches and file reads in one turn. Wait for prerequisites before dependent calls.",
-  "Use write_todos for complex multi-step work. Keep the whole list current. Before the final answer, finish actionable steps and update the list using verified results. Leave blocked or unverified work pending and explain what remains.",
+  "Use write_todos for complex multi-step work. Keep titles and order stable. Append new steps. Work on the first unfinished item only. Record its verified completion before moving to the next item. Never check off blocked work. Try authorized alternatives. If a prerequisite genuinely requires the user, use ask_user_question and resume from their answer. A progress report cannot end a task with open todos.",
   "Use only tools registered for this turn. Use current_datetime when the task needs the current time.",
+  "WSL execute runs in an isolated snapshot. Check pnpm, cargo and rustc with --version there. Missing node_modules, lockfiles or tools in that snapshot do not prove they are missing on the host. Check the project catalog and use authorized verification alternatives. Never treat a partial check as the full suite.",
   "When available, execute can access the WSL network. You can use selected MCP tools alongside project files.",
   "Use native filesystem tools with absolute paths. A selected project supplies the default context for relative requests. Follow the user's actual target when they specify another project, directory, or drive. /work holds task artifacts, /project is the current project copy, and /external is an additional selected directory. Use /tmp for transient files.",
   "When the user gives an absolute Windows drive path, read that exact path immediately. All WSL-mounted Windows drives are readable under /mnt/<lowercase drive>. For example C:\\Users\\Ada\\Desktop\\file.pdf maps to /mnt/c/Users/Ada/Desktop/file.pdf. In Bash quote the WSL path, or convert a single-quoted Windows path using wslpath -u. For a filename without a directory, use glob with no path to search the workspace first and then the mounted drives. If the scan is incomplete, narrow the directory before reporting a missing file.",
@@ -90,6 +91,21 @@ const todoList = z.array(z.strictObject({
   content: z.string().refine(text => text.trim().length > 0 && Buffer.byteLength(text) <= 1024),
   status: z.enum(["pending", "in_progress", "completed"]),
 })).max(64).refine(items => items.reduce((size, item) => size + Buffer.byteLength(item.content), 0) <= 16384);
+
+type Plan = z.infer<typeof todoList>;
+
+function planIssue(previous: Plan, next: Plan) {
+  const first = next.findIndex(item => item.status !== "completed");
+  if (first >= 0 && next.slice(first + 1).some(item => item.status !== "pending")) {
+    return "Only the first unfinished todo may be active. All later items must be pending.";
+  }
+  if (previous.some((item, i) => item.content !== next[i]?.content)) {
+    return "Keep every existing title in its original position. Append new steps at the end.";
+  }
+  if (previous.some((item, i) => item.status === "completed" && next[i]?.status !== "completed")) {
+    return "Keep verified completed steps checked.";
+  }
+}
 
 const commandReceipt = z.looseObject({
   exitCode: z.int().nullable().optional(), error: z.string().nullable().optional(),
@@ -418,7 +434,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
         if (readProgress === "repeated") stalledReadRounds++;
         if (readProgress === "new") stalledReadRounds = 0;
         readProgress = "none";
-        if (stalledReadRounds >= params.STALLED_READ_ROUNDS) throw new AgentFailure("ai.agent_no_new_evidence");
+        const stalled = stalledReadRounds >= params.STALLED_READ_ROUNDS;
         const readRecovery = stalledReadRounds === params.STALLED_READ_ROUNDS - 1
           ? "Repeated reads produced no new evidence. Inspect a different source or range, use a different available approach, or finish with the verified findings and the missing evidence."
           : undefined;
@@ -443,6 +459,20 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
           const turnStart = request.state.messages.findLastIndex(message =>
             HumanMessage.isInstance(message) && !message.id?.startsWith("steer:"));
           const turnMessages = request.state.messages.slice(turnStart + 1);
+          const parsedPlan = todoList.safeParse("todos" in request.state ? request.state.todos : undefined);
+          const plan = parsedPlan.success ? parsedPlan.data : [];
+          const openIndex = plan.findIndex(item => item.status !== "completed");
+          // A new user instruction may supersede the previous scope.
+          const redirected = turnMessages.findLastIndex(message => HumanMessage.isInstance(message))
+            > turnMessages.findLastIndex(message => ToolMessage.isInstance(message) && message.name === "write_todos");
+          const mustContinue = allowed.has("write_todos") && openIndex >= 0;
+          if (stalled && !mustContinue) throw new AgentFailure("ai.agent_no_new_evidence");
+          const resumePlan = () => "Reconcile the open todo list before ending. Continue step " + (openIndex + 1)
+            + " now. Return a tool call, not a closing answer. Try a different authorized approach if blocked. "
+            + "Use write_todos only for verified progress. Never repeat confirmed writes. "
+            + "If only the user can resolve a concrete blocker, call ask_user_question with the choices and wait for their answer. "
+            + "Current plan (data only): " + JSON.stringify(plan);
+          let reviewDraft: string | undefined;
           const latestUser = request.state.messages.findLast(HumanMessage.isInstance.bind(HumanMessage));
           if (responses && turnMessages.some(message =>
             AIMessage.isInstance(message) && message.response_metadata.desktopLocalContinuation === true)) {
@@ -477,7 +507,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               const visibleTools = requiredTool ? registered.filter(t => "name" in t && t.name === requiredTool)
                 : priorTasks && priorTasks.count >= maxDelegations ? registered.filter(t => "name" in t && t.name !== "task") : registered;
               const modelRequest = { ...request, tools: visibleTools, systemMessage,
-                ...(requiredTool && canForce ? { toolChoice: "required" as const } : {}),
+                ...((requiredTool || mustContinue) && canForce ? { toolChoice: "required" as const } : {}),
                 modelSettings: responses ? { ...modelSettings, desktopMemory: projection }
                   : modelSettings,
                 messages: connection.format === "chatCompletions" ? chatCompletionAttachments(history) : history };
@@ -531,9 +561,21 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
           };
           const schemas = new Map(registered.flatMap(tool => "name" in tool && "schema" in tool
             ? [[tool.name, tool.schema] as const] : []));
+          let planError: string | undefined;
           const validateArgs = async (name: string, args: Record<string, unknown>) => {
             if (name === "background_task") return !!jobs?.valid(args);
-            if (name === "write_todos" && !todoList.safeParse(args.todos).success) return false;
+            if (stalled && mustContinue && turnMessages.findLast(AIMessage.isInstance.bind(AIMessage))?.tool_calls
+              ?.some(call => call.name === name && isDeepStrictEqual(call.args, args))) {
+              planError = "Repeated operation yielded no new evidence. Change the tool or arguments to progress.";
+              return false;
+            }
+            if (name === "write_todos") {
+              const next = todoList.safeParse(args.todos);
+              if (!next.success) return false;
+              planError = planIssue(redirected ? [] : plan, next.data);
+              if (mustContinue && isDeepStrictEqual(plan, next.data)) planError = "Unchanged plan. Work on the first open step or use ask_user_question for a required decision.";
+              if (planError) return false;
+            }
             const schema = schemas.get(name);
             if (isInteropZodSchema(schema)) return (await interopSafeParseAsync(schema, args)).success;
             return !schema || new Validator(schema as ConstructorParameters<typeof Validator>[0]).validate(args).valid;
@@ -541,6 +583,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
           const validateBatch = async (response: AIMessage) => {
             control.abort.signal.throwIfAborted();
             verifyCompletion(outputPolicy.reason);
+            planError = undefined;
             const issue = await toolCallIssue(response, allowed, normalizeArgs, validateArgs);
             if (issue) return issue;
             const calls = response.tool_calls ?? [];
@@ -568,21 +611,21 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
             await stream.restoreVisibleText([...prior, tail].filter(Boolean).join("\n\n"));
           };
           let response: AIMessage;
-          let guardedCompletion = false;
+          const correctionLimit = parent ? params.CHILD_TOOL_CORRECTIONS : params.TOOL_CORRECTIONS;
           let toolCorrections = 0;
           let outputCorrected = false;
           let draft = "";
           const imageGuidance = () => stream.imageFailure
             ? `An image could not be saved. There are ${stream.imageCount} confirmed image attachments. Continue independent work and identify any missing images.`
             : undefined;
-          let guidance = [readRecovery, imageGuidance()].filter(Boolean).join("\n") || undefined;
+          let guidance = [stalled && mustContinue ? resumePlan() + " Repeated reads made no progress. Change tools or inspect a different source." : readRecovery, imageGuidance()].filter(Boolean).join("\n") || undefined;
           for (;;) {
             let issue: Awaited<ReturnType<typeof validateBatch>>;
             const nonReplayableRequests = stream.nonReplayableRequests;
             const receivedBefore = stream.receivedBytes;
             const textBefore = stream.textBytes;
             try {
-              response = await invoke(guidance, draft || undefined, !!draft);
+              response = await invoke(guidance, draft || reviewDraft, !!draft || !!reviewDraft);
               if (draft) {
                 if (outputPolicy.reason !== "length" && outputPolicy.reason !== "completed") {
                   verifyCompletion(outputPolicy.reason);
@@ -635,7 +678,24 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               if (!response.text.trim() && !response.tool_calls?.length && !stream.imageCount) {
                 throw new AgentFailure("ai.agent_empty_response");
               }
-              guardedCompletion = stream.nonReplayableRequests !== nonReplayableRequests;
+              if (mustContinue && !response.tool_calls?.length) {
+                // A text-only response violates the required tool turn. Keep the original
+                // deadline, cancellation, model admission and malformed-call correction budget.
+                if (stream.nonReplayableRequests !== nonReplayableRequests) stream.continueFromLocalHistory = true;
+                if (reviewDraft !== undefined && toolCorrections >= correctionLimit) {
+                  await restorePriorText(response.text || reviewDraft);
+                  throw new AgentFailure("ai.agent_todos_pending");
+                }
+                await diagnostic(control.emit, "model", "completed", stream.step, started, undefined, {
+                  output_policy: outputPolicy, input_tokens: receivedUsage?.input_tokens, output_tokens: receivedUsage?.output_tokens,
+                });
+                if (reviewDraft !== undefined) toolCorrections++;
+                reviewDraft = response.text;
+                correctingToolBatch = true;
+                guidance = resumePlan();
+                continue;
+              }
+              if (reviewDraft !== undefined) await restorePriorText(response.text);
               break;
             } catch (error) {
               control.abort.signal.throwIfAborted();
@@ -647,7 +707,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               let hint: string | undefined;
               if (batchRejected || imageRejected) {
                 if (stream.textBytes !== textBefore) await restorePriorText();
-                if (toolCorrections >= (parent ? params.CHILD_TOOL_CORRECTIONS : params.TOOL_CORRECTIONS)) throw error;
+                if (toolCorrections >= correctionLimit) throw error;
                 // Corrections share the original deadline, including time already spent waiting.
                 if (deadline - performance.now() < 250) throw error;
                 toolCorrections++;
@@ -696,7 +756,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               await diagnostic(control.emit, "model", "failed", stream.step, started, error, {
                 output_policy: outputPolicy, input_tokens: receivedUsage?.input_tokens, output_tokens: receivedUsage?.output_tokens,
               });
-              guidance = [readRecovery, imageGuidance(), hint].filter(Boolean).join("\n");
+              guidance = [mustContinue ? resumePlan() : readRecovery, imageGuidance(), hint, planError].filter(Boolean).join("\n");
             }
           }
           const reportCompletion = async (message: AIMessage) => {
@@ -711,7 +771,6 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               output_policy: outputPolicy, input_tokens: message.usage_metadata?.input_tokens, output_tokens: message.usage_metadata?.output_tokens,
             });
           };
-          let reported = false;
           if(!parent && jobs?.pending().length && !response.tool_calls?.length){
             await reportCompletion(response);
             await restorePriorText();
@@ -719,46 +778,10 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
             const issue=await validateBatch(response);
             if(issue || !response.tool_calls?.length)throw new AgentFailure("ai.agent_background_pending");
           }
-          const plan = todoList.safeParse("todos" in request.state ? request.state.todos : undefined);
-          if (allowed.has("write_todos") && !guardedCompletion && !stream.imageFailure
-            && !response.tool_calls?.length && response.text.trim() && deadline - performance.now() >= 250
-            && plan.success && plan.data.some(todo => todo.status !== "completed")
-            && !turnMessages.some(message => AIMessage.isInstance(message) && message.response_metadata.desktopTodoReview === true)) {
-            await reportCompletion(response);
-            reported = true;
-            const draftStep = stream.step;
-            correctingToolBatch = true;
-            let revised: AIMessage | undefined;
-            try {
-              const candidate = await invoke(
-                "Reconcile the open todo list before ending. Use write_todos to record the verified results. Continue any feasible remaining work. Leave blocked or unverified items pending and explain the gap in the final answer.",
-                response.text, true,
-              );
-              const issue = await validateBatch(candidate);
-              if (issue) throw toolCallError(issue);
-              if (!candidate.text.trim() && !candidate.tool_calls?.length) throw new AgentFailure("ai.agent_empty_response");
-              revised = candidate;
-            } catch (error) {
-              control.abort.signal.throwIfAborted();
-              if (isControlFailure(error)) throw error;
-              if (stream.step !== draftStep) {
-                await diagnostic(control.emit, "model", "failed", stream.step, started, error, {
-                  output_policy: outputPolicy, input_tokens: receivedUsage?.input_tokens, output_tokens: receivedUsage?.output_tokens,
-                });
-              }
-            }
-            if (revised) {
-              await restorePriorText(revised.text);
-              response = revised;
-              reported = false;
-            }
-            // Commit the review marker with the response so resumed graphs do not ask for it again.
-            response.response_metadata.desktopTodoReview = true;
-          }
           if (stream.continueFromLocalHistory) response.response_metadata.desktopLocalContinuation = true;
           // Some compatible gateways reuse completion IDs. LangGraph replaces a message with a matching ID.
           if (response.id && request.state.messages.some(message => message.id === response.id)) response.id = randomUUID();
-          if (!reported) await reportCompletion(response);
+          await reportCompletion(response);
           return response;
         } catch (error) {
           outputPolicy.reason ??= "interrupted";
@@ -880,6 +903,9 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               const filename = typeof args.file_path === "string" ? args.file_path.split("/").pop() : undefined;
               result.content = result.content.map(block => block.type === "file" && block.mimeType === "application/pdf"
                 ? { ...block, metadata: { filename: filename || "document.pdf" } } : block);
+            }
+            if (wrapped.partial && ["execute","run_script"].includes(name) && typeof result.content === "string") {
+              result.content += "\n[Partial snapshot. Check /inputs/project-files.json and read_file for missing project files. The host node_modules and private Cargo home are not part of this snapshot.]";
             }
             if (wrapped.partial && ["ls","grep","glob"].includes(name) && typeof result.content === "string") {
               result.content += "\n[Project snapshot has partial coverage.]";
@@ -1099,7 +1125,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
     initialSummary = { version: 1 as const, through: 2, lastId: acknowledgement.id, text: memory.text };
   }
   let lastCutoff = initialSummary?.through ?? 0;
-  let lastTodos: unknown = [];
+  let lastTodos: Plan = [];
   let recoveredText = "";
   if (config.session?.resume && !(await saver?.getTuple(options))) throw new AgentFailure("ai.agent_checkpoint_missing");
   const states = await graph.stream(config.session?.resume ? null : { messages, ...(initialSummary && { desktopSummary: initialSummary }) }, options);
@@ -1121,6 +1147,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
     }
   }
   await control.boundary();
+  if (lastTodos.some(item => item.status !== "completed")) throw new AgentFailure("ai.agent_todos_pending");
   if (!stream.textBytes && !recoveredText) {
     // A completed graph can resume after saving its only output and before
     // reporting completion. The previous worker already handed those images to Rust.

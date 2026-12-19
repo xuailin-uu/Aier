@@ -677,6 +677,20 @@ mod project_git;
 #[path = "agent_memory_tests.rs"]
 mod memory;
 
+fn is_recall_probe(body: &Value) -> bool {
+    body["tools"].as_array().is_none_or(Vec::is_empty)
+        && body["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("READ") && text.contains("SKIP"))
+}
+
+fn execution_requests(requests: &[Value], probes: usize) -> Vec<Value> {
+    let (routing, turns): (Vec<_>, Vec<_>) =
+        requests.iter().partition(|body| is_recall_probe(body));
+    assert_eq!(routing.len(), probes);
+    turns.into_iter().cloned().collect()
+}
+
 pub(super) async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>)
 {
     gated_provider(None).await
@@ -703,9 +717,10 @@ async fn bounded_provider(
     let requests = Arc::new(Mutex::new(Vec::new()));
     let captured = requests.clone();
     let worker = tokio::spawn(async move {
-        // The two document migrations and independent recall probes need up to 15 requests.
+        // Restart fixtures also exercise required tool corrections and regeneration.
+        let connections = if gate.is_some() { 32 } else { 16 };
         let mut wait_for_question = false;
-        'connections: for _ in 0..16 {
+        'connections: for _ in 0..connections {
             let Ok(Ok((mut stream, _))) = tokio::time::timeout(
                 Duration::from_secs(if wait_for_question { 75 } else { 30 }),
                 listener.accept(),
@@ -1072,7 +1087,13 @@ async fn bounded_provider(
                     None => json!({"role":"assistant","content":"done"}),
                 }
             } else if recovery && last_prompt.starts_with("Reconcile the open todo list") {
-                json!({"role":"assistant", "content":format!("Reply from {model}")})
+                if body["messages"].as_array().unwrap().iter().any(|message| {
+                    message["tool_call_id"] == "file-1" && message["content"].as_str().is_some_and(|text| text.contains("ai.task_writeback_unavailable"))
+                }) {
+                    json!({"role":"assistant","content":"项目写回需要本地 NTFS，验证未通过"})
+                } else {
+                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-done","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"completed"}]}).to_string()}}]})
+                }
             } else if recovery && !has_tool_result {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}).to_string()}}]})
             } else if verify {
@@ -2740,7 +2761,17 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     let ready = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let (base, requests, server) = gated_provider(Some((ready.clone(), release.clone()))).await;
-    let (root, chat, ai, model, _) = fixture(&base).await;
+    // Keep the original verification receipts in view across restart and regeneration.
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        128_000,
+        512,
+    )
+    .await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
             existing_directory: None,
@@ -2828,17 +2859,47 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
         None,
     );
     let ai = Arc::new(AiService::new(AiRepository::from_persistence(&persistence)).unwrap());
+    if !cfg!(windows) {
+        // This fixture deliberately refuses required tool calls after the NTFS denial.
+        let mut settings = fresh.agent_settings().await.unwrap();
+        settings.parameters.insert("TOOL_CORRECTIONS".into(), 1);
+        fresh.save_agent_settings(&ai, settings).await.unwrap();
+    }
     fresh.recover_interrupted().await.unwrap();
     fresh.resume_agent_tasks(ai.clone()).await.unwrap();
     let message = terminal_message(&fresh, &task).await;
-    assert_eq!(
-        message.status,
-        AiChatMessageStatus::Completed,
-        "{message:?}"
-    );
-    assert_eq!(message.content, "Reply from model-one");
     assert_eq!(message.todos[0].content, "核对 D17");
-    assert_eq!(message.tool_calls.len(), 3);
+    if cfg!(windows) {
+        assert_eq!(
+            message.status,
+            AiChatMessageStatus::Completed,
+            "{message:?}"
+        );
+        assert_eq!(message.content, "Reply from model-one");
+        assert_eq!(
+            message.todos[0].status,
+            super::super::agent::TodoStatus::Completed
+        );
+        assert_eq!(message.tool_calls.len(), 4);
+    } else {
+        assert_eq!(message.status, AiChatMessageStatus::Failed, "{message:?}");
+        assert_eq!(
+            message.agent_failure_code.as_deref(),
+            Some("ai.agent_todos_pending")
+        );
+        assert_eq!(message.content, "项目写回需要本地 NTFS，验证未通过");
+        assert_eq!(
+            message.todos[0].status,
+            super::super::agent::TodoStatus::Pending
+        );
+        assert_eq!(message.tool_calls.len(), 3);
+        assert!(
+            message.tool_calls[1]
+                .output
+                .as_deref()
+                .is_some_and(|text| text.contains("ai.task_writeback_unavailable"))
+        );
+    }
     let pool = fresh.pool().unwrap();
     let receipts: i32 = sqlx::query_scalar(
         "SELECT count(*) FROM ai_agent_operations WHERE task_id=? AND name='sandbox.change' AND receipt IS NOT NULL",
@@ -2849,8 +2910,18 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     .unwrap();
     assert_eq!(receipts, 2);
     {
-        let captured = requests.lock();
-        assert_eq!(captured.len(), 6);
+        let mut captured = execution_requests(&requests.lock(), 2);
+        captured.retain(|body| {
+            !body["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Existing summary:"))
+        });
+        assert_eq!(captured.len(), 7);
+        if !cfg!(windows) {
+            for request in &captured[5..] {
+                assert_eq!(request["tool_choice"], "required");
+            }
+        }
         let before = &captured[3]["messages"].as_array().unwrap()[1..];
         let after = &captured[4]["messages"].as_array().unwrap()[1..];
         assert_eq!(before.last().unwrap()["tool_call_id"], "verify-1");
@@ -2870,16 +2941,34 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
         .unwrap();
     assert_ne!(regenerated.task_id, task.task_id);
     let new_message = terminal_message(&fresh, &regenerated).await;
-    assert_eq!(
-        new_message.status,
-        AiChatMessageStatus::Completed,
-        "{new_message:?}"
-    );
-    assert_eq!(new_message.tool_calls[1].status, AgentToolStatus::Completed);
-    assert_eq!(
-        std::fs::read(root.path().join("Recovery/report.md")).unwrap(),
-        b"offline fixture"
-    );
+    if cfg!(windows) {
+        assert_eq!(
+            new_message.status,
+            AiChatMessageStatus::Completed,
+            "{new_message:?}"
+        );
+        assert_eq!(
+            new_message.tool_calls[1].status,
+            AgentToolStatus::Completed,
+            "{:?}",
+            new_message.tool_calls
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("Recovery/report.md")).unwrap(),
+            b"offline fixture"
+        );
+    } else {
+        assert_eq!(
+            new_message.status,
+            AiChatMessageStatus::Failed,
+            "{new_message:?}"
+        );
+        assert_eq!(
+            new_message.agent_failure_code.as_deref(),
+            Some("ai.agent_todos_pending")
+        );
+        assert!(!root.path().join("Recovery/report.md").exists());
+    }
     fresh.shutdown();
     fresh.wait_for_shutdown().await;
     server.abort();

@@ -35,6 +35,7 @@ export class ReceiptReview {
     if(!proposal)return;
     const {binding,index}=proposal;
     if(binding.revision!==this.revision || binding.user!==user || !isDeepStrictEqual(binding.items,items))return;
+    if(index!==items.findIndex(item=>item.status!=="completed"))return;
     return items.map((item,i)=>i===index?{...item,status:"completed" as const}:item);
   }
 }
