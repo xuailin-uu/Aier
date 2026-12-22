@@ -2672,7 +2672,7 @@ a:focus-visible {
 }
 
 .settings-filters--providers {
-  grid-template-columns: minmax(14rem, 1fr) minmax(13rem, auto);
+  grid-template-columns: minmax(14rem, 1fr) minmax(9rem, auto) minmax(13rem, auto);
 }
 
 .ui-toggle-group {

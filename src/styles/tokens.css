@@ -158,6 +158,10 @@
   --mcp-market-description-fade: 2.5em;
   --mcp-market-installed-background: var(--success);
   --mcp-market-installed-foreground: var(--success-foreground);
+  --provider-form-width: 54rem;
+  --provider-catalog-width: 22.5rem;
+  --provider-option-active: color-mix(in oklab, var(--settings-primary) 8%, var(--card));
+  --provider-option-ink: color-mix(in oklab, var(--settings-primary) 76%, var(--foreground));
   --settings-editor-hint: color-mix(in oklab, var(--muted-foreground) 96%, var(--card));
   --settings-parameter-track: color-mix(in oklab, var(--foreground) 13%, var(--card));
   --settings-parameter-input-width: 8rem;
@@ -234,14 +238,14 @@
   --ai-chat-todo-completed: var(--success);
   --ai-chat-todo-current: color-mix(in oklab, var(--warning) 82%, var(--foreground));
   --ai-chat-companion-action-gap: var(--space-1);
-  --ai-chat-project-tree-width: 16rem;
-  --ai-chat-project-tree-row-height: 28px;
-  --ai-chat-project-search-match: color-mix(in oklab, var(--decorative-yellow) 40%, transparent);
-  --ai-chat-project-search-row-height: 48px;
   --ai-chat-companion-tile-background: var(--muted);
   --ai-chat-companion-tile-hover: color-mix(in oklab, var(--muted), var(--foreground) 7%);
   --ai-chat-companion-tile-active: color-mix(in oklab, var(--muted), var(--foreground) 13%);
   --ai-chat-companion-tile-height: 7.5rem;
+  --ai-chat-project-tree-width: 16rem;
+  --ai-chat-project-tree-row-height: 28px;
+  --ai-chat-project-search-match: color-mix(in oklab, var(--decorative-yellow) 40%, transparent);
+  --ai-chat-project-search-row-height: 48px;
   --editor-pane-divider: var(--border);
   --editor-pane-focus: var(--ring);
   --cloud-search-font-size: var(--feature-sidebar-search-font-size);
@@ -416,11 +420,11 @@
   --chat-composer-input-max-height: min(16rem, 32vh);
   --chat-composer-input-height: calc((5rem + var(--chat-composer-chrome-height)) * .85 - var(--chat-composer-chrome-height));
   --chat-composer-control-hover: #e9ebf1;
+  --agent-thinking-foreground: var(--muted-foreground);
   --agent-thought-foreground: #000000;
   --environment-user-tag-background: #e0f2fe;
   --environment-user-tag-foreground: #075985;
   --environment-system-tag-background: #dcfce7;
-  --agent-thinking-foreground: var(--muted-foreground);
   --environment-system-tag-foreground: #166534;
 
   --network-speed-excellent: #13862b;
@@ -655,11 +659,11 @@
   --copy-action-foreground: var(--foreground);
   --copy-action-border: var(--border);
   --chat-composer-control-hover: var(--muted);
+  --agent-thinking-foreground: var(--muted-foreground);
   --agent-thought-foreground: var(--foreground);
   --ai-chat-agent-file-icon-min-lightness: 0.68;
   --ai-chat-agent-file-icon-max-lightness: 0.88;
   --environment-user-tag-background: #173a50;
-  --agent-thinking-foreground: var(--muted-foreground);
   --environment-user-tag-foreground: #bae6fd;
   --environment-system-tag-background: #163e2b;
   --environment-system-tag-foreground: #bbf7d0;
