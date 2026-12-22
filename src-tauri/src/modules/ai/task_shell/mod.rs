@@ -330,6 +330,11 @@ impl TaskShell {
             }
             frame
         };
+        let storage = if frame["project"] == true && framed && !frame["command"].is_null() {
+            "project"
+        } else {
+            "transient"
+        };
         let mut payload = frame.to_string().into_bytes();
         payload.push(b'\n');
         #[cfg(windows)]
@@ -347,6 +352,7 @@ impl TaskShell {
                 "-c",
                 RELAY,
                 &(command_ms.div_ceil(1000) + 3).to_string(),
+                storage,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -396,7 +402,7 @@ impl TaskShell {
                     .await
                     .map_err(|_| unavailable())?;
                 if data.is_empty() {
-                    return Err(invalid());
+                    return Err(unavailable());
                 }
                 if !framed && store.is_none() {
                     return serde_json::from_slice::<Value>(&data).map_err(|_| unavailable());

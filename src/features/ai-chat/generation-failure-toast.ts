@@ -74,6 +74,8 @@ const failureTitles: Readonly<Record<string, string>> = {
   "mcp_plugin.process_cleanup_failed": "MCP 服务进程回收失败",
   "ai.agent_probe_unreachable": "无法连接链接目标",
   "ai.agent_command_network_interrupted": "命令的网络连接中断",
+  "ai.task_disk_full": "WSL 任务存储空间不足",
+  "ai.task_memory_exhausted": "WSL 任务超出内存上限",
   "ai.agent_dependency_timeout": "等待网络服务恢复超时",
   "ai.agent_artifact_invalid": "产物未通过校验",
   "ai.agent_todos_pending": "Agent 任务尚未完成",

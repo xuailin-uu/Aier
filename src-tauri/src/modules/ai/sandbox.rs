@@ -2269,7 +2269,7 @@ impl Sandbox {
                     )
                     .await?;
                 record.result = run.response(self.partial, self.listing_truncated);
-                let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"artifacts":[]});
+                let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"storageKind":run.storage_kind,"artifacts":[]});
                 if let Some(skill) = skill {
                     logs["skillId"] = json!(skill.id);
                     logs["scriptPath"] = json!(skill_script_path);
@@ -2719,6 +2719,7 @@ struct Run {
     exit_code: Option<i32>,
     timeout_ms: Option<u64>,
     error: Option<String>,
+    storage_kind: Option<String>,
     #[serde(default)]
     not_started: bool,
     #[serde(default)]

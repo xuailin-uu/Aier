@@ -1,5 +1,6 @@
 """One WSL task command. Only the trusted supervisor sees the request/receipt pipe."""
 import base64
+import errno
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,14 @@ import selectors
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+
+
+DISK_MOUNT = Path("/run/td-task")
+# Put the existing 256 MiB worker and 64 MiB scratch capacity on one
+# disposable filesystem. The process cgroup keeps its own original limits.
+DISK_BYTES = (256 + 64) << 20
 
 
 
@@ -95,6 +103,7 @@ def tool_mounts(scratch):
 
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
+    storage = sys.argv.pop() if len(sys.argv) == 5 else "transient"
     service_seconds = int(sys.argv.pop())
     # The broker has validated the bounded command timeout before starting this lease.
     if service_seconds < 1:
@@ -109,13 +118,39 @@ def launch():
             "--collect", "--service-type=exec", "-p", "TasksMax=32",
             *bindings,
             "-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%",
+            # Keep the supervisor alive to report the command's cgroup OOM event.
+            "-p", "OOMPolicy=continue",
             "-p", f"RuntimeMaxSec={service_seconds}", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
             "--setenv=TOOLS_DESKTOP_PRIVATE_DISK=" + ("1" if disk_staging else "0"),
             "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
-            "-p", "SystemCallFilter=~io_uring_setup:ENOSYS", "/usr/bin/unshare", "--user",
-            "--map-root-user", "--mount", "--propagation", "private",
-            "/usr/bin/python3", "-I", "-c", *sys.argv[1:]]
-    os.execv(args[0], args)
+            "-p", "SystemCallFilter=~io_uring_setup:ENOSYS"]
+    worker = ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--propagation", "private",
+              "/usr/bin/python3", "-I", "-c", *sys.argv[1:]]
+    tools = ("/usr/sbin/mkfs.ext4", "/usr/sbin/debugfs")
+    if storage != "project" or not disk_staging or not os.access("/dev/loop-control", os.W_OK) or not all(
+            os.access(tool, os.X_OK) for tool in tools):
+        os.execv(args[0], args + worker)
+    # systemd owns the mount and autoclearing loop device. The anonymous
+    # file survives only while held open by this launcher or the mount.
+    # No untrusted command, user path or credential is used to prepare it.
+    try:
+        with tempfile.TemporaryFile(dir="/var/tmp") as disk:
+            os.posix_fallocate(disk.fileno(), 0, DISK_BYTES)
+            image = f"/proc/{os.getpid()}/fd/{disk.fileno()}"
+            subprocess.run([tools[0], "-q", "-F", "-m", "0", "-E", "nodiscard", image],
+                           check=True, stdout=subprocess.DEVNULL, timeout=service_seconds)
+            subprocess.run([tools[1], "-w", "-R", "set_inode_field <2> mode 041777", image],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=service_seconds)
+            args.extend(["-p", f"MountImages={image}:{DISK_MOUNT}:nodev,nosuid",
+                         "--setenv=TOOLS_DESKTOP_TASK_DISK=1"])
+            raise SystemExit(subprocess.call(args + worker))
+    except (OSError, subprocess.SubprocessError) as error:
+        exhausted = isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+        print(json.dumps({"error": "ai.task_disk_full" if exhausted else "ai.task_shell_unavailable",
+                          "notStarted": True, "exitCode": None, "stdout": "",
+                          "stderr": ("WSL task storage exhausted." if exhausted else
+                                     "WSL task disk could not be prepared.")}), flush=True)
 
 
 def check_limits():
@@ -132,10 +167,28 @@ def check_limits():
     else:
         subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "nodev,nosuid",
                         "tmpfs", "/tmp"], check=True)
-    transaction = Path("/tmp/transaction")
+    disk = os.environ.get("TOOLS_DESKTOP_TASK_DISK") == "1"
+    if disk and not DISK_MOUNT.is_mount():
+        raise ValueError("task disk unavailable")
+    transaction = (DISK_MOUNT if disk else Path("/tmp")) / "transaction"
     transaction.mkdir(mode=0o700)
-    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "nodev,nosuid",
-                    "tmpfs", str(transaction)], check=True)
+    if not disk:
+        subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "nodev,nosuid",
+                        "tmpfs", str(transaction)], check=True)
+    return group, transaction
+
+
+def memory_kills(group):
+    # The model's process cannot write this cgroup counter. Exit 137 alone
+    # also occurs for explicit exits and unrelated SIGKILLs.
+    try:
+        for row in (group / "memory.events").read_text().splitlines():
+            name, value = row.split()
+            if name == "oom_kill":
+                return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def relative_path(value):
@@ -186,8 +239,8 @@ def stage_originals(images, inputs):
     subprocess.run(["/usr/bin/mount", "-o", "remount,ro,nodev,nosuid,noexec", "tmpfs", str(directory)], check=True)
 
 
-def command(request):
-    transaction = Path("/tmp/transaction")
+def command(request, group, transaction):
+    disk = transaction.parent == DISK_MOUNT
     work, inputs = transaction / "work", transaction / "inputs"
     work.mkdir()
     inputs.mkdir()
@@ -270,9 +323,9 @@ def command(request):
             skill_mount.extend(["--ro-bind", str(modules), skill["directory"] + "/node_modules"])
     scratch = transaction / "scratch"
     scratch.mkdir()
-    if request["project"] and request["capture"]:
-        # Dependencies and caches live only for this command. Keep them off the
-        # smaller filesystem whose project and work trees are exported.
+    if not disk and request["project"] and request["capture"]:
+        # Dependencies and caches in the memory-backed fallback stay separate
+        # from the project and work trees that the host exports.
         subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "size=64m,nr_inodes=4096,nodev,nosuid",
                         "tmpfs", str(scratch)], check=True)
     network = []
@@ -342,6 +395,7 @@ def command(request):
     overflow = set()
     streaming = request.get("logFrames") and not (download or lookup)
     failure = None
+    initial_kills = memory_kills(group)
     until = time.monotonic() + request["timeoutMs"] / 1000
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, bufsize=0) as child:
@@ -384,6 +438,16 @@ def command(request):
             if child.poll() is None:
                 child.kill()
             child.wait()
+    if not failure and child.returncode:
+        final_kills = memory_kills(group)
+        if initial_kills is not None and final_kills is not None and final_kills > initial_kills:
+            failure = "ai.task_memory_exhausted"
+        else:
+            for path in (scratch, transaction):
+                capacity = os.statvfs(path)
+                if capacity.f_bavail == 0 or capacity.f_favail == 0:
+                    failure = "ai.task_disk_full"
+                    break
     if download or lookup:
         if failure or child.returncode != 0:
             return {"error": failure or "ai.task_shell_failed"}
@@ -460,7 +524,7 @@ def command(request):
         os.close(fd)
     return {"operations": operations, "outputFiles": output_files, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
             "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace"),
-            "logTruncated": bool(overflow) and not streaming}
+            "logTruncated": bool(overflow) and not streaming, "storageKind": "disk" if disk else "tmpfs"}
 
 
 def preflight(request):
@@ -479,20 +543,24 @@ def preflight(request):
 
 
 def main():
-    if len(sys.argv) == 4:
+    if len(sys.argv) >= 4:
         launch()
+        return
     try:
-        check_limits()
+        group, transaction = check_limits()
         raw = sys.stdin.buffer.readline()
         if not raw.endswith(b"\n"):
             raise ValueError("request")
         request = json.loads(raw)
         problem = preflight(request)
         receipt = {"error": problem[0], "notStarted": True, "exitCode": None, "stdout": "",
-                   "stderr": problem[1]} if problem else command(request)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        receipt = {"error": "ai.task_shell_unavailable", "exitCode": None, "stdout": "",
-                   "stderr": "WSL task isolation or its required tools are unavailable.", "artifacts": []}
+                   "stderr": problem[1]} if problem else command(request, group, transaction)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        exhausted = isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+        receipt = {"error": "ai.task_disk_full" if exhausted else "ai.task_shell_unavailable",
+                   "exitCode": None, "stdout": "", "artifacts": [],
+                   "stderr": ("WSL task storage exhausted." if exhausted else
+                              "WSL task isolation or its required tools are unavailable.")}
     print(json.dumps(receipt, ensure_ascii=True), flush=True)
 
 

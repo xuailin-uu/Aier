@@ -18,7 +18,8 @@ def start(command, **changes):
     request = dict(command=command, project=False, capture=True, network=True, verify=False, files={}, timeoutMs=3000)
     request.update(changes)
     service_seconds = (request["timeoutMs"] + 999) // 1000 + 3
-    child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", RELAY, str(service_seconds)],
+    storage = "project" if request["project"] and request["capture"] else "transient"
+    child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", RELAY, str(service_seconds), storage],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     for script in (WORKER, DRIVE_HELPER):
         child.stdin.write(len(script).to_bytes(8, "little"))
@@ -168,7 +169,6 @@ class TaskShell(unittest.TestCase):
     def test_read_only_snapshot_uses_disk_and_work_stays_bounded(self):
         result = run("""
             test "$(stat -f -c %T /project)" != tmpfs &&
-            test "$(stat -f -c %T /work)" = tmpfs &&
             test "$(cat /project/sample)" = hello &&
             ! touch /project/write
         """, project=True, verify=True, files={"/project/sample": "aGVsbG8="})
@@ -223,9 +223,10 @@ class TaskShell(unittest.TestCase):
 
     def test_project_command_has_time_and_private_space_for_dependencies(self):
         result = run('set -e; mkdir -p "$npm_config_cache"; '
-                     'head -c 8388608 /dev/urandom > "$npm_config_cache/dependency"; '
+                     'head -c 73400320 /dev/urandom > "$npm_config_cache/dependency"; '
                      'sleep 6; test -s "$npm_config_cache/dependency"; echo ready > app.txt',
                      project=True, timeoutMs=15000)
+        self.assertEqual(result["storageKind"], "disk", result)
         self.assertEqual(result["files"], {"/project/app.txt": base64.b64encode(b"ready\n").decode()}, result)
         self.assertEqual(run('test ! -e "$npm_config_cache/dependency"', project=True)["exitCode"], 0)
 
@@ -240,9 +241,66 @@ class TaskShell(unittest.TestCase):
 
     def test_disk_quota(self):
         self.assertEqual(run("head -c 7000000 /dev/urandom > /work/allowed")["exitCode"], 0)
-        result = run("head -c 73400320 /dev/urandom > /tmp/full", project=True)
+        result = run("head -c 335544320 /dev/urandom > /tmp/full", project=True, timeoutMs=15000)
         self.assertNotEqual(result["exitCode"], 0)
+        self.assertEqual(result["error"], "ai.task_disk_full")
         self.assertIn("No space left on device", result["stderr"])
+
+    def test_memory_limit_reports_the_kernel_event(self):
+        killed = run("exec python3 -c 'bytearray(270 * 1024 * 1024)'", hostDrives=False)
+        self.assertEqual(killed["error"], "ai.task_memory_exhausted", killed)
+        self.assertNotEqual(killed["exitCode"], 0)
+        explicit = run("exit 137", hostDrives=False)
+        self.assertEqual(explicit["exitCode"], 137)
+        self.assertIsNone(explicit["error"])
+
+    @unittest.skipUnless(os.environ.get("TOOLBOX_SHELL_EXTENDED_REPLAY") == "1", "extended command matrix")
+    def test_generated_command_matrix(self):
+        # Each shard is a real worker invocation. Each generated case
+        # checks the result of a shell operation with a different input.
+        for shard in range(12):
+            first = shard * 9000
+            script = f"first={first}\nend={first + 9000}\n" + r"""
+set -eu
+cd /tmp
+checked=0
+for ((i=first; i<end; i++)); do
+    printf -v literal '%08d %s' "$i" '中文 [x] * ; $HOME'
+    case $((i % 12)) in
+        0) printf '%s' "$literal" > 'space [x].txt'
+           [[ $(<'space [x].txt') == "$literal" ]] ;;
+        1) printf '%s\n' "$literal" | { IFS= read -r seen; [[ $seen == "$literal" ]]; } ;;
+        2) printf '%s\0' "$literal" > args
+           IFS= read -r -d '' seen < args
+           [[ $seen == "$literal" ]] ;;
+        3) printf -v quoted '%q' "$literal"
+           eval "seen=$quoted"
+           [[ $seen == "$literal" ]] ;;
+        4) status=$((i % 125 + 1))
+           (exit "$status") && exit 5 || [[ $? == "$status" ]] ;;
+        5) printf '%s' "$literal" > 'literal file'
+           mv -- 'literal file' '中文 file'
+           [[ $(<'中文 file') == "$literal" ]] ;;
+        6) { printf '%s' "$literal" >&2; } 2> err
+           [[ $(<err) == "$literal" ]] ;;
+        7) printf -v seen '%s/%s' "$PWD" "$i"
+           [[ $seen == "/tmp/$i" ]] ;;
+        8) printf '%s' "$literal" > './-leading-dash'
+           [[ $(<'./-leading-dash') == "$literal" ]] ;;
+        9) set -- "$literal" '' "$i"
+           [[ $# == 3 && $1 == "$literal" && -z $2 && $3 == "$i" ]] ;;
+       10) printf '%s\n' "$literal" > lines
+           grep -Fqx -- "$literal" lines ;;
+       11) [[ $(< <(printf '%s' "$literal")) == "$literal" ]] ;;
+    esac
+    ((++checked))
+done
+printf 'verified=%d\n' "$checked"
+"""
+            with self.subTest(shard=shard):
+                result = run(script, project=True, network=False, hostDrives=False, timeoutMs=30000)
+                self.assertEqual(result["exitCode"], 0, result)
+                self.assertEqual(result["stdout"], "verified=9000\n")
 
     def test_disconnected_owner(self):
         with start("sleep 30", timeoutMs=5000) as child:

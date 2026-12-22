@@ -23,5 +23,5 @@ def read_source():
 
 
 worker, helper = read_source(), read_source()
-sys.argv = [sys.argv[0], worker, helper, sys.argv[1]]
+sys.argv = [sys.argv[0], worker, helper, sys.argv[1], *sys.argv[2:]]
 exec(compile(worker, "task_shell/worker.py", "exec"), {"__name__": "__main__"})
