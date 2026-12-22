@@ -1,7 +1,11 @@
 param(
   [string]$SourceRevision,
   [switch]$OfflineDependencies,
-  [switch]$Validation
+  [switch]$OfflineInstaller,
+  [switch]$Validation,
+  [string]$UpdateRepository,
+  [string]$UpdaterPublicKeyFile,
+  [string]$ReleaseNotesPath
 )
 $ErrorActionPreference = 'Stop'
 
@@ -40,6 +44,20 @@ function Copy-ReleaseFile([string]$source, [string]$relativePath) {
 
 Push-Location $projectRoot
 try {
+  if ([bool]$UpdateRepository -ne [bool]$UpdaterPublicKeyFile) {
+    throw 'An update release requires both the GitHub repository and its updater public key.'
+  }
+  if ($UpdateRepository) {
+    if ($OfflineInstaller -or -not $env:TAURI_SIGNING_PRIVATE_KEY -or
+        $UpdateRepository -notmatch '^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$' -or
+        ($UpdateRepository.Split('/')[1] -in @('.', '..'))) {
+      throw 'Updater artifacts require the standard setup, a GitHub owner/name and a Tauri signer.'
+    }
+    $updaterKey = (Get-Content -LiteralPath $UpdaterPublicKeyFile -Encoding UTF8 -Raw).Trim()
+    if ($updaterKey -cnotmatch '^[A-Za-z0-9+/]+={0,2}$' -or $updaterKey.Length % 4 -ne 0) {
+      throw 'Use the public key file produced by the Tauri signer.'
+    }
+  }
   if ($SourceRevision -and -not $Validation) {
     throw 'A source revision override is only available for an exported validation checkout.'
   }
@@ -100,19 +118,34 @@ try {
   $configArgument = ''
   $productName = $base.productName
   $identifier = $base.identifier
+  $releaseOverrides = @{}
   if ($Validation) {
     $productName = 'DeveloperToolbox Validation'
     $identifier = "$identifier.validation"
-    $configPath = Join-Path $stage 'validation-config.json'
-    $validationConfig = @{
-      productName = $productName
-      identifier = $identifier
-      app = @{ windows = @(@{
+    $releaseOverrides.productName = $productName
+    $releaseOverrides.identifier = $identifier
+    $releaseOverrides.app = @{ windows = @(@{
         label = 'main'; title = $productName; visible = $false; dragDropEnabled = $false
         dataDirectory = 'D:\DeveloperToolbox\release-validation\webview'
-      }) }
-    } | ConvertTo-Json -Depth 6
-    [IO.File]::WriteAllText($configPath, $validationConfig, [Text.UTF8Encoding]::new($false))
+    }) }
+  }
+  if ($OfflineInstaller) {
+    $releaseOverrides.bundle = @{ windows = @{ webviewInstallMode = @{ type = 'offlineInstaller'; silent = $true } } }
+  }
+  if ($UpdateRepository) {
+    $releaseOverrides.bundle = @{ createUpdaterArtifacts = $true }
+    $releaseOverrides.plugins = @{
+      updater = @{
+        pubkey = $updaterKey
+        endpoints = @("https://github.com/$UpdateRepository/releases/latest/download/latest.json")
+        windows = @{ installMode = 'passive' }
+      }
+    }
+  }
+  if ($releaseOverrides.Count -gt 0) {
+    $configPath = Join-Path $stage 'release-overrides.json'
+    $overrideJson = $releaseOverrides | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText($configPath, $overrideJson, [Text.UTF8Encoding]::new($false))
     $configArgument = "--config `"$configPath`""
   }
 
@@ -139,9 +172,10 @@ try {
     if ($setup.Length -eq 0 -or $setup.LastWriteTimeUtc -lt $started) {
       throw 'The build returned no fresh NSIS installer for this product and version.'
     }
+    $installerName = if ($OfflineInstaller) { 'DeveloperToolbox-Offline-Setup.exe' } else { 'DeveloperToolbox-Setup.exe' }
     $artifacts = @(
       Copy-ReleaseFile (Join-Path $buildOutput $binaryName) $binaryName
-      Copy-ReleaseFile $setup.FullName 'DeveloperToolbox-Setup.exe'
+      Copy-ReleaseFile $setup.FullName $installerName
       foreach ($relative in $resourceFiles) {
         $bundleRoot = Join-Path $projectRoot 'src-tauri\binaries\tools-desktop-agent-ts'
         Copy-ReleaseFile (Join-Path $bundleRoot $relative) "tools-desktop-agent-ts/$relative"
@@ -149,7 +183,7 @@ try {
       if (Test-Path -LiteralPath "$($setup.FullName).sig" -PathType Leaf) {
         $signature = Get-Item -LiteralPath "$($setup.FullName).sig"
         if ($signature.LastWriteTimeUtc -ge $started) {
-          Copy-ReleaseFile $signature.FullName 'DeveloperToolbox-Setup.exe.sig'
+          Copy-ReleaseFile $signature.FullName "$installerName.sig"
         }
       }
     )
@@ -165,10 +199,15 @@ try {
       pnpm = $actualPnpm
       rust = ($rustVersion | Select-Object -First 1)
       tauriCli = $frontend.devDependencies.'@tauri-apps/cli'
-      installer = 'DeveloperToolbox-Setup.exe'
+      installer = $installerName
+      offlineInstaller = [bool]$OfflineInstaller
       artifacts = $artifacts
     } | ConvertTo-Json -Depth 5
-    [IO.File]::WriteAllText((Join-Path $stage 'release-manifest.json'), $manifest, [Text.UTF8Encoding]::new($false))
+    $manifestPath = Join-Path $stage 'release-manifest.json'
+    [IO.File]::WriteAllText($manifestPath, $manifest, [Text.UTF8Encoding]::new($false))
+    if ($UpdateRepository) {
+      & (Join-Path $PSScriptRoot 'new-github-release-assets.ps1') -ManifestPath $manifestPath -Repository $UpdateRepository -ReleaseNotesPath $ReleaseNotesPath -Validation:$Validation
+    }
     [IO.Directory]::Move($stage, $published)
     Write-Host "Windows release: $published"
   } finally {
