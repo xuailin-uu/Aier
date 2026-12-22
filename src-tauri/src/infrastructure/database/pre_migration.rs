@@ -71,30 +71,49 @@ pub(super) async fn protect_upgrade(
         .map_err(|_| backup_path_error())?;
 
     let stage_root = backup_root.clone();
-    let snapshot = tokio::task::spawn_blocking(move || {
+    let staging = tokio::task::spawn_blocking(move || {
         std::fs::create_dir_all(&stage_root).map_err(|_| backup_path_error())?;
-        tempfile::NamedTempFile::new_in(&stage_root).map_err(|_| backup_path_error())
+        tempfile::Builder::new()
+            .prefix(".pre-migration-")
+            .tempdir_in(&stage_root)
+            .map_err(|_| backup_path_error())
     })
     .await
     .map_err(|_| backup_path_error())??;
-    let file = snapshot.path().to_str().ok_or_else(backup_path_error)?;
+    let database_snapshot = staging.path().join("tools-desktop.sqlite3");
+    let file = database_snapshot.to_str().ok_or_else(backup_path_error)?;
     sqlx::query("VACUUM INTO ?")
         .bind(file)
         .execute(pool)
         .await
         .map_err(|_| backup_path_error())?;
-    validate_snapshot(snapshot.path()).await?;
+    validate_snapshot(&database_snapshot).await?;
 
     let backup_id = uuid::Uuid::new_v4();
-    let target = backup_root.join(format!("pre-migration-{from}-{to}-{backup_id}.sqlite3"));
+    let target = backup_root.join(format!("pre-migration-{from}-{to}-{backup_id}"));
+    let profile = parent.to_owned();
     tokio::task::spawn_blocking(move || {
-        snapshot
-            .as_file()
+        std::fs::File::options()
+            .write(true)
+            .open(database_snapshot)
+            .map_err(|_| backup_path_error())?
             .sync_all()
             .map_err(|_| backup_path_error())?;
-        snapshot
-            .persist_noclobber(target)
-            .map_err(|_| backup_path_error())?;
+        let entries = copy_profile_data(&profile, &staging.path().join("profile"))?;
+        crate::infrastructure::cloud_document_files::atomic_json(
+            &staging.path().join("manifest.json"),
+            &serde_json::json!({
+                "schemaVersion": 1,
+                "backupId": backup_id,
+                "purpose": "pre_migration",
+                "fromDatabaseVersion": from,
+                "targetDatabaseVersion": to,
+                "profileEntries": entries,
+            }),
+        )
+        .map_err(|_| backup_path_error())?;
+        // The database and the companion files become visible as a single recovery point.
+        std::fs::rename(staging.path(), &target).map_err(|_| backup_path_error())?;
         Ok::<_, AppErrorDto>(())
     })
     .await
@@ -106,6 +125,65 @@ pub(super) async fn protect_upgrade(
         target_version = to,
         "database upgrade recovery point verified"
     );
+    Ok(())
+}
+
+fn copy_profile_data(profile: &Path, destination: &Path) -> AppResult<Vec<&'static str>> {
+    // These files are app-owned. Externally selected libraries and paths remain references.
+    const ENTRIES: &[&str] = &[
+        "ai-chat-attachments",
+        "ai-memory",
+        "ai-agent-settings.json",
+        "api-environments.dpapi",
+        "capture-history.dpapi",
+        "cloud-library.json",
+        "cloud-sync.json",
+        "network",
+        "port-processes",
+        "terminal-assets",
+    ];
+    std::fs::create_dir(destination).map_err(|_| backup_path_error())?;
+    let mut included = Vec::new();
+    for &entry in ENTRIES {
+        let source = profile.join(entry);
+        match std::fs::symlink_metadata(&source) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(backup_path_error()),
+            Ok(_) => {}
+        }
+        copy_profile_entry(&source, &destination.join(entry), 0)?;
+        included.push(entry);
+    }
+    Ok(included)
+}
+
+fn copy_profile_entry(source: &Path, destination: &Path, depth: usize) -> AppResult<()> {
+    // App-owned profile trees contain metadata and their directly referenced files.
+    // Reject unexpectedly deep layouts before recursing through arbitrary folder contents.
+    const MAX_PROFILE_DEPTH: usize = 8;
+    if depth > MAX_PROFILE_DEPTH {
+        return Err(backup_path_error());
+    }
+    crate::infrastructure::cloud_document_files::ensure_safe_path(source)
+        .map_err(|_| backup_path_error())?;
+    let metadata = std::fs::symlink_metadata(source).map_err(|_| backup_path_error())?;
+    if metadata.is_file() {
+        let mut input = std::fs::File::open(source).map_err(|_| backup_path_error())?;
+        let mut output = std::fs::File::create_new(destination).map_err(|_| backup_path_error())?;
+        let copied = std::io::copy(&mut input, &mut output).map_err(|_| backup_path_error())?;
+        if copied != metadata.len() {
+            return Err(backup_path_error());
+        }
+        return output.sync_all().map_err(|_| backup_path_error());
+    }
+    if !metadata.is_dir() {
+        return Err(backup_path_error());
+    }
+    std::fs::create_dir(destination).map_err(|_| backup_path_error())?;
+    for item in std::fs::read_dir(source).map_err(|_| backup_path_error())? {
+        let item = item.map_err(|_| backup_path_error())?;
+        copy_profile_entry(&item.path(), &destination.join(item.file_name()), depth + 1)?;
+    }
     Ok(())
 }
 
@@ -171,15 +249,36 @@ mod tests {
         )
         .unwrap();
         let target = Migrator::new(migrations.as_path()).await.unwrap();
+        let attachments = root.path().join("ai-chat-attachments");
+        std::fs::create_dir(&attachments).unwrap();
+        std::fs::write(attachments.join("reference.txt"), b"attached content").unwrap();
+        std::fs::write(
+            root.path().join("ai-agent-settings.json"),
+            b"protected configuration",
+        )
+        .unwrap();
         protect_upgrade(&pool, &source, &target).await.unwrap();
         target.run(&pool).await.unwrap();
         let mut backups = std::fs::read_dir(root.path().join("database-recovery")).unwrap();
         let backup = backups.next().unwrap().unwrap().path();
         assert!(backups.next().is_none());
+        assert!(backup.join("manifest.json").is_file());
+        assert_eq!(
+            std::fs::read(backup.join("profile/ai-chat-attachments/reference.txt")).unwrap(),
+            b"attached content"
+        );
+        assert_eq!(
+            std::fs::read(backup.join("profile/ai-agent-settings.json")).unwrap(),
+            b"protected configuration"
+        );
 
         let restored = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(backup).read_only(true))
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(backup.join("tools-desktop.sqlite3"))
+                    .read_only(true),
+            )
             .await
             .unwrap();
         let value: String = sqlx::query_scalar("SELECT data FROM entries WHERE id = 1")
