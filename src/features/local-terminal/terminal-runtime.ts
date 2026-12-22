@@ -22,6 +22,7 @@ const MAX_COLUMNS = 500;
 const MIN_ROWS = 2;
 const MAX_ROWS = 300;
 const INITIAL_DIMENSION_WAIT_MS = 100;
+const WINDOW_RESIZE_SETTLE_MS = 120;
 
 export const TERMINAL_SCROLLBAR_WIDTH = 6;
 export const TERMINAL_SCROLLBACK_LINES = 5_000;
@@ -132,6 +133,7 @@ export class TerminalRuntime {
   private visible: boolean;
   private disposed = false;
   private layoutFrame: number | null = null;
+  private windowResizeTimer: number | null = null;
   private stopWaitingForDrag: (() => void) | null = null;
   private conptyDa1Disposable: IDisposable | null = null;
   private wslEditing = false;
@@ -178,6 +180,9 @@ export class TerminalRuntime {
     });
     this.webglRenderer = new TerminalWebglRenderer(this.terminal, () => this.scheduleRefresh());
     this.disposables.push(this.terminal.onData(options.onData));
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", this.handleWindowResize);
+    }
     // VS Code leaves ordinary wheel handling to xterm. Do not intercept it here:
     // alternate-buffer TUIs depend on xterm forwarding wheel input to the PTY.
     this.webglRenderer.load();
@@ -214,6 +219,7 @@ export class TerminalRuntime {
 
   layout(immediate = false): void {
     if (this.disposed || this.deferDuringDrag()) return;
+    if (!immediate && this.windowResizeTimer !== null) return;
     const measured = this.measureGrid();
     if (!measured) return;
     this.resizeDebouncer.resize(measured.columns, measured.rows, immediate);
@@ -308,6 +314,13 @@ export class TerminalRuntime {
     this.disposed = true;
     this.visible = false;
     if (this.layoutFrame !== null) window.cancelAnimationFrame(this.layoutFrame);
+    if (this.windowResizeTimer !== null) {
+      window.clearTimeout(this.windowResizeTimer);
+      this.windowResizeTimer = null;
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", this.handleWindowResize);
+    }
     this.stopWaitingForDrag?.();
     this.stopWaitingForDrag = null;
     this.acknowledger.dispose();
@@ -318,6 +331,17 @@ export class TerminalRuntime {
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
     this.terminal.dispose();
   }
+
+  // OS window border drags do not trigger internal divider pointer capture.
+  // Coalesce burst window resizes so ConPTY receives only the settled grid.
+  private readonly handleWindowResize = (): void => {
+    if (this.disposed) return;
+    if (this.windowResizeTimer !== null) window.clearTimeout(this.windowResizeTimer);
+    this.windowResizeTimer = window.setTimeout(() => {
+      this.windowResizeTimer = null;
+      if (!this.disposed && this.visible) this.scheduleRefresh();
+    }, WINDOW_RESIZE_SETTLE_MS);
+  };
 
   // A delayed reflow from before pointerdown can also arrive during the drag.
   // Measure the final DOM layout once, even if the pointer paused or was cancelled.

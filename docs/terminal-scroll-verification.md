@@ -1,5 +1,14 @@
 # 终端渲染与 Tab 生命周期验证
 
+## Agent 侧栏终端的输入与尺寸顺序
+
+[Motty 的发送队列](https://github.com/t8y2/motty/blob/2cd1657be866edd11a78fac15ccc7e89e58f50e4/internal/sshconn/shell.go#L359-L409)把键盘输入和尺寸调整交给同一个消费者。[技术参考 §8、§15](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)和[生产实践 §3–5](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)也要求执行资源由宿主拥有、增量有序送达、终态单独处理、可能产生副作用的输入不得盲目重试。Deep Agents 的工具执行后端和模型流式接口面向 Agent 任务。侧栏是用户直接操作的项目终端，由现有 Rust 终端服务拥有 PTY、进程和输出背压。
+
+- [共享终端窗格](../src/features/local-terminal/TerminalPane.tsx)为每次挂载创建[队列](../src/features/local-terminal/terminal-input-queue.ts)。同一时刻只提交一个输入或尺寸请求。待发尺寸连续出现时保留最后一个，中间有输入时按顺序发送。ConPTY 仍以行列为单位。布局拖动及旧版 ConPTY 的 WSL Readline 延迟同步继续由原有 xterm 运行时处理。
+- 沿用 16,384 个 UTF-16 码元的待发输入预算和 4,096 个码元的发送分块。队列积压时整次拒绝本次输入并提示，避免粘贴被截断后执行。尺寸同步的瞬时失败可以重试一次，写入失败清除待发输入。退出时停发并清理定时器，重启等待旧 PTY 的关闭回执再启动新 Shell。
+- [Rust 输出流控](../src-tauri/src/modules/terminal/output_flow.rs)继续依据 [xterm 解析回执](../src/features/local-terminal/terminal-runtime.ts)控制读取。锁定版本的 xterm 自行分批解析。窗格按序列号丢弃重复事件，把退出文字排到已接收输出之后。
+- 参照[后端规范 §16.1–16.2](03-backend-standards.md)及 11 月 3 日和 11 月 6 日的历史基线。WSL 下的 `pnpm test --reporter=dot` 通过 194 个测试文件、1,365 项用例，其中新增 10 项队列回归。`pnpm typecheck` 和使用独立临时目录的 Vite 构建均通过。按本轮要求跳过桌面及真实 PTY 验收。未执行专项性能检测（用户未要求）。
+
 ## 2026-12-14 复测 AI 侧栏 WSL 长路径与正在输入的命令
 
 ### 复现与实现依据

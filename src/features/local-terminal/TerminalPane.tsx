@@ -36,6 +36,7 @@ import { encodePaste, isMultilinePaste } from "./paste-policy";
 import { encodeCommandInsertion, recentCommandsForShell } from "./recent-commands";
 import { trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
 import { PastePreviewDialog } from "./TerminalDialogs";
+import { TerminalInputQueue } from "./terminal-input-queue";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   TerminalRuntime,
@@ -70,10 +71,7 @@ const FALLBACK_CAPABILITIES: ShellCapabilities = {
   bracketedPaste: false,
 };
 
-const MAX_PENDING_INPUT_CHARS = 16 * 1024;
 const RECENT_COMMANDS_KEY = ["recent-terminal-commands"] as const;
-const WRITE_CHUNK_CHARS = 4 * 1024;
-const RESIZE_RETRY_MS = 100;
 const TERMINAL_FONT_LOAD_QUERY = `${DEFAULT_TERMINAL_FONT_SIZE}px "JetBrains Mono Variable"`;
 const TERMINAL_FONT_LOAD_SAMPLE = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz@:#~";
 
@@ -121,12 +119,8 @@ export const TerminalPane = memo(function TerminalPane({
   const runtimeRef = useRef<TerminalRuntime | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const latestCwdRef = useRef<string | null>(pane.lastKnownCwd);
-  const expectedSequenceRef = useRef(0);
-  const inputQueueRef = useRef("");
-  const outboundInputRef = useRef("");
-  const writeInFlightRef = useRef(false);
-  const inputOverflowWarnedRef = useRef(false);
-  const inputTimerRef = useRef<number | null>(null);
+  const inputRef = useRef<TerminalInputQueue | null>(null);
+  const releaseSessionRef = useRef<(() => Promise<void>) | null>(null);
   const [fontReady, setFontReady] = useState(terminalFontReady);
   const [capabilities, setCapabilities] = useState(FALLBACK_CAPABILITIES);
   const [pasteValue, setPasteValue] = useState("");
@@ -163,68 +157,9 @@ export const TerminalPane = memo(function TerminalPane({
     };
   }, [fontReady]);
 
-  const sendNow = useCallback((value: string) => {
-    const sessionId = sessionIdRef.current;
-    if (!sessionId || !value) return;
-    const available = Math.max(0, MAX_PENDING_INPUT_CHARS - outboundInputRef.current.length);
-    outboundInputRef.current += value.slice(0, available);
-    if (value.length > available && !inputOverflowWarnedRef.current) {
-      inputOverflowWarnedRef.current = true;
-      runtimeRef.current?.writelnSystemMessage("\r\n终端输入积压已达上限，后续输入已丢弃");
-    }
-    if (writeInFlightRef.current) return;
-
-    writeInFlightRef.current = true;
-    void (async () => {
-      try {
-        while (sessionIdRef.current) {
-          const chunk = outboundInputRef.current.slice(0, WRITE_CHUNK_CHARS);
-          if (!chunk) break;
-          outboundInputRef.current = outboundInputRef.current.slice(chunk.length);
-          await commandData(commands.writeTerminalInput({ sessionId, data: chunk }));
-        }
-        if (outboundInputRef.current.length < MAX_PENDING_INPUT_CHARS / 2) {
-          inputOverflowWarnedRef.current = false;
-        }
-      } catch (error) {
-        outboundInputRef.current = "";
-        runtimeRef.current?.writelnSystemMessage(`\r\n终端输入失败：${errorMessage(error)}`);
-      } finally {
-        writeInFlightRef.current = false;
-      }
-    })();
+  const queueInput = useCallback((value: string) => {
+    inputRef.current?.write(value);
   }, []);
-
-  const flushInput = useCallback(() => {
-    if (inputTimerRef.current !== null) window.clearTimeout(inputTimerRef.current);
-    inputTimerRef.current = null;
-    // Shell output can arrive through the Channel just before the start command
-    // returns its session id. Keep early keystrokes queued until that id exists.
-    if (!sessionIdRef.current) return;
-    const value = inputQueueRef.current;
-    inputQueueRef.current = "";
-    sendNow(value);
-  }, [sendNow]);
-
-  const queueInput = useCallback(
-    (value: string) => {
-      if (reconnectingRef.current) return;
-      const available = Math.max(0, MAX_PENDING_INPUT_CHARS - inputQueueRef.current.length);
-      inputQueueRef.current += value.slice(0, available);
-      if (value.length > available && !inputOverflowWarnedRef.current) {
-        inputOverflowWarnedRef.current = true;
-        runtimeRef.current?.writelnSystemMessage("\r\n终端输入缓冲已达上限，后续输入已丢弃");
-      }
-      if (new TextEncoder().encode(inputQueueRef.current).byteLength >= 4 * 1024) {
-        flushInput();
-        return;
-      }
-      if (inputTimerRef.current === null) {
-        inputTimerRef.current = window.setTimeout(flushInput, 8);
-      }
-    },
-    [flushInput],
-  );
 
   const insertText = useCallback(
     (value: string) => {
@@ -250,10 +185,6 @@ export const TerminalPane = memo(function TerminalPane({
 
   const handleStreamEvent = useCallback(
     (event: TerminalStreamEvent) => {
-      if (event.sequence !== expectedSequenceRef.current + 1) {
-        runtimeRef.current?.writeSystemMessage("\r\n终端事件序列不连续，部分输出可能缺失\r\n");
-      }
-      expectedSequenceRef.current = event.sequence;
       switch (event.type) {
         case "started":
           runtimeRef.current?.applyRendererTraits(event.rendererTraits);
@@ -302,64 +233,55 @@ export const TerminalPane = memo(function TerminalPane({
     if (!host) return;
     let cancelled = false;
     let startPromise: Promise<void> | null = null;
-    expectedSequenceRef.current = 0;
     const surfaceStyle = window.getComputedStyle(host);
+    let lastSequence = 0;
+    let openRequested = false;
     let ended = false;
     let ownedSessionId: string | null = null;
-    let resizing = false;
-    let retryTimer: number | null = null;
-    const cancelResizeRetry = () => {
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-      retryTimer = null;
+    let closePromise: Promise<void> | null = null;
+    const releaseSession = () => {
+      if (!ownedSessionId) return Promise.resolve();
+      closePromise ??= commandData(commands.closeTerminalSession({ sessionId: ownedSessionId })).then(
+        () => { ownedSessionId = null; },
+        (error: unknown) => {
+          closePromise = null;
+          throw error;
+        },
+      );
+      return closePromise;
     };
-    // Keep ownership for the close barrier, but never use an exited session
-    // for input or resize, even if the start response has not arrived yet.
+    releaseSessionRef.current = releaseSession;
+
     const endSession = () => {
       if (ended) return;
       ended = true;
-      cancelResizeRetry();
+      input.dispose();
       sessionIdRef.current = null;
       setConnected(false);
       onSessionReady(pane.id, null, null);
     };
-    const syncGrid = async (retry = false) => {
-      const sessionId = sessionIdRef.current;
-      if (!sessionId || resizing || cancelled || ended || reconnectingRef.current) return;
-      cancelResizeRetry();
-      resizing = true;
-      try {
-        while (!cancelled && !ended && !reconnectingRef.current && !runtime.ptyResizeDeferred) {
-          const { columns, rows } = runtime;
-          try {
-            await commandData(commands.resizeTerminalSession({ sessionId, columns, rows }));
-          } catch (error) {
-            if (cancelled || ended || reconnectingRef.current) return;
-            const code = error instanceof AppCommandError ? error.detail.code : undefined;
-            if (code === "terminal.closed" || code === "terminal.not_found") {
-              endSession();
-              return;
-            }
-            if (columns === runtime.columns && rows === runtime.rows) {
-              // Applying a grid is idempotent. Retry a transient PTY failure once,
-              // unless a new grid or the end of the session supersedes it.
-              if (!retry && code === "terminal.resize_failed") {
-                retryTimer = window.setTimeout(() => void syncGrid(true), RESIZE_RETRY_MS);
-              } else {
-                toast.error("终端尺寸同步失败", {
-                  id: "terminal-resize",
-                  description: error instanceof AppCommandError ? error.detail.message : undefined,
-                });
-              }
-              return;
-            }
-          }
-          if (columns === runtime.columns && rows === runtime.rows) break;
-          retry = false;
+    const input: TerminalInputQueue = new TerminalInputQueue({
+      write: (sessionId, data) => commandData(commands.writeTerminalInput({ sessionId, data })),
+      // Legacy WSL can fit the display locally while waiting for Readline
+      // to release the old grid. The runtime then queues the final size.
+      resize: (sessionId, grid) => runtime.ptyResizeDeferred
+        ? Promise.resolve()
+        : commandData(commands.resizeTerminalSession({ sessionId, ...grid })),
+      onClosed: endSession,
+      onInputOverflow: () => runtime.writelnSystemMessage("\r\n终端输入队列已满，本次输入未发送"),
+      onError: (type, error) => {
+        if (reconnectingRef.current) return;
+        if (type === "input") {
+          runtime.writelnSystemMessage(`\r\n终端输入失败，待发输入已清除：${errorMessage(error)}`);
+        } else {
+          toast.error("终端尺寸同步失败", {
+            id: "terminal-resize",
+            description: error instanceof AppCommandError ? error.detail.message : undefined,
+          });
         }
-      } finally {
-        resizing = false;
-      }
-    };
+      },
+    });
+    inputRef.current = input;
     const runtime: TerminalRuntime = new TerminalRuntime({
       host,
       ...(databaseConnectionId || host.closest(".terminal-assets-workspace") ? {
@@ -378,7 +300,9 @@ export const TerminalPane = memo(function TerminalPane({
         }
         queueInput(value);
       },
-      onGridResize: () => void syncGrid(),
+      onGridResize: (columns, rows) => {
+        if (openRequested) input.resize({ columns, rows });
+      },
       acknowledgeOutput: (sessionId, charCount) =>
         commandData(commands.acknowledgeTerminalOutput({ sessionId, charCount })).then(
           () => undefined,
@@ -402,7 +326,12 @@ export const TerminalPane = memo(function TerminalPane({
     });
     const channel = new Channel<TerminalStreamEvent>();
     channel.onmessage = (event) => {
-      if (cancelled) return;
+      if (cancelled || event.sequence <= lastSequence) return;
+      if (event.sequence !== lastSequence + 1) {
+        runtime.writeSystemMessage("\r\n终端事件序列不连续，部分输出可能缺失\r\n");
+      }
+      lastSequence = event.sequence;
+      // xterm queues the exit text behind output already handed to its parser.
       if (event.type === "exited" || event.type === "failed") endSession();
       if (separateWslPrompt && event.type === "shellState") runtime.handleWslPhase(event.phase);
       handleStreamEvent(event);
@@ -411,6 +340,7 @@ export const TerminalPane = memo(function TerminalPane({
     const start = async () => {
       try {
         const { columns, rows } = runtime;
+        openRequested = true;
         const result = await commandData(
           commands.startTerminalSession(
             {
@@ -426,17 +356,16 @@ export const TerminalPane = memo(function TerminalPane({
             channel,
           ),
         );
+        ownedSessionId = result.sessionId;
         if (cancelled) {
-          await commandData(commands.closeTerminalSession({ sessionId: result.sessionId }));
+          await releaseSession();
           return;
         }
-        ownedSessionId = result.sessionId;
         if (ended) return;
         sessionIdRef.current = result.sessionId;
-        if (columns !== runtime.columns || rows !== runtime.rows) void syncGrid();
+        input.connect(result.sessionId);
         setConnected(true);
         setCapabilities(result.capabilities);
-        flushInput();
         if (result.initialCwd && result.initialCwd !== latestCwdRef.current) {
           latestCwdRef.current = result.initialCwd;
           onCwdChange(result.initialCwd);
@@ -444,6 +373,7 @@ export const TerminalPane = memo(function TerminalPane({
         onSessionReady(pane.id, result.sessionId, result.capabilities);
       } catch (error) {
         if (!cancelled) {
+          endSession();
           runtime.writelnSystemMessage(`\r\n无法启动终端：${errorMessage(error)}`);
         }
       } finally {
@@ -461,17 +391,15 @@ export const TerminalPane = memo(function TerminalPane({
 
     return () => {
       cancelled = true;
-      cancelResizeRetry();
       channel.onmessage = () => undefined;
       themeObserver.disconnect();
       resizeObserver.disconnect();
       selectionListener.dispose();
-      if (inputTimerRef.current !== null) window.clearTimeout(inputTimerRef.current);
-      const sessionId = ownedSessionId;
+      input.dispose();
+      inputRef.current = null;
+      releaseSessionRef.current = null;
       sessionIdRef.current = null;
       if (!ended) onSessionReady(pane.id, null, null);
-      inputQueueRef.current = "";
-      outboundInputRef.current = "";
       runtime.dispose();
       if (runtimeRef.current === runtime) runtimeRef.current = null;
       if (pane.terminalAssetId) {
@@ -479,9 +407,8 @@ export const TerminalPane = memo(function TerminalPane({
         // progress, before a session id exists for the normal close command.
         void commands.cancelTerminalConnectionTest(pane.id).catch(() => undefined);
       }
-      if (sessionId) {
-        const release = commandData(commands.closeTerminalSession({ sessionId }));
-        trackPaneRelease(pane.id, release);
+      if (ownedSessionId) {
+        trackPaneRelease(pane.id, releaseSession());
       } else if (startPromise) {
         // A cancelled start closes the just-created backend session before it resolves.
         trackPaneRelease(pane.id, startPromise);
@@ -538,15 +465,17 @@ export const TerminalPane = memo(function TerminalPane({
     reconnectingRef.current = true;
     setReconnecting(true);
     const runtime = runtimeRef.current;
+    const input = inputRef.current;
+    input?.setPaused(true);
     try {
-      const sessionId = sessionIdRef.current;
-      // A replacement must only mount after close has acknowledged resource release.
-      if (sessionId) await commandData(commands.closeTerminalSession({ sessionId }));
+      // Closing retires the entire PTY. A replacement starts a fresh shell.
+      await releaseSessionRef.current?.();
       if (runtimeRef.current === runtime) onReconnect();
     } catch (error) {
       if (runtimeRef.current !== runtime) return;
       reconnectingRef.current = false;
       setReconnecting(false);
+      input?.setPaused(false);
       toast.error("重新连接失败", { description: errorMessage(error) });
     }
   };
@@ -558,6 +487,7 @@ export const TerminalPane = memo(function TerminalPane({
     if (!entryRef || !sessionId) return;
     try {
       const result = await commandData(commands.formatEntryForTerminal({ entryRef, sessionId }));
+      if (sessionIdRef.current !== sessionId) return;
       runtimeRef.current?.focus();
       queueInput(result.value);
     } catch (error) {
