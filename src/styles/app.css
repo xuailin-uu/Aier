@@ -10017,11 +10017,6 @@ textarea[aria-invalid="true"]:focus {
   overflow: hidden;
 }
 
-.ai-chat-companion__tab-content {
-  position: absolute;
-  inset: 0;
-  display: block;
-  min-width: 0;
 .ai-chat-companion__launcher {
   padding: var(--space-6) clamp(var(--space-4), 4%, var(--space-8));
 }
@@ -10077,6 +10072,11 @@ textarea[aria-invalid="true"]:focus {
   cursor: default;
 }
 
+.ai-chat-companion__tab-content {
+  position: absolute;
+  inset: 0;
+  display: block;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
