@@ -691,14 +691,48 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
         let _ = window.hide();
     }
     let handle = app.clone();
-    app.dialog()
+    let dialog = app
+        .dialog()
         .message(format!(
             "{}\n\n错误码 {}\n请求编号 {}",
             error.message, error.code, error.request_id
         ))
         .title("开发者工具箱无法打开本地数据")
-        .kind(MessageDialogKind::Error)
-        .show(move |_| handle.exit(1));
+        .kind(MessageDialogKind::Error);
+    #[cfg(windows)]
+    if let Some(recovery) = application_data_dir(app)
+        .ok()
+        .map(|root| root.join("database-recovery"))
+        .filter(|path| {
+            infrastructure::cloud_document_files::ensure_safe_path(path).is_ok() && path.is_dir()
+        })
+    {
+        use tauri_plugin_dialog::MessageDialogButtons;
+        dialog
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "打开恢复点目录".into(),
+                "退出".into(),
+            ))
+            .show(move |open| {
+                if open
+                    && infrastructure::cloud_document_files::ensure_safe_path(&recovery).is_ok()
+                    && recovery.is_dir()
+                    && infrastructure::platform::windows::file_shell::open_reply_file(
+                        &recovery, false,
+                    )
+                    .is_err()
+                {
+                    tracing::warn!(
+                        target: "app::storage",
+                        code = "storage.recovery_directory_open",
+                        "could not open database recovery directory"
+                    );
+                }
+                handle.exit(1);
+            });
+        return;
+    }
+    dialog.show(move |_| handle.exit(1));
 }
 
 #[cfg(feature = "desktop")]
