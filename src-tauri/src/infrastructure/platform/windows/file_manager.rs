@@ -229,7 +229,9 @@ mod tests {
         );
         ports.shutdown();
         ports.wait_for_shutdown().await;
-        let db = Persistence::initialize(&fixture.path().join("isolated.sqlite")).await;
+        let db = Persistence::initialize(&fixture.path().join("isolated.sqlite"), true)
+            .await
+            .expect("create isolated application database");
         assert!(db.is_available());
         let files = FileBrowserService::new(terminal.clone());
         let scope = files.open_computer_scope(&format!("wsl:{name}")).unwrap();

@@ -1,0 +1,164 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use crate::error::{AppErrorDto, AppResult};
+
+const DATABASE: &str = "tools-desktop.sqlite3";
+const RECEIPT: &str = "storage-initialized-v1";
+const EXISTING_PROFILE_FILES: &[&str] = &[
+    RECEIPT,
+    "tools-desktop.sqlite3-wal",
+    "tools-desktop.sqlite3-shm",
+    "tools-desktop.sqlite3-journal",
+    "ai-agent-settings.json",
+    "ai-chat-attachments",
+    "ai-memory",
+    "api-environments.dpapi",
+    "capture-history.dpapi",
+    "cloud-documents",
+    "cloud-library.json",
+    "terminal-assets",
+];
+
+pub(crate) struct DesktopProfile {
+    root: PathBuf,
+    _lease: File,
+}
+
+impl DesktopProfile {
+    pub(crate) fn open(root: &Path) -> AppResult<Self> {
+        super::cloud_document_files::ensure_safe_path(root).map_err(|_| unsafe_path())?;
+        fs::create_dir_all(root).map_err(profile_io)?;
+        let lock_path = root.join("storage.lock");
+        super::cloud_document_files::ensure_safe_path(&lock_path).map_err(|_| unsafe_path())?;
+        let lease = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(profile_io)?;
+        lease.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => AppErrorDto::new(
+                "storage.profile_busy",
+                "数据目录正由另一个工具箱或维护任务使用",
+            )
+            .retryable(),
+            std::fs::TryLockError::Error(error) => profile_io(error),
+        })?;
+        Ok(Self {
+            root: root.to_owned(),
+            _lease: lease,
+        })
+    }
+
+    pub(crate) fn database(&self) -> AppResult<(PathBuf, bool)> {
+        let path = self.root.join(DATABASE);
+        super::cloud_document_files::ensure_safe_path(&path).map_err(|_| unsafe_path())?;
+        for file in &EXISTING_PROFILE_FILES[1..4] {
+            super::cloud_document_files::ensure_safe_path(&self.root.join(file))
+                .map_err(|_| unsafe_path())?;
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => return Ok((path, false)),
+            Ok(_) => return Err(unsafe_path()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(profile_io(error)),
+        }
+        for relative in EXISTING_PROFILE_FILES {
+            match fs::symlink_metadata(self.root.join(relative)) {
+                Ok(_) => {
+                    return Err(AppErrorDto::new(
+                        "storage.database_missing",
+                        "现有数据目录缺少主数据库，请保留当前文件并使用备份恢复",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(profile_io(error)),
+            }
+        }
+        Ok((path, true))
+    }
+
+    pub(crate) fn record_initialized(&self) -> AppResult<()> {
+        let receipt = self.root.join(RECEIPT);
+        super::cloud_document_files::ensure_safe_path(&receipt).map_err(|_| unsafe_path())?;
+        match fs::symlink_metadata(&receipt) {
+            Ok(metadata) if metadata.is_file() => return Ok(()),
+            Ok(_) => return Err(unsafe_path()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(profile_io(error)),
+        }
+        let mut pending = tempfile::NamedTempFile::new_in(&self.root).map_err(profile_io)?;
+        pending.write_all(b"1\n").map_err(profile_io)?;
+        pending.as_file().sync_all().map_err(profile_io)?;
+        pending
+            .persist_noclobber(&receipt)
+            .map_err(|error| profile_io(error.error))?;
+        Ok(())
+    }
+}
+
+fn profile_io(error: io::Error) -> AppErrorDto {
+    let (code, message) = match error.kind() {
+        io::ErrorKind::PermissionDenied => ("storage.profile_denied", "没有数据目录的读写权限"),
+        io::ErrorKind::StorageFull => ("storage.profile_full", "数据盘空间不足"),
+        _ => ("storage.profile_io", "无法访问应用数据目录"),
+    };
+    AppErrorDto::new(code, message).retryable()
+}
+
+fn unsafe_path() -> AppErrorDto {
+    AppErrorDto::new(
+        "storage.profile_unsafe",
+        "应用数据目录或数据库位置包含链接、重解析点或未知文件类型",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_has_one_writer_until_lease_drops() {
+        let root = tempfile::tempdir().unwrap();
+        let held = DesktopProfile::open(root.path()).unwrap();
+        let blocked = DesktopProfile::open(root.path()).err().unwrap();
+        assert_eq!(blocked.code, "storage.profile_busy");
+        drop(held);
+        assert!(DesktopProfile::open(root.path()).is_ok());
+    }
+
+    #[test]
+    fn startup_only_creates_a_database_in_a_fresh_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = DesktopProfile::open(root.path()).unwrap();
+        let (database, create) = profile.database().unwrap();
+        assert!(create);
+        fs::write(&database, b"fixture").unwrap();
+        assert!(!profile.database().unwrap().1);
+        profile.record_initialized().unwrap();
+        profile.record_initialized().unwrap();
+        fs::remove_file(&database).unwrap();
+        let missing = profile.database().unwrap_err();
+        assert_eq!(missing.code, "storage.database_missing");
+        assert!(!database.exists());
+    }
+
+    #[test]
+    fn surviving_wal_or_configuration_prevents_empty_replacement() {
+        for existing in ["tools-desktop.sqlite3-wal", "api-environments.dpapi"] {
+            let root = tempfile::tempdir().unwrap();
+            fs::write(root.path().join(existing), b"fixture").unwrap();
+            let profile = DesktopProfile::open(root.path()).unwrap();
+            assert_eq!(
+                profile.database().unwrap_err().code,
+                "storage.database_missing"
+            );
+            assert_eq!(fs::read(root.path().join(existing)).unwrap(), b"fixture");
+        }
+    }
+}

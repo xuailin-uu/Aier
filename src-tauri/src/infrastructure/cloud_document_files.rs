@@ -62,8 +62,23 @@ impl CloudDocumentFiles {
 
     /// Called only with an app-owned location or a path returned by the native picker.
     pub fn open(root: &Path, cancellation: CancellationToken) -> AppResult<Self> {
+        Self::open_library(root, cancellation, true)
+    }
+
+    pub(crate) fn open_existing(root: &Path, cancellation: CancellationToken) -> AppResult<Self> {
+        Self::open_library(root, cancellation, false)
+    }
+
+    fn open_library(root: &Path, cancellation: CancellationToken, create: bool) -> AppResult<Self> {
         ensure_safe_path(root)?;
-        fs::create_dir_all(root).map_err(io_error)?;
+        if create {
+            fs::create_dir_all(root).map_err(io_error)?;
+        } else if !root.try_exists().map_err(io_error)? {
+            return Err(cloud_error(
+                "library_location_missing",
+                "原云文档库位置不可用，请恢复连接或重新选择现有文档库",
+            ));
+        }
         ensure_safe_path(root)?;
         let root = dunce::canonicalize(root).map_err(io_error)?;
         let library_path = root.join("library.json");
@@ -75,6 +90,12 @@ impl CloudDocumentFiles {
             validate_id(&value.id)?;
             value
         } else {
+            if !create {
+                return Err(cloud_error(
+                    "library_location_missing",
+                    "原云文档库缺少清单，请恢复文件或重新选择现有文档库",
+                ));
+            }
             // Never adopt a populated arbitrary directory as a new library.
             if fs::read_dir(&root).map_err(io_error)?.next().is_some() {
                 return Err(cloud_error("not_a_library", "请选择空目录或已有云文档库"));

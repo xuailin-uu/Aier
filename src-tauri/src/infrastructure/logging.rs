@@ -17,6 +17,7 @@ fn should_write_to_file(target: &str) -> bool {
             | "mcp_market::performance"
             | "app::logging"
             | "app::performance"
+            | "app::storage"
             | "ai_agent::diagnostics"
     )
 }

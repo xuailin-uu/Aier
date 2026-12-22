@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=migrations");
     if std::env::var("PROFILE").as_deref() == Ok("debug") {
         oauth_client_registration();
     }

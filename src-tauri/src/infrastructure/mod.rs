@@ -14,6 +14,8 @@ pub(crate) mod cloud_document_upload;
 pub(crate) mod cloud_sync_rate_limit;
 pub(crate) mod cloud_sync_settings;
 pub mod database;
+#[cfg(any(feature = "desktop", test))]
+pub(crate) mod desktop_profile;
 pub mod knowledge_document_repository;
 pub mod knowledge_repository;
 pub mod knowledge_vector_repository;

@@ -176,11 +176,12 @@ impl CloudDocumentService {
                 std::fs::create_dir_all(&app_data)
                     .map_err(|_| cloud_error("io", "无法创建本机文档配置目录"))?;
                 let config = app_data.join("cloud-library.json");
-                let root = match selected.as_ref() {
-                    Some(path) => path.clone(),
-                    None => {
-                        read_location(&config)?.unwrap_or_else(|| app_data.join("cloud-documents"))
-                    }
+                let (root, allow_create) = match selected.as_ref() {
+                    Some(path) => (path.clone(), true),
+                    None => match read_location(&config)? {
+                        Some(path) => (path, false),
+                        None => (app_data.join("cloud-documents"), true),
+                    },
                 };
                 // An OS lock in app data is local-only and automatically released
                 // after process failure; it is never propagated through sync.
@@ -195,12 +196,16 @@ impl CloudDocumentService {
                     .map_err(|_| cloud_error("io", "无法建立本机文档写入锁"))?;
                 lock.try_lock()
                     .map_err(|_| cloud_error("busy", "另一个应用实例正在写入文档库").retryable())?;
-                let mut files = CloudDocumentFiles::open(&root, cancellation)?;
+                let mut files = if allow_create {
+                    CloudDocumentFiles::open(&root, cancellation)?
+                } else {
+                    CloudDocumentFiles::open_existing(&root, cancellation)?
+                };
                 if upload {
                     files.set_upload_deadline();
                 }
                 let result = operation(&mut files)?;
-                if selected.is_some() {
+                if allow_create {
                     atomic_json(
                         &config,
                         &LibraryLocation {
@@ -678,6 +683,30 @@ fn read_location(path: &Path) -> AppResult<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_saved_library_does_not_create_a_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let config = root.join("cloud-library.json");
+        let external = root.join("missing-external");
+        atomic_json(
+            &config,
+            &LibraryLocation {
+                schema_version: SCHEMA_VERSION,
+                root: external.clone(),
+            },
+        )
+        .unwrap();
+        let original = std::fs::read(&config).unwrap();
+        let service =
+            CloudDocumentService::new(root, Arc::new(Semaphore::new(4)), TaskRegistry::default());
+        let failure = service.library().await.unwrap_err();
+        assert!(failure.code.ends_with("library_location_missing"));
+        assert!(!external.exists());
+        assert!(!root.join("cloud-documents").exists());
+        assert_eq!(std::fs::read(&config).unwrap(), original);
+    }
 
     #[tokio::test]
     async fn list_uses_synced_catalog_when_local_index_is_unavailable() {

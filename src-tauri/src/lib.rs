@@ -673,6 +673,32 @@ pub(crate) fn application_data_dir<R: tauri::Runtime>(
 }
 
 #[cfg(feature = "desktop")]
+fn report_storage_startup_failure<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    error: &crate::error::AppErrorDto,
+) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    tracing::error!(
+        target: "app::storage",
+        code = %error.code,
+        request_id = %error.request_id,
+        "application storage startup failed"
+    );
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(format!(
+            "{}\n\n错误码 {}\n请求编号 {}",
+            error.message, error.code, error.request_id
+        ))
+        .title("开发者工具箱无法打开本地数据")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
+#[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
     use modules::ui_performance::{native_stage, process_started_at};
     let process_started = process_started_at();
@@ -695,17 +721,49 @@ pub fn run() -> tauri::Result<()> {
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             event_bindings.mount_events(app);
-            let app_data = application_data_dir(app.handle())?;
-            std::fs::create_dir_all(&app_data)?;
+            let app_data = match application_data_dir(app.handle()) {
+                Ok(path) => path,
+                Err(_) => {
+                    report_storage_startup_failure(
+                        app.handle(),
+                        &crate::error::AppErrorDto::new(
+                            "storage.profile_path",
+                            "Windows 未提供可用的应用数据目录",
+                        ),
+                    );
+                    return Ok(());
+                }
+            };
+            let profile = match infrastructure::desktop_profile::DesktopProfile::open(&app_data) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    report_storage_startup_failure(app.handle(), &error);
+                    return Ok(());
+                }
+            };
             if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
                 app.manage(log_runtime);
             }
             tracing::info!(target: "app::performance", stage = "bindings", duration_ms = bindings_duration.as_millis() as u64, "native startup stage");
             native_stage("before_persistence", process_started);
             let persistence_started = std::time::Instant::now();
-            let persistence = tauri::async_runtime::block_on(Persistence::initialize(
-                &app_data.join("tools-desktop.sqlite3"),
-            ));
+            let persistence = tauri::async_runtime::block_on(async {
+                let (database, create) = profile.database()?;
+                let persistence = Persistence::initialize(&database, create).await?;
+                if let Err(error) = profile.record_initialized() {
+                    persistence.close().await;
+                    return Err(error);
+                }
+                Ok::<_, crate::error::AppErrorDto>(persistence)
+            });
+            let persistence = match persistence {
+                Ok(persistence) => persistence,
+                Err(error) => {
+                    report_storage_startup_failure(app.handle(), &error);
+                    return Ok(());
+                }
+            };
+            app.manage(profile);
             native_stage("persistence", persistence_started);
             let state_started = std::time::Instant::now();
             let state = AppState::new(persistence, &app_data)?;
@@ -738,6 +796,9 @@ pub fn run() -> tauri::Result<()> {
         .build(tauri::generate_context!())?;
 
     app.run(|handle, event| {
+        if handle.try_state::<AppState>().is_none() {
+            return;
+        }
         if matches!(&event, tauri::RunEvent::Ready) {
             native_stage("native_ready", process_started_at());
             let state = handle.state::<AppState>();

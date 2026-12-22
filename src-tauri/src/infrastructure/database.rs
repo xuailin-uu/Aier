@@ -14,6 +14,8 @@ use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::protection::{DataProtector, UserDataProtector};
 use crate::modules::file_browser::FileRecoveryRecord;
 
+mod pre_migration;
+
 const MAX_BLOCK_BYTES: usize = 128 * 1024;
 const MAX_PANE_BLOCKS: i64 = 100;
 const MAX_GLOBAL_BYTES: i64 = 50 * 1024 * 1024;
@@ -46,53 +48,98 @@ struct FileRecoveryPayload {
     is_directory: bool,
 }
 
+fn startup_database_error(error: sqlx::Error) -> AppErrorDto {
+    let sqlite_code = error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .and_then(|code| code.parse::<u32>().ok())
+        .map(|code| code & 0xff);
+    match sqlite_code {
+        Some(5 | 6) => AppErrorDto::new("storage.database_busy", "本地数据库被占用").retryable(),
+        Some(8 | 14) => AppErrorDto::new(
+            "storage.database_access",
+            "无法打开本地数据库，请检查文件权限和位置",
+        ),
+        Some(11 | 26) => AppErrorDto::new(
+            "storage.database_corrupt",
+            "本地数据库无法读取，请保留文件并从备份恢复",
+        ),
+        Some(13) => {
+            AppErrorDto::new("storage.database_full", "本地数据库的存储空间不足").retryable()
+        }
+        _ => AppErrorDto::new("storage.database_open_failed", "无法打开本地数据库"),
+    }
+}
+
+fn backup_path_error() -> AppErrorDto {
+    AppErrorDto::new(
+        "storage.pre_migration_backup_failed",
+        "无法创建并验证数据库升级备份，已停止迁移",
+    )
+    .retryable()
+}
+
 impl Persistence {
-    pub async fn initialize(database_path: &Path) -> Self {
+    pub(crate) async fn initialize(
+        database_path: &Path,
+        create_if_missing: bool,
+    ) -> AppResult<Self> {
         let protector: Arc<dyn DataProtector> = Arc::new(UserDataProtector);
         if !protector.is_available() {
-            tracing::warn!("protected persistence is unavailable on this platform");
-            return Self {
-                pool: None,
-                protector,
-            };
+            return Err(AppErrorDto::new(
+                "storage.protection_unavailable",
+                "当前环境无法使用本地安全存储",
+            ));
         }
-
         let options = SqliteConnectOptions::new()
             .filename(database_path)
-            .create_if_missing(true)
+            .create_if_missing(create_if_missing)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
             .busy_timeout(std::time::Duration::from_secs(5))
             .disable_statement_logging();
 
-        let pool = match SqlitePoolOptions::new()
+        let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
             .await
+            .map_err(startup_database_error)?;
+        let migrator = sqlx::migrate!("./migrations");
+        if !create_if_missing
+            && let Err(error) =
+                pre_migration::protect_upgrade(&pool, database_path, &migrator).await
         {
-            Ok(pool) => pool,
-            Err(error) => {
-                tracing::error!(%error, "failed to open application database");
-                return Self {
-                    pool: None,
-                    protector,
-                };
-            }
-        };
-
-        if let Err(error) = sqlx::migrate!("./migrations").run(&pool).await {
-            tracing::error!(%error, "failed to run database migrations");
             pool.close().await;
-            return Self {
-                pool: None,
-                protector,
-            };
+            return Err(error);
         }
-
-        Self {
+        if let Err(error) = migrator.run(&pool).await {
+            use sqlx::migrate::MigrateError;
+            pool.close().await;
+            return Err(match error {
+                MigrateError::VersionMissing(_) => AppErrorDto::new(
+                    "storage.database_version_unsupported",
+                    "数据库包含本版不支持的迁移记录，请安装兼容版本或从备份恢复",
+                ),
+                MigrateError::VersionMismatch(_) | MigrateError::Dirty(_) => AppErrorDto::new(
+                    "storage.migration_history_invalid",
+                    "数据库迁移历史无法验证，请保留原库并从有效备份恢复",
+                ),
+                _ => AppErrorDto::new(
+                    "storage.migration_failed",
+                    "本地数据库迁移失败，请保留原库并查看维护日志",
+                ),
+            });
+        }
+        tracing::info!(
+            target: "app::storage",
+            created = create_if_missing,
+            database_version = migrator.iter().last().map_or(0, |migration| migration.version),
+            "application database ready"
+        );
+        Ok(Self {
             pool: Some(pool),
             protector,
-        }
+        })
     }
 
     #[cfg(test)]
