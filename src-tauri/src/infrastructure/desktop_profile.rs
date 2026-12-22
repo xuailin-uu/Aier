@@ -8,6 +8,7 @@ use crate::error::{AppErrorDto, AppResult};
 
 const DATABASE: &str = "tools-desktop.sqlite3";
 const RECEIPT: &str = "storage-initialized-v1";
+const BACKUP_REQUEST: &str = "manual-backup-request.v1";
 const EXISTING_PROFILE_FILES: &[&str] = &[
     RECEIPT,
     "tools-desktop.sqlite3-wal",
@@ -100,6 +101,64 @@ impl DesktopProfile {
             .map_err(|error| profile_io(error.error))?;
         Ok(())
     }
+
+    pub(crate) fn pending_backup(&self) -> AppResult<Option<uuid::Uuid>> {
+        use std::io::Read;
+
+        let path = self.root.join(BACKUP_REQUEST);
+        super::cloud_document_files::ensure_safe_path(&path).map_err(|_| unsafe_path())?;
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(unsafe_path()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(profile_io(error)),
+        }
+        let mut bytes = Vec::new();
+        File::open(path)
+            .map_err(profile_io)?
+            .take(37)
+            .read_to_end(&mut bytes)
+            .map_err(profile_io)?;
+        if bytes.len() == 36
+            && let Ok(id) = uuid::Uuid::try_parse_ascii(&bytes)
+        {
+            return Ok(Some(id));
+        }
+        Err(AppErrorDto::new(
+            "storage.backup_request_invalid",
+            "手动备份请求无法读取，请取消请求后重新创建",
+        ))
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn schedule_backup(&self) -> AppResult<uuid::Uuid> {
+        if let Some(id) = self.pending_backup()? {
+            return Ok(id);
+        }
+        let id = uuid::Uuid::new_v4();
+        let mut request = tempfile::NamedTempFile::new_in(&self.root).map_err(profile_io)?;
+        request
+            .write_all(id.to_string().as_bytes())
+            .map_err(profile_io)?;
+        request.as_file().sync_all().map_err(profile_io)?;
+        match request.persist_noclobber(self.root.join(BACKUP_REQUEST)) {
+            Ok(_) => Ok(id),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => self
+                .pending_backup()?
+                .ok_or_else(|| profile_io(error.error)),
+            Err(error) => Err(profile_io(error.error)),
+        }
+    }
+
+    pub(crate) fn clear_backup_request(&self) -> AppResult<()> {
+        let path = self.root.join(BACKUP_REQUEST);
+        super::cloud_document_files::ensure_safe_path(&path).map_err(|_| unsafe_path())?;
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(profile_io(error)),
+        }
+    }
 }
 
 fn profile_io(error: io::Error) -> AppErrorDto {
@@ -160,5 +219,28 @@ mod tests {
             );
             assert_eq!(fs::read(root.path().join(existing)).unwrap(), b"fixture");
         }
+    }
+
+    #[test]
+    fn backup_request_is_durable_deduplicated_and_cancellable() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = DesktopProfile::open(root.path()).unwrap();
+        assert!(profile.pending_backup().unwrap().is_none());
+        let id = profile.schedule_backup().unwrap();
+        assert_eq!(profile.schedule_backup().unwrap(), id);
+        drop(profile);
+
+        let profile = DesktopProfile::open(root.path()).unwrap();
+        assert_eq!(profile.pending_backup().unwrap(), Some(id));
+        profile.clear_backup_request().unwrap();
+        profile.clear_backup_request().unwrap();
+        assert!(profile.pending_backup().unwrap().is_none());
+        fs::write(root.path().join(BACKUP_REQUEST), b"invalid content").unwrap();
+        assert_eq!(
+            profile.schedule_backup().unwrap_err().code,
+            "storage.backup_request_invalid"
+        );
+        profile.clear_backup_request().unwrap();
+        assert_ne!(profile.schedule_backup().unwrap(), id);
     }
 }

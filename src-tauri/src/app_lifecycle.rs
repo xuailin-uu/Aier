@@ -148,9 +148,24 @@ pub fn hide_in_tray<R: Runtime>(
             true,
             None::<&str>,
         )?;
-        let menu = Menu::with_items(app, &[&show, &quit])?;
+        let backup = MenuItem::with_id(
+            app,
+            "app-schedule-backup",
+            "下次启动时备份本地数据",
+            true,
+            None::<&str>,
+        )?;
+        let cancel_backup = MenuItem::with_id(
+            app,
+            "app-cancel-backup",
+            "取消待执行的备份",
+            true,
+            None::<&str>,
+        )?;
+        let menu = Menu::with_items(app, &[&show, &backup, &cancel_backup, &quit])?;
         if app.state::<AppState>().release_checks.is_enabled() {
-            let check = MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
+            let check =
+                MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
             menu.insert(&check, 1)?;
         }
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
@@ -167,6 +182,8 @@ pub fn hide_in_tray<R: Runtime>(
             "app-check-updates" => {
                 app.state::<AppState>().release_checks.check_now();
             }
+            "app-schedule-backup" => change_backup_request(app, true),
+            "app-cancel-backup" => change_backup_request(app, false),
             "schedules-exit" => {
                 if app.state::<AppState>().window_close_guard.sleeping()
                     && app.get_webview_window("main").is_none()
@@ -271,6 +288,82 @@ pub fn hide_in_tray<R: Runtime>(
         }
     });
     Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn change_backup_request<R: Runtime>(app: &AppHandle<R>, schedule: bool) {
+    use crate::infrastructure::desktop_profile::DesktopProfile;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    // Keep queue edits ordered with other native tray events. The files contain only
+    // an operation ID. SQLite and the companion files are read at the next startup.
+    let profile = app.state::<DesktopProfile>();
+    let result = if schedule {
+        profile.schedule_backup().map(|backup_id| {
+            tracing::info!(target: "app::storage", %backup_id, "manual backup requested");
+            "下次启动工具箱时会先备份本地数据库及应用拥有的附件和配置。请通过托盘正常退出后重新打开。"
+        })
+    } else {
+        profile.clear_backup_request().map(|()| {
+            tracing::info!(target: "app::storage", "pending manual backup cancelled");
+            "已清除待执行的备份请求。"
+        })
+    };
+    let (message, kind) = match result {
+        Ok(message) => (message.to_owned(), MessageDialogKind::Info),
+        Err(error) => (
+            format!("{}\n\n错误码 {}", error.message, error.code),
+            MessageDialogKind::Warning,
+        ),
+    };
+    app.dialog()
+        .message(message)
+        .title("本地数据备份")
+        .kind(kind)
+        .show(|_| {});
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn report_scheduled_backup<R: Runtime>(
+    app: &AppHandle<R>,
+    profile: &std::path::Path,
+    result: AppResult<Option<uuid::Uuid>>,
+) {
+    use crate::infrastructure::{
+        cloud_document_files::ensure_safe_path, platform::windows::file_shell,
+    };
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+    match result {
+        Ok(None) => {}
+        Ok(Some(backup_id)) => {
+            let folder = profile
+                .join("database-recovery")
+                .join(format!("manual-{backup_id}"));
+            app.dialog()
+                .message(format!("本地数据备份已完成并通过校验。\n\n备份编号 {backup_id}"))
+                .title("本地数据备份")
+                .buttons(MessageDialogButtons::OkCancelCustom("打开备份目录".into(), "关闭".into()))
+                .show(move |open| {
+                    if open && ensure_safe_path(&folder).is_ok() && folder.is_dir()
+                        && file_shell::open_reply_file(&folder, false).is_err()
+                    {
+                        tracing::warn!(target: "app::storage", %backup_id, code = "storage.recovery_directory_open", "could not open manual backup directory");
+                    }
+                });
+        }
+        Err(error) => {
+            tracing::warn!(target: "app::storage", code = %error.code, request_id = %error.request_id, "scheduled backup failed");
+            app.dialog()
+                .message(format!(
+                    "{}\n\n错误码 {}\n可从托盘取消待执行的备份。",
+                    error.message, error.code
+                ))
+                .title("本地数据备份未完成")
+                .kind(MessageDialogKind::Warning)
+                .show(|_| {});
+        }
+    }
 }
 
 #[cfg(all(windows, feature = "desktop"))]

@@ -797,15 +797,28 @@ pub fn run() -> tauri::Result<()> {
                     persistence.close().await;
                     return Err(error);
                 }
-                Ok::<_, crate::error::AppErrorDto>(persistence)
+                let backup = async {
+                    let Some(id) = profile.pending_backup()? else {
+                        return Ok(None);
+                    };
+                    persistence.create_manual_backup(&database, id).await?;
+                    profile.clear_backup_request()?;
+                    Ok::<_, crate::error::AppErrorDto>(Some(id))
+                }
+                .await;
+                Ok::<_, crate::error::AppErrorDto>((persistence, backup))
             });
-            let persistence = match persistence {
-                Ok(persistence) => persistence,
+            let (persistence, backup) = match persistence {
+                Ok(result) => result,
                 Err(error) => {
                     report_storage_startup_failure(app.handle(), &error);
                     return Ok(());
                 }
             };
+            #[cfg(windows)]
+            app_lifecycle::report_scheduled_backup(app.handle(), &app_data, backup);
+            #[cfg(not(windows))]
+            let _ = backup;
             app.manage(profile);
             native_stage("persistence", persistence_started);
             let state_started = std::time::Instant::now();

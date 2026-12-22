@@ -80,6 +80,11 @@ fn backup_path_error() -> AppErrorDto {
 }
 
 impl Persistence {
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn create_manual_backup(&self, database: &Path, id: uuid::Uuid) -> AppResult<()> {
+        pre_migration::manual_backup(self.pool()?, database, id).await
+    }
+
     pub(crate) async fn initialize(
         database_path: &Path,
         create_if_missing: bool,
