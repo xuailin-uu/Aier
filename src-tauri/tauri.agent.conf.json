@@ -1,5 +1,12 @@
 {
   "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/agent-wsl.nsh"
+      }
+    },
     "resources": {
       "binaries/tools-desktop-agent-ts/": "tools-desktop-agent-ts/"
     }
