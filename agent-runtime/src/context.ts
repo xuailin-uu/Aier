@@ -39,7 +39,7 @@ type MemoryLookupRequest = z.infer<typeof memoryLookupRequest>;
 
 export function contextMiddleware(options: {
   params?: typeof runtimeDefaults;
-  systemText: string; limit: number; output: number; allowed: Set<string>; conciseAuxiliary?: ReadonlySet<string>; conciseWindowsShell?: boolean; conciseMemory?: boolean;
+  systemText: string; limit: number; output: number; allowed: Set<string>; conciseAuxiliary?: ReadonlySet<string>; conciseWindowsShell?: boolean; conciseMemory?: boolean; conciseDynamicTools?: () => readonly unknown[];
   format: Configuration["format"];
   includeReasoning?: boolean;
   signal: AbortSignal;
@@ -175,7 +175,9 @@ export function contextMiddleware(options: {
       let projection = "";
       let ruleCost = 0;
       const summaryCost = previous ? tokens([material(previous.text)]) : 0;
-      let spare = baseBudget - tokens(essential) - summaryCost;
+      const dynamic = options.conciseDynamicTools?.() ?? [];
+      const dynamicCost = dynamic.length ? fixedTokens(JSON.stringify(dynamic)) : 0;
+      let spare = baseBudget - dynamicCost - tokens(essential) - summaryCost;
       if (options.memorySnapshot) {
         try {
           const { preferences, rules } = await options.memorySnapshot();

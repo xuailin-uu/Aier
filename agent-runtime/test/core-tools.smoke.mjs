@@ -53,10 +53,10 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages", "gemi
   });
 }
 
-test("selected MCP schema is bound in the first model request and supports a direct call", async t => {
+test("selected MCP tool is indexed in the first request and callable via mcp call without upfront schema", async t => {
   const remote = "mcp__fixture__facts";
   const calls = [
-    { id: "call", name: remote, args: { value: 0 } },
+    { id: "call", name: "mcp", args: { op: "call", id: remote, input: { value: 0 } } },
   ];
   const server = await provider((_, n) => sse("chatCompletions", n <= calls.length ? { calls: [calls[n - 1]] } : { text: completed }));
   t.after(() => server.close());
@@ -78,9 +78,10 @@ test("selected MCP schema is bound in the first model request and supports a dir
   assert.equal(result.text, completed);
   const [first, last] = server.requests.map(request => request.body);
   assert.deepEqual(item("chatCompletions", first).map(tool => tool.name),
-    ["read", "search", "write", "edit", "bash", "plan", "skill", "mcp", "project", "capability", "ask_user", "task", remote]);
-  assert.doesNotMatch(JSON.stringify(first), /project_edit|project_git|write_todos/);
-  assert.deepEqual(item("chatCompletions", first).find(tool => tool.name === remote).parameters.required, ["value"]);
+    ["read", "search", "write", "edit", "bash", "plan", "skill", "mcp", "project", "capability", "ask_user", "task"]);
+  assert.doesNotMatch(JSON.stringify(first), /project_edit|project_git|write_todos|render_chart|render_ui|current_datetime/);
+  assert.match(first.messages[0].content, /Selected MCP servers/);
+  assert.match(first.messages[0].content, /fixture.*facts/);
   assert.equal(last.messages.find(m => m.tool_call_id === "call").content, proof);
   assert.deepEqual(dispatched, [[remote, { value: 0 }]]);
 });
@@ -111,20 +112,194 @@ test("web search priority is present alongside the actual provider tools", async
     assert.equal(result.frames.at(-1).type, "done");
     const first = server.requests[0].body;
     const names = item(profile === "native" ? "responses" : "chatCompletions", first).map(tool => tool.name);
-    assert.equal(names.includes(remote), desktop);
+    assert.equal(names.includes(remote), false);
     assert.equal(names.includes("search_web"), desktop);
     const prompt = profile === "native" ? first.instructions : first.messages[0].content;
     assert.match(prompt, /only when the applicable search tools are unavailable/);
     if (profile === "native") {
       assert.ok(first.tools.some(tool => tool.type === "web_search"));
-      assert.ok(prompt.indexOf("native web search first") < prompt.indexOf("selected MCP search tool directly"));
+      assert.ok(prompt.indexOf("native web search first") < prompt.indexOf("Selected MCP servers catalog"));
     }
     if (profile === "desktop") {
-      assert.ok(prompt.indexOf("selected MCP search tool directly") < prompt.indexOf("Use search_web"));
+      assert.match(prompt, /Selected MCP servers \(1 servers, 1 tools/);
+      assert.ok(prompt.indexOf("Selected MCP servers catalog") < prompt.indexOf("Use search_web"));
       assert.match(JSON.stringify(server.requests[1].body), new RegExp(proof));
     }
   }
   assert.deepEqual(all, ["search_web"]);
+});
+
+test("dynamic MCP search discovers and loads tools across many servers without truncation", async t => {
+  const codebaseTools = Array.from({ length: 17 }, (_, i) => ({
+    ...toolDef(`mcp__Codebase__tool_${String(i).padStart(2, "0")}`),
+    serviceName: "Codebase Memory",
+    toolName: `tool_${String(i).padStart(2, "0")}`,
+    description: "Code graph inspection helper",
+  }));
+  const context7Tools = ["resolve-library-id", "query-docs"].map(name => ({
+    ...toolDef(`mcp__Context7__${name.replaceAll("-", "_")}`),
+    serviceName: "Context7",
+    toolName: name,
+    description: "Query library documentation",
+  }));
+  const tavilyTools = [
+    { name: "mcp__Tavily__tavily_search", serviceName: "Tavily MCP 服务器", toolName: "tavily_search", description: "Search the web for current information", inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false } },
+    { name: "mcp__Tavily__tavily_extract", serviceName: "Tavily MCP 服务器", toolName: "tavily_extract", description: "Extract content from web URLs", inputSchema: { type: "object", properties: { urls: { type: "array", items: { type: "string" } } }, required: ["urls"], additionalProperties: false } },
+    { name: "mcp__Tavily__tavily_crawl", serviceName: "Tavily MCP 服务器", toolName: "tavily_crawl", description: "Crawl a website", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false } },
+    { name: "mcp__Tavily__tavily_map", serviceName: "Tavily MCP 服务器", toolName: "tavily_map", description: "Map website URLs", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false } },
+  ];
+  const allMcp = [...codebaseTools, ...context7Tools, ...tavilyTools];
+  const dispatched = [];
+  const server = await provider((_, n) => sse("chatCompletions",
+    n === 1 ? { calls: [{ id: "find", name: "mcp", args: { op: "find", query: "网页搜索" } }] }
+    : n === 2 ? { calls: [{ id: "direct", name: "mcp__Tavily__tavily_search", args: { query: "cloudflare outage" } }] }
+    : { text: completed }));
+  t.after(() => server.close());
+  const result = await runSidecar(run(server.url, { desktopWebSearch: true, mcpTools: allMcp }), {
+    frame(event, { write }) {
+      if (event.type === "mcpRequest") {
+        dispatched.push([event.name, event.arguments]);
+        write({ mcpResult: { id: event.id, output: "tavily-live-result", isError: false } });
+      }
+    },
+  });
+  assert.equal(result.frames.at(-1).type, "done");
+  const first = server.requests[0].body;
+  const second = server.requests[1].body;
+  const firstNames = item("chatCompletions", first).map(tool => tool.name);
+  const secondNames = item("chatCompletions", second).map(tool => tool.name);
+  assert.equal(firstNames.some(name => name.startsWith("mcp__")), false);
+  assert.match(first.messages[0].content, /Tavily MCP 服务器 \(4\):.*tavily_search/);
+  assert.match(first.messages[0].content, /Context7 \(2\):.*query-docs/);
+  assert.match(first.messages[0].content, /Codebase Memory \(17\):/);
+  assert.ok(secondNames.includes("mcp__Tavily__tavily_search"));
+  assert.deepEqual(dispatched, [["mcp__Tavily__tavily_search", { query: "cloudflare outage" }]]);
+});
+
+test("400 deferred MCP tools remain fully searchable, paginated, dynamically loaded and callable", async t => {
+  const realSchema = {
+    type: "object",
+    properties: { query: { type: "string" }, topK: { type: "integer" } },
+    required: ["query"],
+    additionalProperties: false,
+  };
+  const servers = Array.from({ length: 25 }, (_, s) => `Svc_${String(s).padStart(2, "0")}`);
+  const target = "mcp__ZZZ_Target__deep_web_search";
+  const allMcp = [];
+  for (let s = 0; s < servers.length; s++) {
+    for (let i = 0; i < 16; i++) {
+      const idx = s * 16 + i;
+      if (idx === 399) {
+        allMcp.push({
+          name: target,
+          serviceName: "ZZZ Target Search",
+          toolName: "deep_web_search",
+          description: "Specialized final web search endpoint for verification",
+          inputSchema: {},
+          deferred: true,
+        });
+      } else {
+        allMcp.push({
+          name: `mcp__${servers[s]}__op_${String(idx).padStart(3, "0")}`,
+          serviceName: `Service ${String(s).padStart(2, "0")}`,
+          toolName: `op_${String(idx).padStart(3, "0")}`,
+          description: `Background utility operation number ${idx}`,
+          inputSchema: {},
+          deferred: true,
+        });
+      }
+    }
+  }
+  assert.equal(allMcp.length, 400);
+
+  const schemaLookups = [];
+  const dispatched = [];
+  const server = await provider(({ body }, n) => {
+    if (n === 1) return sse("chatCompletions", { calls: [{ id: "find", name: "mcp", args: { op: "find", query: "deep_web_search" } }] });
+    if (n === 2) return sse("chatCompletions", { calls: [{ id: "desc", name: "mcp", args: { op: "describe", id: target } }] });
+    if (n === 3) {
+      const names = item("chatCompletions", body).map(tool => tool.name);
+      assert.ok(names.includes(target), "target tool must be dynamically loaded into tools[] after describe");
+      const def = item("chatCompletions", body).find(tool => tool.name === target);
+      assert.deepEqual(def.parameters.required, ["query"]);
+      return sse("chatCompletions", { calls: [{ id: "call-direct", name: target, args: { query: "needle-400", topK: 5 } }] });
+    }
+    return sse("chatCompletions", { text: completed });
+  });
+  t.after(() => server.close());
+
+  const result = await runSidecar(run(server.url, { desktopWebSearch: true, mcpTools: allMcp }), {
+    frame(event, { write }) {
+      if (event.type === "sandboxRequest" && event.name === "lookup_mcp") {
+        schemaLookups.push(event.arguments.tool);
+        assert.equal(event.arguments.tool, target);
+        write({ sandboxResult: { id: event.id, output: JSON.stringify(realSchema), isError: false } });
+      } else if (event.type === "mcpRequest") {
+        dispatched.push([event.name, event.arguments]);
+        write({ mcpResult: { id: event.id, output: "found-400-ok", isError: false } });
+      }
+    },
+  });
+  assert.equal(result.frames.at(-1).type, "done", JSON.stringify(result.frames.at(-1)));
+  assert.equal(result.text, completed);
+  const first = server.requests[0].body;
+  const firstNames = item("chatCompletions", first).map(tool => tool.name);
+  assert.equal(firstNames.some(name => name.startsWith("mcp__")), false, "no raw MCP schemas upfront for 400 tools");
+  assert.match(first.messages[0].content, /26 servers, 400 tools/);
+  assert.match(first.messages[0].content, /ZZZ Target Search \(1\): deep_web_search/);
+  const findResult = JSON.parse(server.requests[1].body.messages.find(m => m.tool_call_id === "find").content);
+  assert.equal(findResult[0].id, target);
+  assert.equal(findResult[0].deferred, true);
+  assert.deepEqual(schemaLookups, [target]);
+  assert.deepEqual(dispatched, [[target, { query: "needle-400", topK: 5 }]]);
+});
+
+test("400 non-deferred MCP tools paginate cleanly with zero missing entries", async t => {
+  const allMcp = Array.from({ length: 400 }, (_, idx) => ({
+    name: `mcp__Pool_${String(Math.floor(idx / 20)).padStart(2, "0")}__tool_${String(idx).padStart(3, "0")}`,
+    serviceName: `Pool ${String(Math.floor(idx / 20)).padStart(2, "0")}`,
+    toolName: `tool_${String(idx).padStart(3, "0")}`,
+    description: idx === 387 ? "Unique needle quantum archive lookup" : `Generic helper tool ${idx}`,
+    inputSchema: { type: "object", properties: { q: { type: "string" } }, additionalProperties: false },
+  }));
+  const seen = new Set();
+  let step = 0;
+  const server = await provider(({ body }) => {
+    if (!body.tools?.length) return sse("chatCompletions", { text: "summary" });
+    step++;
+    if (step === 1) {
+      // Batch first 13 pages (offsets 0..192) then remaining 12 pages (offsets 208..384) to verify all 400 entries quickly.
+      const calls = Array.from({ length: 13 }, (_, i) => ({ id: `page-${i}`, name: "mcp", args: { op: "find", offset: i * 16 } }));
+      return sse("chatCompletions", { calls });
+    }
+    if (step === 2) {
+      for (let i = 0; i < 13; i++) {
+        const parsed = JSON.parse(body.messages.find(m => m.tool_call_id === `page-${i}`).content);
+        for (const entry of parsed.tools) seen.add(entry.id);
+        assert.equal(parsed.nextOffset, (i + 1) * 16);
+      }
+      const calls = Array.from({ length: 12 }, (_, i) => ({ id: `page-${i + 13}`, name: "mcp", args: { op: "find", offset: (i + 13) * 16 } }));
+      return sse("chatCompletions", { calls });
+    }
+    if (step === 3) {
+      for (let i = 13; i < 25; i++) {
+        const parsed = JSON.parse(body.messages.find(m => m.tool_call_id === `page-${i}`).content);
+        for (const entry of parsed.tools) seen.add(entry.id);
+        assert.equal(parsed.nextOffset, i === 24 ? null : (i + 1) * 16);
+      }
+      return sse("chatCompletions", { calls: [{ id: "needle", name: "mcp", args: { op: "find", query: "quantum archive" } }] });
+    }
+    const needle = body.messages.find(m => m.tool_call_id === "needle");
+    const found = JSON.parse(needle.content);
+    assert.equal(found.length, 1);
+    assert.equal(found[0].id, "mcp__Pool_19__tool_387");
+    return sse("chatCompletions", { text: completed });
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(run(server.url, { mcpTools: allMcp }));
+  assert.equal(result.frames.at(-1).type, "done", JSON.stringify(result.frames.at(-1)));
+  assert.equal(seen.size, 400);
+  assert.ok(seen.has("mcp__Pool_19__tool_387"));
 });
 
 test("hidden project tools cannot dispatch even when the project has real Git metadata", async t => {
@@ -457,7 +632,7 @@ test("the project gateway exposes only permitted contracts and routes to the ori
   ];
   const server = await provider(({ body }, n) => {
     const project = item("chatCompletions", body).find(tool => tool.name === "project");
-    assert.deepEqual(project.parameters.properties.target.enum, ["git", "changes"]);
+    assert.deepEqual(project.parameters.properties.target.enum, ["git", "changes", "preview"]);
     assert.ok(!item("chatCompletions", body).some(tool => tool.name.startsWith("project_")));
     const last = body.messages.findLast(message => message.role === "tool");
     if (n === 2) assert.match(last.content, /configureIdentity/);
@@ -497,23 +672,27 @@ test("the project gateway exposes only permitted contracts and routes to the ori
 test("optional capabilities are available by description without keywords in the user text", async t => {
   const server = await provider(({ body }, n) => {
     const tools = item("chatCompletions", body);
-    assert.ok(!tools.some(tool => tool.name === "current_datetime"));
-    assert.ok(tools.find(tool => tool.name === "capability").parameters.properties.target.enum.includes("time"));
-    const call = n === 1 ? { id: "contract", name: "capability", args: { op: "describe", target: "time" } }
-      : n === 2 ? { id: "clock", name: "capability", args: { op: "call", target: "time", input: { timezone: "UTC" } } }
+    assert.ok(!tools.some(tool => tool.name === "current_datetime" || tool.name === "render_chart" || tool.name === "render_ui"));
+    assert.deepEqual(tools.find(tool => tool.name === "capability").parameters.properties.target.enum, ["schedule"]);
+    const call = n === 1 ? { id: "contract", name: "capability", args: { op: "describe", target: "schedule" } }
+      : n === 2 ? { id: "sched", name: "capability", args: { op: "call", target: "schedule", input: { prompt: "daily check", rule: { kind: "daily", time: "09:00" } } } }
       : undefined;
-    if (n === 2) assert.match(body.messages.find(m => m.tool_call_id === "contract").content, /timezone/);
-    if (n === 3) assert.equal(JSON.parse(body.messages.find(m => m.tool_call_id === "clock").content).timezone, "UTC");
+    if (n === 2) assert.match(body.messages.find(m => m.tool_call_id === "contract").content, /prompt/);
+    if (n === 3) assert.match(body.messages.find(m => m.tool_call_id === "sched").content, /scheduled-ok/);
     return sse("chatCompletions", call ? { calls: [call] } : { text: completed });
   });
   t.after(() => server.close());
   const counts = { model: 0, tool: 0 };
   const result = await runSidecar(run(server.url, {
-    messages: [{ role: "user", content: "截至现在，给出依据。" }],
+    scheduledRun: false,
+    messages: [{ role: "user", content: "之后定期帮我复盘。" }],
     session: { thread: crypto.randomUUID(), task: crypto.randomUUID(), resume: false },
   }), { frame(event, { write }) {
     if (event.type === "storage") {
       write({ storageResult: { id: event.id, value: event.request.op === "admit" ? ++counts[event.request.kind] : null } });
+    }
+    if (event.type === "sandboxRequest" && event.name === "create_scheduled_task") {
+      write({ sandboxResult: { id: event.id, output: '{"status":"scheduled-ok"}', isError: false } });
     }
   } });
   assert.equal(result.text, completed, JSON.stringify(result.frames.at(-1)));
@@ -563,4 +742,30 @@ test("concise conversation search returns a usable cursor and rejects it for pro
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1], { ...requests[0], cursor });
   assert.match(JSON.stringify(server.requests[3].body.messages), /Correct the field|conversation search/);
+});
+
+test("a built webpage is dispatched to the host preview operation", async t => {
+  const server = await provider((_, step) => sse("chatCompletions", step === 1 ? {
+    calls: [{ name: "project", id: "preview", args: {
+      op: "call", target: "preview", input: { action: "open", path: "dist/index.html", assets: true },
+    } }],
+  } : { text: "The host verified the preview." }));
+  t.after(() => server.close());
+  const received = [];
+  const counts = { model: 0, tool: 0 };
+  const preview = { status: "ready", url: "http://127.0.0.1:49152/test-preview/" };
+  const result = await runSidecar(run(server.url, {
+    session: { thread: crypto.randomUUID(), task: crypto.randomUUID(), resume: false },
+  }), { frame(event, { write }) {
+    if (event.type === "storage") {
+      write({ storageResult: { id: event.id,
+        value: event.request.op === "admit" ? ++counts[event.request.kind] : null } });
+    } else if (event.type === "sandboxRequest") {
+      received.push([event.name, event.arguments]);
+      write({ sandboxResult: { id: event.id, output: JSON.stringify(preview), isError: false } });
+    }
+  } });
+  assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.at(-1)));
+  assert.deepEqual(received, [["web_preview", { operation: "open", path: "dist/index.html", assets: true }]]);
+  assert.ok(JSON.stringify(server.requests[1].body).includes(preview.url));
 });

@@ -6,7 +6,6 @@ mod steering;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::ai::{
     agent::AgentTodo,
-    agent_reply_ui::{AgentReplySurface, MAX_REPLY_SURFACE_BYTES, MAX_REPLY_SURFACES},
     chat::AgentCommandPermission,
     domain::ExtraBodySelection,
 };
@@ -70,10 +69,6 @@ pub(crate) enum StorageRequest {
     DirectoryRules,
     MemorySearch { query: String, offset: usize },
     MemoryRead { id: String },
-    PublishSurface {
-        call: String,
-        surface: Value,
-    },
     Steering {
         seen: u32,
         finish: bool,
@@ -360,61 +355,6 @@ impl AgentJournal {
         Ok(())
     }
 
-    pub(crate) async fn persist_reply_surface(
-        &self,
-        surface: AgentReplySurface,
-        text: &str,
-    ) -> AppResult<Vec<AgentReplySurface>> {
-        let mut tx = self
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .app_error("ai.chat_write_failed", "无法开始保存回复组件")?;
-        let existing: String = sqlx::query_scalar(
-            "SELECT m.charts_json FROM ai_chat_messages m JOIN ai_agent_runs r ON r.assistant_id=m.id
-             WHERE r.task_id=? AND r.thread_id=? AND m.conversation_id=r.thread_id
-               AND m.agent_task_id=r.task_id AND m.status='streaming'",
-        ).bind(&self.task).bind(&self.thread).fetch_optional(&mut *tx).await
-            .app_error("ai.chat_read_failed", "无法读取当前回复的组件")?
-            .ok_or_else(|| AppErrorDto::new("ai.agent_task_mismatch", "回复组件不属于当前任务"))?;
-        let mut reply_surfaces: Vec<AgentReplySurface> = serde_json::from_str(&existing)
-            .app_error("ai.chat_read_failed", "无法读取已保存的回复组件")?;
-        if let Some(previous) = reply_surfaces
-            .iter()
-            .find(|item| item.surface.id() == surface.surface.id())
-        {
-            if previous.surface != surface.surface {
-                return Err(AppErrorDto::new(
-                    "ai.agent_ui_conflict",
-                    "同一调用已保存了不同的回复组件",
-                ));
-            }
-            return Ok(reply_surfaces);
-        }
-        if reply_surfaces.len() >= MAX_REPLY_SURFACES {
-            return Err(AppErrorDto::new(
-                "ai.agent_ui_limit",
-                "每条回复最多显示两组界面或图表",
-            ));
-        }
-        reply_surfaces.push(surface);
-        let snapshot = serde_json::to_string(&reply_surfaces)
-            .app_error("ai.chat_write_failed", "无法编码回复组件快照")?;
-        if snapshot.len() > MAX_REPLY_SURFACE_BYTES {
-            return Err(AppErrorDto::new(
-                "ai.agent_ui_limit",
-                "本条回复的组件数据超过上限",
-            ));
-        }
-        sqlx::query("UPDATE ai_chat_messages SET charts_json=?,content=? WHERE agent_task_id=? AND conversation_id=? AND status='streaming'")
-            .bind(snapshot).bind(text).bind(&self.task).bind(&self.thread)
-            .execute(&mut *tx).await.app_error("ai.chat_write_failed", "无法保存回复组件")?;
-        tx.commit()
-            .await
-            .app_error("ai.chat_write_failed", "无法提交回复组件")?;
-        Ok(reply_surfaces)
-    }
-
     pub async fn fail(&self, assistant: &str, error: &AppErrorDto) -> AppResult<()> {
         sqlx::query("UPDATE ai_chat_messages SET status = 'failed', agent_failure_code = ?, agent_failure_message = ?, updated_at = ?,
                 tool_calls_json = (
@@ -455,8 +395,7 @@ impl AgentJournal {
             StorageRequest::MemorySnapshot
             | StorageRequest::DirectoryRules
             | StorageRequest::MemoryRead { .. }
-            | StorageRequest::MemorySearch { .. }
-            | StorageRequest::PublishSurface { .. } => {
+            | StorageRequest::MemorySearch { .. } => {
                 return Err(invalid());
             }
             StorageRequest::PutEvidence { call, content } => {

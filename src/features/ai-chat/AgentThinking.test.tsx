@@ -17,7 +17,7 @@ import { AgentExecution, isGptModel, ReasoningText } from "./AgentThinking";
 import { AgentFileChanges } from "./AgentDiffPopover";
 
 const call: AgentToolCall = {
-  id: "call", name: "current_datetime", arguments: "{}", status: "completed",
+  id: "call", name: "create_scheduled_task", arguments: "{}", status: "completed",
   output: "result", textOffsetUtf16: 4, startedAtMs: null, durationMs: 10,
 };
 
@@ -90,7 +90,7 @@ describe("Agent 文本展示顺序", () => {
     expect(html).not.toContain("本轮待办");
     const mixed = renderToStaticMarkup(<AgentExecution calls={[planning, call]} content="过程说明后续正文" status="streaming" />);
     expect(mixed.match(/ai-chat-agent-tool__trigger/g)).toHaveLength(1);
-    expect(mixed).toContain("查询日期时间");
+    expect(mixed).toContain("创建定时任务");
   });
 
   it("收起时仅显示一条当前待办，完成后保留进度，清空快照后隐藏入口", () => {
@@ -206,7 +206,7 @@ describe("Agent 文本展示顺序", () => {
     const afterTools = view([call], "先做检查");
     expect(afterTools.match(/<button/g)).toHaveLength(1);
     expect(afterTools.match(/正在思考/g)).toHaveLength(1);
-    expect(afterTools).toMatch(/查询日期时间.*?<\/button>.*?<\/div><span class="ai-chat-agent-current-stage" data-status="thinking"/s);
+    expect(afterTools).toMatch(/创建定时任务.*?<\/button>.*?<\/div><span class="ai-chat-agent-current-stage" data-status="thinking"/s);
     const next: AgentToolCall = { ...call, id: "next", name: "web_search", status: "running" };
     expect(view([call, next], "先做检查")).not.toContain("正在思考");
     expect(view([call], "先做检查接着输出")).not.toContain("正在思考");
@@ -261,7 +261,7 @@ describe("Agent 文本展示顺序", () => {
     expect(html.match(/ai-chat-agent-tool__trigger/g)).toHaveLength(3);
     expect(html).not.toContain("有失败记录");
     expect(html).toContain(">编辑 1.py、2.html<");
-    expect(html).toContain(">查询日期时间<");
+    expect(html).toContain(">创建定时任务<");
     expect(html).not.toMatch(/[×x]\s*\d|\d+\s*项/);
   });
 
@@ -433,8 +433,8 @@ it("多段思考按工具与正文边界分开逐段展示，不堆积为一个�
   );
   // First segment is historical (collapsed label), second segment is active (live marquee without "正在思考").
   expect(html.match(/class="[^"]*ai-chat-reasoning__trigger"/g)).toHaveLength(2);
-  expect(html.indexOf("思考过程")).toBeLessThan(html.indexOf("查询日期时间"));
-  expect(html.indexOf("第二段思考")).toBeGreaterThan(html.indexOf("查询日期时间"));
+  expect(html.indexOf("思考过程")).toBeLessThan(html.indexOf("创建定时任务"));
+  expect(html.indexOf("第二段思考")).toBeGreaterThan(html.indexOf("创建定时任务"));
   expect(html).not.toContain("第一段思考");
   expect(html).not.toContain(">正在思考<");
 });

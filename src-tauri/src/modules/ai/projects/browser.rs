@@ -119,6 +119,109 @@ fn open_directory(root: Directory, parts: &[String]) -> AppResult<Directory> {
     })
 }
 
+
+/// A preview can read its entry and, when requested, ordinary web assets
+/// in the same output directory. Keep the project's identity across requests.
+pub(in crate::modules::ai) struct PreviewDirectory {
+    binding: BoundDirectory,
+    parent: Vec<String>,
+    entry: String,
+    assets: bool,
+}
+
+impl PreviewDirectory {
+    pub(in crate::modules::ai) fn open(
+        project: &super::ProjectRun,
+        path: &str,
+        assets: bool,
+    ) -> AppResult<Self> {
+        let path = path.strip_prefix("/project/").or_else(|| path.strip_prefix("./")).unwrap_or(path);
+        let mut parent: Vec<_> = path.split('/').map(str::to_owned).collect();
+        preview_path(&parent)?;
+        let entry = parent.pop().ok_or_else(preview_error)?;
+        if web_asset_type(&entry) != Some("text/html; charset=utf-8") || (assets && parent.is_empty()) {
+            return Err(preview_error());
+        }
+        let directory = Self {
+            binding: BoundDirectory {
+                group_id: String::new(),
+                path: project.directory().to_str().ok_or_else(preview_error)?.into(),
+                identity: Some(project.memory_identity()?),
+            },
+            parent,
+            entry,
+            assets,
+        };
+        directory.file(&[])?;
+        Ok(directory)
+    }
+
+    pub(in crate::modules::ai) fn same_source(&self, other: &Self) -> bool {
+        self.binding == other.binding && self.parent == other.parent && self.entry == other.entry
+            && self.assets == other.assets
+    }
+
+    pub(in crate::modules::ai) fn file(&self, path: &[String]) -> AppResult<(fs::File, u64, &'static str)> {
+        if !path.is_empty() && !self.assets {
+            return Err(preview_error());
+        }
+        preview_path(path)?;
+        let mut parent = self.parent.clone();
+        let name = if let Some((file, subfolders)) = path.split_last() {
+            parent.extend_from_slice(subfolders);
+            file
+        } else {
+            &self.entry
+        };
+        preview_path(&parent)?;
+        let kind = web_asset_type(name).ok_or_else(preview_error)?;
+        let directory = open_directory(open_root(&self.binding)?, &parent)?;
+        let file = directory.open_verified_input(name, u64::MAX, true)?.ok_or_else(preview_error)?;
+        let length = file.metadata().map_err(|_| preview_error())?.len();
+        Ok((file, length, kind))
+    }
+}
+
+fn preview_path(parts: &[String]) -> AppResult<()> {
+    validate_path(parts)?;
+    if parts.iter().any(|part| part.starts_with('.')) {
+        return Err(preview_error());
+    }
+    Ok(())
+}
+
+fn preview_error() -> AppErrorDto {
+    AppErrorDto::new("ai.web_preview_file_invalid", "请选择已提交的 HTML 预览入口，资源目录必须位于项目子目录")
+}
+
+fn web_asset_type(path: &str) -> Option<&'static str> {
+    Some(match Path::new(path).extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "vtt" => "text/vtt; charset=utf-8",
+        _ => return None,
+    })
+}
+
 fn valid_component(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !super::reserved_windows_name(name)

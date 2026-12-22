@@ -17,12 +17,12 @@ const archivedMcpPrefix = "Full MCP result saved. Read pages with read_evidence 
 const option = z.strictObject({
   question: text, options: z.array(text), details: z.array(text).optional(), recommendedIndex: offset.optional(),
 });
-const projectTarget = z.enum(["git", "changes"]);
-const capabilityTarget = z.enum(["time", "schedule", "chart", "interface"]);
+const projectTarget = z.enum(["git", "changes", "preview"]);
+const capabilityTarget = z.enum(["schedule"]);
 const revealedTools = {
-  project: { contract: "describe_project", toolNames: { git: "project_git", changes: "project_edit" } },
+  project: { contract: "describe_project", toolNames: { git: "project_git", changes: "project_edit", preview: "web_preview" } },
   capability: { contract: "describe_capability", toolNames: {
-    time: "current_datetime", schedule: "create_scheduled_task", chart: "render_chart", interface: "render_ui",
+    schedule: "create_scheduled_task",
   } },
 } as const;
 const operationSchema = { op: z.enum(["describe", "call"]), input: object.optional() };
@@ -62,9 +62,9 @@ const descriptions: Record<Name, string> = {
   bash: "Run a command or script in WSL Bash. Omit timeoutMs to use the configured command deadline.",
   plan: "Append steps, complete the first open step, or reorder all not-yet-started steps by one-based ID. Keep prerequisites before dependent work.",
   skill: "Find or use a Skill by ID. Install with input source, name and scope when requested.",
-  mcp: "Find, describe or call selected MCP tools. Describe manage_mcp for installation and settings actions.",
-  project: "Describe or use the selected project's Git or staged edit operations. Read the operation schema first.",
-  capability: "Find the input contract and use an available clock, scheduling, chart or interface tool.",
+  mcp: "Search, load or call selected MCP tools (all selected MCP servers are indexed here). Describe manage_mcp for installation and settings actions.",
+  project: "Describe or use the selected project's available operations, including opening a built webpage preview. Read the operation schema first.",
+  capability: "Find the input contract and use the scheduling tool.",
   ask_user: "Ask the user to choose before continuing.",
   task: "Delegate read-only work or start a background job. A command job runs offline in WSL. With existing project write authorization, set input.verify to validate a staged edit before publishing. completeTodo binds a todo to proof. Set independent:true only for an evidence job without prerequisites. Collect with waitMs:0 to poll, or cancel by handle.",
 };
@@ -95,7 +95,7 @@ export function coreTools(available: ReadonlySet<string>, windowsShell = false, 
       if (name === "mcp" && !available.has("manage_mcp")) {
         properties.op = { type: "string", enum: ["find", "describe", "call"] };
         return { ...definition, function: { ...definition.function,
-          description: "Find, describe or call a selected MCP tool.", parameters: { ...parameters, properties } } };
+          description: "Search, load or call any selected MCP tool (all selected MCP servers are indexed here).", parameters: { ...parameters, properties } } };
       }
       if (name === "project" || name === "capability") {
         const targets = Object.entries(revealedTools[name].toolNames)
@@ -304,31 +304,154 @@ export function describeCoreTools(family: keyof typeof revealedTools,
   });
 }
 
-export function mcpDirectory(definitions: Configuration["mcpTools"], management: boolean, control: RunControl) {
+export function mcpServerName(def: Configuration["mcpTools"][number]) {
+  if (def.serviceName?.trim()) return def.serviceName.trim();
+  const match = /^mcp__(.+?)__/.exec(def.name);
+  return match ? match[1] : def.name;
+}
+
+export function mcpToolLabel(def: Configuration["mcpTools"][number]) {
+  if (def.toolName?.trim()) return def.toolName.trim();
+  const match = /^mcp__.+?__(.+)$/.exec(def.name);
+  return match ? match[1] : def.name;
+}
+
+// Compact Codex/Claude-style directory index placed in the system prompt so the model
+// knows every selected MCP server exists without paying upfront JSON schema tokens.
+export function mcpCatalogSummary(definitions: Configuration["mcpTools"], maxBytes = 4096) {
+  if (!definitions.length) return "";
+  const grouped = new Map<string, string[]>();
+  for (const def of definitions) {
+    const server = mcpServerName(def);
+    const list = grouped.get(server) ?? [];
+    list.push(mcpToolLabel(def));
+    grouped.set(server, list);
+  }
+  const header = `Selected MCP servers (${grouped.size} servers, ${definitions.length} tools — all indexed via mcp find/describe):`;
+  const lines = [header];
+  let usedBytes = Buffer.byteLength(header);
+  const fullEntries = [...grouped.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  let truncatedServers = 0;
+  for (const [server, tools] of fullEntries) {
+    const sortedTools = [...tools].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    const fullLine = `- ${server} (${sortedTools.length}): ${sortedTools.join(", ")}`;
+    const compactLine = `- ${server} (${sortedTools.length} tools)`;
+    const line = Buffer.byteLength(fullLine) + usedBytes + 1 <= maxBytes ? fullLine : compactLine;
+    if (Buffer.byteLength(line) + usedBytes + 1 > maxBytes) {
+      truncatedServers++;
+      continue;
+    }
+    lines.push(line);
+    usedBytes += Buffer.byteLength(line) + 1;
+  }
+  if (truncatedServers > 0) {
+    lines.push(`- ... +${truncatedServers} more servers (use mcp find with query or offset to browse all ${definitions.length} tools)`);
+  }
+  return lines.join("\n");
+}
+
+// Dynamically loaded MCP tool declarations appended at the tail of tools[]
+// (preserving prompt caching prefix, compatible across all four API formats).
+export function dynamicMcpDeclarations(
+  definitions: Configuration["mcpTools"],
+  loadedIds: ReadonlySet<string>,
+  resolvedSchemas: ReadonlyMap<string, Record<string, unknown>>,
+) {
+  if (!loadedIds.size) return [];
+  const byName = new Map(definitions.map(def => [def.name, def]));
+  const result: Array<{ type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } }> = [];
+  for (const id of loadedIds) {
+    const def = byName.get(id);
+    if (!def) continue;
+    const schema = resolvedSchemas.get(id) ?? (!def.deferred ? def.inputSchema : undefined);
+    if (!schema) continue;
+    const server = mcpServerName(def);
+    const label = mcpToolLabel(def);
+    const prefix = server && label ? `[${server}] ` : "";
+    result.push({
+      type: "function",
+      function: {
+        name: def.name,
+        description: prefix + (def.description || label),
+        parameters: schema,
+      },
+    });
+  }
+  return result;
+}
+
+export type McpDirectoryOptions = {
+  resolvedSchemas?: Map<string, Record<string, unknown>>;
+  onLoad?: (ids: readonly string[]) => void;
+};
+
+export function mcpDirectory(
+  definitions: Configuration["mcpTools"],
+  management: boolean,
+  control: RunControl,
+  options?: McpDirectoryOptions,
+) {
+  const formatEntry = (def: Configuration["mcpTools"][number]) => ({
+    id: def.name,
+    ...(def.serviceName ? { service: def.serviceName } : {}),
+    ...(def.toolName ? { tool: def.toolName } : {}),
+    description: def.description,
+  });
   return tool(async ({ query, id, offset }) => {
     if (management && (id === "manage_mcp" || id?.startsWith("manage_mcp."))) {
       return JSON.stringify(describeMcpManagement(id.split(".")[1]));
     }
     const term = query?.trim().toLowerCase();
-    const words = term?.replace(/(?:网页|网络|联网)搜索/g, "web search").match(/[\p{L}\p{N}]+/gu) ?? [];
-    const matches = definitions.filter(def => {
-      if (id !== undefined) return def.name === id;
-      if (!term) return true;
-      const description = (def.name + " " + def.description).toLowerCase();
-      if (description.includes(term)) return true;
-      const availableWords = new Set(description.match(/[\p{L}\p{N}]+/gu));
-      return words.length > 0 && words.every(word => availableWords.has(word));
-    });
-    if (id && matches[0]?.deferred) {
-      const reply = await control.callSandbox("lookup_mcp", currentToolId(), { tool: id });
-      if (reply.isError) return reply.output;
-      const schema = z.record(z.string(), z.unknown()).parse(JSON.parse(reply.output));
-      return JSON.stringify([{ id, description: matches[0].description, input: schema }]);
+    const words = term
+      ?.replace(/(?:网页|网络|联网)搜索/g, "web search")
+      .replace(/(?:抓取|提取|网页正文)/g, "extract fetch")
+      .replace(/(?:文档查询|查文档|代码文档)/g, "docs library")
+      .match(/[\p{L}\p{N}]+/gu) ?? [];
+    const scored = definitions.flatMap(def => {
+      if (id !== undefined) return def.name === id ? [{ def, score: 10 }] : [];
+      if (!term) return [{ def, score: 1 }];
+      const idText = (def.name + " " + (def.toolName ?? "") + " " + (def.serviceName ?? "")).toLowerCase();
+      const fullText = (idText + " " + def.description).toLowerCase();
+      if (idText.includes(term)) return [{ def, score: 4 }];
+      if (fullText.includes(term)) return [{ def, score: 3 }];
+      const idWords = new Set(idText.match(/[\p{L}\p{N}]+/gu));
+      const allWords = new Set(fullText.match(/[\p{L}\p{N}]+/gu));
+      if (words.length > 0 && words.every(word => allWords.has(word))) {
+        return [{ def, score: words.every(word => idWords.has(word)) ? 2 : 1 }];
+      }
+      if (words.length > 1 && words.some(word => word.length >= 2 && idWords.has(word))) {
+        return [{ def, score: 0.5 }];
+      }
+      return [];
+    }).sort((a, b) => b.score - a.score || (a.def.name < b.def.name ? -1 : a.def.name > b.def.name ? 1 : 0));
+    const matches = scored.map(item => item.def);
+    if (id && matches[0]) {
+      let schema: Record<string, unknown> | undefined = options?.resolvedSchemas?.get(id);
+      if (!schema) {
+        if (matches[0].deferred) {
+          const reply = await control.callSandbox("lookup_mcp", currentToolId(), { tool: id });
+          if (reply.isError) return reply.output;
+          schema = z.record(z.string(), z.unknown()).parse(JSON.parse(reply.output));
+          options?.resolvedSchemas?.set(id, schema);
+        } else {
+          schema = matches[0].inputSchema;
+        }
+      }
+      options?.onLoad?.([id]);
+      return JSON.stringify([{ ...formatEntry(matches[0]), input: schema, loaded: true }]);
     }
     const start = offset ?? 0;
-    const page = matches.slice(start, start + 16).map(def => ({
-      id: def.name, description: def.description,
-      ...(matches.length === 1 && !def.deferred ? { input: def.inputSchema } : {}),
+    const pageDefs = matches.slice(start, start + 16);
+    // Automatically promote matched non-deferred tools on targeted queries (Claude Code ToolSearch semantics).
+    if (term && pageDefs.length) {
+      const promotable = pageDefs.filter(def => !def.deferred || options?.resolvedSchemas?.has(def.name)).map(def => def.name);
+      if (promotable.length) options?.onLoad?.(promotable);
+    }
+    const page = pageDefs.map(def => ({
+      ...formatEntry(def),
+      ...((matches.length === 1 && !def.deferred) ? { input: def.inputSchema } : {}),
+      ...(options?.resolvedSchemas?.has(def.name) ? { input: options.resolvedSchemas.get(def.name) } : {}),
+      ...(def.deferred && !options?.resolvedSchemas?.has(def.name) ? { deferred: true } : {}),
     }));
     if (matches.length > page.length || offset !== undefined) {
       return JSON.stringify({ tools: page, nextOffset: start + page.length < matches.length ? start + page.length : null });
@@ -336,7 +459,7 @@ export function mcpDirectory(definitions: Configuration["mcpTools"], management:
     return JSON.stringify(page);
   }, {
     name: "lookup_mcp",
-    description: "Find selected MCP tools. Continue with nextOffset, or supply an exact ID to read its schema.",
+    description: "Search all selected MCP tools by keyword or server name, continue with nextOffset, or supply an exact ID to load its full input schema.",
     schema: z.strictObject({ query: text.optional(), id: text.optional(), offset: offset.optional() }),
   });
 }

@@ -687,6 +687,17 @@ pub async fn preview_ai_message_link<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn close_ai_web_preview<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    url: String,
+) -> AppResult<EmptyResponse> {
+    crate::modules::ai::message_links::authorize_window(window.label())?;
+    Ok(state.ai_chat.close_web_preview(&url).await)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn cancel_ai_message_link_preview<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,

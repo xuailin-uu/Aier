@@ -95,7 +95,7 @@ export async function artifactPage(conversationId: string, limit: number, before
       items.set(id, { id, path, name, category, source, conversationId, messageId: message.id, createdAt: message.createdAt });
     };
     for (const file of message.attachments) add(file.fileName, { kind: "attachment", id: file.id }, true, file.mediaType);
-    const { result } = buildAgentExecutionLayout(message.toolCalls, message.content, message.status, undefined, message.replySurfaces);
+    const { result } = buildAgentExecutionLayout(message.toolCalls, message.content, message.status);
     if (!result.trim()) continue;
     const candidates = new Map<string, Source>();
     const change = latestAgentFileChange(message.toolCalls);

@@ -27,22 +27,37 @@ export function currentDatetime(timezone = Intl.DateTimeFormat().resolvedOptions
   }
 }
 
-// Only the host-bound capability crosses into the tool runtime. MCP credentials stay in Rust.
 export const runtimeContext = z.object({
   timezone: z.string().nullable(),
   callMcp: z.custom<RunControl["callMcp"]>(value => typeof value === "function"),
 });
 
-export function registerTools(definitions: Configuration["mcpTools"], remoteSlots: number) {
+export function registerTools(definitions: Configuration["mcpTools"], remoteSlots: number, deferAll = false) {
+  const sorted = [...definitions].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
+  if (sorted.some((def, i) => i > 0 && sorted[i - 1].name === def.name)) {
+    throw new AgentFailure("ai.agent_protocol_error");
+  }
+  if (deferAll) {
+    if (!sorted.length) return [];
+    const dispatch = tool(async ({ request: parsed }, context) => {
+      if (!sorted.some(def => def.name === parsed.target)) throw new AgentFailure("ai.agent_tool_not_allowed");
+      const result = await runtimeContext.parse(context.context).callMcp(parsed.target, parsed.input, context.toolCall?.id ?? "");
+      const advice = result.isError && result.output.startsWith("mcp_plugin.tool_result_too_large:") ? "\n" + TOOL_RETRY : "";
+      return new ToolMessage({ tool_call_id: context.toolCall?.id ?? "", name: "selected_mcp",
+        content: result.output + advice, status: result.isError ? "error" : "success" });
+    }, {
+      name: "selected_mcp",
+      description: "Call a selected MCP tool by exact ID. Use lookup_mcp to find its input schema first.",
+      schema: z.strictObject({ request: z.strictObject({ target: z.string(), input: z.record(z.string(), z.unknown()) }) }),
+    });
+    return [dispatch];
+  }
+  // Legacy graphs can still call the clock through their existing tool protocol.
   const clock = tool(({ timezone }, runtime) => JSON.stringify(currentDatetime(timezone ?? runtimeContext.parse(runtime.context).timezone ?? undefined)), {
     name: "current_datetime", description: "Query the current date and time in an IANA timezone. Use for current time/date questions.",
     schema: z.strictObject({ timezone: z.string().max(64).optional() }),
   });
   const names = new Set<string>([clock.name]);
-  const sorted = [...definitions].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-  if (sorted.some((def, i) => i > 0 && sorted[i - 1].name === def.name)) {
-    throw new AgentFailure("ai.agent_protocol_error");
-  }
   const grouped = sorted.length > remoteSlots || sorted.some(def => def.deferred);
   const visible = grouped ? sorted.filter(def => !def.deferred).slice(0, Math.max(0, remoteSlots - 2)) : sorted;
   const remote = visible.map(def => {

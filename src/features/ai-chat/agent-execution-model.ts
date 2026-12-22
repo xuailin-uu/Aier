@@ -1,5 +1,4 @@
 import type {
-  AgentReplySurface,
   AgentToolCall,
   AiChatMessageStatus,
   AiChatTaskStatus,
@@ -34,7 +33,6 @@ export type AgentExecutionStage =
   | { kind: "operations"; tools: [ToolStageModel, ToolStageModel, ...ToolStageModel[]] }
   | { kind: "text"; content: string }
   | { kind: "reasoning"; id: string; content: string }
-  | { kind: "surface"; item: AgentReplySurface }
   | {
       kind: "current";
       state: "starting" | "thinking" | "pausing" | "paused" | "cancelling" | "failed" | "cancelled";
@@ -100,12 +98,10 @@ export function buildAgentExecutionLayout(
   content: string,
   status: AiChatMessageStatus,
   taskStatus?: AiChatTaskStatus,
-  replySurfaces: readonly AgentReplySurface[] = [],
   reasoningSegments: readonly ReasoningSegment[] = [],
 ): AgentExecutionLayout {
   const stages: AgentExecutionStage[] = [];
   let contentOffset = 0;
-  let surfaceIndex = 0;
   let reasoningIndex = 0;
 
   const pushTextThrough = (offset: number) => {
@@ -131,14 +127,6 @@ export function buildAgentExecutionLayout(
     }
   };
 
-  const pushSurfacesThrough = (toolCount: number) => {
-    for (let surface = replySurfaces[surfaceIndex]; surface && surface.toolCount <= toolCount; surface = replySurfaces[++surfaceIndex]) {
-      pushReasoningThrough(surface.toolCount, surface.textOffsetUtf16);
-      pushTextThrough(surface.textOffsetUtf16);
-      stages.push({ kind: "surface", item: surface });
-    }
-  };
-
   const visibleCalls = calls.filter(isVisibleAgentTool);
   const delegates = new Map<string, ToolStageModel>();
   for (const call of visibleCalls) {
@@ -150,7 +138,6 @@ export function buildAgentExecutionLayout(
     }
   }
   for (const [index, call] of calls.entries()) {
-    pushSurfacesThrough(index);
     const offset = call.textOffsetUtf16;
     const hasOffset = typeof offset === "number" && Number.isSafeInteger(offset);
     pushReasoningThrough(index, hasOffset ? offset : content.length);
@@ -174,7 +161,6 @@ export function buildAgentExecutionLayout(
       stages.push(tool);
     }
   }
-  pushSurfacesThrough(Number.POSITIVE_INFINITY);
   pushReasoningThrough(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
 
   const trailingText = content.slice(contentOffset);
@@ -217,6 +203,7 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   remember_repair: ["memory", "保存已验证的替代方法"], update_memory: ["memory", "更新记忆"],
   read_memory: ["memory", "读取记忆"], use_memory: ["memory", "使用记忆"],
   search_memory: ["memory", "检索记忆"], write_memory: ["memory", "写入记忆"],
+  web_preview: ["web-search", "网页预览"],
   web_search: ["web-search", "搜索网页"], web_search_call: ["web-search", "搜索网页"],
   extract_archive: ["read-file", "解压附件"],
   search_web: ["web-search", "搜索网页"], web_search_preview: ["web-search", "搜索网页"],
@@ -226,9 +213,7 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   view_image: ["image-scanning", "查看图片"], analyze_image: ["image-scanning", "分析图片"],
   selected_mcp: ["mcp", "调用 MCP 工具"], manage_mcp: ["mcp", "管理 MCP 服务"],
   create_scheduled_task: ["call-tool", "创建定时任务"],
-  current_datetime: ["call-tool", "查询日期时间"], ask_user_question: ["call-tool", "询问用户问题"],
-  render_chart: ["call-tool", "生成图表"],
-  render_ui: ["call-tool", "生成交互界面"],
+  ask_user_question: ["call-tool", "询问用户问题"],
 };
 
 function lookupActivity(name: string) {

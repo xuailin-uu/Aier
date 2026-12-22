@@ -196,6 +196,7 @@ fn main() {
         "open_ai_message_file",
         "open_ai_message_link",
         "preview_ai_message_link",
+        "close_ai_web_preview",
         "cancel_ai_message_link_preview",
         "update_ai_side_browser",
         "predict_ai_message",

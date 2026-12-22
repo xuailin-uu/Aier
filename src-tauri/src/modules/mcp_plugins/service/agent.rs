@@ -82,15 +82,21 @@ impl AgentMcpSession {
         let defer = self.page_service.is_some() || self.tools.len() > 32 || self.tools.iter().map(|tool| {
             tool.description.len() + tool.input_schema.to_string().len()
         }).sum::<usize>() > 512 * 1024;
-        if !defer {
-            return serde_json::json!(self.tools);
-        }
-        serde_json::json!(self.tools.iter().map(|tool| serde_json::json!({
-            "name": tool.name,
-            "description": tool.description,
-            "inputSchema": {},
-            "deferred": true,
-        })).collect::<Vec<_>>())
+        serde_json::json!(self.tools.iter().map(|tool| {
+            let mut item = serde_json::json!({
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": if defer { serde_json::json!({}) } else { tool.input_schema.clone() },
+            });
+            if defer {
+                item["deferred"] = serde_json::json!(true);
+            }
+            if let Some((service_name, tool_name)) = self.tool_names(&tool.name) {
+                item["serviceName"] = serde_json::json!(service_name);
+                item["toolName"] = serde_json::json!(tool_name);
+            }
+            item
+        }).collect::<Vec<_>>())
     }
 
     pub(crate) async fn tool_schema(&self, alias: &str) -> AppResult<Value> {

@@ -12,14 +12,14 @@ import {
 import { Collapsible } from "radix-ui";
 import Avatar from "boring-avatars";
 import { useQuery } from "@tanstack/react-query";
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
 import { agentFileIcon } from "./agent-file-icons";
 import { planModeMarkdown } from "./composer-commands";
 import { JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
 import { commandData, errorMessage } from "../local-terminal/ipc";
-import { commands, type AgentReplySurface, type AgentOutputRef, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
+import { commands, type AgentOutputRef, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   buildAgentExecutionLayout,
@@ -117,8 +117,6 @@ type AgentExecutionProps = {
   scanningImage?: boolean;
   webSearchStatus?: AiChatWebSearchStatus | undefined;
   calls: AgentToolCall[];
-  replySurfaces?: readonly AgentReplySurface[] | undefined;
-  onUiAction?: ((text: string) => void) | undefined;
   content: string;
   status: AiChatMessageStatus;
   taskStatus?: AiChatTaskStatus | undefined;
@@ -126,21 +124,6 @@ type AgentExecutionProps = {
   createdAt?: string | undefined;
   updatedAt?: string | undefined;
 };
-
-const ChartSurface = lazy(() => import("./AgentChartSurface"));
-const BasicSurface = lazy(() => import("./AgentBasicSurface"));
-
-class ReplySurfaceBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  override render() {
-    return this.state.failed ? <p role="status">回复组件无法显示</p> : this.props.children;
-  }
-}
 
 function useProcessingNow(running: boolean): number {
   const [now, setNow] = useState(Date.now);
@@ -432,14 +415,13 @@ function CurrentStage({ stage }: {
   );
 }
 
-function ExecutionStages({ stages, streaming, animateText, activeReasoningId, now, compact, onUiAction }: {
+function ExecutionStages({ stages, streaming, animateText, activeReasoningId, now, compact }: {
   stages: AgentExecutionStage[];
   streaming: boolean;
   animateText: boolean;
   activeReasoningId?: string | undefined;
   now: number;
   compact: boolean;
-  onUiAction?: ((text: string) => void) | undefined;
 }) {
   const rows: ReactNode[] = [];
   let tools: ToolStageModel[] = [];
@@ -471,15 +453,6 @@ function ExecutionStages({ stages, streaming, animateText, activeReasoningId, no
           active={streaming && activeReasoningId === stage.id}
         />,
       );
-    } else if (stage.kind === "surface") {
-      finishRun();
-      const { surface } = stage.item;
-      const chart = surface.createSurface.catalogId === "urn:tools-desktop:a2ui:charts:v1";
-      rows.push(<ReplySurfaceBoundary key={surface.createSurface.surfaceId}>
-        <Suspense fallback={null}>
-          {chart ? <ChartSurface message={surface} /> : <BasicSurface message={surface} onUiAction={onUiAction} />}
-        </Suspense>
-      </ReplySurfaceBoundary>);
     } else if (stage.kind === "current") {
       finishRun();
       rows.push(<CurrentStage key="current" stage={stage} />);
@@ -516,8 +489,6 @@ export function AgentExecution({
   scanningImage = false,
   webSearchStatus,
   calls,
-  replySurfaces,
-  onUiAction,
   terminalStatusInToolbar = false,
   content,
   status,
@@ -546,8 +517,8 @@ export function AgentExecution({
     return [];
   }, [beforeSteering, reasoningSegments, reasoning]);
   const { stages, result } = useMemo(
-    () => buildAgentExecutionLayout(calls, content, status, taskStatus, replySurfaces, effectiveReasoningSegments),
-    [calls, content, status, taskStatus, replySurfaces, effectiveReasoningSegments],
+    () => buildAgentExecutionLayout(calls, content, status, taskStatus, effectiveReasoningSegments),
+    [calls, content, status, taskStatus, effectiveReasoningSegments],
   );
 
   const reconnecting = running && !!reconnectAttempt && (!taskStatus || taskStatus === "running");
@@ -577,30 +548,27 @@ export function AgentExecution({
     </span>
   ) : null;
   const completed = status === "completed";
-  const hasReplySurfaces = !!replySurfaces?.length;
-  const isReplyPart = (stage: AgentExecutionStage) => stage.kind === "surface" || stage.kind === "text";
-  const foldedStages = hasReplySurfaces ? visibleStages.filter(stage => !isReplyPart(stage)) : visibleStages;
   const execution = <ExecutionStages now={now}
-    stages={completed ? visibleStages.filter(isReplyPart) : visibleStages}
+    stages={visibleStages}
     streaming={progressing} animateText={progressing && !beforeSteering}
-    activeReasoningId={activeReasoningId} compact={compact} onUiAction={onUiAction} />;
+    activeReasoningId={activeReasoningId} compact={compact} />;
   return (
     <AgentImageOwner.Provider value={imageOwner}>
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
-      {completed ? (foldedStages.length > 0 || hasReasoning) && (
+      {completed ? (visibleStages.length > 0 || hasReasoning) && (
         <Collapsible.Root>
           <Collapsible.Trigger className="ai-chat-agent-thinking__summary"
             aria-label={durationLabel === null ? undefined : `${durationLabel}，执行过程`}>
             {durationLabel ?? "执行过程"}
             <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
           </Collapsible.Trigger>
-          <Collapsible.Content><ExecutionStages now={now} stages={foldedStages}
+          <Collapsible.Content><ExecutionStages now={now} stages={visibleStages}
             streaming={false} animateText={false} compact={compact} /></Collapsible.Content>
         </Collapsible.Root>
       ) : (
         !beforeSteering && <ProcessingDuration duration={durationLabel} />
       )}
-      {(!completed || hasReplySurfaces) && execution}
+      {!completed && execution}
       {showDraft && draft && <ReasoningText text={draft} draft />}
       {trailingStatus}
       <AgentResult content={result} streaming={running} />

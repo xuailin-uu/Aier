@@ -1,9 +1,7 @@
 pub mod agent;
-pub(crate) mod agent_charts;
 pub(crate) mod agent_memory;
 pub mod agent_questions;
 mod agent_repair;
-pub(crate) mod agent_reply_ui;
 mod agent_retry;
 pub mod agent_settings;
 mod agent_trace;
@@ -32,6 +30,7 @@ pub(crate) mod task_writeback;
 mod tool_logs;
 pub mod transient_chat;
 mod warm_agent;
+mod web_preview;
 #[cfg(windows)]
 mod windows_command;
 

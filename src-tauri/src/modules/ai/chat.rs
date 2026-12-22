@@ -425,8 +425,6 @@ pub struct AiChatMessage {
     pub agent_failure_message: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<super::agent::AgentTodo>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     pub tool_calls: Vec<super::agent::AgentToolCall>,
     pub id: String,
     pub conversation_id: String,
@@ -487,9 +485,6 @@ pub enum AiChatStreamPayload {
     },
     TodoSnapshot {
         todos: Vec<super::agent::AgentTodo>,
-    },
-    ReplySurfaceSnapshot {
-        reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     },
     QuestionPanel {
         batch: Option<super::agent_questions::AgentQuestionBatch>,
@@ -946,6 +941,7 @@ struct AiChatInner {
     memory_files: super::memory_files::MemoryFiles,
     trace_exporter: super::agent_trace::Exporter,
     prewarm: super::warm_agent::ProjectPrewarm,
+    previews: super::web_preview::PreviewService,
     project_directory_grant: Mutex<Option<ProjectDirectoryGrant>>,
     project_creation: tokio::sync::Mutex<()>,
     project_picker: Arc<Semaphore>,
@@ -988,7 +984,6 @@ pub(crate) struct ActiveChatTask {
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
     model_images: Arc<Mutex<Vec<AiChatAttachment>>>,
-    reply_surfaces: Arc<Mutex<Vec<super::agent_reply_ui::AgentReplySurface>>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
     mcp_plugin_ids: Arc<Vec<String>>,
     command_permission: AgentCommandPermission,
@@ -1009,14 +1004,6 @@ pub(crate) struct ActiveChatTask {
 impl ActiveChatTask {
     pub(super) fn saved_image_count(&self) -> usize {
         self.model_images.lock().len()
-    }
-
-    pub(super) fn reply_surface_position(&self) -> (String, u32, u32) {
-        let _guard = self.event_lock.lock();
-        send_unsent_text_unlocked(self);
-        let text = self.text.lock().clone();
-        let offset = text.encode_utf16().count() as u32;
-        (text, offset, self.tool_calls.lock().len() as u32)
     }
 
     fn set_question(&self, question: Option<Arc<super::agent_questions::QuestionSession>>) {
@@ -1070,7 +1057,6 @@ impl ActiveChatTask {
             delivered_bytes: Default::default(),
             event_lock: Default::default(),
             model_images: Default::default(),
-            reply_surfaces: Default::default(),
             extra_body_selections: Default::default(),
             mcp_plugin_ids: Default::default(),
             command_permission: Default::default(),
@@ -1162,6 +1148,7 @@ impl AiChatService {
                 memory_files: super::memory_files::MemoryFiles::new(app_data.join("ai-memory"), blocking_slots.clone()),
                 trace_exporter: Default::default(),
                 prewarm: Default::default(),
+                previews: Default::default(),
                 project_creation: Default::default(),
                 project_directory_grant: Default::default(),
                 project_picker: Arc::new(Semaphore::new(1)),
@@ -1344,7 +1331,39 @@ impl AiChatService {
             }
         }
         self.inner.background_tasks.wait().await;
+        self.inner.previews.stop(None, None).await;
         self.inner.trace_exporter.shutdown().await;
+    }
+
+    pub(super) async fn web_preview(
+        &self,
+        active: &ActiveChatTask,
+        project: Option<&Arc<projects::ProjectRun>>,
+        request: super::web_preview::PreviewRequest,
+    ) -> AppResult<serde_json::Value> {
+        use super::web_preview::PreviewRequest;
+        if self.inner.shutting_down.load(Ordering::Acquire) || active.cancellation.is_cancelled() {
+            return Err(chat_cancelled_error());
+        }
+        let owner = &active.task.conversation_id;
+        match request {
+            PreviewRequest::Open { path, assets } => {
+                let project = project.ok_or_else(|| AppErrorDto::new(
+                    "ai.web_preview_file_invalid", "请先选择网页所在的项目目录",
+                ))?;
+                self.inner.previews.open(owner, project.clone(), path, assets, &self.inner.tasks,
+                    self.inner.blocking_slots.clone()).await
+            }
+            PreviewRequest::Stop => {
+                self.inner.previews.stop(Some(owner), None).await;
+                Ok(serde_json::json!({"status": "stopped"}))
+            }
+        }
+    }
+
+    pub(crate) async fn close_web_preview(&self, url: &str) -> EmptyResponse {
+        self.inner.previews.stop(None, Some(url)).await;
+        EmptyResponse { ok: true }
     }
 
     async fn lock_agent_thread(&self, thread: &str) -> AppResult<Option<std::fs::File>> {
@@ -1500,7 +1519,6 @@ impl AiChatService {
                         text: Arc::new(Mutex::new(message.content)),
                         tool_calls: Arc::new(Mutex::new(message.tool_calls)),
                         todos: Arc::new(Mutex::new(message.todos)),
-                        reply_surfaces: Arc::new(Mutex::new(message.reply_surfaces)),
                         model_images: Arc::new(Mutex::new(message.attachments)),
                         ..ActiveChatTask::new(task, reservation.cancellation(), None)
                     };
@@ -2549,6 +2567,7 @@ impl AiChatService {
         self.cancel_conversation(id).await?;
         let _reservation = self.reserve_start(id)?;
         self.conversation(id).await?;
+        self.inner.previews.stop(Some(id), None).await;
         let keys: Vec<String> = sqlx::query_scalar(
             "SELECT storage_key FROM ai_chat_attachments WHERE conversation_id=?",
         )
@@ -4017,13 +4036,6 @@ impl AiChatService {
                 AiChatStreamPayload::ToolCalls {
                     calls: active.tool_calls.lock().clone(),
                 },
-            );
-        }
-        let reply_surfaces = active.reply_surfaces.lock().clone();
-        if !reply_surfaces.is_empty() {
-            send_active_unlocked(
-                &active,
-                AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces },
             );
         }
         Ok(task)
@@ -5608,18 +5620,6 @@ impl AiChatService {
                                         AiChatStreamPayload::TodoSnapshot { todos },
                                     );
                                 }
-                            }
-                            super::agent::AgentEvent::ReplySurfaceSnapshot { reply_surfaces } => {
-                                let _guard = event_active.event_lock.lock();
-                                send_unsent_text_unlocked(&event_active);
-                                event_active
-                                    .reply_surfaces
-                                    .lock()
-                                    .clone_from(&reply_surfaces);
-                                send_active_unlocked(
-                                    &event_active,
-                                    AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces },
-                                );
                             }
                             super::agent::AgentEvent::Reasoning { text } => send_active(
                                 &event_active,
@@ -8575,11 +8575,6 @@ fn message_from_row_with_attachments(
             .try_get("agent_failure_code")
             .app_error("ai.chat_invalid_data", "无法读取任务结束原因")?,
         todos,
-        reply_surfaces: serde_json::from_str(
-            row.try_get("charts_json")
-                .app_error("ai.chat_invalid_data", "无法读取回复组件")?,
-        )
-        .app_error("ai.chat_invalid_data", "回复组件记录无效")?,
         tool_calls: serde_json::from_str(
             &row.try_get::<String, _>("tool_calls_json")
                 .app_error("ai.chat_invalid_data", "工具记录无效")?,
@@ -11057,7 +11052,6 @@ mod tests {
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             model_images: Default::default(),
-            reply_surfaces: Default::default(),
             extra_body_selections: Arc::new(Vec::new()),
             mcp_plugin_ids: Arc::new(Vec::new()),
             command_permission: Default::default(),

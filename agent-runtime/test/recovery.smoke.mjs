@@ -232,7 +232,7 @@ test("joined answer reopens as one answer without replaying a tool or inheriting
 for (const protocol of ["legacy", "concise", "concise-v2"]) {
   test("resuming a " + protocol + " graph retains its tool wire contract and avoids re-dispatch", async t => {
     const target = "mcp__fixture__saved";
-    const direct = protocol !== "concise";
+    const direct = protocol === "legacy";
     const backend = journal();
     const task = randomUUID(), thread = randomUUID();
     let effects = 0, pid;

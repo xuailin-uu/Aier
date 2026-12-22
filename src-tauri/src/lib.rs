@@ -35,7 +35,7 @@ use commands::ai::{
 use commands::ai_chat::{
     append_ai_chat_message, available_ai_reply_files, cancel_ai_chat_task,
     cancel_ai_message_link_preview, cancel_ai_prediction, cancel_ai_transient_chat,
-    change_ai_memory, change_ai_schedule, control_ai_agent_task, create_ai_chat_conversation,
+    change_ai_memory, change_ai_schedule, close_ai_web_preview, control_ai_agent_task, create_ai_chat_conversation,
     create_ai_chat_group, delete_ai_chat_conversation, delete_ai_chat_group,
     detach_ai_project_directory, expand_ai_archive, get_ai_agent_settings,
     list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
@@ -438,6 +438,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             open_ai_message_link::<CommandMetadataRuntime>,
             preview_ai_message_link::<CommandMetadataRuntime>,
             cancel_ai_message_link_preview::<CommandMetadataRuntime>,
+            close_ai_web_preview::<CommandMetadataRuntime>,
             update_ai_side_browser::<CommandMetadataRuntime>,
             predict_ai_message,
             cancel_ai_prediction,

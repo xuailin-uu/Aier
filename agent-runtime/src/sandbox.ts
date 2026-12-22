@@ -210,6 +210,25 @@ export class DesktopSandbox extends BaseSandbox {
     });
   }
 
+  webPreviewTool() {
+    return tool(async ({ action, path, assets }) => {
+      if (action === "stop") {
+        if (path !== undefined || assets !== undefined) throw new SandboxError("Omit path and assets when stopping a preview.");
+        return JSON.stringify(await this.request("stop", {}));
+      }
+      if (!path?.trim()) throw new SandboxError("Specify the committed HTML entry path under /project.");
+      return JSON.stringify(await this.request("open", { path, assets }));
+    }, {
+      name: "web_preview",
+      description: "Open a built HTML entry on a managed local HTTP preview. Use assets=true for its dedicated output directory. Report the returned URL. The preview remains live after Bash exits. Stop it with action=stop.",
+      schema: z.strictObject({
+        action: z.enum(["open", "stop"]),
+        path: z.string().optional(),
+        assets: z.boolean().optional(),
+      }),
+    });
+  }
+
   scriptTool() {
     return tool(async ({ timeoutMs, commandClass, ...input }, context) => {
       const outcome = await this.commandResult({ command: input, timeoutMs, commandClass });

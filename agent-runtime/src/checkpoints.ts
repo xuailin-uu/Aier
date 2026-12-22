@@ -31,6 +31,7 @@ export class DesktopCheckpointer extends BaseCheckpointSaver {
   constructor(private readonly thread: string, private readonly control: RunControl) { super(); }
 
   toolProtocol?: "concise" | "concise-v2";
+  loadedMcp?: string[];
 
   private config(id: string): RunnableConfig {
     return { configurable: { thread_id: this.thread, checkpoint_ns: "", checkpoint_id: id } };
@@ -123,7 +124,11 @@ export class DesktopCheckpointer extends BaseCheckpointSaver {
   }
 
   async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata) {
-    const tagged = this.toolProtocol ? { ...metadata, desktopToolProtocol: this.toolProtocol } : metadata;
+    const tagged = {
+      ...metadata,
+      ...(this.toolProtocol ? { desktopToolProtocol: this.toolProtocol } : {}),
+      ...(this.loadedMcp?.length ? { desktopLoadedMcp: [...this.loadedMcp] } : {}),
+    };
     const { data, anchor } = await this.snapshot([checkpoint, tagged], checkpoint.id);
     await this.control.storage({ op: "put", id: checkpoint.id, parent: this.id(config), data,
       todos: checkpoint.channel_values.todos });

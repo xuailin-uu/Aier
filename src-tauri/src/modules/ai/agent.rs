@@ -305,10 +305,6 @@ pub(crate) enum AgentEvent {
     TodoSnapshot {
         todos: serde_json::Value,
     },
-    #[serde(skip)]
-    ReplySurfaceSnapshot {
-        reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
-    },
     TextSnapshot {
         text: String,
     },
@@ -1758,60 +1754,7 @@ where
                         }
                         other => other,
                     };
-                    let committed = if let StorageRequest::PublishSurface { call, surface } =
-                        request
-                    {
-                        let published: AppResult<_> = async {
-                            use super::agent_reply_ui::{AgentReplySurface, ReplySurface};
-                            use sha2::{Digest, Sha256};
-
-                            if security_review || plan_mode {
-                                return Err(invalid_tool_order());
-                            }
-                            let tool = active_tools
-                                .get(&call)
-                                .filter(|tool| {
-                                    matches!(tool.name.as_str(), "render_chart" | "render_ui")
-                                        && tool.parent.is_none()
-                                })
-                                .ok_or_else(invalid_tool_order)?;
-                            let prefix = if tool.name == "render_chart" {
-                                "chart"
-                            } else {
-                                "view"
-                            };
-                            let id = format!(
-                                "{prefix}-{:x}",
-                                Sha256::digest(format!("{}\n{call}", store.task))
-                            );
-                            let surface = ReplySurface::admit(&tool.name, surface, id.clone())?;
-                            let (text, text_offset_utf16, tool_count) =
-                                chat.1.reply_surface_position();
-                            let reply_surfaces = store
-                                .persist_reply_surface(
-                                    AgentReplySurface {
-                                        surface,
-                                        text_offset_utf16,
-                                        tool_count,
-                                    },
-                                    &text,
-                                )
-                                .await?;
-                            on_event(AgentEvent::ReplySurfaceSnapshot { reply_surfaces })?;
-                            Ok(id)
-                        }
-                        .await;
-                        let reply = match published {
-                            Ok(id) => serde_json::json!({ "surfaceId": id }),
-                            Err(error) => {
-                                serde_json::json!({ "code": error.code, "message": error.message })
-                            }
-                        };
-                        crate::infrastructure::ai_agent_repository::StorageCommit {
-                            reply,
-                            todos: None,
-                        }
-                    } else if matches!(request, StorageRequest::MemorySnapshot | StorageRequest::DirectoryRules
+                    let committed = if matches!(request, StorageRequest::MemorySnapshot | StorageRequest::DirectoryRules
                         | StorageRequest::MemoryRead { .. } | StorageRequest::MemorySearch { .. }) {
                         store.verify_owner(true).await?;
                         let memory = memory.cloned().ok_or_else(|| {
@@ -2018,9 +1961,6 @@ where
                             || name == "read_evidence"
                             || name == "search_web" && (desktop_web_search.is_some() || delegation_web_search.is_some())
                             || name == "extract_archive" && !security_review
-                            || matches!(name.as_str(), "render_chart" | "render_ui")
-                                && !security_review
-                                && !plan_mode
                             || name == "skills" && skill_launch.is_some()
                             || name == "project_git"
                                 && project.is_some()
@@ -2291,6 +2231,27 @@ where
                             )),
                         )
                         .await?;
+                        continue;
+                    }
+                    if name == "web_preview" {
+                        let result = if security_review || active.parent.is_some()
+                            || active.requests != 1 || journal.is_none()
+                        {
+                            Err(invalid_tool_order())
+                        } else {
+                            match serde_json::from_value(arguments) {
+                                Ok(super::web_preview::PreviewRequest::Open { .. }) if sandbox.is_staging() => {
+                                    Err(AppErrorDto::new(
+                                        "ai.web_preview_file_invalid", "请先验证并写回项目文件，再打开网页预览",
+                                    ))
+                                }
+                                Ok(request) => chat.0.web_preview(chat.1, project.as_ref(), request).await,
+                                Err(_) => Err(AppErrorDto::new(
+                                    "ai.agent_tool_arguments_invalid", "网页预览参数无效",
+                                )),
+                            }
+                        };
+                        send_sandbox_reply(&mut input, id, result).await?;
                         continue;
                     }
                     if name == "create_scheduled_task" {

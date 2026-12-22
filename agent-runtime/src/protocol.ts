@@ -45,6 +45,8 @@ export const contextParts = z.strictObject({
 export type ContextParts = z.infer<typeof contextParts>;
 const mcpTools = z.array(z.strictObject({
     name: z.string().regex(/^mcp__[A-Za-z0-9_-]{1,59}$/),
+    serviceName: z.string().optional(),
+    toolName: z.string().optional(),
     description: z.string(),
     inputSchema: z.record(z.string(), z.unknown()),
     deferred: z.literal(true).optional(),

@@ -23,7 +23,7 @@ export function scheduleTool(control: RunControl) {
     return new ToolMessage({ name, tool_call_id, content: reply.output, status: reply.isError ? "error" : "success" });
   }, {
     name,
-    description: "Create a persistent scheduled Agent task only on an explicit user request. Use current_datetime for relative dates. Runs in a dedicated conversation without project access. Omit model and selections to inherit the current model and parameters. Workdays are Monday-Friday. Report the returned nextRun and whether background mode is enabled.",
+    description: "Create a persistent scheduled Agent task only on an explicit user request. Runs in a dedicated conversation without project access. Omit model and selections to inherit the current model and parameters. Workdays are Monday-Friday. Report the returned nextRun and whether background mode is enabled.",
     schema: z.strictObject({
       prompt: z.string().trim().min(1).max(4000).describe("Self-contained instructions for each run, without the scheduling request. Never include credentials."),
       rule,

@@ -253,6 +253,7 @@ permissions = [
   "allow-open-ai-message-file",
   "allow-open-ai-message-link",
   "allow-preview-ai-message-link",
+  "allow-close-ai-web-preview",
   "allow-cancel-ai-message-link-preview",
   "allow-update-ai-side-browser",
   "allow-predict-ai-message",

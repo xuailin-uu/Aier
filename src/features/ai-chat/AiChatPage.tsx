@@ -246,6 +246,8 @@ function applyPendingText(message: AiChatMessage, update?: PendingTextUpdate): A
 }
 
 type ComposerSurface = "primary" | "side";
+const webPreviewUrl = (url: string) => /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/[a-f0-9-]{36}\/$/.test(url);
+
 const messagePageSize = 30;
 const conversationPageSize = 50;
 const messageCacheTimeMs = 10 * 60 * 1_000;
@@ -595,6 +597,10 @@ export function AiChatPage() {
     tabs: companionTabs,
     updateTab: updateCompanionTab,
   } = useAiChatCompanionTabs();
+  const previewBrowser = useRef({ pathname, openCompanionTab });
+  useLayoutEffect(() => {
+    previewBrowser.current = { pathname, openCompanionTab };
+  }, [pathname, openCompanionTab]);
   const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">("closed");
   const companionOpen = companionView !== "closed";
   useWorkspaceLease("/ai/chat", !!input || attachments.length > 0 || companionOpen || replyDraft.dirty || projectDraft.dirty || queuedMessages.length > 0 || Object.keys(activeTasks).length > 0);
@@ -1221,15 +1227,6 @@ export function AiChatPage() {
         ? { ...message, todos: payload.todos } : message);
       return;
     }
-    if (payload.type === "replySurfaceSnapshot") {
-      const task = activeTasksRef.current[conversationId];
-      if (task?.taskId !== event.taskId) return;
-      const pendingText = pendingTextUpdatesRef.current.get(conversationId);
-      pendingTextUpdatesRef.current.delete(conversationId);
-      mapCachedMessages(queryClient, conversationId, (message) => message.id === task.assistantMessageId
-        ? { ...applyPendingText(message, pendingText), replySurfaces: payload.replySurfaces } : message);
-      return;
-    }
     if (payload.type === "reasoningDelta") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
@@ -1270,6 +1267,20 @@ export function AiChatPage() {
       mapCachedMessages(queryClient, conversationId, (message) =>
         message.id === task.assistantMessageId ? { ...applyPendingText(message, pendingText), toolCalls: payload.calls } : message,
       );
+      if (selectedIdRef.current === conversationId && previewBrowser.current.pathname === "/ai/chat") {
+        for (const call of newCompletions) {
+          if (call.name !== "web_preview" || !call.output) continue;
+          try {
+            const result = JSON.parse(call.output) as { status?: unknown; url?: unknown };
+            if (result.status === "ready" && typeof result.url === "string" && webPreviewUrl(result.url)
+                && previewBrowser.current.openCompanionTab("browser", true, result.url)) {
+              setCompanionView(view => view === "closed" ? "split" : view);
+            }
+          } catch {
+            // An incomplete or historical tool receipt does not navigate the user.
+          }
+        }
+      }
       if (newCompletions.some(call => call.name === "manage_mcp")) {
         void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
       }
@@ -1956,7 +1967,6 @@ export function AiChatPage() {
             ...candidate,
             steeringPositions: [],
             todos: [],
-            replySurfaces: [],
             agentFailureCode: null,
             agentFailureMessage: null,
             content: "",
@@ -3320,7 +3330,7 @@ export function AiChatPage() {
                       <MessageContent>{renderContextCompressionStatus(message)}</MessageContent>
                     </Message>
                   );
-                  if (message.beforeSteering && !message.content.trim() && !message.replySurfaces?.length
+                  if (message.beforeSteering && !message.content.trim()
                     && !message.toolCalls.some(isVisibleAgentTool)) return null;
                   if (message.beforeSteering) return (
                     <Message from="assistant" sources={messageSources(message)} id={messageAnchorId(message.id)} key={message.id}>
@@ -3328,7 +3338,6 @@ export function AiChatPage() {
                         <MessageContent>
                           <AgentExecution imageOwner={{ conversationId: message.conversationId, messageId: message.sourceReply?.id ?? message.id }}
                             segment="beforeSteering" display={processDisplay} calls={message.toolCalls}
-                            replySurfaces={message.replySurfaces} onUiAction={appendSelectionToComposer}
                             content={message.content} status={message.status} />
                         </MessageContent>
                       </ReplyContextMenu>
@@ -3358,7 +3367,7 @@ export function AiChatPage() {
                     : message.attachments;
                   const showAgentExecution = message.role === "assistant"
                     && !generatedImage
-                    && (Boolean(message.agentFailureCode) || !!message.replySurfaces?.length || message.toolCalls.some(isVisibleAgentTool)
+                    && (Boolean(message.agentFailureCode) || message.toolCalls.some(isVisibleAgentTool)
                       || generationStartsRef.current.has(message.id)
                       || (activeTask?.assistantMessageId === message.id && activeTask.agentExecution
                         && message.status === "streaming"));
@@ -3415,8 +3424,6 @@ export function AiChatPage() {
                               scanningImage={scanningImage}
                               webSearchStatus={message.webSearch?.status}
                               calls={message.toolCalls}
-                              replySurfaces={message.replySurfaces}
-                              onUiAction={appendSelectionToComposer}
                               content={message.content}
                               status={message.status}
                               taskStatus={activeTask?.assistantMessageId === message.id ? activeTask.status : undefined}
@@ -3551,6 +3558,9 @@ export function AiChatPage() {
                     setModelMenuSurface(null);
                     setCommandMenuDismissed(true);
                     setPromptPickerOpen(false);
+                    const tab = companionTabs.find(item => item.id === tabId);
+                    const preview = tab?.kind === "browser" ? tab.browser.history.slice().reverse().find(webPreviewUrl) : undefined;
+                    if (preview) void commandData(commands.closeAiWebPreview(preview)).catch(() => {});
                     closeCompanionTab(tabId);
                   }}
                   onUpdateTab={updateCompanionTab}

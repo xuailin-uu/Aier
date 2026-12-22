@@ -139,6 +139,10 @@ Agent 需要公开网页资料时，优先使用本轮已配置的模型原生�
 
 普通命令由 WSL 内的 Bash 执行，超时由显式 timeoutMs 或当前执行环境的配置确定。也可在同一工具里按字面参数运行 Bash、Node.js 或 Python 脚本。长耗时、下载、代理任务按各自类别使用原有预算；独立下载可作为可取消的后台任务提交。Windows 原生命令需要在当前用户轮中先拿到合格的 WSL 失败回执，超时、网络失败或结果未知需要先核对。在新版协议，Node 校验回退引用，Rust 核对当前进程最近的 WSL 执行结果后才进入已有 Windows 审批。 [历史回放与实测](./measurements/agent-bash-2026-12-22.md)
 
+用户要求预览本地网页时，普通项目 Agent 可用 `project` 的 `preview` 入口打开已写回的 HTML。独立页面按单文件提供服务。包含 CSS、JavaScript 或媒体时，先把网页构建到专用的项目子目录，再向工具声明需要目录资源。浏览器访问从返回的专用入口开始，相对资源及该回环源的根路径资源均限定在该输出目录内。Rust 校验入口和项目身份，只在回环地址提供只读 HTTP，真实 HEAD 返回 200 后才给出链接。当前会话收到就绪回执时复用已有侧栏浏览器。每个应用持有一个实时网页预览，新的预览会替换上一项。关闭对应标签、停止预览、删除会话或退出应用时回收监听和连接。预览适用于可静态提供的网页，需后端接口、Vite 开发服务器或热更新时，先使用项目已有服务能力。
+
+实现依据为《技术参考》第 4、14 节和《常见生产实践》第 3、4 节。锁定的 Deep Agents 继续派发工具，Rust 管理项目授权、HTTP 监听和清理。该预览不占用 WSL 命令槽，Bash、存储及内存预算配置沿用现状。
+
 AI 设置的「通用 → Agent 执行环境」可以检测 WSL Bash、Node.js、Python 和隔离依赖。Agent 的 Windows 安装程序在安装前为默认 Debian/Ubuntu WSL 检查和准备固定的系统包。 [WSL 命令参考](https://learn.microsoft.com/en-us/windows/wsl/basic-commands) · [Tauri Windows 安装钩子](https://v2.tauri.app/distribute/windows-installer/)
 
 默认模型协议移出了 `project_edit` 和项目 `project_git`。明确要求先验证后发布时，候选在验证前保持隔离。旧任务检查点继续使用原协议；新检查点记录协议并在恢复后沿用。以下章节中的旧工具名称同时用于描述内部执行与旧任务恢复。 [实际请求与回执对照](./ts-agent/Agent提示词与工具精简基线对比.md)

@@ -180,14 +180,15 @@ test("delegation stays registered when MCP tools fill the remaining slots", asyn
     const result = await run(t, "chatCompletions", [{ text: "done" }], { mcpTools: definitions });
     assert.equal(result.text, "done");
     const names = result.requests[0].tools.map(item => item.function.name);
-    assert.equal(names.length, 32);
+    const grouped = count > 16;
+    assert.equal(names.length, 16 + Math.min(count, 16));
     assert.ok(names.includes("task"));
-    assert.ok(names.includes("render_chart"));
-    assert.ok(names.includes("render_ui"));
+    assert.ok(names.includes("current_datetime"));
+    assert.ok(!names.includes("render_chart") && !names.includes("render_ui"));
     assert.ok(names.includes("background_task") && names.includes("read_batch"));
-    assert.equal(names.includes("selected_mcp"), count > 14);
-    assert.equal(names.includes("lookup_mcp"), count > 14);
-    const direct = definitions.slice(0, count > 14 ? 12 : count).map(definition => definition.name);
+    assert.equal(names.includes("selected_mcp"), grouped);
+    assert.equal(names.includes("lookup_mcp"), grouped);
+    const direct = definitions.slice(0, grouped ? 14 : count).map(definition => definition.name);
     assert.deepEqual(names.filter(name => name.startsWith("mcp__")).sort(), direct);
   }
 });
