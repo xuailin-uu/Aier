@@ -65,12 +65,12 @@ impl Drop for Registration {
     }
 }
 
-fn legacy_google_secret(id: &str) -> Option<&'static str> {
-    if option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_ID") == Some(id) {
-        option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_SECRET").filter(|v| !v.is_empty())
-    } else {
-        None
+fn legacy_google_secret(_id: &str) -> Option<&'static str> {
+    #[cfg(debug_assertions)]
+    if option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_ID") == Some(_id) {
+        return option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_SECRET").filter(|v| !v.is_empty());
     }
+    None
 }
 
 fn missing_google() -> AppErrorDto {

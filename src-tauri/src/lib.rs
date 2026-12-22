@@ -660,6 +660,19 @@ fn install_tokio_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 #[cfg(feature = "desktop")]
+pub(crate) fn application_data_dir<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> tauri::Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    if app.config().identifier == "com.toolsdesktop.app.validation" {
+        return Ok(std::path::PathBuf::from(
+            r"D:\DeveloperToolbox\release-validation\profile",
+        ));
+    }
+    app.path().app_data_dir()
+}
+
+#[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
     use modules::ui_performance::{native_stage, process_started_at};
     let process_started = process_started_at();
@@ -682,7 +695,7 @@ pub fn run() -> tauri::Result<()> {
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             event_bindings.mount_events(app);
-            let app_data = app.path().app_data_dir()?;
+            let app_data = application_data_dir(app.handle())?;
             std::fs::create_dir_all(&app_data)?;
             if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
                 app.manage(log_runtime);

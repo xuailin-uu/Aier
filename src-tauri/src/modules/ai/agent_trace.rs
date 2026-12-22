@@ -38,7 +38,7 @@ impl Destination {
         } else {
             "product"
         };
-        let mut config = BTreeMap::new();
+        let mut config = BTreeMap::<String, Zeroizing<String>>::new();
         const KEYS: [&str; 5] = [
             "TRACE_TO_LANGSMITH",
             "LANGSMITH_CODEX_API_KEY",

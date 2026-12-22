@@ -63,10 +63,7 @@ impl Default for SqliteRuntime {
 impl SqliteRuntime {
     #[cfg(feature = "desktop")]
     pub(super) fn set_app_handle(&self, app: tauri::AppHandle) {
-        use tauri::Manager;
-        *self.protected_database.write() = app
-            .path()
-            .app_data_dir()
+        *self.protected_database.write() = crate::application_data_dir(&app)
             .ok()
             .map(|directory| directory.join("tools-desktop.sqlite3"));
         *self.dialog_app.lock() = Some(app);

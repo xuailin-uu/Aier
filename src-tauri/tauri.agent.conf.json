@@ -1,5 +1,7 @@
 {
+  "mainBinaryName": "tools-desktop",
   "bundle": {
+    "useLocalToolsDir": true,
     "active": true,
     "targets": ["nsis"],
     "windows": {

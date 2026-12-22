@@ -14,6 +14,7 @@ export default defineConfig(({ mode }) => ({
     transformIndexHtml: () => [{ tag: "meta", attrs: { name: "toolbox-ui-mode", content: "bundled" }, injectTo: "head" }],
   }],
   clearScreen: false,
+  envDir: process.env.TOOLBOX_RELEASE_BUILD === "1" ? false : undefined,
   css: { postcss: { plugins: [scopeCloudEditorStyles()] } },
   build: {
     manifest: mode === "desktop",

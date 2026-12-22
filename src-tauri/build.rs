@@ -1,5 +1,7 @@
 fn main() {
-    oauth_client_registration();
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        oauth_client_registration();
+    }
     const COMMANDS: &[&str] = &[
         "discover_api_collection_python",
         "get_api_collection_python",

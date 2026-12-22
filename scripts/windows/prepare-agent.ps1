@@ -1,5 +1,7 @@
 param([ValidateSet('dev','setup','bundle')][string]$Mode = 'dev')
 $ErrorActionPreference = 'Stop'
+# A CMD caller can inherit a PowerShell 7 module path. Use this host's built-in module.
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')
 . (Join-Path $PSScriptRoot 'build-environment.ps1')
 . (Join-Path $PSScriptRoot 'agent-toolchain.ps1')
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).ProviderPath
