@@ -1,14 +1,18 @@
 import {
   ChevronLeft,
   ArrowRight,
+  Ellipsis,
   FileText,
+  Folders,
   FolderTree,
   Globe2,
   Maximize2,
+  MessageCirclePlus,
   MessageSquareText,
   Minimize2,
   Plus,
   RotateCw,
+  SquareTerminal,
   Terminal,
   X,
 } from "lucide-react";
@@ -20,6 +24,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -59,6 +64,12 @@ const ProjectFilesTab = lazy(() => import("./ProjectFilesTab").then((module) => 
 const ProjectTerminalTab = lazy(() => import("./ProjectTerminalTab").then((module) => ({ default: module.ProjectTerminalTab })));
 const ReplyFilePreview = lazy(() => import("./ReplyFilePreview"));
 const tabIcons = { replyFile: FileText, browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
+const tabOptions = [
+  { kind: "projectTerminal", label: "终端", Icon: SquareTerminal },
+  { kind: "chat", label: "侧边聊天", Icon: MessageCirclePlus },
+  { kind: "browser", label: "浏览器", Icon: Globe2 },
+  { kind: "projectFiles", label: "文件", Icon: Folders },
+] as const;
 
 export function useAiChatCompanionTabs() {
   const replyDraft = useFileDraft();
@@ -174,7 +185,19 @@ export function AiChatCompanionPanel({
   onOpenSideBrowser,
   onAskSideChat,
 }: AiChatCompanionPanelProps) {
+  const hasTabs = tabs.length > 0;
   const tabListRef = useRef<HTMLDivElement>(null);
+  const launcherRef = useRef<HTMLDivElement>(null);
+  const focusAfterTabChange = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!visible || !focusAfterTabChange.current) return;
+    focusAfterTabChange.current = false;
+    const target = hasTabs
+      ? tabListRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+      : launcherRef.current?.querySelector("button");
+    target?.focus({ preventScroll: true });
+  }, [activeTabId, hasTabs, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -193,6 +216,34 @@ export function AiChatCompanionPanel({
     return () => window.cancelAnimationFrame(frame);
   }, [activeTabId, tabs.length, visible, expanded]);
 
+  const addTab = (kind: CompanionTabKind) => {
+    if (!hasTabs) focusAfterTabChange.current = true;
+    onAddTab(kind);
+  };
+
+  const tabMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          className="ai-chat-companion__add"
+          type="button"
+          aria-label={hasTabs ? "添加辅助标签页" : "打开菜单"}
+          title={hasTabs ? "添加标签页" : "打开菜单"}
+        >
+          {hasTabs ? <Plus size={16} aria-hidden="true" /> : <Ellipsis size={16} aria-hidden="true" />}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {tabOptions.map(({ kind, label, Icon }) => (
+          <DropdownMenuItem key={kind} onSelect={() => addTab(kind)}>
+            <Icon size={14} aria-hidden="true" />
+            {label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
     <Tabs.Root
       className="ai-chat-companion"
@@ -202,69 +253,47 @@ export function AiChatCompanionPanel({
     >
       {replyDraft.dialog}{projectDraft.dialog}
       <header className="ai-chat-companion__tabs">
-        <Tabs.List
-          className="ai-chat-companion__tab-list"
-          aria-label="辅助内容标签页"
-          ref={tabListRef}
-        >
-          {tabs.map((tab) => {
-            const Icon = tabIcons[tab.kind];
-            return <div
-              className="ai-chat-companion__tab"
-              data-active={tab.id === activeTabId ? "true" : "false"}
-              key={tab.id}
+        {hasTabs && (
+          <>
+            <Tabs.List
+              className="ai-chat-companion__tab-list"
+              aria-label="辅助内容标签页"
+              ref={tabListRef}
             >
-              <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
-                {tab.kind !== "projectFiles" && <Icon size={14} aria-hidden="true" />}
-                <span title={tab.title}>{tab.title}</span>
-              </Tabs.Trigger>
-              <button
-                className="ai-chat-companion__tab-close"
-                type="button"
-                aria-label={`关闭${tab.title}标签页`}
-                title="关闭标签页"
-                onClick={() => {
-                  const close = () => onCloseTab(tab.id);
-                  if (tab.kind === "replyFile") replyDraft.leave(close);
-                  else if (tab.kind === "projectFiles") projectDraft.leave(close);
-                  else close();
-                }}
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>;
-          })}
-        </Tabs.List>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              className="ai-chat-companion__add"
-              type="button"
-              aria-label="添加辅助标签页"
-              title="添加标签页"
-            >
-              <Plus size={16} aria-hidden="true" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => onAddTab("browser")}>
-              <Globe2 size={14} aria-hidden="true" />
-              浏览器
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onAddTab("projectFiles")}>
-              <FolderTree size={14} aria-hidden="true" />
-              项目目录
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onAddTab("projectTerminal")}>
-              <Terminal size={14} aria-hidden="true" />
-              终端
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => onAddTab("chat")}>
-              <MessageSquareText size={14} aria-hidden="true" />
-              侧边聊天
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              {tabs.map((tab) => {
+                const Icon = tabIcons[tab.kind];
+                return <div
+                  className="ai-chat-companion__tab"
+                  data-active={tab.id === activeTabId ? "true" : "false"}
+                  key={tab.id}
+                >
+                  <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
+                    {tab.kind !== "projectFiles" && <Icon size={14} aria-hidden="true" />}
+                    <span title={tab.title}>{tab.title}</span>
+                  </Tabs.Trigger>
+                  <button
+                    className="ai-chat-companion__tab-close"
+                    type="button"
+                    aria-label={`关闭${tab.title}标签页`}
+                    title="关闭标签页"
+                    onClick={() => {
+                      const close = () => {
+                        if (tabs.length === 1) focusAfterTabChange.current = true;
+                        onCloseTab(tab.id);
+                      };
+                      if (tab.kind === "replyFile") replyDraft.leave(close);
+                      else if (tab.kind === "projectFiles") projectDraft.leave(close);
+                      else close();
+                    }}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>;
+              })}
+            </Tabs.List>
+            {tabMenu}
+          </>
+        )}
         <div className="ai-chat-companion__actions">
           <button
             aria-label={expanded ? "退出侧边栏全屏" : "全屏侧边栏"}
@@ -281,6 +310,27 @@ export function AiChatCompanionPanel({
       </header>
 
       <div className="ai-chat-companion__content">
+        {!hasTabs && (
+          <section className="ai-chat-companion__launcher" aria-label="打开">
+            <header className="ai-chat-companion__launcher-header">
+              <span>打开</span>
+              {tabMenu}
+            </header>
+            <div className="ai-chat-companion__launcher-grid" ref={launcherRef}>
+              {tabOptions.map(({ kind, label, Icon }) => (
+                <button
+                  className="ai-chat-companion__launcher-tile"
+                  key={kind}
+                  onClick={() => addTab(kind)}
+                  type="button"
+                >
+                  <Icon aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         {tabs.map((tab) => (
           <Tabs.Content
             className="ai-chat-companion__tab-content"

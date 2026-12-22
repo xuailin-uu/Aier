@@ -238,6 +238,10 @@
   --ai-chat-project-tree-row-height: 28px;
   --ai-chat-project-search-match: color-mix(in oklab, var(--decorative-yellow) 40%, transparent);
   --ai-chat-project-search-row-height: 48px;
+  --ai-chat-companion-tile-background: var(--muted);
+  --ai-chat-companion-tile-hover: color-mix(in oklab, var(--muted), var(--foreground) 7%);
+  --ai-chat-companion-tile-active: color-mix(in oklab, var(--muted), var(--foreground) 13%);
+  --ai-chat-companion-tile-height: 7.5rem;
   --editor-pane-divider: var(--border);
   --editor-pane-focus: var(--ring);
   --cloud-search-font-size: var(--feature-sidebar-search-font-size);

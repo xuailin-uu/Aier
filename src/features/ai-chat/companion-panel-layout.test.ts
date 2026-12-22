@@ -94,7 +94,7 @@ describe("文本对话辅助面板布局", () => {
 
   it("让新增按钮紧跟标签列表并由标签栏限制溢出", () => {
     const listEnd = panelSource.indexOf("</Tabs.List>");
-    const addMenu = panelSource.indexOf("<DropdownMenu>", listEnd);
+    const addMenu = panelSource.indexOf("{tabMenu}", listEnd);
     expect(listEnd).toBeGreaterThan(0);
     expect(addMenu).toBeGreaterThan(listEnd);
     expect(appCss).toMatch(

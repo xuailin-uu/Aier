@@ -2416,11 +2416,11 @@ export function AiChatPage() {
     }
   };
 
-  const showCompanionTab = (kind: CompanionTabKind, reuseExisting: boolean) => {
+  const showCompanionTab = (kind: CompanionTabKind) => {
     setModelMenuSurface(null);
     setCommandMenuDismissed(true);
     setPromptPickerOpen(false);
-    if (!openCompanionTab(kind, reuseExisting)) {
+    if (!openCompanionTab(kind)) {
       toast.warning(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
       return;
     }
@@ -3136,9 +3136,7 @@ export function AiChatPage() {
       className="icon-button ai-chat-companion-action"
       onClick={() => {
         focusSidebarToggle.current = true;
-        if (companionOpen) setCompanionView("closed");
-        else if (companionTabs.length) setCompanionView("split");
-        else showCompanionTab("chat", false);
+        setCompanionView((view) => view === "closed" ? "split" : "closed");
       }}
       ref={sidebarToggleRef}
       title={companionOpen ? "收起侧边栏" : "展开侧边栏"}
@@ -3438,7 +3436,7 @@ export function AiChatPage() {
               {renderComposer("primary")}
             </section>
           </ResizablePanel>
-          {companionTabs.length > 0 && (
+          {(companionOpen || companionTabs.length > 0) && (
             <>
               {companionSplit && <AiChatDivider label="调整文本对话与辅助区域宽度" />}
               <ResizablePanel defaultSize="38%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={!companionOpen} disabled={!companionSplit}>
@@ -3460,15 +3458,11 @@ export function AiChatPage() {
                     setPromptPickerOpen(false);
                     setActiveCompanionTabId(tabId);
                   }}
-                  onAddTab={(kind) => showCompanionTab(kind, false)}
+                  onAddTab={showCompanionTab}
                   onCloseTab={(tabId) => {
                     setModelMenuSurface(null);
                     setCommandMenuDismissed(true);
                     setPromptPickerOpen(false);
-                    if (companionTabs.length === 1) {
-                      focusSidebarToggle.current = true;
-                      setCompanionView("closed");
-                    }
                     closeCompanionTab(tabId);
                   }}
                   onUpdateTab={updateCompanionTab}

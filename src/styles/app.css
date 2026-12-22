@@ -9862,7 +9862,7 @@ textarea[aria-invalid="true"]:focus {
   gap: var(--space-1);
 }
 
-/* AI chat companion: a bounded tabbed panel for browser and ephemeral chat tabs. */
+/* AI chat companion launcher and tabs. */
 .ai-chat-companion {
   display: grid;
   width: 100%;
@@ -10017,6 +10017,61 @@ textarea[aria-invalid="true"]:focus {
   inset: 0;
   display: block;
   min-width: 0;
+.ai-chat-companion__launcher {
+  padding: var(--space-6) clamp(var(--space-4), 4%, var(--space-8));
+}
+
+.ai-chat-companion__launcher-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-block-end: var(--space-3);
+  color: var(--muted-foreground);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+.ai-chat-companion__launcher-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.ai-chat-companion__launcher-tile {
+  display: flex;
+  min-height: var(--ai-chat-companion-tile-height);
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-3) clamp(var(--space-3), 12%, var(--space-5));
+  border: 0;
+  border-radius: var(--radius-lg);
+  color: var(--foreground);
+  background: var(--ai-chat-companion-tile-background);
+  font-size: var(--text-lg);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ai-chat-companion__launcher-tile > svg {
+  width: var(--space-5);
+  height: var(--space-5);
+}
+
+.ai-chat-companion__launcher-tile:hover:enabled {
+  background: var(--ai-chat-companion-tile-hover);
+}
+
+.ai-chat-companion__launcher-tile:active:enabled {
+  background: var(--ai-chat-companion-tile-active);
+}
+
+.ai-chat-companion__launcher-tile:disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: default;
+}
+
   min-height: 0;
   overflow: hidden;
 }
