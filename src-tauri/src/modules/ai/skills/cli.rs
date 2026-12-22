@@ -421,15 +421,8 @@ pub(super) fn target_path(target: &Target, root: &Path, global: bool) -> Option<
     };
     path.strip_prefix(root)
         .ok()
-        .filter(|path| safe_relative_with_hidden(path))?;
+        .filter(|path| safe_relative(path))?;
     Some(path.clone())
-}
-
-fn safe_relative_with_hidden(path: &Path) -> bool {
-    path.components().all(|part| {
-        matches!(part, std::path::Component::Normal(name)
-            if name.to_str().is_some_and(|n| safe_relative(Path::new(n.trim_start_matches('.')))))
-    }) && !path.as_os_str().is_empty()
 }
 
 pub(super) fn target_state(root: &Path, path: &Path, canonical: &Path) -> AppResult<Option<Value>> {

@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, ErrorKind, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -96,7 +96,8 @@ pub(super) fn safe_relative(path: &Path) -> bool {
             };
             name.to_str().is_some_and(|name| {
                 !name.is_empty()
-                    && !name.starts_with('.')
+                    // Skills may ship dotfiles. Git repository metadata is not a resource.
+                    && !name.eq_ignore_ascii_case(".git")
                     && !name.ends_with(['.', ' '])
                     && !name.chars().any(|c| {
                         c.is_control()
@@ -207,7 +208,7 @@ pub(super) fn read(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
-        return Err(std::io::Error::other("size limit"));
+        return Err(ErrorKind::FileTooLarge.into());
     }
     Ok(bytes)
 }
@@ -528,47 +529,58 @@ pub(super) fn content_hash(files: &BTreeMap<String, Vec<u8>>) -> String {
 }
 
 pub(super) fn collect(root: &Path) -> AppResult<BTreeMap<String, Vec<u8>>> {
+    fn invalid_resource(reason: impl Into<String>) -> AppErrorDto {
+        failure("ai.skill_resource_invalid", reason)
+    }
+
+    fn read_error(error: std::io::Error) -> AppErrorDto {
+        if error.kind() == ErrorKind::FileTooLarge {
+            return invalid_resource(format!(
+                "Skill 资源总大小超过 {} MiB",
+                MAX_PINNED_BYTES / (1024 * 1024)
+            ));
+        }
+        invalid_resource(format!("无法读取 Skill 资源（{}）", error.kind()))
+    }
+
     fn walk(
         root: &Path,
         path: &Path,
         depth: usize,
         bytes: &mut usize,
         files: &mut BTreeMap<String, Vec<u8>>,
-    ) -> std::io::Result<()> {
-        if depth > 8 || !plain_dir(path) {
-            return Err(std::io::Error::other("unsafe directory"));
+    ) -> AppResult<()> {
+        if depth > 8 {
+            return Err(invalid_resource("Skill 资源目录深度超过 8 层"));
         }
-        for entry in path.read_dir()? {
-            let entry = entry?;
+        if !plain_dir(path) {
+            return Err(invalid_resource("Skill 资源目录不可读或包含重解析点"));
+        }
+        for entry in path.read_dir().map_err(read_error)? {
+            let entry = entry.map_err(read_error)?;
             let item = entry.path();
-            let relative = item.strip_prefix(root).map_err(std::io::Error::other)?;
+            let relative = item
+                .strip_prefix(root)
+                .map_err(|_| invalid_resource("Skill 资源路径超出安装包范围"))?;
             if !safe_relative(relative) {
-                return Err(std::io::Error::other("unsafe resource path"));
+                return Err(invalid_resource("Skill 包含无效的资源路径"));
             }
-            let metadata = fs::symlink_metadata(&item)?;
+            let metadata = fs::symlink_metadata(&item).map_err(read_error)?;
             if reparse(&metadata) {
-                return Err(std::io::Error::other("resource link"));
+                return Err(invalid_resource("Skill 资源包含符号链接或重解析点"));
             }
             if metadata.is_dir() {
                 walk(root, &item, depth + 1, bytes, files)?;
                 continue;
             }
-            let data = read(&item, MAX_PINNED_BYTES - *bytes)?;
+            let data = read(&item, MAX_PINNED_BYTES - *bytes).map_err(read_error)?;
             *bytes += data.len();
             files.insert(relative.to_string_lossy().replace('\\', "/"), data);
         }
         Ok(())
     }
     let mut files = BTreeMap::new();
-    walk(root, root, 0, &mut 0, &mut files).map_err(|error| {
-        failure(
-            "ai.skill_resource_invalid",
-            format!(
-                "Skill 资源不可读、包含重解析点或超过容量（{}）",
-                error.kind()
-            ),
-        )
-    })?;
+    walk(root, root, 0, &mut 0, &mut files)?;
     Ok(files)
 }
 
@@ -645,6 +657,26 @@ mod tests {
         assert_eq!(current.files["scripts/run.py"], b"second");
     }
 
+    #[test]
+    fn dotfiles_are_valid_resources_without_allowing_git_metadata_or_traversal() {
+        assert!(safe_relative(Path::new(
+            "modules/code-analysis/.gitattributes"
+        )));
+        assert!(safe_relative(Path::new(
+            "modules/code-analysis/extract/rust/.gitignore"
+        )));
+        for unsafe_path in [
+            ".git",
+            "modules/.GIT/config",
+            "modules/../.gitignore",
+            "/.gitignore",
+            "modules/.gitignore:stream",
+            "modules/.gitignore ",
+        ] {
+            assert!(!safe_relative(Path::new(unsafe_path)), "{unsafe_path}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn user_skill_links_only_read_packages_in_known_roots() {
@@ -679,14 +711,11 @@ mod tests {
             "demo",
             b"---\nname: demo\ndescription: Run task\n---\nBody",
         );
-        symlink("/etc/passwd", dir.join("scripts/leak")).unwrap();
+        symlink("/etc/passwd", dir.join("scripts/.gitignore")).unwrap();
         let registry = Registry::scan(Some(project.path()), None, &[]);
-        assert_eq!(
-            snapshot(registry.resolve("project/demo").unwrap(), "automatic")
-                .unwrap_err()
-                .code,
-            "ai.skill_resource_invalid"
-        );
+        let error = snapshot(registry.resolve("project/demo").unwrap(), "automatic").unwrap_err();
+        assert_eq!(error.code, "ai.skill_resource_invalid");
+        assert!(error.message.contains("重解析点"));
         symlink("/tmp", root.join("bad")).unwrap();
         let registry = Registry::scan(Some(project.path()), None, &[]);
         assert_eq!(registry.resolve("project/bad").unwrap().status, "blocked");

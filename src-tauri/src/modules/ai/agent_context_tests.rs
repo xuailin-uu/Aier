@@ -1652,7 +1652,7 @@ fn skills_delta(body: &Value) -> Option<Value> {
             ),
             Some("activate-source") if name == "local-skill" => (
                 "read-source",
-                json!({"op":"read","id":"project/local-skill","input":{"path":"references/note.md"}}),
+                json!({"op":"read","id":"project/local-skill","input":{"path":"references/.gitignore"}}),
             ),
             _ => {
                 return Some(json!({"role":"assistant","content":"Skill source fixture finished"}));
@@ -2077,7 +2077,7 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("SKILL.md"), manifest("local-skill")).unwrap();
     std::fs::create_dir(directory.join("references")).unwrap();
-    std::fs::write(directory.join("references/note.md"), "SKILL_RESOURCE_QA").unwrap();
+    std::fs::write(directory.join("references/.gitignore"), "SKILL_RESOURCE_QA").unwrap();
     let archive = root.path().join("release.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
     zip.start_file(
@@ -2086,6 +2086,12 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
     )
     .unwrap();
     zip.write_all(manifest("archive-skill").as_bytes()).unwrap();
+    zip.start_file(
+        "wrapped/skill/modules/code-analysis/.gitattributes",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"*.mjs text").unwrap();
     zip.finish().unwrap();
 
     let fetched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2230,6 +2236,11 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
         assert_eq!(receipt["targets"][0]["agent"], "universal");
         assert_eq!(receipt["targets"][0]["success"], true);
         assert_eq!(std::fs::read_to_string(installed).unwrap(), manifest(name));
+        if name == "archive-skill" {
+            let attrs = project
+                .join(".agents/skills/archive-skill/modules/code-analysis/.gitattributes");
+            assert_eq!(std::fs::read(attrs).unwrap(), b"*.mjs text");
+        }
         assert!(
             message
                 .tool_calls
