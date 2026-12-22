@@ -660,6 +660,9 @@ fn install_tokio_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 }
 
 #[cfg(feature = "desktop")]
+mod release_updates;
+
+#[cfg(feature = "desktop")]
 pub(crate) fn application_data_dir<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<std::path::PathBuf> {
@@ -716,6 +719,12 @@ pub fn run() -> tauri::Result<()> {
             infrastructure::platform::windows::side_browser::native::clear();
         }
     });
+    let context = tauri::generate_context!();
+    let builder = if release_updates::configured_page(context.config()).is_some() {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(bindings.invoke_handler())
@@ -793,7 +802,7 @@ pub fn run() -> tauri::Result<()> {
             native_stage("setup_complete", process_started);
             Ok(())
         })
-        .build(tauri::generate_context!())?;
+        .build(context)?;
 
     app.run(|handle, event| {
         if handle.try_state::<AppState>().is_none() {
@@ -802,6 +811,7 @@ pub fn run() -> tauri::Result<()> {
         if matches!(&event, tauri::RunEvent::Ready) {
             native_stage("native_ready", process_started_at());
             let state = handle.state::<AppState>();
+            state.release_checks.start(handle.clone());
             state
                 .port_processes
                 .start_initial_snapshot(state.tasks.clone());

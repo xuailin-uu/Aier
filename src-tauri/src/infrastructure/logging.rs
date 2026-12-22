@@ -18,6 +18,7 @@ fn should_write_to_file(target: &str) -> bool {
             | "app::logging"
             | "app::performance"
             | "app::storage"
+            | "app::update"
             | "ai_agent::diagnostics"
     )
 }

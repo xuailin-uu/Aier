@@ -149,6 +149,10 @@ pub fn hide_in_tray<R: Runtime>(
             None::<&str>,
         )?;
         let menu = Menu::with_items(app, &[&show, &quit])?;
+        if app.state::<AppState>().release_checks.is_enabled() {
+            let check = MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
+            menu.insert(&check, 1)?;
+        }
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
             .tooltip("开发者工具箱 · 后台运行")
             .menu(&menu)
@@ -159,6 +163,9 @@ pub fn hide_in_tray<R: Runtime>(
         tray.on_menu_event(|app, event| match event.id().as_ref() {
             "schedules-show" => {
                 restore(app);
+            }
+            "app-check-updates" => {
+                app.state::<AppState>().release_checks.check_now();
             }
             "schedules-exit" => {
                 if app.state::<AppState>().window_close_guard.sleeping()

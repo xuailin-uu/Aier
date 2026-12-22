@@ -89,6 +89,8 @@ pub struct AppState {
     pub blocking_slots: Arc<Semaphore>,
     pub window_close_guard: crate::app_lifecycle::WindowCloseGuard,
     pub ui_performance: crate::modules::ui_performance::UiPerformanceService,
+    #[cfg(feature = "desktop")]
+    pub(crate) release_checks: crate::release_updates::ReleaseChecks,
     shutdown_started: AtomicBool,
     frontend_ready: AtomicBool,
 }
@@ -252,6 +254,8 @@ impl AppState {
             knowledge_documents,
             window_close_guard: crate::app_lifecycle::WindowCloseGuard::default(),
             ui_performance: crate::modules::ui_performance::UiPerformanceService::default(),
+            #[cfg(feature = "desktop")]
+            release_checks: crate::release_updates::ReleaseChecks::default(),
             shutdown_started: AtomicBool::new(false),
             frontend_ready: AtomicBool::new(false),
         })
@@ -272,6 +276,8 @@ impl AppState {
             return;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        #[cfg(feature = "desktop")]
+        self.release_checks.cancel();
         self.link_previews.shutdown();
         self.collection_http.shutdown();
         self.collection_python.shutdown();
@@ -298,6 +304,8 @@ impl AppState {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
             block_on_with_timeout(remaining, async {
+                #[cfg(feature = "desktop")]
+                self.release_checks.wait_for_shutdown().await;
                 self.link_previews.wait_for_shutdown().await;
                 self.collection_http.wait_for_shutdown().await;
                 self.collection_python.wait_for_shutdown().await;
