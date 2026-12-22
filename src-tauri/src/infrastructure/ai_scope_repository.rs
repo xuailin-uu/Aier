@@ -176,7 +176,8 @@ impl AiScopeRepository<'_> {
     }
 
     pub async fn remember(&self, group: &str, conversation: &str) -> AppResult<()> {
-        sqlx::query("UPDATE ai_chat_groups SET last_agent_conversation_id=? WHERE id=? AND last_agent_conversation_id IS NOT ? AND EXISTS (SELECT 1 FROM ai_chat_conversations WHERE id=? AND group_id=?)")
+        // An ordinary chat must not displace the last resumable Agent conversation.
+        sqlx::query("UPDATE ai_chat_groups SET last_agent_conversation_id=? WHERE id=? AND last_agent_conversation_id IS NOT ? AND EXISTS (SELECT 1 FROM ai_chat_conversations WHERE id=? AND group_id=? AND agent_mode=1)")
             .bind(conversation).bind(group).bind(conversation).bind(conversation).bind(group)
             .execute(self.0).await.app_error("ai.chat_write_failed","无法保存最近会话")?;
         Ok(())
