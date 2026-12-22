@@ -30,7 +30,7 @@ fn invalid(message: &str) -> AppErrorDto {
 
 #[derive(Deserialize)]
 struct ParameterSpec {
-    default: u32,
+    default: Option<u32>,
     min: u32,
     max: u32,
     title: String,
@@ -64,11 +64,16 @@ pub(super) struct HostParameters {
     pub max_recoveries: u32,
     pub max_parallel_reads: u32,
     pub max_parallel_subagents: u32,
+    #[serde(default = "unlimited_subagent_count")]
     pub max_subagents: u32,
     pub search_timeout_s: u32,
     pub evidence_threshold_bytes: u32,
     pub search_results: u32,
     pub search_snippet_chars: u32,
+}
+
+fn unlimited_subagent_count() -> u32 {
+    u32::MAX
 }
 
 impl AiAgentSettings {
@@ -79,7 +84,9 @@ impl AiAgentSettings {
         }
         let mut resolved = BTreeMap::new();
         for (key, spec) in catalog {
-            let value = self.parameters.get(key).copied().unwrap_or(spec.default);
+            let Some(value) = self.parameters.get(key).copied().or(spec.default) else {
+                continue;
+            };
             if !(spec.min..=spec.max).contains(&value) {
                 return Err(invalid(&format!(
                     "{}应在 {} 到 {} 之间",
@@ -88,7 +95,8 @@ impl AiAgentSettings {
             }
             resolved.insert(key.as_str(), value);
         }
-        if resolved.get("ADVANCED_TASK_CHARS") < resolved.get("STANDARD_TASK_CHARS") {
+        if resolved.get("ADVANCED_TASK_CHARS").zip(resolved.get("STANDARD_TASK_CHARS"))
+            .is_some_and(|(advanced, standard)| advanced < standard) {
             return Err(invalid("高级模型长度阈值不能小于标准模型"));
         }
         serde_json::from_value(serde_json::json!(resolved)).map_err(|_| invalid("缺少宿主运行参数"))
@@ -255,7 +263,7 @@ mod tests {
     #[test]
     fn runtime_parameters_are_bounded_and_snapshot_scoped() {
         let mut first = AiAgentSettings::default();
-        assert_eq!(first.host_parameters().unwrap().model_timeout_s, 360);
+        assert_eq!(first.host_parameters().unwrap().model_timeout_s, 7200);
         let mut next = first.clone();
         next.parameters.insert("MAX_SUBAGENTS".into(), 100);
         next.parameters.insert("MAX_PARALLEL_SUBAGENTS".into(), 50);
@@ -266,16 +274,31 @@ mod tests {
         );
         next.parameters.insert("MODEL_TIMEOUT_S".into(), 720);
         assert_eq!(next.host_parameters().unwrap().model_timeout_s, 720);
-        assert_eq!(first.host_parameters().unwrap().model_timeout_s, 360);
+        assert_eq!(first.host_parameters().unwrap().model_timeout_s, 7200);
         for (key, spec) in CATALOG.as_ref().unwrap() {
+            for endpoint in [spec.min, spec.max] {
+                first.parameters.insert("STANDARD_TASK_CHARS".into(), 1);
+                first.parameters.insert("ADVANCED_TASK_CHARS".into(), 6000);
+                first.parameters.insert(key.clone(), endpoint);
+                assert!(first.validate().is_ok(), "{key}={endpoint}");
+                first.parameters.clear();
+            }
+            if spec.min > 0 {
+                first.parameters.insert(key.clone(), spec.min - 1);
+                assert!(first.validate().is_err(), "{key}");
+                first.parameters.clear();
+            }
             first.parameters.insert(key.clone(), spec.max + 1);
             assert!(first.validate().is_err(), "{key}");
             first.parameters.clear();
         }
+        let mut reversed = first.clone();
+        reversed.parameters.insert("STANDARD_TASK_CHARS".into(), 900);
+        reversed.parameters.insert("ADVANCED_TASK_CHARS".into(), 42);
+        assert!(reversed.validate().is_err());
         for (key, value) in [
             ("UNKNOWN", 2),
             ("MODEL_TIMEOUT_S", 0),
-            ("ADVANCED_TASK_CHARS", 42),
         ] {
             first.parameters.insert(key.into(), value);
             assert!(first.validate().is_err());

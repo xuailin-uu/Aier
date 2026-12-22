@@ -36,6 +36,15 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("call"), tool: z.string(), arguments: z.record(z.string(), z.unknown()) }),
 ]);
 
+export function describeMcpManagement(action?: string) {
+  const operations = request.options.map(option => option.shape.action.value);
+  if (!action) return { operations, usage: "Describe manage_mcp.<action> for its input. Send that input with mcp manage. Use the desktop settings form for credentials and paths." };
+  const schema = request.options.find(option => option.shape.action.value === action);
+  if (!schema) return { operations, error: "Unknown MCP management action." };
+  const { $schema: _dialect, ...inputSchema } = z.toJSONSchema(schema, { io: "input" });
+  return { inputSchema };
+}
+
 export function mcpManagementTool(control: RunControl) {
   return tool(async ({ request }, context) => {
     const id = context.toolCall?.id ?? "";

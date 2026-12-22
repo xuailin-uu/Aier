@@ -10,15 +10,19 @@ import tempfile
 import unittest
 
 SHELL = Path(__file__).resolve().parents[3] / "src-tauri/src/modules/ai/task_shell"
-WORKER = (SHELL / "worker.py").read_text()
-DRIVE_HELPER = (SHELL / "drive_files.py").read_text()
+RELAY = (SHELL / "relay.py").read_text()
+WORKER = (SHELL / "worker.py").read_bytes()
+DRIVE_HELPER = (SHELL / "drive_files.py").read_bytes()
 
 def start(command, **changes):
     request = dict(command=command, project=False, capture=True, network=True, verify=False, files={}, timeoutMs=3000)
     request.update(changes)
     service_seconds = (request["timeoutMs"] + 999) // 1000 + 3
-    child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", "import sys;exec(sys.argv[1])", WORKER, DRIVE_HELPER, str(service_seconds)],
+    child = subprocess.Popen(["/usr/bin/python3", "-I", "-c", RELAY, str(service_seconds)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    for script in (WORKER, DRIVE_HELPER):
+        child.stdin.write(len(script).to_bytes(8, "little"))
+        child.stdin.write(script)
     child.stdin.write(json.dumps(request).encode() + b"\n")
     child.stdin.flush()
     return child
@@ -30,16 +34,16 @@ def run(*args, **kwargs):
         return result
 
 class TaskShell(unittest.TestCase):
-    def test_two_mib_file_survives_snapshot_transfer_and_larger_output_is_rejected(self):
+    def test_snapshot_transfers_files_above_the_old_two_mib_limit(self):
         large = base64.b64encode(b"a" * (2 << 20)).decode()
         companion = base64.b64encode(b"b" * (1 << 20)).decode()
         files = {"/project/large.txt": large, "/project/companion.txt": companion}
         accepted = run("test \"$(wc -c < large.txt)\" = 2097152", project=True, files=files)
         self.assertEqual(accepted["exitCode"], 0, accepted.get("error"))
         self.assertEqual(accepted["files"], files)
-        rejected = run("python3 -c \"open('/work/large.bin', 'wb').truncate(2097153)\"")
-        self.assertEqual(rejected["error"], "ai.task_shell_artifact_invalid")
-        self.assertEqual(rejected["files"], {})
+        created = run("python3 -c \"open('/work/large.bin', 'wb').truncate(2097153)\"")
+        self.assertEqual(created["exitCode"], 0, created.get("error"))
+        self.assertEqual(base64.b64decode(created["files"]["/work/large.bin"]), bytes(2097153))
 
     def test_bytes_modes_and_directories_survive_calls(self):
         files = {"/project/photo.png": base64.b64encode(b"\x89PNG\x00\xff").decode()}
@@ -101,6 +105,18 @@ class TaskShell(unittest.TestCase):
     def test_scoped_mounts(self):
         self.assertEqual(run("test ! -e /mnt/wsl && test ! -e /etc/passwd && test ! -e /init && ! touch /project/forbidden")["exitCode"],0)
 
+    def test_stages_paths_deeper_than_sixteen_levels(self):
+        relative = "/".join(["nested directory"] * 20 + ["结果.txt"])
+        virtual = "/project/" + relative
+        confirmed = run(
+            "test \"$(cat " + shlex.quote(virtual) + ")\" = ok",
+            project=True,
+            verify=True,
+            files={virtual: "b2s="},
+        )
+        self.assertEqual(confirmed["exitCode"], 0, confirmed.get("error"))
+        self.assertEqual(confirmed["files"][virtual], "b2s=")
+
     def test_windows_path_understands_spaces_and_unicode(self):
         path = r"D:\资料\a b\样本.pdf"
         result = run("wslpath -u " + shlex.quote(path), capture=False)
@@ -122,7 +138,41 @@ class TaskShell(unittest.TestCase):
             self.assertEqual(path.read_bytes(), pdf)
             with path.open("wb") as stream:
                 stream.truncate((2 << 20) + 1)
-            self.assertEqual(run("", download=str(path), capture=False)["error"], "too_large")
+            large = run("", download=str(path), capture=False)
+            self.assertEqual(base64.b64decode(large["data"]), bytes((2 << 20) + 1))
+
+    @unittest.skipUnless(Path("/mnt/d/DeveloperToolbox").is_dir(), "requires the Windows D: verification drive")
+    def test_drive_glob_resumes_and_rejects_a_changed_directory(self):
+        with tempfile.TemporaryDirectory(dir="/mnt/d/DeveloperToolbox") as tmp:
+            root = Path(tmp)
+            files = {str(root / f"资料 {i}.txt") for i in range(170)}
+            for name in files:
+                Path(name).touch()
+            query = {"path": tmp, "pattern": "**/*.TXT"}
+            page = run("", driveGlob=query, capture=False)
+            self.assertLess(len(page["paths"]), len(files))
+            first = page["next"]
+            visited = page["paths"]
+            while "next" in page:
+                page = run("", driveGlob={**query, "state": page["next"]}, capture=False)
+                visited.extend(page["paths"])
+            self.assertFalse(page["truncated"])
+            self.assertEqual(len(visited), len(files))
+            self.assertEqual(set(visited), files)
+            (root / "new.txt").touch()
+            self.assertEqual(
+                run("", driveGlob={**query, "state": first}, capture=False)["error"],
+                "ai.drive_search_stale",
+            )
+
+    def test_read_only_snapshot_uses_disk_and_work_stays_bounded(self):
+        result = run("""
+            test "$(stat -f -c %T /project)" != tmpfs &&
+            test "$(stat -f -c %T /work)" = tmpfs &&
+            test "$(cat /project/sample)" = hello &&
+            ! touch /project/write
+        """, project=True, verify=True, files={"/project/sample": "aGVsbG8="})
+        self.assertEqual(result["exitCode"], 0, result.get("error"))
 
     def test_verification_is_immutable(self):
         result = run("printf bad > /project/a", files={"/project/a":"YQ=="}, project=True, verify=True)
@@ -182,11 +232,17 @@ class TaskShell(unittest.TestCase):
     def test_awk_process_substitution(self):
         self.assertEqual(run("awk '{print $1}' <(echo hello)")["stdout"],"hello\n")
 
-    def test_log_limit(self):
-        self.assertEqual(run("yes x")["error"],"ai.task_shell_output_limit")
+    def test_large_output_keeps_the_process_exit_status(self):
+        result = run("python3 -c 'import sys; print(\"A\" * 150000); print(\"B\" * 150000, file=sys.stderr)'; exit 7", timeoutMs=15000)
+        self.assertIsNone(result["error"], result.get("error"))
+        self.assertEqual(result["exitCode"], 7)
+        self.assertTrue(result["logTruncated"])
 
     def test_disk_quota(self):
-        self.assertNotEqual(run("head -c 7000000 /dev/urandom > full")["exitCode"],0)
+        self.assertEqual(run("head -c 7000000 /dev/urandom > /work/allowed")["exitCode"], 0)
+        result = run("head -c 73400320 /dev/urandom > /tmp/full", project=True)
+        self.assertNotEqual(result["exitCode"], 0)
+        self.assertIn("No space left on device", result["stderr"])
 
     def test_disconnected_owner(self):
         with start("sleep 30", timeoutMs=5000) as child:

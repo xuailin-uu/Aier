@@ -11,13 +11,13 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::Semaphore,
+    sync::{Notify, Semaphore},
 };
 use tokio_rustls::TlsAcceptor;
 
@@ -26,6 +26,7 @@ tokio::task_local! {
     pub(super) static REMOTE: Peer;
 }
 
+#[derive(Clone)]
 pub(super) struct Peer {
     endpoint: String,
     url: reqwest::Url,
@@ -39,12 +40,20 @@ impl Peer {
     }
 }
 
+#[derive(Default)]
+struct PausedPing {
+    armed: AtomicBool,
+    entered: Notify,
+    release: Notify,
+}
+
 async fn serve(
     listener: TcpListener,
     tls: TlsAcceptor,
     name: String,
     required: Option<String>,
     legacy: bool,
+    pause: Arc<PausedPing>,
 ) {
     let mut events = None;
     loop {
@@ -86,7 +95,18 @@ async fn serve(
                 "tools/list" => {
                     json!({"tools":[{"name":"inspect","description":name,"inputSchema":{"type":"object"}}]})
                 }
-                "ping" | "notifications/initialized" => json!({}),
+                "tools/call" => {
+                    assert_eq!(msg["params"]["name"], "inspect");
+                    json!({"content":[{"type":"text","text":format!("MCP_ROUNDTRIP_{name}")}]})
+                }
+                "ping" => {
+                    if pause.armed.swap(false, Ordering::AcqRel) {
+                        pause.entered.notify_one();
+                        pause.release.notified().await;
+                    }
+                    json!({})
+                }
+                "notifications/initialized" => json!({}),
                 other => panic!("unexpected MCP request {other}"),
             };
             let answer = json!({"jsonrpc":"2.0","id":msg["id"],"result":result}).to_string();
@@ -110,6 +130,64 @@ async fn serve(
         }
         let _ = pipe.shutdown().await;
     }
+}
+
+async fn verify_large_selection(template: StoredInstallSpec, name: &str) {
+    use crate::infrastructure::mcp_plugin_repository::NewMcpPluginRecord;
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = Persistence::for_test(
+        &directory.path().join("capacity.sqlite"), Arc::new(TestDataProtector),
+    ).await;
+    let slots = Arc::new(Semaphore::new(4));
+    let repository = McpPluginRepository::from_persistence(&persistence, slots.clone());
+    let service = McpPluginService::new(repository.clone(), TaskRegistry::default(), directory.path()).unwrap();
+    let mut ids = Vec::new();
+    let capability = McpPluginTestResult {
+        status: McpPluginTestStatus::Healthy,
+        tested_at: chrono::Utc::now().to_rfc3339(), latency_ms: 1,
+        server_name: Some(name.into()), server_version: Some("1.0.0".into()),
+        protocol_version: None, warning: None, error_code: None, error_message: None,
+        capabilities: McpCapabilitySnapshot {
+            tools: vec![McpCapabilityItem { name: "inspect".into(), description: Some(name.into()), uri: None }],
+            ..Default::default()
+        },
+    };
+    for i in 0..187 {
+        let id = uuid::Uuid::new_v4().to_string();
+        let key = format!("fixture-mcp-capacity-{i}");
+        repository.insert(NewMcpPluginRecord {
+            id: id.clone(), market_identifier: key.clone(), canonical_name: key, display_name: format!("Capacity {i}"),
+            description: "Isolated capacity test".into(), icon: None, source: McpPluginSource::Curated,
+            repository_url: None, version: "1.0.0".into(), install_kind: McpInstallKind::Remote,
+            transport: template.transport, install_spec: template.clone(), config: BTreeMap::new(),
+            secrets: BTreeMap::new(), artifact_path: None,
+        }).await.unwrap();
+        repository.save_test_result(&id, &capability).await.unwrap();
+        repository.set_enabled(&id, true).await.unwrap();
+        ids.push(id);
+    }
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let deadline = || tokio::time::Instant::now() + Duration::from_secs(10);
+    service.set_chat_page_plugins(vec![ids[0].clone()], 1, slots.clone()).await.unwrap();
+    let busy = service.leave_one_fixture_connection_permit();
+    let borrowed = service.page_agent_tools(&ids[..1], &cancel, deadline()).await.unwrap();
+    service.set_chat_page_plugins(ids.clone(), 2, slots.clone()).await.unwrap();
+    let catalog = service.page_agent_tools(&ids, &cancel, deadline()).await.unwrap();
+    assert_eq!(catalog.tools().len(), 187);
+    assert!(catalog.model_tools().as_array().unwrap().iter().all(|tool| tool["deferred"] == true));
+    let last = &catalog.tools()[186].name;
+    assert_eq!(catalog.tool_schema(last).await.unwrap_err().code, "mcp_plugin.operation_busy");
+    assert!(!borrowed.call(&borrowed.tools()[0].name, json!({})).await.unwrap().is_error);
+    drop(borrowed);
+    assert_eq!(catalog.tool_schema(last).await.unwrap()["type"], "object");
+    assert!(catalog.call(last, json!({})).await.unwrap().output.contains("MCP_ROUNDTRIP_"));
+    service.set_chat_page_plugins(vec![ids[0].clone()], 3, slots.clone()).await.unwrap();
+    assert_eq!(catalog.tool_schema(last).await.unwrap_err().code, "mcp_plugin.tool_not_allowed");
+    service.set_chat_page_plugins(Vec::new(), 4, slots).await.unwrap();
+    drop(busy);
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    println!("MCP_CAPACITY selected=187 active_fixture_limit=1 borrowed_connection_preserved=true");
 }
 
 #[tokio::test]
@@ -142,6 +220,7 @@ async fn registry_and_manual_install_matrix() {
     ));
     let mut names = HashSet::new();
     let mut hosts = HashSet::new();
+    let mut management_verified = false;
     for (index, line) in include_str!("../../../../test/fixtures/mcp-registry-remotes.jsonl")
         .lines()
         .enumerate()
@@ -171,6 +250,7 @@ async fn registry_and_manual_install_matrix() {
             None if retry => Some("authorization: bearer fixture-key".into()),
             None => None,
         };
+        let verify_management = !management_verified && !legacy && required.is_none();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let peer = Peer {
@@ -185,7 +265,8 @@ async fn registry_and_manual_install_matrix() {
                 .build()
                 .unwrap(),
         };
-        let task = tokio::spawn(serve(listener, tls.clone(), name.clone(), required, legacy));
+        let pause = Arc::new(PausedPing::default());
+        let task = tokio::spawn(serve(listener, tls.clone(), name.clone(), required, legacy, pause.clone()));
         let entry = json!({"server":server,"_meta":{"io.modelcontextprotocol.registry/official":{"status":"active"}}});
         let run = REGISTRY.scope(
             entry,
@@ -198,7 +279,7 @@ async fn registry_and_manual_install_matrix() {
                         direct: ManualMcpInstallRequest {
                             display_name: name.clone(),
                             config: ManualMcpInstallConfig::Remote {
-                                url: endpoint,
+                                url: endpoint.clone(),
                                 transport: if legacy {
                                     McpTransportKind::LegacySse
                                 } else {
@@ -322,6 +403,78 @@ async fn registry_and_manual_install_matrix() {
                         .unwrap();
                     assert_eq!(repository.count().await.unwrap(), 0);
                 }
+                if verify_management {
+                    let mut manager = service.agent_manager("matrix-management", Arc::new(Semaphore::new(4)), None);
+                    let cancel = tokio_util::sync::CancellationToken::new();
+                    let handoff = manager.call(json!({"action":"prepare","target":{"direct":{
+                        "displayName":name,"config":{"type":"remote","url":endpoint,"transport":"streamableHttp","headerNames":[]}
+                    }}}), &cancel).await.unwrap();
+                    let handoff: Value = serde_json::from_str(&handoff.output).unwrap();
+                    assert_eq!(service.pending_agent_plans()[0].plan_id, handoff["planId"]);
+                    let installed = manager.call(json!({"action":"install","planId":handoff["planId"],
+                        "optionId":handoff["options"][0]["optionId"]}), &cancel).await.unwrap();
+                    let installed: Value = serde_json::from_str(&installed.output).unwrap();
+                    let id = installed["pluginId"].as_str().unwrap().to_owned();
+                    verify_large_selection(repository.get(&id).await.unwrap().install_spec, &name).await;
+                    let picker = || service.list(ListMcpPluginsRequest {
+                        query: None, filter: McpPluginListFilter::Enabled, page: 1, page_size: 50,
+                    });
+                    assert_eq!(picker().await.unwrap().items[0].id, id);
+                    assert!(service.pending_agent_plans().is_empty());
+                    let connected = manager.call(json!({"action":"connect","pluginId":id}), &cancel).await.unwrap();
+                    let connected: Value = serde_json::from_str(&connected.output).unwrap();
+                    let alias = &connected["tools"][0]["name"];
+                    let schema = manager.call(json!({"action":"describe","tool":alias}), &cancel).await.unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&schema.output).unwrap()["inputSchema"]["type"], "object");
+                    let reply = manager.call(json!({"action":"call","tool":alias,"arguments":{}}), &cancel).await.unwrap();
+                    assert!(reply.output.contains(&format!("MCP_ROUNDTRIP_{name}")));
+                    manager.call(json!({"action":"setEnabled","pluginId":id,"enabled":false}), &cancel).await.unwrap();
+                    assert!(picker().await.unwrap().items.is_empty());
+                    assert!(manager.call(json!({"action":"call","tool":alias,"arguments":{}}), &cancel).await.is_err());
+                    service.set_enabled(SetMcpPluginEnabledRequest {
+                        owner_id: "matrix-settings".into(), plugin_id: id.clone(), enabled: true,
+                    }).await.unwrap();
+                    let list = manager.call(json!({"action":"list"}), &cancel).await.unwrap();
+                    let list: Value = serde_json::from_str(&list.output).unwrap();
+                    assert_eq!(list["items"][0]["pluginId"], id);
+                    assert_eq!(list["items"][0]["enabled"], true);
+                    pause.armed.store(true, Ordering::Release);
+                    let test = service.test_connection(McpPluginOperationRequest {
+                        owner_id: "matrix-settings".into(), plugin_id: id.clone(),
+                    });
+                    let open = async {
+                        pause.entered.notified().await;
+                        let opening = service.set_chat_page_plugins(vec![id.clone()], 1, Arc::new(Semaphore::new(4)));
+                        tokio::pin!(opening);
+                        let while_busy = tokio::time::timeout(Duration::from_millis(40), &mut opening).await;
+                        pause.release.notify_one();
+                        assert!(while_busy.is_err(), "page must wait for the running connection test");
+                        opening.await.unwrap();
+                    };
+                    let (result, ()) = tokio::join!(test, open);
+                    assert_eq!(result.unwrap().status, McpPluginTestStatus::Healthy);
+                    let unavailable = "removed-plugin".to_owned();
+                    let error = service.set_chat_page_plugins(vec![id.clone(), unavailable.clone()], 2, Arc::new(Semaphore::new(4))).await.unwrap_err();
+                    assert_eq!(error.code, "mcp_plugin.not_found");
+                    assert!(error.message.contains(&unavailable));
+                    assert!(error.message.contains("插件不存在"));
+                    let selected = service.page_agent_tools(std::slice::from_ref(&id), &cancel, tokio::time::Instant::now() + Duration::from_secs(5)).await.unwrap();
+                    assert_eq!(selected.tools()[0].name, alias.as_str().unwrap());
+                    let unselected = service.page_agent_tools(&[], &cancel, tokio::time::Instant::now() + Duration::from_secs(5)).await.unwrap();
+                    assert!(unselected.tools().is_empty());
+                    assert!(unselected.call(alias.as_str().unwrap(), json!({})).await.is_err());
+                    service.set_chat_page_plugins(vec![], 3, Arc::new(Semaphore::new(4))).await.unwrap();
+                    let preview = service.preview_uninstall(PreviewUninstallMcpPluginRequest { plugin_id: id.clone() }).await.unwrap();
+                    service.uninstall(UninstallMcpPluginRequest { owner_id: "matrix-settings".into(), plugin_id: id,
+                        confirmation_token: preview.confirmation_token }).await.unwrap();
+                    let list = manager.call(json!({"action":"list"}), &cancel).await.unwrap();
+                    let list: Value = serde_json::from_str(&list.output).unwrap();
+                    assert_eq!(list["items"], json!([]));
+                    assert!(picker().await.unwrap().items.is_empty());
+                    manager.close().await.unwrap();
+                    println!("MCP_MANAGEMENT_SYNC agent install / real call / disable, settings enable / select / uninstall");
+                    management_verified = true;
+                }
             }),
         );
         tokio::time::timeout(Duration::from_secs(15), run)
@@ -340,6 +493,7 @@ async fn registry_and_manual_install_matrix() {
         );
     }
     assert_eq!(hosts.len(), 120);
+    assert!(management_verified);
     service.shutdown();
     service.wait_for_shutdown().await;
     persistence.close().await;

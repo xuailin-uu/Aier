@@ -24,6 +24,12 @@ describe("供应商表单初始化", () => {
     });
   });
 
+  it("保留 Gemini 原生协议", () => {
+    expect(providerFormInitialValue({
+      name: "Google", icon: null, baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiFormat: "gemini",
+    }).apiFormat).toBe("gemini");
+  });
+
   it("保留 Anthropic Messages 协议", () => {
     expect(providerFormInitialValue({
       name: "Anthropic",
@@ -54,6 +60,7 @@ const providers: AiProvider[] = [
     oauthService: null,
     modelPrefix: null,
     hasApiKey: true,
+    apiKeys: [],
     modelCount: 2,
     hasTestableModel: true,
     createdAt: "2026-01-01T00:00:00Z",
@@ -65,9 +72,10 @@ const providers: AiProvider[] = [
     icon: null,
     baseUrl: "https://api.anthropic.com/v1",
     apiFormat: "anthropicMessages",
-    oauthService: null,
+    oauthService: "claude",
     modelPrefix: null,
-    hasApiKey: true,
+    hasApiKey: false,
+    apiKeys: [],
     modelCount: 1,
     hasTestableModel: true,
     createdAt: "2026-01-01T00:00:00Z",
@@ -90,6 +98,19 @@ describe("供应商筛选", () => {
       "anthropic",
     ]);
     expect(providerApiFormatLabel("responses")).toBe("OpenAI Responses API");
+  });
+
+  it("按鉴权方式筛选 OAuth 和 API Key", () => {
+    expect(filterProviders(providers, "", "all", "all").map((provider) => provider.id)).toEqual([
+      "openai",
+      "anthropic",
+    ]);
+    expect(filterProviders(providers, "", "all", "apiKey").map((provider) => provider.id)).toEqual([
+      "openai",
+    ]);
+    expect(filterProviders(providers, "", "all", "oauth").map((provider) => provider.id)).toEqual([
+      "anthropic",
+    ]);
   });
 });
 

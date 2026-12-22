@@ -240,6 +240,8 @@ pub(crate) fn oauth_client() -> AppResult<Client> {
         .build()
         .map_err(|_| failure("无法初始化授权客户端"))
 }
+#[path = "antigravity_project.rs"]
+mod antigravity_project;
 #[path = "native_oauth.rs"]
 pub(crate) mod native;
 
@@ -387,11 +389,35 @@ impl AiInvocationService {
     }
 }
 
+pub(super) fn gemini_base(base: &str) -> &str {
+    match base {
+        "https://generativelanguage.googleapis.com" => {
+            "https://generativelanguage.googleapis.com/v1beta"
+        }
+        _ => base,
+    }
+}
+
 pub(super) fn prepare_stream(
     c: &AiProviderCredentials,
     endpoint: &mut String,
     body: &mut Value,
 ) -> AppResult<()> {
+    if c.provider.api_format == AiApiFormat::Gemini {
+        let id = checked_field(body, "model")?.trim_start_matches("models/");
+        if id.is_empty() || id.contains(['/', '?', '#', '%', '\\']) || matches!(id, "." | "..") {
+            return Err(AppErrorDto::new(
+                "ai.invalid_model_id",
+                "Gemini 模型 ID 无效",
+            ));
+        }
+        *endpoint = format!(
+            "{}/models/{id}:streamGenerateContent?alt=sse",
+            gemini_base(&c.provider.base_url)
+        );
+        *body = google_request(body, "")?["request"].take();
+        return Ok(());
+    }
     match c.provider.oauth_service {
         Some(OAuthService::Codex) => {
             if body.get("store").is_some_and(|v| v != false) {
@@ -438,7 +464,7 @@ fn google_request(body: &Value, project: &str) -> AppResult<Value> {
     let unsupported = || {
         AppErrorDto::new(
             "ai.unsupported_parameter",
-            "当前请求包含 Antigravity 无法转换的参数或消息类型",
+            "当前请求包含 Google 无法转换的参数或消息类型",
         )
     };
     let messages = body["messages"].as_array().ok_or_else(unsupported)?;
@@ -446,6 +472,20 @@ fn google_request(body: &Value, project: &str) -> AppResult<Value> {
     let mut system = Vec::new();
     for msg in messages {
         let mut parts = Vec::new();
+        if msg["role"] == "tool" {
+            contents.push(json!({"role":"user","parts":[{"functionResponse":{"name":"ask_user_question","response":{"result":msg["content"]}}}]}));
+            continue;
+        }
+        if let Some(call) = msg.pointer("/tool_calls/0/function") {
+            let args: Value =
+                serde_json::from_str(call["arguments"].as_str().ok_or_else(unsupported)?)
+                    .map_err(|_| unsupported())?;
+            let mut part = json!({"functionCall":{"name":call["name"],"args":args}});
+            if let Some(sig) = msg.get("thoughtSignature") {
+                part["thoughtSignature"] = sig.clone();
+            }
+            parts.push(part);
+        }
         match &msg["content"] {
             Value::String(v) => parts.push(json!({"text":v})),
             Value::Array(items) => {
@@ -484,6 +524,28 @@ fn google_request(body: &Value, project: &str) -> AppResult<Value> {
     for (key, v) in body.as_object().ok_or_else(unsupported)? {
         let google = match key.as_str() {
             "model" | "stream" | "messages" | "stream_options" => continue,
+            "tools" => {
+                let functions = v.as_array().ok_or_else(unsupported)?.iter().map(|tool| {
+                    let f = tool.get("function").ok_or_else(unsupported)?;
+                    Ok(json!({"name":f["name"],"description":f["description"],"parametersJsonSchema":f["parameters"]}))
+                }).collect::<AppResult<Vec<_>>>()?;
+                request["tools"] = json!([{"functionDeclarations":functions}]);
+                continue;
+            }
+            "tool_choice" => {
+                let name = v
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .ok_or_else(unsupported)?;
+                request["toolConfig"] =
+                    json!({"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":[name]}});
+                continue;
+            }
+            "generationConfig" => continue,
+            "safetySettings" | "cachedContent" => {
+                request[key] = v.clone();
+                continue;
+            }
             "temperature" => "temperature",
             "top_p" => "topP",
             "top_k" => "topK",
@@ -496,19 +558,36 @@ fn google_request(body: &Value, project: &str) -> AppResult<Value> {
         };
         request["generationConfig"][google] = v.clone();
     }
-    Ok(
-        json!({"requestId":uuid::Uuid::new_v4().to_string(),"project":project,"model":body["model"],"request":request}),
-    )
+    if let Some(config) = body.get("generationConfig") {
+        for (key, v) in config.as_object().ok_or_else(unsupported)? {
+            request["generationConfig"][key] = v.clone();
+        }
+    }
+    Ok(json!({
+        "requestId": uuid::Uuid::new_v4().to_string(),
+        "userAgent": "antigravity",
+        "project": project,
+        "model": body["model"],
+        "request": request
+    }))
 }
 
 pub(super) fn google_delta(value: &Value) -> AppResult<Value> {
     let candidate = &value["response"]["candidates"][0];
     let mut text = String::new();
+    let mut thought = String::new();
+    let mut calls = Vec::new();
     for part in candidate["content"]["parts"]
         .as_array()
         .into_iter()
         .flatten()
     {
+        if let Some(call) = part.get("functionCall") {
+            calls.push(json!({"index":calls.len(),"id":uuid::Uuid::new_v4().to_string(),"thoughtSignature":part["thoughtSignature"],"function":{"name":call["name"],"arguments":call["args"].to_string()}}));
+        }
+        if part["thought"] == true {
+            thought.push_str(part["text"].as_str().unwrap_or_default());
+        }
         if part["thought"] != true
             && let Some(v) = part["text"].as_str()
         {
@@ -519,10 +598,10 @@ pub(super) fn google_delta(value: &Value) -> AppResult<Value> {
         None => None,
         Some("STOP") => Some("stop"),
         Some("MAX_TOKENS") => Some("length"),
-        Some(_) => return Err(failure("Antigravity 未完成本次生成")),
+        Some(_) => return Err(failure("Google 未完成本次生成")),
     };
     let usage = &value["response"]["usageMetadata"];
     Ok(
-        json!({"choices":[{"delta":{"content":text},"finish_reason":reason}],"usage":{"prompt_tokens":usage["promptTokenCount"],"completion_tokens":usage["candidatesTokenCount"],"total_tokens":usage["totalTokenCount"]}}),
+        json!({"choices":[{"delta":{"content":text,"reasoning_content":thought,"tool_calls":calls},"finish_reason":reason}],"usage":{"prompt_tokens":usage["promptTokenCount"],"completion_tokens":usage["candidatesTokenCount"],"total_tokens":usage["totalTokenCount"]}}),
     )
 }

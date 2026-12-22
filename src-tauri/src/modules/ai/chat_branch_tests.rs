@@ -274,3 +274,95 @@ async fn branch_chat_snapshots_running_replies_and_keeps_the_source_task() {
         AiChatMessageStatus::Streaming
     );
 }
+
+#[tokio::test]
+async fn branch_chat_preserves_interrupted_usage_and_independent_evidence() {
+    let (_dir, service) = fixture().await;
+    let source = conversation(&service, None).await;
+    let user = append(&service, &source.id, AiChatRole::User, "goal").await;
+    let answer = append(&service, &source.id, AiChatRole::Assistant, "progress").await;
+    let pool = service.pool().unwrap();
+    let task = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO ai_agent_runs(task_id,thread_id,user_id,assistant_id,options) VALUES(?,?,?,?,'{}')")
+        .bind(&task).bind(&source.id).bind(&user.id).bind(&answer.id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO ai_agent_evidence(task_id,call_id,content) VALUES(?,'file',?)")
+        .bind(&task)
+        .bind(format!("{}original-tail", "a".repeat(3000)))
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE ai_chat_messages SET status='streaming',agent_task_id=?,tool_calls_json=? WHERE id=?")
+        .bind(&task).bind(serde_json::json!([{"name":"read_file","id":"file","status":"completed","arguments":"{}","output":"short-preview"}]).to_string()).bind(&answer.id).execute(pool).await.unwrap();
+    let active = ActiveChatTask::new(
+        AiChatTask {
+            task_id: task.clone(),
+            model_config_id: None,
+            conversation_id: source.id.clone(),
+            user_message_id: user.id,
+            assistant_message_id: answer.id.clone(),
+            generation_kind: AiChatGenerationKind::Chat,
+            agent_execution: true,
+            context_compression: false,
+            status: AiChatTaskStatus::Running,
+        },
+        CancellationToken::new(),
+        None,
+    );
+    let breakdown = ContextTokenBreakdown {
+        files: 890,
+        ..Default::default()
+    };
+    *active.pending_usage.lock() = Some(breakdown.snapshot(10000, Some(900), Some(0)));
+    service.flush_agent_usage(&active).await.unwrap();
+    service
+        .finish_assistant(&answer.id, "progress", "cancelled")
+        .await
+        .unwrap();
+    let fork = service
+        .branch_conversation(branch(&source.id, Some(&answer.id)))
+        .await
+        .unwrap();
+    let (id,new_task):(String,String) = sqlx::query_as("SELECT id,agent_task_id FROM ai_chat_messages WHERE conversation_id=? AND role='assistant'")
+        .bind(&fork.id).fetch_one(pool).await.unwrap();
+    assert_ne!(task, new_task);
+    let usage = service.message(&id).await.unwrap().usage;
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.breakdown),
+        (Some(900), Some(0), Some(breakdown))
+    );
+    sqlx::query("UPDATE ai_chat_messages SET input_tokens=NULL,output_tokens=NULL,context_breakdown_json=NULL WHERE id=?").bind(&answer.id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO ai_agent_model_usage(task_id,step,is_summary,outcome,input_tokens) VALUES(?1,1,0,'completed',777),(?1,2,1,'completed',555),(?1,3,0,'failed',333)").bind(&task).execute(pool).await.unwrap();
+    assert_eq!(
+        service
+            .message(&answer.id)
+            .await
+            .unwrap()
+            .usage
+            .input_tokens,
+        Some(777)
+    );
+    sqlx::query("DELETE FROM ai_chat_conversations WHERE id=?")
+        .bind(&source.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let history = service.request_history(&fork.id, Some(2)).await.unwrap();
+    let text = compression_source_text(&history[1]);
+    assert!(text.contains("progress") && text.contains(&new_task));
+    let content: String = sqlx::query_scalar(
+        "SELECT content FROM ai_agent_evidence WHERE task_id=? AND call_id='file'",
+    )
+    .bind(new_task)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(content.ends_with("original-tail"));
+    // Older forks lack an Agent task id, but still own their inline results.
+    sqlx::query("UPDATE ai_chat_messages SET agent_task_id=NULL,status='failed' WHERE id=?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let legacy = service.request_history(&fork.id, Some(2)).await.unwrap();
+    assert!(compression_source_text(&legacy[1]).contains("short-preview"));
+}

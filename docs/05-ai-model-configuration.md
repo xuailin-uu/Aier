@@ -3,14 +3,20 @@
 ## 1. 调用边界
 
 - 模型池记录是 AI 调用的唯一解析入口。调用方可指定模型池记录 ID；未指定时按使用场景选择默认模型，没有默认项则回退到排序首项。
-- 仅存在 `chatCompletions`、`responses` 和 `anthropicMessages` 三种协议序列化器。供应商根地址固定拼接 `/models`、`/chat/completions`、`/responses` 或 `/messages`。
+- 供应商表单以 Rust 的 `AiApiFormat` 为准，支持 `chatCompletions`、`responses`、`anthropicMessages` 和 `gemini`。填写根地址，宿主拼接目录及对应的生成端点。
 - `/chat/completions`、`/responses` 与 `/messages` 的所有文本生成（普通对话、供应商测试、自动标题）必须强制 `stream: true` 并只接受 `text/event-stream`；HTTP 2xx 的同步 JSON 响应返回稳定错误，禁止聚合后伪装成流。`/models` 是非生成型元数据查询，不适用 SSE。
 - `anthropicMessages` 使用原生 Anthropic Messages API：通过 `x-api-key` 和 `anthropic-version: 2023-06-01` 鉴权，并同时携带 `Authorization: Bearer`，以兼容要求 Bearer 鉴权的 Anthropic 兼容网关；消息端点为 `/messages`，Anthropic 要求的 `max_tokens` 未配置时默认使用 4,096（受模型上下文窗口限制）。
 - Anthropic 兼容网关的消息根地址若以 `/anthropic` 或 `/anthropic/v1` 结尾，模型目录请求在该端点返回 4xx 时，会用 Bearer 鉴权重试网关 API 根的 `/models`；消息请求仍使用配置的 Anthropic 根地址。
 - `model`、`messages` / `input`、Token、温度、`top_p`、频率/存在惩罚等标准字段由协议序列化器生成，`extra_body` 不得覆盖；Anthropic Messages 不发送 OpenAI 专用的频率/存在惩罚字段。
 - 所有非标准参数只来自模型配置的通用 `extra_body` 参数列表，不创建厂商专用请求入口。SDK 语义中的 `extra_body` 在最终 HTTP 请求中合并为扩展顶层键。
 
-普通 Agent 使用 Responses 协议时，会读取本轮 `extra_body.tools` 选中的 `image_generation`、`web_search` 和 `web_search_preview`，与桌面注册的函数工具一起发送。生图结果作为当前助手回复的图片附件保存。计划模式、安全审查、上下文摘要及只读子代理各自使用限定的工具清单。
+普通 Agent 使用 Responses 协议时，会把模型配置中声明的 `WebSearch` 作为原生搜索请求选项。该轮显式选择的 `extra_body.tools` 仍有优先级；其中的 `image_generation`、`web_search` 和 `web_search_preview` 可以与桌面函数工具一起发送。未声明原生搜索的配置不自动添加供应商工具。生图结果作为当前助手回复的图片附件保存。计划模式、安全审查、上下文摘要及只读子代理各自使用限定的工具清单。
+
+### 新增供应商与批量导入
+
+- 参考 [技术参考第 1 节「Deep Agents 模型选择」](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md) 和 [生产实践第 1 节「确定运行位置和数据归属」](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)。选择平台只预填名称、图标、协议和地址，协议可手动修改。目录读取由 Rust 复用已有 HTTP 客户端、鉴权、限流与超时，不创建 Agent，也不调用生成接口。
+- API Key 模式下，`probe_ai_provider` 用当前地址、协议和临时密钥获取模型目录，不写入数据库。成功表示目录可读取，具体模型的调用权限和工具能力须在模型池另测。切换平台或认证方式清空密钥；连接参数变化使旧请求结果和勾选失效。OAuth 继续在浏览器授权后保存并打开原远端目录。
+- `create_ai_provider` 接收可选的 `modelIds`，空选只保存供应商。宿主校验并按首次选中顺序去重，在同一事务中写入供应商和非默认文本模型，按原模型池排序追加。显示名称过长时以省略号标记，调用保留完整 ID。校验、容量或写入失败时不保留部分数据，弹窗保留草稿供重试。成功后同时刷新供应商和模型池。
 
 ## 2. 通用参数定义
 

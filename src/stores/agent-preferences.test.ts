@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { maxAgentMcpConnections } from "../lib/agent-limits";
 
 const key = "developer-toolbox.agent-preferences";
 let storage: Map<string, string>;
@@ -26,13 +27,15 @@ describe("Agent 偏好持久化", () => {
     expect((await import("./agent-preferences")).useAgentPreferences.getState().mcpPluginIds).toEqual([]);
   });
 
-  it("未知版本、未知字段、重复、超量和非法 ID 恢复为空选择", async () => {
+  it("未知版本、未知字段、重复和非法 ID 恢复为空选择", async () => {
     const { parseAgentPreferences } = await import("./agent-preferences");
+    const overCapacity = Array.from({ length: maxAgentMcpConnections + 1 }, (_, index) => `service-${index}`);
     for (const value of [null, { version: 2, mcpPluginIds: ["a"] },
       { version: 1, mcpPluginIds: ["a"], extra: true },
-      ...[["a", "a"], Array.from({ length: 32 }, (_, index) => `service-${index}`), [""], [4], ["x".repeat(129)]].map((mcpPluginIds) => ({ version: 1, mcpPluginIds }))]) {
+      ...[["a", "a"], [""], [4], ["x".repeat(129)]].map((mcpPluginIds) => ({ version: 1, mcpPluginIds }))]) {
       expect(parseAgentPreferences(value)).toEqual({ version: 1, mcpPluginIds: [], commandPermission: "askApproval" });
     }
+    expect(parseAgentPreferences({ version: 1, mcpPluginIds: overCapacity }).mcpPluginIds).toEqual(overCapacity);
   });
 
   it("损坏存储不会阻断页面，后续选择可覆盖恢复", async () => {

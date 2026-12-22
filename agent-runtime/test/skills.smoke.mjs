@@ -184,3 +184,30 @@ test("models without vision recover without capturing or downloading images", as
   assert.equal(failures.length, 2);
   for (const f of failures) assert.match(f.call.output, /ai.model_no_vision/);
 });
+
+test("startup retains the 25th activated skill and projects it when the window permits", async () => {
+  const { SkillsSession } = await import("../dist/test-modules/skills.js");
+  for (const count of [24,25]) {
+    const activations = Array.from({length:count},(_,i)=>({...skill,skillId:"s"+i,body:"body-"+i}));
+    const subject = new SkillsSession({callSandbox:async () => ({output:JSON.stringify({catalog,activations})})});
+    await subject.start();
+    assert.ok(subject.projection(98304).includes("body-" + (count - 1)));
+  }
+});
+
+test("skill instructions use the configured token estimate for ASCII and CJK", async t => {
+  for (const [body, shouldLoad] of [
+    ["a".repeat(420) + "ASCII_SKILL_TAIL", true],
+    ["中文".repeat(122) + "CJK_SKILL_TAIL", false],
+  ]) {
+    const server = await provider(() => sse(format, { text: "done" }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, {
+      session, skillsEnabled: true, runtimeParameters: { SKILL_CONTEXT_TOKENS: 256 },
+    }), { frame: host({ catalog: [], activations: [{ ...skill, body }] }, () => ({})) });
+    assert.equal(result.frames.at(-1)?.type, "done");
+    const messages = JSON.stringify(server.requests[0].body.messages);
+    assert.equal(messages.includes("_SKILL_TAIL"), shouldLoad);
+    if (!shouldLoad) assert.match(messages, /Read the pinned SKILL.md/);
+  }
+});

@@ -60,11 +60,11 @@ test("image rejection returns a specific safe error without replay", async t => 
   assert.equal(server.requests.length, 1);
 });
 
-test("visible output is capped before forwarding an oversized delta", async t => {
+test("visible output survives a delta above the former 2 MiB limit", async t => {
   const server = await fixture(t, () => sse("chatCompletions", {text: "x".repeat(2 * 1024 * 1024 + 1)}));
   const { frames, text } = await runSidecar(config(server.url));
-  assert.equal(errorIn(frames), "ai.response_too_large");
-  assert.equal(text, "");
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(text.length, 2 * 1024 * 1024 + 1);
 });
 
 for (const format of ["chatCompletions", "responses", "anthropicMessages"]) test(format + " partial result and truncation", async t => {
@@ -121,7 +121,8 @@ test("time zones and serial calls in a single model step", async t => {
   const zones = [undefined, "UTC", "America/New_York", "Invalid/Timezone"];
   const server = await fixture(t, (_r, n) => sse("chatCompletions", n === 1 ?
     { calls: zones.map((z, i) => clock("clock-" + i, z)) } : { text: "完毕" }));
-  const { frames } = await runSidecar(config(server.url));
+  const systemZone = "America/Los_Angeles";
+  const { frames } = await runSidecar(config(server.url), { environment: { ...process.env, TZ: systemZone } });
   assert.equal(frames.at(-1).type, "done");
   const calls = steps(frames);
   assert.deepEqual(calls.map(c => c.status), zones.flatMap(() => ["running", "completed"]));
@@ -129,7 +130,7 @@ test("time zones and serial calls in a single model step", async t => {
     const v = JSON.parse(calls[i * 2 + 1].output);
     if (i === 3) assert.equal(v.error, "invalid_timezone");
     else {
-      assert.equal(v.timezone, zones[i] ?? "Asia/Shanghai");
+      assert.equal(v.timezone, zones[i] ?? systemZone);
       assert.equal(Math.floor(Date.parse(v.iso8601) / 1000), v.unixSeconds);
       assert.match(v.weekday, /day$/);
     }
@@ -175,7 +176,7 @@ test("correct a tool-level error with changed arguments", async t => {
   const { frames } = await runSidecar(config(server.url, { mcpTools: [toolDef(mcp)] }), { frame(f, { write }) {
     if (f.type !== "mcpRequest") return;
     seen.push(f.arguments.value);
-    write({ mcpResult: { id: f.id, output: seen.length === 1 ? "mcp_plugin.tool_result_too_large: 10 MiB" : "42", isError: seen.length === 1 } });
+    write({ mcpResult: { id: f.id, output: seen.length === 1 ? "mcp_plugin.tool_result_too_large: 200 MiB" : "42", isError: seen.length === 1 } });
   } });
   assert.deepEqual(seen, [100, 1]); assert.deepEqual(steps(frames).map(c => c.status), ["running","failed","running","completed"]);
   assert.equal(frames.at(-1).type, "done");
@@ -200,7 +201,8 @@ test("MCP arguments one UTF-8 byte over 2 MiB are refused before dispatch", asyn
   const { frames } = await runSidecar(config(server.url, { mcpTools: [def] }));
   assert.equal(errorIn(frames), "ai.agent_tool_arguments_too_large");
   assert.ok(!frames.some(event => event.type === "mcpRequest"));
-  assert.equal(server.requests.length, 3);
+  assert.equal(server.requests.length, 13);
+  assert.equal(server.requests.at(-1).body.tools?.length ?? 0, 0);
 });
 test("the complete request reserves system, tool and output tokens before dispatch", async t => {
   const server = await fixture(t, () => sse("chatCompletions", { text: "unexpected" }));
@@ -215,8 +217,7 @@ test("the complete request reserves system, tool and output tokens before dispat
   assert.equal(server.requests.length, 0);
 });
 for (const [label, defs, expected] of [["duplicate", [toolDef(mcp),toolDef(mcp)],"ai.agent_protocol_error"],
-  ["out of namespace", [toolDef("execute")],"ai.agent_protocol_error"],
-  ["registration budget",Array.from({length:32}, (_,i) => toolDef("mcp__t" + i)),"ai.agent_tool_limit"]]) test(label, async () => {
+  ["out of namespace", [toolDef("execute")],"ai.agent_protocol_error"]]) test(label, async () => {
   const { frames } = await runSidecar(config("http://127.0.0.1:1", { mcpTools: defs }));
   assert.equal(errorIn(frames), expected);
 });
@@ -249,4 +250,52 @@ test("Anthropic keeps a prepared large historical image in one outgoing request"
   const source = server.requests[0].body.messages[0].content[1].source;
   assert.equal(source.media_type, "image/jpeg");
   assert.equal(source.data.length, data.length);
+});
+
+test("301 tool calls complete unless an explicit batch budget rejects them", async t => {
+  for (const budget of [undefined, 300]) {
+    const count = 301;
+    const server = await fixture(t, (_,n) => sse("chatCompletions",n === 1
+      ? { calls:Array.from({length:count},(_,i)=>clock("clock"+i,"UTC")) }
+      : { text:"done" }));
+    const result = await runSidecar(config(server.url,{contextLimit:1000000, runtimeParameters: { MAX_TOOL_BATCH: budget }}));
+    assert.equal(result.frames.at(-1).type,"done");
+    assert.equal(steps(result.frames).filter(call=>call.status==="completed").length,budget === undefined ? 301 : 0);
+    if (budget !== undefined) assert.ok(result.frames.some(f=>f.error_code==="ai.agent_tool_batch_limit"));
+  }
+});
+
+test("MCP directory describes and calls a tool beyond the former catalog capacity", async t => {
+  const definitions = Array.from({ length: 187 }, (_, index) => ({
+    name: "mcp__directory_" + index, description: "deferred tool " + index, inputSchema: {}, deferred: true,
+  }));
+  const target = definitions.at(-1).name;
+  const server = await fixture(t, ({ body }, turn) => {
+    assert.ok(body.tools.length <= 32);
+    assert.ok(!body.tools.some(tool => tool.function.name === target));
+    if (turn === 1) return sse("chatCompletions", {
+      calls: [{ id: "definition", name: "lookup_mcp", args: { id: target } }],
+    });
+    if (turn === 2) {
+      assert.match(JSON.stringify(body.messages), /LOOKUP_ARGUMENT/);
+      return sse("chatCompletions", { calls: [{ id: "invoke", name: "selected_mcp",
+        args: { request: { target, input: { LOOKUP_ARGUMENT: "value" } } } }] });
+    }
+    assert.match(JSON.stringify(body.messages), /DEFERRED_RECEIPT/);
+    return sse("chatCompletions", { text: "done" });
+  });
+  const dispatched = [];
+  const result = await runSidecar(config(server.url, { mcpTools: definitions }), { frame(event, { write }) {
+    if (event.type === "sandboxRequest" && event.name === "lookup_mcp") {
+      assert.equal(event.arguments.tool, target);
+      write({ sandboxResult: { id: event.id, isError: false, output: JSON.stringify({
+        type: "object", properties: { LOOKUP_ARGUMENT: { type: "string" } },
+      }) } });
+    } else if (event.type === "mcpRequest") {
+      dispatched.push([event.name, event.arguments]);
+      write({ mcpResult: { id: event.id, isError: false, output: "DEFERRED_RECEIPT" } });
+    }
+  } });
+  assert.equal(result.text, "done");
+  assert.deepEqual(dispatched, [[target, { LOOKUP_ARGUMENT: "value" }]]);
 });

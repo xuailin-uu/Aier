@@ -93,6 +93,7 @@ impl McpArtifactInstaller {
         match &option.launch {
             ResolvedLaunch::Remote { url, headers } => Ok(InstalledLaunch {
                 spec: StoredInstallSpec {
+                    agent_timeouts: Default::default(),
                     schema_version: 1,
                     fields: option.public.fields.clone(),
                     transport: option.public.transport,
@@ -368,6 +369,7 @@ impl McpArtifactInstaller {
         launch_args.extend(args.iter().cloned());
         Ok(InstalledLaunch {
             spec: StoredInstallSpec {
+                agent_timeouts: Default::default(),
                 schema_version: 1,
                 fields: fields.to_vec(),
                 transport: super::domain::McpTransportKind::Stdio,
@@ -551,6 +553,7 @@ impl McpArtifactInstaller {
         }
         Ok(InstalledLaunch {
             spec: StoredInstallSpec {
+                agent_timeouts: Default::default(),
                 schema_version: 1,
                 fields: fields.to_vec(),
                 transport: super::domain::McpTransportKind::Stdio,
@@ -627,6 +630,7 @@ impl McpArtifactInstaller {
         args.extend(package_args.iter().cloned());
         Ok(InstalledLaunch {
             spec: StoredInstallSpec {
+                agent_timeouts: Default::default(),
                 schema_version: 1,
                 fields: fields.to_vec(),
                 transport: super::domain::McpTransportKind::Stdio,

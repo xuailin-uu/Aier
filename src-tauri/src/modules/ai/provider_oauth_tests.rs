@@ -181,6 +181,7 @@ fn native_wire_contracts() {
                 oauth_service: Some(service),
                 model_prefix: None,
                 has_api_key: false,
+                api_keys: Vec::new(),
                 model_count: 0,
                 has_testable_model: false,
                 created_at: String::new(),
@@ -248,6 +249,7 @@ async fn native_grant_protected_storage_and_legacy_reauthorization() {
     let model = repo
         .create_model(AiModelInput {
             provider_id: &p.id,
+            api_key_id: None,
             model_id: "dt-test/example",
             display_name: "Example",
             icon: None,

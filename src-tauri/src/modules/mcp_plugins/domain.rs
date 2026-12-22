@@ -25,6 +25,27 @@ pub(crate) struct StoredInstallSpec {
     pub transport: McpTransportKind,
     pub launch: StoredLaunchSpec,
     pub oauth_supported: bool,
+    #[serde(default, skip_serializing_if = "McpAgentTimeouts::is_default")]
+    pub agent_timeouts: McpAgentTimeouts,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct McpAgentTimeouts {
+    pub startup_seconds: Option<std::num::NonZeroU32>,
+    pub call_seconds: Option<std::num::NonZeroU32>,
+}
+
+impl McpAgentTimeouts {
+    fn is_default(&self) -> bool { *self == Self::default() }
+
+    pub fn startup(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.startup_seconds.map_or(30, std::num::NonZeroU32::get).into())
+    }
+
+    pub fn call(self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.call_seconds.map_or(60, std::num::NonZeroU32::get).into())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1139,6 +1160,7 @@ mod tests {
         let fields = vec![required_secret()];
         let secrets = BTreeMap::from([("TOKEN".into(), "secret".into())]);
         let spec = StoredInstallSpec {
+            agent_timeouts: Default::default(),
             schema_version: 1,
             fields,
             transport: McpTransportKind::StreamableHttp,
@@ -1245,6 +1267,7 @@ mod tests {
         arguments.push(StoredArgument::literal(image));
         let command = "C:\\Program Files\\Docker\\docker.exe".to_owned();
         let mut spec = StoredInstallSpec {
+            agent_timeouts: Default::default(),
             schema_version: 1,
             fields: Vec::new(),
             transport: McpTransportKind::Stdio,

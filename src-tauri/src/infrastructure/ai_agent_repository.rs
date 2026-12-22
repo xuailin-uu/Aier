@@ -21,6 +21,8 @@ use sqlx::{Row, SqlitePool};
 pub(crate) struct RunOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<crate::modules::ai::domain::GenerationDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_parameters: Option<std::collections::BTreeMap<String, u32>>,
     #[serde(default)]
     pub steering_closed: bool,
     pub model: String,
@@ -66,15 +68,14 @@ pub(crate) enum StorageRequest {
     },
     MemorySnapshot,
     DirectoryRules,
-    MemoryDelivered {
-        versions: Vec<String>,
-    },
+    MemorySearch { query: String, offset: usize },
+    MemoryRead { id: String },
     PublishSurface {
         call: String,
         surface: Value,
     },
     Steering {
-        seen: u8,
+        seen: u32,
         finish: bool,
     },
     PutEvidence {
@@ -138,24 +139,7 @@ fn checkpoint_id(id: &str) -> AppResult<()> {
 }
 
 impl AgentJournal {
-    pub async fn memory_view(&self, legacy: &str, rules: &str) -> AppResult<serde_json::Value> {
-        let reply: String = sqlx::query_scalar(
-            "SELECT assistant_id FROM ai_agent_runs WHERE task_id=? AND thread_id=?",
-        )
-        .bind(&self.task)
-        .bind(&self.thread)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|_| invalid())?;
-        let view = super::ai_memory_repository::Memories(&self.pool)
-            .project_with_rules(&self.thread, &reply, legacy, rules)
-            .await?;
-        if view.versions.is_empty() {
-            Ok(json!(view.text))
-        } else {
-            Ok(json!(view))
-        }
-    }
+
     pub fn new(pool: &SqlitePool, thread: &str, task: &str) -> Self {
         Self {
             pool: pool.clone(),
@@ -188,25 +172,26 @@ impl AgentJournal {
         Ok(())
     }
 
-    async fn reserve_bytes(&self, tx: &mut sqlx::SqliteConnection, bytes: usize) -> AppResult<()> {
-        // Include row/index overhead. Charge replacements conservatively until the conversation is deleted.
+    pub(super) async fn reserve_bytes(
+        &self,
+        tx: &mut sqlx::SqliteConnection,
+        bytes: usize,
+    ) -> AppResult<()> {
+        // Accounting only. Historical write volume must not reject a new checkpoint.
         let bytes = i64::try_from(bytes.saturating_add(256)).map_err(|_| invalid())?;
         let updated = sqlx::query(
             "UPDATE ai_agent_runs SET charged_bytes = charged_bytes + ?
-            WHERE task_id = ? AND charged_bytes + ? <= 134217728
-              AND (SELECT used_bytes FROM ai_agent_storage_budget WHERE id = 1) + ? <= 1073741824",
+            WHERE task_id = ?",
         )
         .bind(bytes)
         .bind(&self.task)
-        .bind(bytes)
-        .bind(bytes)
         .execute(tx)
         .await
         .app_error("ai.chat_write_failed", "无法登记检查点存储用量")?;
         if updated.rows_affected() != 1 {
             return Err(AppErrorDto::new(
-                "ai.agent_storage_limit",
-                "Agent 任务或本机检查点存储已达到上限",
+                "ai.agent_task_mismatch",
+                "检查点所属任务不存在",
             ));
         }
         Ok(())
@@ -333,6 +318,34 @@ impl AgentJournal {
         .app_error("ai.chat_read_failed", "无法读取历史证据引用")
     }
 
+    pub async fn evidence_previews_batch(
+        pool: &SqlitePool,
+        message_ids: &[String],
+    ) -> AppResult<std::collections::HashMap<String, Vec<(String, String, String)>>> {
+        let mut grouped = std::collections::HashMap::new();
+        if message_ids.is_empty() {
+            return Ok(grouped);
+        }
+        let ids_json = serde_json::to_string(message_ids)
+            .map_err(|_| AppErrorDto::new("ai.chat_invalid_data", "历史证据索引无效"))?;
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT m.id,e.task_id,e.call_id,substr(e.content,1,512) FROM ai_agent_evidence e \
+             JOIN ai_chat_messages m ON e.task_id=m.agent_task_id \
+             WHERE m.id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(ids_json)
+        .fetch_all(pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取历史证据引用")?;
+        for (message_id, task_id, call_id, content) in rows {
+            grouped
+                .entry(message_id)
+                .or_insert_with(Vec::new)
+                .push((task_id, call_id, content));
+        }
+        Ok(grouped)
+    }
+
     pub async fn persist_tools(&self, calls: String, text: &str) -> AppResult<()> {
         sqlx::query(
             "UPDATE ai_chat_messages SET tool_calls_json = ?, content = ?
@@ -439,21 +452,10 @@ impl AgentJournal {
             StorageRequest::Steering { seen, finish } => {
                 commit.reply = self.steering_updates(seen, finish).await?;
             }
-            StorageRequest::MemoryDelivered { versions } => {
-                let reply: String = sqlx::query_scalar(
-                    "SELECT assistant_id FROM ai_agent_runs WHERE task_id=? AND thread_id=?",
-                )
-                .bind(&self.task)
-                .bind(&self.thread)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|_| invalid())?;
-                super::ai_memory_repository::Memories(&self.pool)
-                    .usage(&reply, &versions, "sent")
-                    .await?;
-            }
             StorageRequest::MemorySnapshot
             | StorageRequest::DirectoryRules
+            | StorageRequest::MemoryRead { .. }
+            | StorageRequest::MemorySearch { .. }
             | StorageRequest::PublishSurface { .. } => {
                 return Err(invalid());
             }
@@ -682,7 +684,7 @@ impl AgentJournal {
                 rows,
             } => {
                 checkpoint_id(&id)?;
-                if task.len() > 128 || path.len() > 2048 || rows.len() > 128 {
+                if task.len() > 128 || path.len() > 2048 {
                     return Err(invalid());
                 }
                 let mut tx = self
@@ -836,6 +838,18 @@ impl AgentJournal {
         .app_error("ai.chat_read_failed", "无法读取这条回复的网页截图")
     }
 
+    pub(crate) async fn completed_sandbox_command(&self, operation: &str) -> AppResult<Option<Value>> {
+        self.verify_owner(true).await?;
+        let result: Option<String> = sqlx::query_scalar(
+            "SELECT json_extract(json_extract(receipt, '$[0]'), '$.result')
+             FROM ai_agent_operations WHERE task_id=? AND call_id=? AND name='sandbox.change'
+             AND json_type(receipt)='array' AND json_extract(receipt,'$[1]')=0",
+        )
+        .bind(&self.task).bind(operation).fetch_optional(&self.pool).await
+        .app_error("ai.chat_read_failed", "无法读取命令终态回执")?.flatten();
+        result.map(|data| serde_json::from_str(&data).map_err(|_| invalid())).transpose()
+    }
+
     pub async fn sandbox_receipts(&self, include_origin: bool) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
@@ -887,23 +901,71 @@ impl AgentJournal {
         .fetch(pool)
     }
 
-    pub(crate) async fn skill_activations(&self) -> AppResult<Vec<String>> {
+    pub(crate) fn skill_activations(&self) -> impl futures::Stream<Item = Result<(String, String), sqlx::Error>> + '_ {
+        sqlx::query_as(
+            "SELECT call_id, receipt FROM ai_agent_operations WHERE task_id=? AND name='skills.activation'
+             AND receipt IS NOT NULL ORDER BY rowid",
+        )
+        .bind(&self.task)
+        .fetch(&self.pool)
+    }
+
+    pub(crate) async fn skill_activation(&self, call: &str) -> AppResult<String> {
         self.verify_owner(false).await?;
-        let rows: Vec<String> = sqlx::query_scalar(
+        sqlx::query_scalar(
             "SELECT receipt FROM ai_agent_operations WHERE task_id=? AND name='skills.activation'
-             AND receipt IS NOT NULL ORDER BY rowid LIMIT 64",
+             AND call_id=? AND receipt IS NOT NULL",
+        )
+        .bind(&self.task)
+        .bind(call)
+        .fetch_optional(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取 Skill 激活记录")?
+        .ok_or_else(invalid)
+    }
+
+    pub(crate) async fn clarification_calls(&self) -> AppResult<Vec<String>> {
+        self.verify_owner(false).await?;
+        sqlx::query_scalar(
+            "SELECT call_id FROM ai_agent_operations WHERE task_id=? AND name='sandbox.clarification'",
         )
         .bind(&self.task)
         .fetch_all(&self.pool)
         .await
-        .app_error("ai.chat_read_failed", "无法读取 Skill 激活记录")?;
-        rows.into_iter()
-            .filter_map(|row| match serde_json::from_str::<(String, bool)>(&row) {
-                Ok((snapshot, false)) => Some(Ok(snapshot)),
-                Ok((_, true)) => None,
-                Err(_) => Some(Err(invalid())),
-            })
-            .collect()
+        .app_error("ai.chat_read_failed", "无法读取已发起的澄清问题")
+    }
+
+    pub(crate) async fn clarification_progress(&self, id: &str) -> AppResult<Option<String>> {
+        self.verify_owner(false).await?;
+        sqlx::query_scalar(
+            "SELECT receipt FROM ai_agent_operations WHERE task_id=? AND call_id=?
+             AND name='sandbox.clarification' AND json_type(receipt)='object'",
+        )
+        .bind(&self.task)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法恢复澄清进度")
+    }
+
+    pub(crate) async fn save_clarification_progress(&self, id: &str, progress: &str) -> AppResult<()> {
+        self.verify_owner(true).await?;
+        let mut tx = self.pool.begin().await.app_error("ai.chat_write_failed", "无法保存澄清进度")?;
+        let changed = sqlx::query(
+            "UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=?
+             AND name='sandbox.clarification' AND (receipt IS NULL OR json_type(receipt)='object')",
+        )
+        .bind(progress)
+        .bind(&self.task)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .app_error("ai.chat_write_failed", "无法保存澄清进度")?;
+        if changed.rows_affected() != 1 {
+            return Err(invalid());
+        }
+        self.reserve_bytes(&mut tx, progress.len()).await?;
+        tx.commit().await.app_error("ai.chat_write_failed", "无法提交澄清进度")
     }
 
     // Reserve before dispatch. A crash after dispatch but before receipt must never repeat an unknown effect.
@@ -1081,6 +1143,9 @@ impl AgentJournal {
         let receipt = row
             .get::<Option<String>, _>("receipt")
             .ok_or_else(uncertain_operation)?;
+        if name == "sandbox.clarification" && receipt.starts_with('{') {
+            return Ok(None);
+        }
         serde_json::from_str(&receipt)
             .map(Some)
             .map_err(|_| invalid())
@@ -1096,7 +1161,7 @@ impl AgentJournal {
             .app_error("ai.chat_write_failed", "无法保存工具回执")?;
         let changed = sqlx::query(
             "UPDATE ai_agent_operations SET receipt=? WHERE task_id=? AND call_id=?
-             AND (receipt IS NULL OR (name='sandbox.change' AND json_type(receipt)='object'))",
+             AND (receipt IS NULL OR (name IN ('sandbox.change','sandbox.clarification') AND json_type(receipt)='object'))",
         )
         .bind(&receipt)
         .bind(&self.task)
@@ -1110,5 +1175,43 @@ impl AgentJournal {
         tx.commit()
             .await
             .app_error("ai.chat_write_failed", "无法提交工具回执")
+    }
+}
+
+#[cfg(test)]
+mod agent_storage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn agent_checkpoint_accounting_crosses_both_former_quotas_and_requires_its_owner() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE ai_agent_runs(task_id TEXT PRIMARY KEY, charged_bytes INTEGER);
+             CREATE TABLE ai_agent_storage_budget(id INTEGER PRIMARY KEY, used_bytes INTEGER);
+             INSERT INTO ai_agent_runs VALUES('task',134217727);
+             INSERT INTO ai_agent_storage_budget VALUES(1,1073741823);
+             CREATE TRIGGER account AFTER UPDATE OF charged_bytes ON ai_agent_runs BEGIN
+             UPDATE ai_agent_storage_budget SET used_bytes=used_bytes+NEW.charged_bytes-OLD.charged_bytes;
+             END;",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let journal = AgentJournal::new(&pool, "thread", "task");
+        journal.reserve_bytes(&mut tx, 1).await.unwrap();
+        let totals: (i64, i64) = sqlx::query_as(
+            "SELECT charged_bytes,used_bytes FROM ai_agent_runs CROSS JOIN ai_agent_storage_budget",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(totals, (134217984, 1073742080));
+        let missing = AgentJournal::new(&pool, "thread", "missing");
+        assert_eq!(
+            missing.reserve_bytes(&mut tx, 1).await.unwrap_err().code,
+            "ai.agent_task_mismatch"
+        );
+        tx.rollback().await.unwrap();
     }
 }

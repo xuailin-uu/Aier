@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { maxAgentMcpTools } from "../lib/agent-limits";
 import type { AgentCommandPermission } from "../lib/ipc/bindings";
 
 const storageKey = "developer-toolbox.agent-preferences";
@@ -15,7 +14,7 @@ export function parseAgentPreferences(value: unknown): AgentPreferences {
   const data = value as Record<string, unknown>;
   // Each selected service needs at least one tool slot. Store non-sensitive IDs only.
   if (data.version !== 1 || Object.keys(data).some((key) => key !== "version" && key !== "mcpPluginIds" && key !== "commandPermission")
-    || !Array.isArray(data.mcpPluginIds) || data.mcpPluginIds.length > maxAgentMcpTools
+    || !Array.isArray(data.mcpPluginIds)
     || !data.mcpPluginIds.every((id): id is string => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id))
     || new Set(data.mcpPluginIds).size !== data.mcpPluginIds.length) return empty;
   return {

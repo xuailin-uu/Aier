@@ -19,14 +19,15 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
   const inFlight = useRef(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (batch.expiresAtMs === 0) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [batch.expiresAtMs]);
   const question = batch.questions[page];
   const details = batch.commandDetails;
   const authorizationImage = batch.authorizationImage;
-  const seconds = Math.max(0, Math.ceil((batch.expiresAtMs - now) / 1000));
-  if (!question || !seconds) return null;
+  const seconds = batch.expiresAtMs === 0 ? undefined : Math.max(0, Math.ceil((batch.expiresAtMs - now) / 1000));
+  if (!question || seconds === 0) return null;
   const answer = drafts[page] ?? batch.answers[page];
   const selected = answer && typeof answer === "object" && answer.choice !== undefined ? String(answer.choice) : "";
   const custom = answer && typeof answer === "object" && answer.custom !== undefined ? answer.custom : "";
@@ -58,9 +59,9 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
     <section className={authorizationImage ? "ai-chat-questions ai-chat-questions--authorization" : "ai-chat-questions"} aria-labelledby={heading}>
       <header>
         <CircleHelp aria-hidden="true" size={16} /><span>{authorizationImage ? "设备授权" : details ? "操作确认" : "问题"}</span>
-        <span className="ai-chat-questions__timeout" title={authorizationImage ? "二维码的剩余有效期" : details ? "到时跳过本次操作" : "到时将为未回答的问题采用推荐项"}>
+        {seconds !== undefined && <span className="ai-chat-questions__timeout" title={authorizationImage ? "二维码的剩余有效期" : details ? "到时跳过本次操作" : "到时将为未回答的问题采用推荐项"}>
           {seconds} 秒后{authorizationImage ? "过期" : details ? "跳过" : "采用推荐项"}
-        </span>
+        </span>}
         {!details && <>
           <button type="button" className="icon-button" aria-label="上一题" disabled={sending || page === 0}
             onClick={() => setPage(page - 1)}><ChevronLeft size={16} /></button>

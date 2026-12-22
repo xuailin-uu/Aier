@@ -24,7 +24,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_ACTIVE: usize = 4;
 const MAX_BODY_BYTES: usize = 12 * 1024;
 const MAX_RESOURCE_BYTES: usize = 4096;
 const MAX_PAGE: usize = 30;
@@ -35,6 +34,7 @@ pub(crate) struct Launch<'a> {
     pub(super) command_permission: AgentCommandPermission,
     pub(super) supports_vision: bool,
     pub(super) resume: bool,
+    pub(super) cli_timeout: std::time::Duration,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -95,7 +95,8 @@ enum Request {
     },
     Remove {
         name: String,
-        agents: Vec<String>,
+        #[serde(default)]
+        agents: Option<Vec<String>>,
         scope: InstallScope,
     },
     DeviceLogin {
@@ -150,9 +151,24 @@ pub(super) struct Session {
     project: Option<PathBuf>,
     home: Option<PathBuf>,
     custom: Vec<PathBuf>,
-    active: BTreeMap<String, Snapshot>,
+    active: BTreeMap<String, ActiveSkill>,
     tools: BTreeSet<String>,
     jobs: BTreeMap<String, Job>,
+}
+
+struct ActiveSkill {
+    call: String,
+    record: Record,
+    reason: String,
+    body: String,
+    resources: Vec<String>,
+}
+
+impl ActiveSkill {
+    fn from_snapshot(call: String, snapshot: Snapshot) -> Self {
+        let resources = snapshot.files.into_keys().take(40).collect();
+        Self { call, record: snapshot.record, reason: snapshot.reason, body: snapshot.body, resources }
+    }
 }
 
 enum Job {
@@ -211,11 +227,21 @@ fn candidate(record: &Record) -> Value {
         "status":record.status, "compatibility":record.compatibility, "revision":record.revision})
 }
 
-fn snapshots(active: &BTreeMap<String, Snapshot>) -> Value {
+fn parse_snapshot(value: &str) -> AppResult<Snapshot> {
+    let snapshot: Snapshot = serde_json::from_str(value).map_err(|_| invalid())?;
+    if snapshot.record.content_hash.len() != 64
+        || snapshot.record.content_hash != registry::content_hash(&snapshot.files)
+    {
+        return Err(invalid());
+    }
+    Ok(snapshot)
+}
+
+fn snapshots(active: &BTreeMap<String, ActiveSkill>) -> Value {
     json!(active.values().map(|snapshot| json!({
         "skillId":snapshot.record.id, "revision":snapshot.record.revision, "contentHash":snapshot.record.content_hash,
         "rootDir": format!("/skills/{}", &snapshot.record.content_hash[..16]),
-        "body":snapshot.body, "resources":snapshot.files.keys().take(40).collect::<Vec<_>>(),
+        "body":snapshot.body, "resources":snapshot.resources,
         "tools":snapshot.record.requirements.tools, "reason":snapshot.reason, "state":"active",
     })).collect::<Vec<_>>())
 }
@@ -231,7 +257,7 @@ pub struct InstalledSkill {
 fn local_roots() -> (Option<PathBuf>, Vec<PathBuf>) {
     let home = std::env::home_dir().filter(|path| path.is_absolute());
     let custom = std::env::var_os("TOOLBOX_SKILL_DIRS")
-        .map(|value| std::env::split_paths(&value).take(16).collect())
+        .map(|value| std::env::split_paths(&value).collect())
         .unwrap_or_default();
     (home, custom)
 }
@@ -279,7 +305,7 @@ impl Session {
         let project = scope.project.map(|run| run.directory().to_path_buf());
         let (home, custom) = local_roots();
         let mut session = Self {
-            max_active: max_active.clamp(1, MAX_ACTIVE),
+            max_active,
             project,
             home,
             custom,
@@ -288,14 +314,17 @@ impl Session {
         };
         session.reload(scope).await?;
         if resume {
-            for value in scope.store.skill_activations().await? {
-                let snapshot: Snapshot = serde_json::from_str(&value).map_err(|_| invalid())?;
-                if snapshot.record.content_hash.len() != 64
-                    || snapshot.record.content_hash != registry::content_hash(&snapshot.files)
-                {
-                    return Err(invalid());
+            use futures::TryStreamExt;
+            scope.store.verify_owner(false).await?;
+            let rows = scope.store.skill_activations();
+            futures::pin_mut!(rows);
+            while let Some((call, data)) = rows.try_next().await
+                .map_err(|_| failure("ai.chat_read_failed", "无法读取 Skill 激活记录"))? {
+                let (value, failed): (String, bool) = serde_json::from_str(&data).map_err(|_| invalid())?;
+                if !failed {
+                    let snapshot = parse_snapshot(&value)?;
+                    session.active.insert(snapshot.record.id.clone(), ActiveSkill::from_snapshot(call, snapshot));
                 }
-                session.active.insert(snapshot.record.id.clone(), snapshot);
             }
         }
         let mut explicit = None;
@@ -417,7 +446,7 @@ impl Session {
         }) {
             return Ok(key);
         }
-        if self.active.len() >= self.max_active && !self.active.contains_key(&key) {
+        if self.max_active != 0 && self.active.len() >= self.max_active && !self.active.contains_key(&key) {
             return Err(failure(
                 "ai.skill_activation_limit",
                 "当前任务已达到配置的激活 Skill 数量上限",
@@ -442,14 +471,23 @@ impl Session {
                 .await?;
             snapshot
         };
-        self.active.insert(key.clone(), snapshot);
+        self.active.insert(key.clone(), ActiveSkill::from_snapshot(id, snapshot));
         Ok(key)
     }
 
-    fn pinned(&self, id: &str) -> AppResult<&Snapshot> {
-        self.active
-            .get(id)
-            .ok_or_else(|| failure("ai.skill_not_active", "请先通过完整 ID 激活该 Skill"))
+    async fn pinned(&self, scope: &Scope<'_>, id: &str) -> AppResult<Snapshot> {
+        let active = self.active.get(id)
+            .ok_or_else(|| failure("ai.skill_not_active", "请先通过完整 ID 激活该 Skill"))?;
+        let raw = scope.store.skill_activation(&active.call).await?;
+        let (value, failed): (String, bool) = serde_json::from_str(&raw).map_err(|_| invalid())?;
+        if failed {
+            return Err(invalid());
+        }
+        let snapshot = blocking(scope.slots.clone(), move || parse_snapshot(&value)).await?;
+        if snapshot.record.id != id || snapshot.record.content_hash != active.record.content_hash {
+            return Err(invalid());
+        }
+        Ok(snapshot)
     }
 
     fn cli(
@@ -478,6 +516,7 @@ impl Session {
             temp: launch.scratch.clone(),
             slots: scope.slots.clone(),
             cancellation: scope.cancellation.clone(),
+            timeout: launch.cli_timeout,
         })
     }
 
@@ -545,9 +584,11 @@ impl Session {
                         continue;
                     }
                     let cli = self.cli(scope, launch, Some(location))?;
-                    let result = cli
-                        .run(with_global(vec!["list".into(), "--json".into()], location))
-                        .await?;
+                    let result = Box::pin(cli.run(with_global(
+                        vec!["list".into(), "--json".into()],
+                        location,
+                    )))
+                    .await?;
                     let mut rows = cli_rows(&result)?;
                     let directory = cli.root(location.global()).to_owned();
                     let scratch = launch.scratch.clone();
@@ -599,7 +640,14 @@ impl Session {
                 }
                 scope.store.verify_owner(true).await?;
                 let cli = self.cli(scope, launch, Some(InstallScope::User))?;
-                device::login(&cli, provider, scope, launch.command_permission, on_event).await
+                Box::pin(device::login(
+                    &cli,
+                    provider,
+                    scope,
+                    launch.command_permission,
+                    on_event,
+                ))
+                .await
             }
             Request::Browse {
                 id,
@@ -612,13 +660,13 @@ impl Session {
                         "当前模型不支持读图，请使用网页文本",
                     ));
                 }
-                let pin = self.pinned(&id)?;
+                let pin = self.pinned(scope, &id).await?;
                 if pin.record.name != "ego-browser" {
                     return Err(invalid());
                 }
                 let url = super::message_links::validate_link(&url)?;
                 let cli = self.cli(scope, launch, Some(InstallScope::User))?;
-                browser::visit(
+                Box::pin(browser::visit(
                     &cli,
                     &url,
                     &pin.record,
@@ -626,7 +674,7 @@ impl Session {
                     call,
                     (screenshot, launch.command_permission),
                     on_event,
-                )
+                ))
                 .await
             }
             Request::Activate { id } => {
@@ -644,7 +692,7 @@ impl Session {
                 )
             }
             Request::Read { id, path, offset } => {
-                let pin = self.pinned(&id)?;
+                let pin = self.pinned(scope, &id).await?;
                 if !safe_relative(Path::new(&path)) || path.contains('\\') {
                     return Err(invalid());
                 }
@@ -675,7 +723,7 @@ impl Session {
                 timeout_ms,
                 background,
             } => {
-                let pin = self.pinned(&id)?;
+                let pin = self.pinned(scope, &id).await?;
                 let dir = format!("/skills/{}", &pin.record.content_hash[..16]);
                 let runtime = match Path::new(&script).extension().and_then(|ext| ext.to_str()) {
                     Some("py") => "python",
@@ -725,7 +773,7 @@ impl Session {
                     timeout_ms,
                 )?;
                 if !background {
-                    return sandbox.run_skill(scope, call, command).await;
+                    return Box::pin(sandbox.run_skill(scope, call, command)).await;
                 }
                 let task_id = format!("skill-job-{}", &hash(call.as_bytes())[..32]);
                 if let Some(job) = self.jobs.get(&task_id) {
@@ -1014,7 +1062,7 @@ fn with_global(mut args: Vec<String>, scope: InstallScope) -> Vec<String> {
 }
 
 fn cli_rows(result: &Output) -> AppResult<Vec<Value>> {
-    if result.exit_code != Some(0) || result.truncated {
+    if result.exit_code != Some(0) || result.stdout_truncated {
         return Err(failure(
             "ai.skill_cli_failed",
             "无法读取完整的 Vercel CLI 安装清单",
@@ -1032,7 +1080,7 @@ enum Mutation {
     },
     Update,
     Remove {
-        agents: Vec<String>,
+        agents: Option<Vec<String>>,
     },
 }
 
@@ -1046,7 +1094,8 @@ impl Mutation {
     }
     fn requested(&self) -> Option<&[String]> {
         match self {
-            Self::Install { agents, .. } | Self::Remove { agents } => Some(agents),
+            Self::Install { agents, .. } => Some(agents),
+            Self::Remove { agents } => agents.as_deref(),
             Self::Update => None,
         }
     }
@@ -1220,13 +1269,19 @@ impl Session {
             ownership::load(&scratch, &state_root, &label)
         })
         .await?;
-        let requested = if matches!(mutation, Mutation::Update) {
-            known
+        let requested = match &mutation {
+            Mutation::Update | Mutation::Remove { agents: None } => known
                 .as_ref()
                 .filter(|state| !state.targets.is_empty())
-                .map_or(requested, |state| state.targets.keys().cloned().collect())
-        } else {
-            requested
+                .map(|state| state.targets.keys().cloned().collect())
+                .unwrap_or_else(|| {
+                    if matches!(mutation, Mutation::Remove { .. }) {
+                        desktop_agents()
+                    } else {
+                        requested
+                    }
+                }),
+            _ => requested,
         };
         let keep_shared = matches!(mutation, Mutation::Remove { .. })
             && known.as_ref().is_some_and(|state| {
@@ -1464,6 +1519,27 @@ impl Session {
                     if diffs.len() >= 96 { break; }
                 }
             }
+            if !location.global() {
+                let mut sync_paths = BTreeSet::new();
+                sync_paths.insert("skills-lock.json".to_owned());
+                for path in before_hashes.keys().chain(after_hashes.keys()) {
+                    if let Ok(rel) = Path::new(path).strip_prefix(&paths.base) {
+                        let normalized = rel
+                            .components()
+                            .filter_map(|c| match c {
+                                std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        if !normalized.is_empty() {
+                            sync_paths.insert(normalized);
+                        }
+                    }
+                }
+                let sync_list = sync_paths.into_iter().collect::<Vec<_>>();
+                sandbox.sync_project_files(scope, &key, &sync_list).await?;
+            }
             Ok::<_, crate::error::AppErrorDto>(json!({
                 "cliVersion":version,"cli":output,"before":before,"targets":targets,
                 "registered":registered,"previewMatches":preview_matches,"diagnosis":diagnosis,"changeHashes":diffs,
@@ -1542,7 +1618,7 @@ async fn preview_install(
         "global": location.global(), "localFile":local_file}),
         )
         .await?;
-    if result.exit_code != Some(0) || result.truncated {
+    if result.exit_code != Some(0) || result.stdout_truncated {
         let diagnostic: String = result.stderr.trim().chars().take(320).collect();
         return Err(failure(
             "ai.skill_preview_failed",

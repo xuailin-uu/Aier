@@ -12,7 +12,7 @@ import {
 import { Collapsible } from "radix-ui";
 import Avatar from "boring-avatars";
 import { useQuery } from "@tanstack/react-query";
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
 import { agentFileIcon } from "./agent-file-icons";
@@ -35,7 +35,80 @@ import {
   resolveToolDurationMs,
 } from "./message-time";
 
+import { planningLabel, type ReasoningSegment } from "./reasoning-stream";
+
+export function isGptModel(modelId?: string) {
+  return /gpt/i.test(modelId ?? "");
+}
+
+function ReasoningMarquee({ text }: { text: string }) {
+  const singleLine = useMemo(() => text.replace(/\s+/gu, " ").trim(), [text]);
+  const viewportRef = useRef<HTMLSpanElement>(null);
+  const trackRef = useRef<HTMLSpanElement>(null);
+  const [shift, setShift] = useState(0);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const track = trackRef.current;
+    if (!viewport || !track) return;
+
+    const measure = () => {
+      const containerWidth = viewport.clientWidth;
+      const contentWidth = track.scrollWidth;
+      const nextShift = containerWidth > 0 && contentWidth > containerWidth + 1
+        ? contentWidth - containerWidth
+        : 0;
+      setShift(current => (current === nextShift ? current : nextShift));
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [singleLine]);
+
+  const trackStyle = shift > 0
+    ? ({ "--ai-chat-reasoning-marquee-shift": `-${shift}px` } as CSSProperties)
+    : undefined;
+
+  return (
+    <span className="ai-chat-reasoning-marquee" ref={viewportRef} data-overflow={shift > 0 ? "true" : undefined}>
+      <span className="ai-chat-reasoning-marquee__track" ref={trackRef} style={trackStyle}>
+        {singleLine}
+      </span>
+    </span>
+  );
+}
+
+export function ReasoningText({ text, draft, active = true }: { text: string; draft: boolean; active?: boolean }) {
+  if (!text.trim()) return null;
+  if (draft) return (
+    <span className="ai-chat-agent-current-stage" data-status="thinking" role="status">
+      <Shimmer as="span" className="ai-chat-thinking">{planningLabel(text) || "正在思考"}</Shimmer>
+    </span>
+  );
+  return (
+    <Collapsible.Root className="ai-chat-reasoning">
+      <Collapsible.Trigger
+        className="ai-chat-agent-current-stage ai-chat-agent-tool__trigger ai-chat-reasoning__trigger"
+        data-status="thinking"
+        data-marquee={active ? "true" : undefined}
+        aria-label={active ? "正在思考，点击展开思考过程" : undefined}
+      >
+        {active ? <ReasoningMarquee text={text} /> : "思考过程"}
+        <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
+      </Collapsible.Trigger>
+      <Collapsible.Content className="ai-chat-agent-tool__payload"><pre>{text}</pre></Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
 type AgentExecutionProps = {
+  reasoning?: string | undefined;
+  reasoningSegments?: readonly ReasoningSegment[] | undefined;
+  draft?: string | undefined;
   imageOwner?: ImageOwner;
   segment?: "beforeSteering" | "afterSteering" | undefined;
   display?: AgentProcessDisplay;
@@ -179,6 +252,24 @@ function subagentAvatarStyle(id: string): CSSProperties | undefined {
     token, "#" + seed.slice(index * 6, (index + 1) * 6),
   ])) as CSSProperties;
 }
+export function SubagentAvatar({ id, size = "var(--ai-chat-activity-icon-size)", className = "ai-chat-agent-tool__avatar" }: {
+  id: string;
+  size?: number | string;
+  className?: string;
+}) {
+  return (
+    <Avatar
+      name={id}
+      variant="marble"
+      colors={subagentColors}
+      style={subagentAvatarStyle(id)}
+      aria-hidden="true"
+      size={size}
+      className={className}
+    />
+  );
+}
+
 const subagentStatuses = {
   running: "执行中", completed: "已完成", failed: "失败", interrupted: "已中断",
 };
@@ -203,8 +294,7 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
       aria-label={compact ? undefined : commandLine ? `${label} ${commandLine}` : file ? label : undefined}
     >
       {subagent
-        ? <Avatar name={subagent.id} variant="marble" colors={subagentColors} style={subagentAvatarStyle(subagent.id)} aria-hidden="true"
-            size="var(--ai-chat-activity-icon-size)" className="ai-chat-agent-tool__avatar" />
+        ? <SubagentAvatar id={subagent.id} />
         : fileIcon
         ? <fileIcon.Icon aria-hidden="true" className="ai-chat-agent-file-icon ai-chat-agent-tool__file-icon"
             color={fileIcon.color} style={{ color: fileIcon.color }} />
@@ -342,10 +432,11 @@ function CurrentStage({ stage }: {
   );
 }
 
-function ExecutionStages({ stages, streaming, animateText, now, compact, onUiAction }: {
+function ExecutionStages({ stages, streaming, animateText, activeReasoningId, now, compact, onUiAction }: {
   stages: AgentExecutionStage[];
   streaming: boolean;
   animateText: boolean;
+  activeReasoningId?: string | undefined;
   now: number;
   compact: boolean;
   onUiAction?: ((text: string) => void) | undefined;
@@ -369,6 +460,16 @@ function ExecutionStages({ stages, streaming, animateText, now, compact, onUiAct
             {planModeMarkdown(stage.content)}
           </MessageResponse>
         </div>,
+      );
+    } else if (stage.kind === "reasoning") {
+      finishRun();
+      rows.push(
+        <ReasoningText
+          key={`reasoning-${stage.id}`}
+          text={stage.content}
+          draft={false}
+          active={streaming && activeReasoningId === stage.id}
+        />,
       );
     } else if (stage.kind === "surface") {
       finishRun();
@@ -405,6 +506,9 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
 }
 
 export function AgentExecution({
+  draft,
+  reasoning,
+  reasoningSegments,
   imageOwner,
   segment,
   display = "detailed",
@@ -433,25 +537,40 @@ export function AgentExecution({
     now,
   });
   const durationLabel = beforeSteering || duration === null ? null : `${running ? "已处理" : "用时"} ${duration}`;
-  const { stages, result } = useMemo(() => buildAgentExecutionLayout(calls, content, status, taskStatus, replySurfaces),
-    [calls, content, status, taskStatus, replySurfaces]);
+  const effectiveReasoningSegments = useMemo<readonly ReasoningSegment[]>(() => {
+    if (beforeSteering) return [];
+    if (reasoningSegments?.length) return reasoningSegments.filter(seg => seg.raw.trim().length > 0);
+    if (reasoning?.trim()) {
+      return [{ id: "r-0", raw: reasoning, toolCount: Number.POSITIVE_INFINITY, textOffsetUtf16: Number.POSITIVE_INFINITY }];
+    }
+    return [];
+  }, [beforeSteering, reasoningSegments, reasoning]);
+  const { stages, result } = useMemo(
+    () => buildAgentExecutionLayout(calls, content, status, taskStatus, replySurfaces, effectiveReasoningSegments),
+    [calls, content, status, taskStatus, replySurfaces, effectiveReasoningSegments],
+  );
 
   const reconnecting = running && !!reconnectAttempt && (!taskStatus || taskStatus === "running");
   const searchingWeb = webSearchStatus === "searching";
   const initialImage = scanningImage && !searchingWeb && !reconnecting && running
     && (!taskStatus || taskStatus === "running") && !content.trim()
     && calls.every(call => call.name === "read_memory" && call.status === "completed");
+  const progressing = running && (!taskStatus || taskStatus === "running");
+  const showDraft = progressing && !beforeSteering && !!draft?.trim();
+  const hasReasoning = effectiveReasoningSegments.length > 0;
+  const thinking = progressing && !reconnecting && !searchingWeb && stages.some(stage =>
+    stage.kind === "current" && (stage.state === "starting" || stage.state === "thinking"));
+  const activeReasoningId = thinking ? effectiveReasoningSegments.at(-1)?.id : undefined;
   const visibleStages = stages.flatMap((stage): AgentExecutionStage[] => {
     if (stage.kind !== "current") return [stage];
     if (beforeSteering || reconnecting) return [];
     if (terminalStatusInToolbar && (stage.state === "failed" || stage.state === "cancelled")) return [];
-    if ((searchingWeb || initialImage) && (stage.state === "starting" || stage.state === "thinking")) return [];
-    if (stage.state === "starting" && (webSearchStatus || segment === "afterSteering")) return [{ kind: "current", state: "thinking" }];
+    if ((showDraft || hasReasoning || searchingWeb || initialImage) && (stage.state === "starting" || stage.state === "thinking")) return [];
+    if (stage.state === "starting" && (draft !== undefined || webSearchStatus || segment === "afterSteering")) return [{ kind: "current", state: "thinking" }];
     return [stage];
   });
-  const progressing = running && (!taskStatus || taskStatus === "running");
   const compact = display === "compact";
-  const trailingStatus = initialImage ? <ImageScanningStatus key="image" /> : reconnecting ? (
+  const trailingStatus = initialImage && !showDraft && !hasReasoning ? <ImageScanningStatus key="image" /> : reconnecting ? (
     <span key="reconnect" className="ai-chat-agent-current-stage" role="status">
       <Wifi aria-hidden="true" size={14} />
       <span>正在重连（第 {reconnectAttempt} 次）</span>
@@ -463,11 +582,12 @@ export function AgentExecution({
   const foldedStages = hasReplySurfaces ? visibleStages.filter(stage => !isReplyPart(stage)) : visibleStages;
   const execution = <ExecutionStages now={now}
     stages={completed ? visibleStages.filter(isReplyPart) : visibleStages}
-    streaming={progressing} animateText={progressing && !beforeSteering} compact={compact} onUiAction={onUiAction} />;
+    streaming={progressing} animateText={progressing && !beforeSteering}
+    activeReasoningId={activeReasoningId} compact={compact} onUiAction={onUiAction} />;
   return (
     <AgentImageOwner.Provider value={imageOwner}>
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
-      {completed ? foldedStages.length > 0 && (
+      {completed ? (foldedStages.length > 0 || hasReasoning) && (
         <Collapsible.Root>
           <Collapsible.Trigger className="ai-chat-agent-thinking__summary"
             aria-label={durationLabel === null ? undefined : `${durationLabel}，执行过程`}>
@@ -481,6 +601,7 @@ export function AgentExecution({
         !beforeSteering && <ProcessingDuration duration={durationLabel} />
       )}
       {(!completed || hasReplySurfaces) && execution}
+      {showDraft && draft && <ReasoningText text={draft} draft />}
       {trailingStatus}
       <AgentResult content={result} streaming={running} />
     </section>

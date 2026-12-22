@@ -33,21 +33,77 @@ impl OAuthService {
             Self::OpenRouter => return Err(invalid()),
         })
     }
-    pub(crate) fn registration(self) -> AppResult<&'static str> {
-        match self {
-            Self::Codex => Ok("dynamic_agent_client"),
+    pub(crate) async fn registration(self) -> AppResult<Registration> {
+        let id = match self {
+            Self::Codex => "dynamic_agent_client",
             Self::Claude => option_env!("TOOLS_CLAUDE_OAUTH_CLIENT_ID")
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| failure("当前构建尚未取得 Claude 推理授权客户端注册，无法发起登录")),
-            Self::Antigravity => option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_ID")
-                .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    failure("当前构建尚未配置获准使用 Antigravity 的 Google 桌面客户端")
-                }),
-            Self::Xai => Ok(GROK_CLIENT_ID),
-            Self::OpenRouter => Err(invalid()),
-        }
+                    failure("当前构建尚未取得 Claude 推理授权客户端注册，无法发起登录")
+                })?,
+            Self::Antigravity => return google_registration().await,
+            Self::Xai => GROK_CLIENT_ID,
+            Self::OpenRouter => return Err(invalid()),
+        };
+        Ok(Registration {
+            client_id: id.into(),
+            client_secret: String::new(),
+        })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Registration {
+    client_id: String,
+    client_secret: String,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.client_secret.zeroize();
+    }
+}
+
+fn legacy_google_secret(id: &str) -> Option<&'static str> {
+    if option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_ID") == Some(id) {
+        option_env!("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_SECRET").filter(|v| !v.is_empty())
+    } else {
+        None
+    }
+}
+
+fn missing_google() -> AppErrorDto {
+    failure("无法读取当前 Windows 用户的 Antigravity 桌面客户端注册")
+}
+
+fn parse_google(bytes: &[u8]) -> AppResult<Registration> {
+    let registration: Registration = serde_json::from_slice(bytes).map_err(|_| missing_google())?;
+    if !registration
+        .client_id
+        .ends_with(".apps.googleusercontent.com")
+        || registration.client_secret.trim().is_empty()
+    {
+        return Err(missing_google());
+    }
+    Ok(registration)
+}
+
+async fn google_registration() -> AppResult<Registration> {
+    use crate::infrastructure::protection::{DataProtector, UserDataProtector};
+    static READ: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = READ.acquire().await.map_err(|_| missing_google())?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let root = std::env::var_os("APPDATA").ok_or_else(missing_google)?;
+        let path =
+            std::path::PathBuf::from(root).join("com.toolsdesktop.app/antigravity-client-v1.dpapi");
+        let encrypted = std::fs::read(path).map_err(|_| missing_google())?;
+        let bytes = Zeroizing::new(UserDataProtector.unprotect(&encrypted)?);
+        parse_google(&bytes)
+    })
+    .await
+    .map_err(|_| missing_google())?
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,19 +182,30 @@ impl Grant {
             ("refresh_token", self.refresh.as_str()),
             ("client_id", self.client_id.as_str()),
         ];
+        let registration;
+        if self.service == OAuthService::Antigravity {
+            registration = google_registration().await.ok();
+            let secret = registration
+                .as_ref()
+                .filter(|r| r.client_id == self.client_id)
+                .map(|r| r.client_secret.as_str())
+                .or_else(|| legacy_google_secret(&self.client_id))
+                .ok_or_else(renewal)?;
+            fields.push(("client_secret", secret));
+        }
         if self.service == OAuthService::Codex {
             fields.push(("resource", OPENAI_API))
         }
-        let data = token_request(client, self.service, &fields).await?;
+        let data = exchange_token(build_token_request(client, self.service, &fields)?).await?;
         self.update(&data)
     }
 }
 
-async fn token_request(
+fn build_token_request(
     client: &Client,
     service: OAuthService,
     fields: &[(&str, &str)],
-) -> AppResult<Value> {
+) -> AppResult<reqwest::RequestBuilder> {
     let req = client.post(service.token_endpoint()?);
     let req = if service == OAuthService::Claude {
         req.json(
@@ -150,6 +217,10 @@ async fn token_request(
     } else {
         req.form(fields)
     };
+    Ok(req)
+}
+
+async fn exchange_token(req: reqwest::RequestBuilder) -> AppResult<Value> {
     let data = read_token(req).await?;
     if data.get("error").is_some() {
         return Err(renewal());
@@ -182,9 +253,8 @@ fn random() -> String {
 
 fn callback_route(service: OAuthService) -> AppResult<(LoopbackRoute, u16)> {
     match service {
-        OAuthService::Antigravity => Ok((LoopbackRoute::LocalhostOAuth, 51121)),
+        OAuthService::Antigravity | OAuthService::Codex => Ok((LoopbackRoute::Ipv4, 0)),
         OAuthService::Claude => Ok((LoopbackRoute::Localhost, 54545)),
-        OAuthService::Codex => Ok((LoopbackRoute::Ipv4, 0)),
         OAuthService::Xai | OAuthService::OpenRouter => Err(invalid()),
     }
 }
@@ -198,10 +268,14 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
     device: &tauri::ipc::Channel<String>,
     cancel: &CancellationToken,
 ) -> AppResult<Grant> {
-    let id = match old {
-        Some(old) => old.client_id.as_str(),
-        None => service.registration()?,
+    let registration = match old {
+        Some(old) if service != OAuthService::Antigravity => Registration {
+            client_id: old.client_id.clone(),
+            client_secret: String::new(),
+        },
+        _ => service.registration().await?,
     };
+    let id = registration.client_id.as_str();
     let mut grant = Grant {
         service,
         version: 1,
@@ -225,29 +299,67 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
         grant.update(&tokens)?;
         return Ok(grant);
     }
+    let (request, nonce) =
+        browser_exchange(client, &mut grant, &registration, host, open, cancel).await?;
+    let reply = exchange_token(request).await?;
+    if service == OAuthService::Codex {
+        let scope = checked_field(&reply, "scope")?
+            .split_whitespace()
+            .collect::<BTreeSet<_>>();
+        if !["resource.invoke", "chatgpt.tokens.use.direct"]
+            .iter()
+            .all(|s| scope.contains(s))
+        {
+            return Err(failure("当前账号未授予 ChatGPT 模型调用权限"));
+        }
+        let keys =
+            json_response(client.get("https://auth.openai.com/.well-known/jwks.json")).await?;
+        let subject = verify_identity(
+            checked_field(&reply, "id_token")?,
+            &grant.client_id,
+            &nonce,
+            &keys,
+        )?;
+        if old
+            .and_then(|v| v.subject.as_ref())
+            .is_some_and(|s| s != &subject)
+        {
+            return Err(failure("重新授权账号与原账号不匹配"));
+        }
+        grant.subject = Some(subject);
+    }
+    grant.update(&reply)?;
+    Ok(grant)
+}
+
+async fn browser_exchange<F: std::future::Future<Output = AppResult<()>>>(
+    client: &Client,
+    grant: &mut Grant,
+    registration: &Registration,
+    host: &str,
+    open: impl FnOnce(String) -> F,
+    cancel: &CancellationToken,
+) -> AppResult<(reqwest::RequestBuilder, String)> {
+    let service = grant.service;
+    let id = registration.client_id.as_str();
     let (route, port) = callback_route(service)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
-        .map_err(|_| match service {
-            OAuthService::Antigravity => {
-                failure("Antigravity 回调端口 51121 不可用，请检查端口占用后重试")
-            }
-            _ => failure("授权回调端口不可用"),
-        })?;
+        .map_err(|_| failure("授权回调端口不可用"))?;
     let redirect = route.redirect(listener.local_addr().map_err(|_| invalid())?.port());
     let state = random();
     let nonce = random();
     let verifier = Zeroizing::new(format!("{}{}", random(), random()));
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let (auth, scope) = match service {
+        OAuthService::Antigravity => (
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://www.googleapis.com/auth/cloud-platform",
+        ),
         OAuthService::Codex => (OPENAI_AUTH, OPENAI_SCOPE),
         OAuthService::Claude => (
             "https://claude.ai/oauth/authorize",
             "user:profile user:inference",
-        ),
-        OAuthService::Antigravity => (
-            "https://accounts.google.com/o/oauth2/v2/auth",
-            "https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/aicode",
         ),
         _ => return Err(invalid()),
     };
@@ -267,11 +379,12 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
             ("nonce", &nonce),
             ("ext_agent_host_id", host),
         ]);
-        if old.is_none() {
+        if id == "dynamic_agent_client" {
             url.query_pairs_mut()
                 .append_pair("agent_name_hint", "Developer Toolbox");
         }
-    } else if service == OAuthService::Antigravity {
+    }
+    if service == OAuthService::Antigravity {
         url.query_pairs_mut()
             .extend_pairs([("access_type", "offline"), ("prompt", "consent")]);
     }
@@ -305,7 +418,10 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
         .filter(|(k, _)| k == "client_id")
         .map(|(_, v)| v);
     if let Some(value) = issued.next() {
-        if issued.next().is_some() || value.is_empty() || (old.is_some() && value != id) {
+        if issued.next().is_some()
+            || value.is_empty()
+            || (id != "dynamic_agent_client" && value != id)
+        {
             return Err(invalid());
         }
         if service == OAuthService::Codex {
@@ -333,53 +449,10 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
     if service == OAuthService::Codex {
         fields.push(("resource", OPENAI_API))
     }
-    let reply = token_request(client, service, &fields).await?;
-    if service == OAuthService::Codex {
-        let scope = checked_field(&reply, "scope")?
-            .split_whitespace()
-            .collect::<BTreeSet<_>>();
-        if !["resource.invoke", "chatgpt.tokens.use.direct"]
-            .iter()
-            .all(|s| scope.contains(s))
-        {
-            return Err(failure("当前账号未授予 ChatGPT 模型调用权限"));
-        }
-        let keys =
-            json_response(client.get("https://auth.openai.com/.well-known/jwks.json")).await?;
-        let subject = verify_identity(
-            checked_field(&reply, "id_token")?,
-            &grant.client_id,
-            &nonce,
-            &keys,
-        )?;
-        if old
-            .and_then(|v| v.subject.as_ref())
-            .is_some_and(|s| s != &subject)
-        {
-            return Err(failure("重新授权账号与原账号不匹配"));
-        }
-        grant.subject = Some(subject);
-    }
-    grant.update(&reply)?;
     if service == OAuthService::Antigravity {
-        let data = json_response(
-            client
-                .post(format!("{}:loadCodeAssist", service.api().0))
-                .bearer_auth(&grant.access)
-                .json(&json!({"metadata":{"ideType":"ANTIGRAVITY"}})),
-        )
-        .await?;
-        let project = &data["cloudaicompanionProject"];
-        grant.project = Some(
-            project
-                .as_str()
-                .or_else(|| project["id"].as_str())
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| failure("此账号没有可用的 Antigravity 项目"))?
-                .to_owned(),
-        );
+        fields.push(("client_secret", registration.client_secret.as_str()));
     }
-    Ok(grant)
+    Ok((build_token_request(client, service, &fields)?, nonce))
 }
 
 fn verify_identity(jwt: &str, audience: &str, nonce: &str, keys: &Value) -> AppResult<String> {
@@ -519,7 +592,7 @@ mod tests {
         let token_url = format!("{url}/token");
         let login = device_login(
             &client,
-            OAuthService::Xai.registration().unwrap(),
+            GROK_CLIENT_ID,
             |link| async move {
                 assert_eq!(link, verify);
                 Ok(())
@@ -535,15 +608,103 @@ mod tests {
         assert_eq!(result.unwrap()["access_token"], "test");
     }
 
+    #[test]
+    fn antigravity_registration_and_loopback() {
+        assert!(
+            parse_google(
+                br#"{"client_id":"x.apps.googleusercontent.com","client_secret":"fixture"}"#
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_google(br#"{"client_id":"x.apps.googleusercontent.com","client_secret":""}"#)
+                .is_err()
+        );
+        let (route, port) = callback_route(OAuthService::Antigravity).unwrap();
+        assert_eq!(port, 0);
+        assert_eq!(route.redirect(1234), "http://127.0.0.1:1234/callback");
+    }
+
     #[tokio::test]
-    async fn antigravity_callback_accepts_only_the_expected_origin_path_and_state() {
+    async fn google_browser_exchange_binds_code_verifier_and_keeps_secret_off_url() {
+        let registration = parse_google(br#"{"client_id":"fixture.apps.googleusercontent.com","client_secret":"private-secret"}"#).unwrap();
+        let mut grant = Grant {
+            service: OAuthService::Antigravity,
+            version: 1,
+            client_id: registration.client_id.clone(),
+            subject: None,
+            access: String::new(),
+            refresh: String::new(),
+            expires: 0,
+            project: None,
+        };
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let open = |link: String| async move {
+            assert!(!link.contains("private-secret"));
+            let url = reqwest::Url::parse(&link).unwrap();
+            assert_eq!(url.host_str(), Some("accounts.google.com"));
+            let q = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+            assert_eq!(q["access_type"], "offline");
+            assert_eq!(q["code_challenge_method"], "S256");
+            assert!(q["redirect_uri"].starts_with("http://127.0.0.1:"));
+            tx.send(q).unwrap();
+            Ok(())
+        };
+        let cancel = CancellationToken::new();
+        let browser = async {
+            let q = rx.await.unwrap();
+            let callback = &q["redirect_uri"];
+            assert_eq!(
+                client
+                    .get(callback)
+                    .query(&[("state", "wrong"), ("code", "bad")])
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                400
+            );
+            assert_eq!(
+                client
+                    .get(callback)
+                    .query(&[("state", q["state"].as_str()), ("code", "a+b")])
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            q
+        };
+        let (result, q) = tokio::join!(
+            browser_exchange(&client, &mut grant, &registration, "", open, &cancel),
+            browser
+        );
+        let req = result.unwrap().0.build().unwrap();
+        assert_eq!(req.url().as_str(), "https://oauth2.googleapis.com/token");
+        let data = std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        let fields = reqwest::Url::parse(&format!("http://localhost/?{data}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect::<HashMap<_, _>>();
+        assert_eq!(fields["client_secret"], "private-secret");
+        assert_eq!(fields["client_id"], q["client_id"]);
+        assert_eq!(fields["redirect_uri"], q["redirect_uri"]);
+        assert_eq!(fields["code"], "a+b");
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(Sha256::digest(fields["code_verifier"].as_bytes())),
+            q["code_challenge"]
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_callback_accepts_only_the_expected_origin_path_and_state() {
         use crate::modules::mcp_plugins::oauth::receive_loopback_callback;
         use tokio::io::AsyncReadExt;
-        let (route, port) = callback_route(OAuthService::Antigravity).unwrap();
-        assert_eq!(
-            route.redirect(port),
-            "http://localhost:51121/oauth-callback"
-        );
+        let (route, port) = callback_route(OAuthService::Claude).unwrap();
+        assert_eq!(route.redirect(port), "http://localhost:54545/callback");
         for outcome in ["code=one%2Btwo", "error=access_denied"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
@@ -562,12 +723,12 @@ mod tests {
             };
             let browser = async {
                 assert!(
-                    send("/callback?state=s&code=x".into(), host.clone())
+                    send("/wrong?state=s&code=x".into(), host.clone())
                         .await
                         .starts_with("HTTP/1.1 404")
                 );
                 assert!(
-                    send("/oauth-callback?state=s&code=x".into(), addr.to_string())
+                    send("/callback?state=s&code=x".into(), addr.to_string())
                         .await
                         .starts_with("HTTP/1.1 400")
                 );
@@ -578,12 +739,12 @@ mod tests {
                     "state=s&state=s&code=x",
                 ] {
                     assert!(
-                        send(format!("/oauth-callback?{params}"), host.clone())
+                        send(format!("/callback?{params}"), host.clone())
                             .await
                             .starts_with("HTTP/1.1 400")
                     );
                 }
-                send(format!("/oauth-callback?state=s&{outcome}"), host.clone()).await;
+                send(format!("/callback?state=s&{outcome}"), host.clone()).await;
             };
             let receive = async {
                 let (url, socket) =

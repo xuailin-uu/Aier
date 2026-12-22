@@ -178,6 +178,10 @@ struct Request {
     command: String,
     cwd: Option<PathBuf>,
     timeout_ms: Option<u64>,
+    #[serde(rename = "commandClass")]
+    _command_class: Option<super::sandbox::CommandClass>,
+    #[serde(rename = "fallbackOf")]
+    _fallback_of: Option<String>,
     description: Option<String>,
 }
 
@@ -188,6 +192,7 @@ struct Receipt {
     cwd: PathBuf,
     finished_at: chrono::DateTime<chrono::Utc>,
     exit_code: Option<i32>,
+    timeout_ms: u64,
     stdout: String,
     stderr: String,
     truncated: bool,
@@ -265,9 +270,8 @@ pub(super) async fn dispatch(
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<Value> {
     let req: Request = serde_json::from_value(arguments.clone()).map_err(|_| invalid())?;
-    let timeout = req.timeout_ms.unwrap_or(u64::from(default_seconds) * 1000);
+    let timeout = super::sandbox::command_timeout(req.timeout_ms, u64::from(default_seconds) * 1000)?;
     if req.operation != "runWindows"
-        || !(1..=60_000).contains(&timeout)
         || req.command.trim().is_empty()
         || req.command.len() > 8192
         || req.command.contains('\0')
@@ -377,8 +381,7 @@ pub(super) async fn dispatch(
             Source::Shell(command)
         };
         scope.store.verify_owner(true).await?;
-        let mut receipt = run(program, cwd, runtime, source, timeout, (scope.slots.clone(), scope.cancellation, Some(scope.store)), environment.clone()).await?;
-        super::tool_logs::archive(scope.store,&mut receipt.stdout,&mut receipt.stderr,!receipt.truncated).await;
+        let receipt = run(program, cwd, runtime, source, timeout, (scope.slots.clone(), scope.cancellation, Some(scope.store)), environment.clone()).await?;
         let output = if receipt.stderr.is_empty() {
             receipt.stdout.clone()
         } else {
@@ -395,13 +398,21 @@ pub(super) async fn dispatch(
 }
 
 // Keep the prefix in the owner even when select drops a blocked pipe reader.
-async fn read_output(mut pipe: impl AsyncRead + Unpin, data: &mut Vec<u8>) -> AppResult<bool> {
+async fn read_output(
+    mut pipe: impl AsyncRead + Unpin,
+    data: &mut Vec<u8>,
+    mut stream: Option<(&AgentJournal, &mut super::tool_logs::LogStream, &str)>,
+) -> AppResult<bool> {
     let mut truncated = false;
     let mut chunk = [0; 4096];
     loop {
         let count = pipe.read(&mut chunk).await.map_err(|_| io_failed())?;
         if count == 0 {
             return Ok(truncated);
+        }
+        if let Some((store, log, stream)) = stream.as_mut() {
+            log.push(store, stream, &chunk[..count], decode).await;
+            continue;
         }
         let keep = count.min(OUTPUT_BYTES - data.len());
         data.extend_from_slice(&chunk[..keep]);
@@ -570,6 +581,7 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
     let stdout = child.stdout.take().ok_or_else(io_failed)?;
     let stderr = child.stderr.take().ok_or_else(io_failed)?;
     let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (mut out_log, mut err_log) = (super::tool_logs::LogStream::default(), super::tool_logs::LogStream::default());
     let collect = async {
         tokio::try_join!(
             async {
@@ -577,8 +589,8 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
                 job.terminate();
                 Ok(status)
             },
-            read_output(stdout, &mut out),
-            read_output(stderr, &mut err)
+            read_output(stdout, &mut out, store.map(|store| (store, &mut out_log, "stdout"))),
+            read_output(stderr, &mut err, store.map(|store| (store, &mut err_log, "stderr")))
         )
     };
     let outcome = tokio::select! {
@@ -595,19 +607,20 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
         .await
         .map_err(|_| io_failed())?
         .map_err(|_| io_failed())?;
+    let complete = outcome.is_ok();
+    let (stdout, stderr, partial, references) = if let Some(store) = store {
+        let (stdout, out_ref, out_partial) = out_log.finish(store, "stdout", complete, decode).await;
+        let (stderr, err_ref, err_partial) = err_log.finish(store, "stderr", complete, decode).await;
+        (stdout, stderr, out_partial || err_partial, [out_ref, err_ref].into_iter().flatten().collect::<Vec<_>>())
+    } else {
+        (decode(&out), decode(&err), false, Vec::new())
+    };
     let (status, out_cut, err_cut) = match outcome {
         Ok(receipt) => receipt,
         Err(mut error) => {
-            if let Some(store) = store {
-                let (mut stdout, mut stderr) = (decode(&out), decode(&err));
-                let references =
-                    super::tool_logs::archive(store, &mut stdout, &mut stderr, false).await;
-                if !references.is_empty() {
-                    // The error carries only references. Never expose partial output here.
-                    error
-                        .message
-                        .push_str(&format!("（部分日志 {}）", json!(references)));
-                }
+            if !references.is_empty() {
+                // The error carries only references. Never expose partial output here.
+                error.message.push_str(&format!("（部分日志 {}）", json!(references)));
             }
             return Err(error);
         }
@@ -617,9 +630,10 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
         cwd,
         finished_at: chrono::Utc::now(),
         exit_code: status.code(),
-        stdout: decode(&out),
-        stderr: decode(&err),
-        truncated: out_cut || err_cut,
+        timeout_ms: timeout,
+        stdout,
+        stderr,
+        truncated: partial || out_cut || err_cut,
     })
 }
 
@@ -716,7 +730,7 @@ mod tests {
         let mut prefix = Vec::new();
         tokio::select! {
             biased;
-            _ = read_output(reader, &mut prefix) => panic!("writer still open"),
+            _ = read_output(reader, &mut prefix, None) => panic!("writer still open"),
             _ = std::future::ready(()) => {}
         }
         assert_eq!(decode(&prefix), "前缀\n");

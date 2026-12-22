@@ -11,10 +11,6 @@ import subprocess
 import sys
 import time
 
-MAX_FILE_BYTES = 2 << 20
-MAX_SNAPSHOT_BYTES = 3 << 20
-MAX_FRAME_BYTES = 6 << 20
-STAGING_MIB = 6
 
 
 def emit_log(stream, chunk, skill, logs, overflow):
@@ -100,9 +96,13 @@ def tool_mounts(scratch):
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
     service_seconds = int(sys.argv.pop())
-    if not 1 <= service_seconds <= 63:
+    # The broker has validated the bounded command timeout before starting this lease.
+    if service_seconds < 1:
         raise ValueError("service deadline")
-    manager = ["--user"] if os.geteuid() else ["-p", "DynamicUser=yes"]
+    # A system unit provides removable disk storage. A user-manager unit keeps
+    # the previous private tmpfs, so it needs no additional mount capabilities.
+    disk_staging = os.geteuid() == 0
+    manager = ["-p", "DynamicUser=yes", "-p", "PrivateTmp=yes"] if disk_staging else ["--user"]
     # Discover tools before DynamicUser loses access to the caller's home.
     bindings = tool_bindings(Path(pwd.getpwuid(os.getuid()).pw_dir))
     args = ["/usr/bin/systemd-run", *manager, "--quiet", "--pipe", "--wait",
@@ -110,6 +110,7 @@ def launch():
             *bindings,
             "-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%",
             "-p", f"RuntimeMaxSec={service_seconds}", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
+            "--setenv=TOOLS_DESKTOP_PRIVATE_DISK=" + ("1" if disk_staging else "0"),
             "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
             "-p", "SystemCallFilter=~io_uring_setup:ENOSYS", "/usr/bin/unshare", "--user",
             "--map-root-user", "--mount", "--propagation", "private",
@@ -122,16 +123,26 @@ def check_limits():
     group = Path("/sys/fs/cgroup") / relative
     if int((group / "pids.max").read_text()) > 32 or int((group / "memory.max").read_text()) > 256 << 20:
         raise ValueError("cgroup")
-    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", f"size={STAGING_MIB}m,nr_inodes=256,nodev,nosuid",
-                    "tmpfs", "/tmp"], check=True)
-    quota = os.statvfs("/tmp")
-    if quota.f_blocks * quota.f_frsize > STAGING_MIB << 20 or quota.f_files > 256:
-        raise ValueError("tmpfs")
+    # systemd owns the disk-backed PrivateTmp and removes it when this unit stops.
+    # Only immutable staged mounts use it. Every writable sandbox backing stays
+    # on the supervisor's accounted tmpfs, including scratch and output collection.
+    if os.environ.get("TOOLS_DESKTOP_PRIVATE_DISK") == "1":
+        if not any(line.split()[4] == "/tmp" for line in Path("/proc/self/mountinfo").read_text().splitlines()):
+            raise ValueError("private staging unavailable")
+    else:
+        subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "nodev,nosuid",
+                        "tmpfs", "/tmp"], check=True)
+    transaction = Path("/tmp/transaction")
+    transaction.mkdir(mode=0o700)
+    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", "nodev,nosuid",
+                    "tmpfs", str(transaction)], check=True)
 
 
 def relative_path(value):
     parts = value.split("/")
-    if not value or len(parts) > 16 or any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+    if not value or len(os.fsencode(value)) + len("/tmp/transaction/external/") >= 4096 or any(
+        p in ("", ".", "..") or "\\" in p or ":" in p for p in parts
+    ):
         raise ValueError("path")
     return Path(*parts)
 
@@ -151,33 +162,75 @@ def drive_mounts():
     return mounts
 
 
+def stage_originals(images, inputs):
+    if not images:
+        return
+    directory = inputs / "images"
+    directory.mkdir()
+    # Separate from the writable project snapshot. The existing service memory
+    # cgroup covers both this transient mount and the command process.
+    page = os.sysconf("SC_PAGE_SIZE")
+    required = sum((size + page - 1) // page * page for _, size in images)
+    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", f"size={required},nodev,nosuid,noexec",
+                    "tmpfs", str(directory)], check=True)
+    for name, size in images:
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:png|jpg|gif|webp)", name) or size <= 0:
+            raise ValueError("image")
+        with (directory / name).open("xb") as output:
+            while size:
+                chunk = sys.stdin.buffer.read(min(size, 65536))
+                if not chunk:
+                    raise ValueError("missing image bytes")
+                output.write(chunk)
+                size -= len(chunk)
+    subprocess.run(["/usr/bin/mount", "-o", "remount,ro,nodev,nosuid,noexec", "tmpfs", str(directory)], check=True)
+
+
 def command(request):
-    work, inputs = Path("/tmp/work"), Path("/tmp/inputs")
+    transaction = Path("/tmp/transaction")
+    work, inputs = transaction / "work", transaction / "inputs"
     work.mkdir()
     inputs.mkdir()
+    stage_originals(request.get("originals"), inputs)
     (inputs / "project-files.json").write_text(json.dumps(request.get("catalog", {}), ensure_ascii=False), encoding="utf-8")
     helper = inputs / "drive_files.py"
     helper.write_text(sys.argv[1], encoding="utf-8")
     helper.chmod(0o555)
-    project = Path("/tmp/project")
-    project.mkdir()
-    roots = {"work": work, "project": project}
-
-    if request.get("external"):
-        roots["external"] = Path("/tmp/external")
-        roots["external"].mkdir()
+    roots = {"work": work}
+    project_readonly = request.get("verify") or not request.get("projectWritable", request.get("project"))
+    external_readonly = request.get("verify") or not request.get("externalWritable")
+    for name, readonly in (("project", project_readonly), ("external", external_readonly)):
+        if name == "project" or request.get("external"):
+            path = (Path("/tmp") if readonly else transaction) / name
+            path.mkdir()
+            roots[name] = path
+    project = roots["project"]
 
     def local_path(virtual):
         root, name = virtual.removeprefix("/").split("/", 1)
         return roots[root] / relative_path(name)
 
+    staged = set(request["files"])
     for virtual, encoded in request["files"].items():
         path = local_path(virtual)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(base64.b64decode(encoded, validate=True))
+    for virtual, size in request.get("snapshotFiles", ()):
+        if virtual in staged or not isinstance(size, int) or size < 0:
+            raise ValueError("snapshot frame")
+        staged.add(virtual)
+        path = local_path(virtual)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as output:
+            while size:
+                chunk = sys.stdin.buffer.read(min(size, 65536))
+                if not chunk:
+                    raise ValueError("incomplete snapshot")
+                output.write(chunk)
+                size -= len(chunk)
     for virtual, mode in sorted(request.get("layout", {}).items(), key=lambda item: -item[0].count("/")):
         path = local_path(virtual)
-        if virtual not in request["files"]:
+        if virtual not in staged:
             path.mkdir(parents=True, exist_ok=True)
         path.chmod(mode & 0o777)
     # Pin original inodes through collection so unlink/create cannot reuse an inode
@@ -215,7 +268,7 @@ def command(request):
         modules = work / "skill-env" / "node_modules"
         if skill and modules.is_dir():
             skill_mount.extend(["--ro-bind", str(modules), skill["directory"] + "/node_modules"])
-    scratch = Path("/tmp/scratch")
+    scratch = transaction / "scratch"
     scratch.mkdir()
     if request["project"] and request["capture"]:
         # Dependencies and caches live only for this command. Keep them off the
@@ -239,7 +292,7 @@ def command(request):
         # hidden examples live outside both the project and the dependency mount.
         import sysconfig
         drives.extend(["--ro-bind", request["acceptancePython"], sysconfig.get_path("purelib")])
-    else:
+    elif request.get("hostDrives", True):
         for letter, source in drive_mounts().items():
             drives.extend(["--ro-bind", source, "/mnt/" + letter])
     tools = tool_mounts(scratch)
@@ -260,8 +313,8 @@ def command(request):
             "--ro-bind-try", "/usr/bin/awk", "/etc/alternatives/awk",
             "--proc", "/proc", "--remount-ro", "/proc", "--dir", "/mnt", *drives,
             "--bind" if request["capture"] else "--ro-bind", str(work), "/work", "--ro-bind", str(inputs), "/inputs",
-            "--ro-bind" if request.get("verify") or not request.get("projectWritable", request.get("project")) else "--bind", str(project), "/project",
-            *(["--ro-bind" if request.get("verify") or not request.get("externalWritable") else "--bind", str(roots["external"]), "/external"] if "external" in roots else []),
+            "--ro-bind" if project_readonly else "--bind", str(project), "/project",
+            *(["--ro-bind" if external_readonly else "--bind", str(roots["external"]), "/external"] if "external" in roots else []),
             "--bind", str(scratch), "/tmp", "--dir", "/dev", "--dev-bind", "/dev/null", "/dev/null",
             "--dev-bind", "/dev/urandom", "/dev/urandom",
             "--symlink", "/proc/self/fd", "/dev/fd", "--symlink", "/proc/self/fd/0", "/dev/stdin",
@@ -278,7 +331,7 @@ def command(request):
     elif isinstance(request["command"], dict):
         script = request["command"]
         if script["runtime"] == "node" and not Path("/run/tools-desktop-node").is_file():
-            return {"error": "ai.task_runtime_unavailable", "exitCode": None, "stdout": "",
+            return {"error": "ai.task_runtime_unavailable", "notStarted": True, "exitCode": None, "stdout": "",
                     "stderr": "Node.js is unavailable in this WSL distribution."}
         program = {"python": "/usr/bin/python3", "node": "/usr/local/bin/node", "bash": "/bin/bash"}[script["runtime"]]
         args.extend([program, "--", script["file_path"], *script["args"]])
@@ -287,7 +340,7 @@ def command(request):
     logs = {"stdout": bytearray(), "stderr": bytearray()}
     # Private pipe, not a model result. Preserve stream identity and raw UTF-8 boundaries.
     overflow = set()
-    streaming = request.get("logFrames") and request["capture"] and not (download or lookup)
+    streaming = request.get("logFrames") and not (download or lookup)
     failure = None
     until = time.monotonic() + request["timeoutMs"] / 1000
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -313,12 +366,14 @@ def command(request):
                             if streaming:
                                 emit_log(key.data, chunk, skill, logs, overflow)
                                 continue
-                            limit = (3 << 20 if download and key.data == "stdout"
-                                     else 128 * 1024 if skill else 32768)
+                            if download and key.data == "stdout":
+                                logs[key.data].extend(chunk)
+                                continue
+                            limit = 128 * 1024 if skill or lookup else 32768
                             if len(logs[key.data]) + len(chunk) > limit:
                                 logs[key.data].extend(chunk[:limit - len(logs[key.data])])
-                                failure = "ai.task_shell_output_limit"
-                                break
+                                overflow.add(key.data)
+                                continue
                             logs[key.data].extend(chunk)
             if not failure:
                 try:
@@ -332,6 +387,8 @@ def command(request):
     if download or lookup:
         if failure or child.returncode != 0:
             return {"error": failure or "ai.task_shell_failed"}
+        if "stdout" in overflow:
+            return {"error": "ai.task_shell_protocol_error"}
         return json.loads(logs["stdout"])
     output_files = []
     if skill and not failure and child.returncode == 0:
@@ -350,7 +407,6 @@ def command(request):
     if not failure and child.returncode == 0 and request["capture"]:
         # The PID namespace is gone before exporting the inert tree.
         try:
-            total = 0
             for root in roots.values():
                 for path in root.rglob("*"):
                     meta = path.lstat()
@@ -361,12 +417,22 @@ def command(request):
                     if stat.S_ISDIR(meta.st_mode):
                         layout[name] = stat.S_IMODE(meta.st_mode)
                         continue
-                    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > MAX_FILE_BYTES:
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
                         raise ValueError("file")
-                    total += meta.st_size
-                    if len(files) >= 128 or total > MAX_SNAPSHOT_BYTES:
-                        raise ValueError("quota")
-                    files[name] = base64.b64encode(path.read_bytes()).decode("ascii")
+                    if request.get("fileFrames"):
+                        with path.open("rb") as source:
+                            print(json.dumps({"file": name, "bytes": meta.st_size}), flush=True)
+                            size = meta.st_size
+                            while size:
+                                chunk = source.read(min(size, 65536))
+                                if not chunk:
+                                    # The host must treat an incomplete binary frame as a lost receipt.
+                                    sys.exit(1)
+                                sys.stdout.buffer.write(chunk)
+                                size -= len(chunk)
+                            sys.stdout.buffer.flush()
+                    else:
+                        files[name] = base64.b64encode(path.read_bytes()).decode("ascii")
                     if stat.S_IMODE(meta.st_mode) != 0o644:
                         layout[name] = stat.S_IMODE(meta.st_mode)
         except (OSError, ValueError):
@@ -379,10 +445,10 @@ def command(request):
             fd = os.open(manifest, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
             with os.fdopen(fd, "rb") as source:
                 meta = os.fstat(source.fileno())
-                if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > 128 * 1024:
+                if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
                     raise ValueError("manifest")
-                operations = json.loads(source.read(128 * 1024 + 1))
-                if not isinstance(operations, list) or len(operations) > 128 or any(
+                operations = json.loads(source.read())
+                if not isinstance(operations, list) or any(
                     not isinstance(op, dict) or op.get("operation") not in ("copy", "move", "delete")
                     or set(op) != ({"operation", "path"} if op["operation"] == "delete" else {"operation", "from", "path"})
                     or any(not isinstance(value, str) for value in op.values()) for op in operations
@@ -393,7 +459,8 @@ def command(request):
     for _, fd in origins.values():
         os.close(fd)
     return {"operations": operations, "outputFiles": output_files, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
-            "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace")}
+            "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace"),
+            "logTruncated": bool(overflow) and not streaming}
 
 
 def preflight(request):
@@ -403,7 +470,8 @@ def preflight(request):
             return "ai.task_runtime_unavailable", "Required WSL executable unavailable: " + entry
     files = request["files"].values()
     skill_files = (request.get("skill") or {}).get("files", {}).values()
-    required = sum(len(data.rstrip("=")) * 6 // 8 for data in (*files, *skill_files))
+    required = (sum(len(data.rstrip("=")) * 6 // 8 for data in (*files, *skill_files))
+                + sum(size for _, size in request.get("snapshotFiles", ())))
     disk = os.statvfs("/tmp")
     if required > disk.f_bavail * disk.f_frsize:
         return "ai.task_disk_full", "ENOSPC: not enough space to stage the requested files"
@@ -415,12 +483,13 @@ def main():
         launch()
     try:
         check_limits()
-        raw = sys.stdin.buffer.readline(MAX_FRAME_BYTES)
+        raw = sys.stdin.buffer.readline()
         if not raw.endswith(b"\n"):
             raise ValueError("request")
         request = json.loads(raw)
         problem = preflight(request)
-        receipt = {"error": problem[0], "exitCode": None, "stdout": "", "stderr": problem[1]} if problem else command(request)
+        receipt = {"error": problem[0], "notStarted": True, "exitCode": None, "stdout": "",
+                   "stderr": problem[1]} if problem else command(request)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         receipt = {"error": "ai.task_shell_unavailable", "exitCode": None, "stdout": "",
                    "stderr": "WSL task isolation or its required tools are unavailable.", "artifacts": []}

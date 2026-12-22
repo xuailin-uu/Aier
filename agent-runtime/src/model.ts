@@ -1,9 +1,11 @@
 import { googleBody, googleStream } from "./antigravity.js";
+import { textCost } from "./context-usage.js";
 import { attachRequestData } from "./input-files.js";
 import type { Agent as HttpAgent } from "undici";
 import { ChatOpenAICompletions, ChatOpenAIResponses, type OpenAIClient } from "@langchain/openai";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { BaseCallbackHandler, type HandleLLMNewTokenCallbackFields, type NewTokenIndices } from "@langchain/core/callbacks/base";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, AIMessageChunk } from "@langchain/core/messages";
 import { AgentFailure, errorCode, isControlFailure, type Configuration, type OutputPolicy, type RunControl } from "./protocol.js";
 
@@ -27,13 +29,18 @@ function sanitizeTrace(value: unknown): unknown {
     return { ...block, data: "[image omitted]" };
   }
   return Object.fromEntries(Object.entries(block)
-    .filter(([key]) => key !== "reasoning_content")
+    .filter(([key]) => !["reasoning_content", "reasoning_details", "thoughtSignature", "inlineData", "encrypted_content"].includes(key))
     .map(([key, item]) => [key, sanitizeTrace(item)]));
 }
 
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
+  beginAttempt(step: number) {
+    this.step = step;
+    // Retry and side-effect guards compare lifetime counts across attempts.
+    if (!this.visible) this.textBytes = 0;
+  }
   private readonly imageIds = new Set<string>();
   private readonly rejectedImages = new Set<string>();
   imageFailure?: AgentFailure;
@@ -43,6 +50,7 @@ export class ModelStream extends BaseCallbackHandler {
   guardDispatch = false;
   get imageCount() { return this.imageIds.size; }
   get receivedBytes(): number { return this.providerBytes; }
+  onStreamProgress?: () => void;
   requestSignal: AbortSignal | undefined;
   measureContext?: (body: Record<string, unknown>) => Promise<void>;
   onUsageChunk?: (input: number, output: number) => Promise<void>;
@@ -61,7 +69,6 @@ export class ModelStream extends BaseCallbackHandler {
     return attachRequestData(body, this.control);
   }
   async restoreVisibleText(text: string) {
-    if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw new AgentFailure("ai.response_too_large");
     if (!this.visible) return;
     this.textBytes = Buffer.byteLength(text);
     this.lastTextStep = text ? this.step : 0;
@@ -73,6 +80,7 @@ export class ModelStream extends BaseCallbackHandler {
   async providerActivity(id: unknown, name: "web_search" | "code_interpreter" | "image_generation", status: "running" | "completed" | "failed" | "interrupted",
     search?: { input?: unknown; results?: unknown; inputDelta?: string }) {
     if (this.visible && typeof id === "string" && id.length > 0 && id.length <= 128) {
+      this.onStreamProgress?.();
       await this.control.emit({ type: "providerActivity", id, name, status, search });
     }
   }
@@ -139,6 +147,7 @@ export class ModelStream extends BaseCallbackHandler {
   async handleLLMNewToken(token: string, _idx: NewTokenIndices, _run: string,
     _parent?: string, _tags?: string[], fields?: HandleLLMNewTokenCallbackFields) {
     this.control.abort.signal.throwIfAborted();
+    this.onStreamProgress?.();
     const chunk = fields?.chunk;
     const message = chunk && "message" in chunk ? chunk.message : undefined;
     if (this.onUsageChunk && AIMessageChunk.isInstance(message) && message.usage_metadata) {
@@ -155,10 +164,14 @@ export class ModelStream extends BaseCallbackHandler {
     const text = message ? message.text : token;
     const delta = text && this.lastTextStep && this.lastTextStep !== this.step ? "\n\n" + text : text;
     if (!this.suppressText) this.textBytes += Buffer.byteLength(delta);
-    if (this.providerBytes > 8 * 1024 * 1024 || this.textBytes > 2 * 1024 * 1024) {
-      throw new AgentFailure("ai.response_too_large");
-    }
     await this.control.emit({ type: "activity" });
+    if (this.visible && !this.suppressText && message) {
+      const raw = message.additional_kwargs.reasoning_content;
+      const thought = typeof raw === "string" ? raw : Array.isArray(content)
+        ? content.map(part => part.type === "reasoning" && "reasoning" in part && typeof part.reasoning === "string"
+          ? part.reasoning : part.type === "thinking" && "thinking" in part && typeof part.thinking === "string" ? part.thinking : "").join("") : "";
+      if (thought) await this.control.emit({ type: "reasoning", text: thought });
+    }
     if (delta && this.visible && !this.suppressText) {
       this.lastTextStep = this.step;
       await this.control.emit({ type: "delta", text: delta });
@@ -323,9 +336,77 @@ type DeepSeekOptions = OpenAIClient.RequestOptions & {
   [assistantHistory]?: AIMessage[];
 };
 
+// Some compatible gateways embed an initial <think> block in the content
+// stream. Only recognize it at the beginning, never inside a code example.
+class ReasoningChatModel extends ChatOpenAICompletions {
+  override getNumTokens(content: Parameters<ChatOpenAICompletions["getNumTokens"]>[0]) {
+    // The SDK estimates even after streaming. Its BPE merge is quadratic on long unbroken runs.
+    // This changes only local estimates, never the transmitted content or provider usage.
+    if (typeof content === "string" && content.length > 4096) {
+      let run = 0;
+      for (const char of content) {
+        run = /\s/u.test(char) ? 0 : run + 1;
+        if (run >= 4096) return Promise.resolve(textCost(content));
+      }
+    }
+    return super.getNumTokens(content);
+  }
+  private phase: "start" | "thinking" | "answer" = "start";
+  private pending = "";
+
+  override async *_streamResponseChunks(...args: Parameters<ChatOpenAICompletions["_streamResponseChunks"]>) {
+    this.phase = "start";
+    this.pending = "";
+    yield* super._streamResponseChunks(...args);
+  }
+
+  protected override _convertCompletionsDeltaToBaseMessageChunk(
+    delta: Record<string, unknown>, raw: OpenAIClient.Chat.Completions.ChatCompletionChunk,
+    role?: OpenAIClient.Chat.ChatCompletionRole,
+  ) {
+    const next = { ...delta };
+    const field = [delta.reasoning_content, delta.reasoning, delta.thinking, delta.reasoning_text]
+      .find(value => typeof value === "string" && value.length);
+    if (field) next.reasoning_content = field;
+    else if (Array.isArray(delta.reasoning_details)) {
+      next.reasoning_content = delta.reasoning_details.map(item => typeof item?.text === "string" ? item.text : "").join("");
+    }
+    if (this.phase !== "answer" && /minimax|qwen|glm|deepseek/i.test(this.model)) {
+      let part = this.pending + (typeof delta.content === "string" ? delta.content : "");
+      this.pending = "";
+      if (this.phase === "start") {
+        if (part.startsWith("<think>")) {
+          this.phase = "thinking";
+          part = part.slice(7);
+        } else if ("<think>".startsWith(part) && !raw.choices[0]?.finish_reason) {
+          this.pending = part;
+          part = "";
+        } else this.phase = "answer";
+      }
+      if (this.phase === "thinking") {
+        const end = part.indexOf("</think>");
+        if (end >= 0) this.phase = "answer";
+        else {
+          for (let n = Math.min(7, part.length); n > 0; n--) {
+            if ("</think>".startsWith(part.slice(-n))) {
+              this.pending = part.slice(-n);
+              part = part.slice(0, -n);
+              break;
+            }
+          }
+        }
+        next.reasoning_content = end < 0 ? part : part.slice(0, end);
+        part = end < 0 ? "" : part.slice(end + 8);
+      }
+      if (typeof delta.content === "string" || part) next.content = part;
+    }
+    return super._convertCompletionsDeltaToBaseMessageChunk(next, raw, role ?? "assistant");
+  }
+}
+
 // LangChain chooses the token field by model name. A compatible gateway can
 // explicitly require max_completion_tokens even for a custom deployment ID.
-class CompletionLimitModel extends ChatOpenAICompletions {
+class CompletionLimitModel extends ReasoningChatModel {
   override invocationParams(options?: Parameters<ChatOpenAICompletions["invocationParams"]>[0]) {
     const params = super.invocationParams(options);
     if (params.max_tokens !== undefined) {
@@ -336,7 +417,7 @@ class CompletionLimitModel extends ChatOpenAICompletions {
   }
 }
 
-class DeepSeekChatModel extends ChatOpenAICompletions {
+class DeepSeekChatModel extends ReasoningChatModel {
   override async *_streamResponseChunks(...args: Parameters<ChatOpenAICompletions["_streamResponseChunks"]>) {
     const [messages, options, manager] = args;
     const scoped = { ...options, [assistantHistory]: messages.filter(AIMessage.isInstance) };
@@ -368,21 +449,23 @@ export function isDeepSeekChat(config: Configuration) {
 
 const limitKeys = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
 
-export function modelOutputBudget(config: Configuration) {
+export function summaryOutputBudget(contextLimit: number) {
+  return Math.min(4096, Math.max(1, Math.floor(contextLimit / 4)));
+}
+
+function configuredOutputLimit(config: Configuration) {
   const values = limitKeys.map(key => config.parameters[key]).filter(value => value !== undefined);
-  const [configured] = values;
-  if (values.some(value => value !== configured) || (configured !== undefined &&
+  const [aliasLimit] = values;
+  const generation = config.format === "gemini" ? config.parameters.generationConfig : undefined;
+  // The Gemini converter merges the native generation settings after the aliases.
+  const nativeLimit = generation && typeof generation === "object" && "maxOutputTokens" in generation
+    ? generation.maxOutputTokens : undefined;
+  const configured = nativeLimit === undefined ? aliasLimit : nativeLimit;
+  if (values.some(value => value !== aliasLimit) || (configured !== undefined &&
     (typeof configured !== "number" || !Number.isSafeInteger(configured) || configured < 1))) {
     throw new AgentFailure("ai.agent_invalid_request");
   }
-  // The estimate is local to context management. Only Messages requires
-  // an explicit protocol fallback. Internal summaries have their own budget.
-  const summary = Math.min(4096, Math.max(1, Math.floor(config.contextLimit / 4)));
-  const initial = configured ?? (config.format === "anthropicMessages" ? Math.min(4096, config.contextLimit) : undefined);
-  const reserve = initial ?? (isDeepSeekChat(config) ? Math.min(32768, Math.floor(config.contextLimit / 4)) : summary);
-  const source: OutputPolicy["source"] = configured !== undefined ? "request"
-    : initial === undefined ? "provider_default" : "protocol_default";
-  return { initial, reserve, summary, source };
+  return configured;
 }
 
 export function createModel(config: Configuration, stream: ModelStream, systemPrompt: string,
@@ -391,7 +474,19 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
   const params = { ...config.parameters };
   const deepSeek = isDeepSeekChat(config);
   const completionLimit = params.max_completion_tokens !== undefined;
-  const { reserve: output, initial } = modelOutputBudget(config);
+  const initial = configuredOutputLimit(config);
+  const budgeted = <Model extends BaseChatModel>(model: Model) => {
+    const profiled = config.contextFromModelProfile ? model.profile?.maxInputTokens : undefined;
+    const contextLimit = profiled !== undefined && Number.isSafeInteger(profiled) && profiled > 0
+      ? profiled : config.contextLimit;
+    const output = initial ?? (deepSeek ? Math.min(32768, Math.floor(contextLimit / 4))
+      : summaryOutputBudget(contextLimit));
+    return { model, contextLimit, output };
+  };
+  const outputPolicy: Pick<OutputPolicy, "limit" | "source"> = {
+    limit: initial,
+    source: initial === undefined ? "provider_default" : "request",
+  };
   for (const key of ["model", "messages", "input", "stream", "stream_options", "tools", ...limitKeys]) delete params[key];
   const common = { model: config.model, apiKey: config.apiKey, streaming: true, streamUsage: true,
     maxRetries: 0, maxConcurrency: 1, ...(initial === undefined ? {} : { maxTokens: initial }), callbacks: [stream] };
@@ -402,6 +497,20 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     if (config.format === "anthropicMessages") {
       const suffix = new URL(url).pathname.endsWith("/messages/count_tokens") ? "/messages/count_tokens" : "/messages";
       url = baseURL + suffix;
+    }
+    if (config.format === "gemini") {
+      const id = config.model.replace(/^models\//, "");
+      if (config.oauth || !id || /[\\/?#%]/.test(id) || id === "." || id === ".." || typeof init?.body !== "string") {
+        throw new AgentFailure("ai.agent_invalid_request");
+      }
+      const base = baseURL === "https://generativelanguage.googleapis.com" ? baseURL + "/v1beta" : baseURL;
+      url = base + "/models/" + encodeURIComponent(id) + ":streamGenerateContent?alt=sse";
+      const headers = new Headers(init.headers);
+      headers.delete("authorization");
+      headers.delete("content-length");
+      headers.set("x-goog-api-key", config.apiKey);
+      const { request } = googleBody(JSON.parse(init.body), null, signatures);
+      init = { ...init, headers, body: JSON.stringify(request) };
     }
     if (config.oauth) {
       const { service, project } = config.oauth;
@@ -427,7 +536,10 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
         headers.set("x-grok-model-override", body.model);
       }
       if (service === "claude") headers.append("anthropic-beta", "oauth-2025-04-20");
-      if (service === "antigravity") url = baseURL + ":streamGenerateContent?alt=sse";
+      if (service === "antigravity") {
+        if (!project?.trim()) throw new AgentFailure("ai.agent_invalid_request");
+        url = baseURL + ":streamGenerateContent?alt=sse";
+      }
       const encoded = service === "antigravity" ? googleBody(body, project, signatures) : body;
       headers.set("authorization", "Bearer " + await stream.oauthAccess(config.apiKey));
       init = { ...init, headers, body: JSON.stringify(encoded) };
@@ -462,20 +574,34 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
       throw new AgentFailure("ai.request_rejected");
     }
     if (!response.ok) stream.retryAfter = response.headers.get("retry-after");
-    return config.oauth?.service === "antigravity" && response.ok ? googleStream(response, config.model, signatures) : response;
+    return (config.format === "gemini" || config.oauth?.service === "antigravity") && response.ok
+      ? googleStream(response, config.model, signatures, config.format === "gemini") : response;
   };
   const client = { baseURL, timeout, maxRetries: 0, fetch: transport };
   if (config.format === "anthropicMessages") {
-    return { output, model: new AgentAnthropicModel({ ...common, anthropicApiUrl: baseURL, invocationKwargs: params,
-      clientOptions: { ...client, defaultHeaders: { Authorization: "Bearer " + config.apiKey } } }, stream) };
+    const model = new AgentAnthropicModel({ ...common, anthropicApiUrl: baseURL, invocationKwargs: params,
+      clientOptions: { ...client, defaultHeaders: { Authorization: "Bearer " + config.apiKey } } }, stream);
+    const selected = budgeted(model);
+    if (initial === undefined && model.maxTokens > selected.contextLimit - 4096) {
+      // A narrowed window can be smaller than the SDK's model-specific default.
+      // Preserve the compatibility value instead of taking over the input window.
+      model.maxTokens = Math.min(model.maxTokens, 4096, selected.contextLimit);
+    }
+    return {
+      ...selected, output: model.maxTokens,
+      outputPolicy: {
+        limit: model.maxTokens,
+        source: initial === undefined ? "protocol_default" as const : "request" as const,
+      },
+    };
   }
   const options = { ...common, timeout, configuration: client, modelKwargs: params };
   if (config.format === "responses") {
     const extra = params.instructions;
     if (extra != null && typeof extra !== "string") throw new AgentFailure("ai.agent_invalid_request");
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
-    return { output, model: new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream, hostedTools) };
+    return { ...budgeted(new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream, hostedTools)), outputPolicy };
   }
-  return { output, model: deepSeek ? new DeepSeekChatModel(options)
-    : completionLimit ? new CompletionLimitModel(options) : new ChatOpenAICompletions(options) };
+  return { ...budgeted(deepSeek ? new DeepSeekChatModel(options)
+    : completionLimit ? new CompletionLimitModel(options) : new ReasoningChatModel(options)), outputPolicy };
 }

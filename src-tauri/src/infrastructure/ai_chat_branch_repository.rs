@@ -78,7 +78,6 @@ impl ChatBranchRepository<'_> {
         target: &str,
         cutoff: i64,
         attachments: &[BranchAttachment],
-        limit: i64,
         title_limit: usize,
     ) -> AppResult<()> {
         let mut tx = self
@@ -92,16 +91,6 @@ impl ChatBranchRepository<'_> {
             .await
             .app_error("ai.chat_read_failed", "无法读取原会话")?
             .ok_or_else(|| AppErrorDto::new("ai.chat_not_found", "原会话不存在"))?;
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_chat_conversations")
-            .fetch_one(&mut *tx)
-            .await
-            .app_error("ai.chat_read_failed", "无法读取会话数量")?;
-        if count >= limit {
-            return Err(AppErrorDto::new(
-                "ai.chat_conversation_limit",
-                "会话数量已达到上限",
-            ));
-        }
         let titles: Vec<String> =
             sqlx::query_scalar("SELECT title FROM ai_chat_conversations WHERE group_id IS ?")
                 .bind(original.get::<Option<String>, _>("group_id"))
@@ -187,6 +176,63 @@ impl ChatBranchRepository<'_> {
             SELECT ?,summary,through_sequence,source_message_count,model_config_id,created_at,updated_at
             FROM ai_chat_context_summaries WHERE conversation_id=? AND through_sequence<=?")
             .bind(target).bind(source).bind(cutoff).execute(&mut *tx).await.app_error("ai.chat_write_failed", "无法复制会话摘要")?;
+        // A branch owns immutable receipts, never the source worker, grants,
+        // operations, checkpoint cursor or billing records. Only copy the selected prefix.
+        let snapshots: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT r.task_id, a.id, u.id,
+                    COALESCE((SELECT sum(length(CAST(content AS BLOB))+length(CAST(call_id AS BLOB))+256)
+                              FROM ai_agent_evidence WHERE task_id=r.task_id),0)
+             FROM ai_chat_messages old JOIN ai_agent_runs r ON r.task_id=old.agent_task_id
+               AND r.thread_id=old.conversation_id AND r.assistant_id=old.id
+             JOIN ai_chat_messages question ON question.id=r.user_id AND question.conversation_id=r.thread_id
+             JOIN ai_chat_messages a ON a.conversation_id=?1 AND a.sequence=old.sequence
+             JOIN ai_chat_messages u ON u.conversation_id=?1 AND u.sequence=question.sequence
+             WHERE old.conversation_id=?2 AND old.sequence<=?3 AND old.role='assistant'")
+            .bind(target).bind(source).bind(cutoff).fetch_all(&mut *tx).await
+            .app_error("ai.chat_read_failed","无法读取分支证据")?;
+        for (old, assistant, user, bytes) in snapshots {
+            let task = Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO ai_agent_runs(task_id,thread_id,assistant_id,user_id,options)
+                         VALUES(?,?,?,?,'{}')",
+            )
+            .bind(&task)
+            .bind(target)
+            .bind(&assistant)
+            .bind(user)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.chat_write_failed", "无法保存分支证据归属")?;
+            if bytes > 0 {
+                let journal = super::ai_agent_repository::AgentJournal::new(self.0, target, &task);
+                // reserve_bytes already adds the first row's overhead.
+                journal
+                    .reserve_bytes(&mut tx, (bytes - 256) as usize)
+                    .await?;
+                sqlx::query(
+                    "INSERT INTO ai_agent_evidence(task_id,call_id,content)
+                             SELECT ?,call_id,content FROM ai_agent_evidence WHERE task_id=?",
+                )
+                .bind(&task)
+                .bind(&old)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.chat_write_failed", "无法复制分支证据")?;
+                sqlx::query("UPDATE ai_chat_context_summaries SET summary=replace(summary,?,?) WHERE conversation_id=?")
+                    .bind(&old).bind(&task).bind(target).execute(&mut *tx).await
+                    .app_error("ai.chat_write_failed","无法关联分支摘要证据")?;
+            }
+            sqlx::query("UPDATE ai_chat_messages SET agent_task_id=?1,tool_calls_json=replace(tool_calls_json,?2,?1)
+                         WHERE id=?3 AND conversation_id=?4")
+                .bind(&task).bind(&old).bind(&assistant).bind(target).execute(&mut *tx).await
+                .app_error("ai.chat_write_failed","无法关联分支工具记录")?;
+            sqlx::query("UPDATE ai_chat_messages SET (input_tokens,output_tokens)=
+                         (SELECT input_tokens,output_tokens FROM ai_agent_model_usage WHERE task_id=? AND is_summary=0
+                          AND outcome='completed' ORDER BY step DESC LIMIT 1)
+                         WHERE id=? AND input_tokens IS NULL AND output_tokens IS NULL AND context_breakdown_json IS NULL")
+                .bind(&old).bind(&assistant).execute(&mut *tx).await
+                .app_error("ai.chat_write_failed","无法复制分支上下文用量")?;
+        }
         tx.commit()
             .await
             .app_error("ai.chat_write_failed", "无法保存分支聊天")

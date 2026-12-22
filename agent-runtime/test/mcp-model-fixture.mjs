@@ -2,13 +2,16 @@
 import { provider, sse } from "./fixture.mjs";
 
 const server = await provider(({body}) => {
-  const remote = body.tools.filter(def => def.function.name.startsWith("mcp__"));
+  const tools = body.tools ?? [];
+  if (!tools.length) return sse("chatCompletions", {text: "fixture readiness"});
+  const remote = tools.filter(def => def.function.name.startsWith("mcp__"));
   const results = body.messages.filter(m => m.role === "tool");
   if (!results.length) {
     const calls = remote.map(({function: tool}, index) =>
       ({id: "probe-" + index, name: tool.name, args: {value: 21}}));
     if (body.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("/project/source.txt"))) {
-      calls.unshift({id: "project-file", name: "execute", args: {command: "cat /project/source.txt"}});
+      const name = tools.some(def => def.function.name === "bash") ? "bash" : "execute";
+      calls.unshift({id: "project-file", name, args: {command: "cat /project/source.txt"}});
     }
     return sse("chatCompletions", {calls});
   }

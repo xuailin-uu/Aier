@@ -4,33 +4,40 @@ import { toast } from "sonner";
 import {
   ConfirmDialog,
   ElementButton as Button,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   SettingsGroup,
   SettingsRow,
   Switch,
   TextEntryDialog,
   showSaveSuccessToast,
 } from "../../components/ui";
-import { commands, type AiMemoryChange, type AiMemoryEntry } from "../../lib/ipc/bindings";
+import { commands, type AiMemoryChange, type AiMemoryEntry, type AiMemoryScope } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
 import { memoryPreferencesChanged } from "../../stores/chat-preferences";
 
 const pageSize = 10;
 const memoryKey = ["ai", "memories"] as const;
-const sourceName: Record<string, string> = {
-  explicit: "明确要求", correction: "首次纠正", confirmed: "多次纠正", hint: "待核实",
+const categoryName: Record<string, string> = {
+  user: "用户背景与偏好",
+  feedback: "反馈和纠正",
+  project: "项目背景与决策",
+  reference: "外部资料位置",
 };
-const stateName: Record<string, string> = { candidate: "候选", active: "生效中", archived: "已归档" };
 
 export function MemorySettings() {
   const [page, setPage] = useState(0);
+  const [scope, setScope] = useState<AiMemoryScope | "all">("all");
   const [editor, setEditor] = useState<AiMemoryEntry | null>(null);
   const [removing, setRemoving] = useState<AiMemoryEntry | null>(null);
   const [expanded, setExpanded] = useState(false);
   const client = useQueryClient();
   const query = useQuery({
-    queryKey: [...memoryKey, page],
-    queryFn: () => commandData(commands.listAiMemories(page * pageSize)),
-    refetchInterval: (q) => q.state.data?.pending ? 5000 : false,
+    queryKey: [...memoryKey, scope, page],
+    queryFn: () => commandData(commands.listAiMemories(page * pageSize, scope === "all" ? null : scope)),
     retry: false,
   });
   const change = useMutation({
@@ -40,13 +47,12 @@ export function MemorySettings() {
       if (request.action === "forget") {
         if (page && query.data?.entries.length === 1) setPage(page - 1);
         toast.success("已忘记");
-      } else if (request.action === "retry") {
-        toast.info("已重新安排判断");
       } else {
         showSaveSuccessToast("记忆设置已保存");
       }
       setEditor(null);
       setRemoving(null);
+      if (request.action === "configure") setPage(0);
       await client.invalidateQueries({ queryKey: memoryKey });
     },
     onError: (error) => {
@@ -69,27 +75,35 @@ export function MemorySettings() {
             <Switch aria-label="自动判断并保存" checked={data.contribute} disabled={busy}
               onCheckedChange={(contribute) => change.mutate({ action: "configure", recall: data.recall, contribute })} />
           </SettingsRow>
-          <SettingsRow title={`本机记忆（${data.total}）`}
-            description={`待判断 ${data.pending} · 失败 ${data.failed} · 后台请求 ${data.requests} · 已报告输入 ${data.inputTokens} / 输出 ${data.outputTokens} Tokens`}>
-            {data.failed > 0 && <Button className="settings-action" size="small" disabled={!data.contribute || busy} onClick={() => change.mutate({ action: "retry" })}>重试</Button>}
+          <SettingsRow title={`本机记忆（${data.total}）`}>
             <Button className="settings-action" size="small" disabled={query.isFetching} onClick={() => void query.refetch()}>刷新</Button>
             <Button className="settings-action" size="small" onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : "管理记忆"}</Button>
           </SettingsRow>
-          {expanded && !data.total && <SettingsRow title="暂无自动记忆" description="原有的项目指令和本机偏好仍由原文件管理。">{null}</SettingsRow>}
+          {expanded && <SettingsRow title="记忆范围">
+            <Select value={scope} onValueChange={(value) => {
+              if (value === "all" || value === "global" || value === "project") {
+                setScope(value);
+                setPage(0);
+              }
+            }}>
+              <SelectTrigger aria-label="记忆范围"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部</SelectItem>
+                <SelectItem value="global">全局</SelectItem>
+                <SelectItem value="project">项目</SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingsRow>}
+          {expanded && !data.total && <SettingsRow title="暂无长期记忆" description="已保存的全局和项目记忆会出现在这里。">{null}</SettingsRow>}
           {expanded && data.entries.map((entry) => (
             <SettingsRow key={entry.id} title={entry.topic} description={
               <>
                 {entry.rule}<br />
-                {[entry.project ?? "个人", stateName[entry.state], sourceName[entry.kind],
-                  entry.origin && ("来源 · " + entry.origin), `依据 ${entry.evidence} 条`, `采用 ${entry.uses} 次`,
-                  entry.expires && ("到期 " + new Date(entry.expires).toLocaleDateString())].filter(Boolean).join(" · ")}
+                {entry.project ? `项目 · ${entry.project}` : "全局"} · {categoryName[entry.kind]}
               </>
             }>
-              <Button className="settings-action" size="small" disabled={busy} onClick={() => change.mutate({ action: "lock", ...update(entry), locked: !entry.locked })}>
-                {entry.locked ? "解锁" : "锁定"}
-              </Button>
               <Button className="settings-action settings-action--edit" size="small" disabled={busy} onClick={() => setEditor(entry)}>编辑</Button>
-              <Button className="settings-action settings-action--delete" size="small" disabled={busy} onClick={() => setRemoving(entry)}>忘记</Button>
+              <Button className="settings-action settings-action--delete" size="small" disabled={busy} onClick={() => setRemoving(entry)}>删除</Button>
             </SettingsRow>
           ))}
           {expanded && (page > 0 || data.total > pageSize) && (

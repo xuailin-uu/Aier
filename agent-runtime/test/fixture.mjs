@@ -14,7 +14,8 @@ export const toolDef = name => ({ name, description: "Read fixture value", input
   type: "object", properties: { value: { type: "number" } }, required: ["value"], additionalProperties: false } });
 export const config = (baseUrl, options = {}) => ({ model: "fixture-model", apiKey: "test-secret", baseUrl,
   format: "chatCompletions", parameters: { temperature: 0.2, max_tokens: 128 }, contextLimit: 16000,
-  messages: [{ role: "user", content: "Query the fixture." }], ...options });
+  // Most existing fixtures pin the previous wire contract. New contract tests omit this field.
+  toolProtocol: "legacy", messages: [{ role: "user", content: "Query the fixture." }], ...options });
 
 export async function provider(respond) {
   const requests = [];

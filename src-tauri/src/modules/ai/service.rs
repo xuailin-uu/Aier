@@ -21,7 +21,7 @@ use crate::infrastructure::ai_repository::{AiModelInput, AiProviderCredentials, 
 use crate::modules::ai::domain::{
     AiApiFormat, AiGeneralSettings, AiModel, AiModelCategory, AiModelConfig, AiModelIdRequest,
     AiModelPurpose, AiProvider, AiProviderIdRequest, AiProviderTestEvidence, AiProviderTestResult,
-    ApiKeyChange, CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
+    ApiKeyChange, BuiltInToolKind, CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
     DeleteAiProviderRequest, ExtraBodySelection, FetchAiModelsResponse, GenerationDefaults,
     RemoteAiModel, ReorderAiModelsRequest, RevealedAiProviderApiKey, SemanticAiOptions,
     TextInvocationOptions, UpdateAiGeneralSettingsRequest, UpdateAiModelRequest,
@@ -37,11 +37,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const MODEL_TEST_TIMEOUT: Duration = Duration::from_secs(4);
 const STREAM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
-pub(super) const AGENT_MODEL_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+pub(super) const AGENT_MODEL_TIMEOUT: Duration = Duration::from_secs(120 * 60);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TITLE_STREAM_TIMEOUT: Duration = Duration::from_secs(20);
 const ERROR_BODY_LOG_TIMEOUT: Duration = Duration::from_millis(250);
-const MAX_STREAM_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+// Shared by streaming text and chat persistence. A replayable message has
+// to fit in the existing host-to-runtime configuration envelope.
+pub(crate) const MAX_REPLAYABLE_CHAT_BYTES: usize = 64 * 1024 * 1024;
 const DELETE_CONFIRMATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_MODEL_LIST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MODEL_TEST_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -64,6 +66,8 @@ pub struct AiInvocationService {
     request_slots: Arc<Semaphore>,
     #[cfg(test)]
     pub(super) agent_model_timeout: Duration,
+    #[cfg(test)]
+    pub(super) test_legacy_tools: bool,
     model_test_slots: Arc<Semaphore>,
     background_slots: Arc<Semaphore>,
     shutdown: CancellationToken,
@@ -86,6 +90,7 @@ pub(super) struct AgentInvocation<'a> {
     pub security_review: bool,
     pub plan_mode: bool,
     pub command_permission: super::chat::AgentCommandPermission,
+    pub web_search: Option<&'a crate::modules::web_search::WebSearchService>,
     pub delegation_web_search: Option<&'a crate::modules::web_search::WebSearchService>,
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
@@ -333,6 +338,21 @@ pub struct AiStreamResult {
 }
 
 impl AiInvocationService {
+    pub(super) async fn acquire_agent_slot(
+        &self,
+        cancellation: &CancellationToken,
+        timeout_s: u32,
+    ) -> AppResult<tokio::sync::SemaphorePermit<'_>> {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
+            _ = self.shutdown.cancelled() => Err(AppErrorDto::new("ai.cancelled", "应用正在退出")),
+            result = tokio::time::timeout(Duration::from_secs(timeout_s.into()), self.request_slots.acquire()) => result
+                .map_err(|_| AppErrorDto::new("ai.agent_busy", "等待模型并发槽超时").retryable())?
+                .map_err(|_| AppErrorDto::new("ai.cancelled", "AI 服务已关闭")),
+        }
+    }
+
     pub fn new(repository: AiRepository) -> AppResult<Self> {
         let client = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
@@ -349,6 +369,8 @@ impl AiInvocationService {
             request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_AI_REQUESTS)),
             #[cfg(test)]
             agent_model_timeout: AGENT_MODEL_TIMEOUT,
+            #[cfg(test)]
+            test_legacy_tools: false,
             model_test_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_MODEL_TESTS)),
             background_slots: Arc::new(Semaphore::new(1)),
             shutdown: CancellationToken::new(),
@@ -385,13 +407,55 @@ impl AiInvocationService {
         let icon = normalize_icon(request.icon)?;
         let (name, base_url) =
             normalize_provider_input(&request.name, &request.base_url, Some(api_key.as_str()))?;
+        let primary_label = match request.primary_api_key_label.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => super::domain::normalize_api_key_label(raw)?,
+            _ => "默认 Key".to_owned(),
+        };
+        let mut extra_keys = Vec::with_capacity(request.extra_api_keys.len());
+        for entry in request.extra_api_keys {
+            let label = super::domain::normalize_api_key_label(&entry.label)?;
+            let value = Zeroizing::new(entry.api_key);
+            super::domain::validate_api_key_value(&value)?;
+            extra_keys.push((label, value.to_string()));
+        }
+        let mut selected = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut config = AiModelConfig::default();
+        for raw in request.model_ids {
+            let id = raw.trim();
+            // Keep the full remote ID even when it exceeds the display-name field.
+            let label = if id.chars().count() > 120 {
+                format!("{}…", id.chars().take(119).collect::<String>())
+            } else {
+                id.to_owned()
+            };
+            let model = validate_model_input(id, &label, AiModelCategory::Text, &mut config)?;
+            if seen.insert(model.0.clone()) {
+                selected.push(model);
+            }
+        }
+        if selected.is_empty() && extra_keys.is_empty() && primary_label == "默认 Key" {
+            return self
+                .repository
+                .create_provider(
+                    &name,
+                    icon.as_ref(),
+                    &base_url,
+                    request.api_format,
+                    api_key.as_str(),
+                )
+                .await;
+        }
         self.repository
-            .create_provider(
+            .create_provider_with_keys_and_models(
                 &name,
                 icon.as_ref(),
                 &base_url,
                 request.api_format,
                 api_key.as_str(),
+                &primary_label,
+                &extra_keys,
+                &selected,
             )
             .await
     }
@@ -434,9 +498,18 @@ impl AiInvocationService {
         &self,
         request: AiProviderIdRequest,
     ) -> AppResult<RevealedAiProviderApiKey> {
+        self.reveal_provider_api_key_for(&request.provider_id, None)
+            .await
+    }
+
+    pub async fn reveal_provider_api_key_for(
+        &self,
+        provider_id: &str,
+        api_key_id: Option<&str>,
+    ) -> AppResult<RevealedAiProviderApiKey> {
         let credentials = self
             .repository
-            .provider_credentials(&request.provider_id)
+            .provider_credentials_for_key(provider_id, api_key_id)
             .await?;
         if credentials.provider.oauth_service.is_some() {
             return Err(AppErrorDto::new("ai.oauth_locked", "授权凭据不可导出"));
@@ -444,6 +517,51 @@ impl AiInvocationService {
         Ok(RevealedAiProviderApiKey {
             api_key: credentials.api_key.to_string(),
         })
+    }
+
+    pub async fn create_provider_api_key(
+        &self,
+        request: super::domain::CreateAiProviderApiKeyRequest,
+    ) -> AppResult<super::domain::AiProviderApiKey> {
+        let label = super::domain::normalize_api_key_label(&request.label)?;
+        let api_key = Zeroizing::new(request.api_key);
+        super::domain::validate_api_key_value(&api_key)?;
+        self.repository
+            .create_provider_api_key(&request.provider_id, &label, &api_key)
+            .await
+    }
+
+    pub async fn update_provider_api_key(
+        &self,
+        request: super::domain::UpdateAiProviderApiKeyRequest,
+    ) -> AppResult<super::domain::AiProviderApiKey> {
+        let label = super::domain::normalize_api_key_label(&request.label)?;
+        let replacement = match request.api_key_change {
+            ApiKeyChange::Unchanged => None,
+            ApiKeyChange::Replace { value } => {
+                let value = Zeroizing::new(value);
+                super::domain::validate_api_key_value(&value)?;
+                Some(value)
+            }
+        };
+        self.repository
+            .update_provider_api_key(
+                &request.provider_id,
+                &request.id,
+                &label,
+                replacement.as_deref().map(String::as_str),
+            )
+            .await
+    }
+
+    pub async fn delete_provider_api_key(
+        &self,
+        request: super::domain::DeleteAiProviderApiKeyRequest,
+    ) -> AppResult<EmptyResponse> {
+        self.repository
+            .delete_provider_api_key(&request.provider_id, &request.id)
+            .await?;
+        Ok(EmptyResponse { ok: true })
     }
 
     pub async fn preview_delete_provider(
@@ -522,6 +640,17 @@ impl AiInvocationService {
         &self,
         request: AiProviderIdRequest,
     ) -> AppResult<FetchAiModelsResponse> {
+        self.fetch_provider_models_for_key(super::domain::FetchAiProviderModelsRequest {
+            provider_id: request.provider_id,
+            api_key_id: None,
+        })
+        .await
+    }
+
+    pub async fn fetch_provider_models_for_key(
+        &self,
+        request: super::domain::FetchAiProviderModelsRequest,
+    ) -> AppResult<FetchAiModelsResponse> {
         tokio::time::timeout(
             MODEL_LIST_TIMEOUT,
             self.fetch_provider_models_inner(request),
@@ -534,14 +663,115 @@ impl AiInvocationService {
 
     async fn fetch_provider_models_inner(
         &self,
-        request: AiProviderIdRequest,
+        request: super::domain::FetchAiProviderModelsRequest,
     ) -> AppResult<FetchAiModelsResponse> {
         let credentials = self
             .repository
-            .provider_credentials(&request.provider_id)
+            .provider_credentials_for_key(&request.provider_id, request.api_key_id.as_deref())
             .await?;
+        self.read_provider_catalog(credentials).await
+    }
+
+    pub async fn probe_provider(
+        &self,
+        request: super::domain::ProbeAiProviderRequest,
+    ) -> AppResult<FetchAiModelsResponse> {
+        let api_key = Zeroizing::new(request.api_key);
+        let (name, base_url) =
+            normalize_provider_input("连接测试", &request.base_url, Some(&api_key))?;
+        let credentials = AiProviderCredentials {
+            provider: AiProvider {
+                id: String::new(),
+                name,
+                base_url,
+                api_format: request.api_format,
+                icon: None,
+                oauth_service: None,
+                model_prefix: None,
+                has_api_key: true,
+                api_keys: Vec::new(),
+                model_count: 0,
+                has_testable_model: false,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            api_key,
+            project: None,
+        };
+        tokio::time::timeout(MODEL_LIST_TIMEOUT, self.read_provider_catalog(credentials))
+            .await
+            .map_err(|_| {
+                AppErrorDto::new("ai.model_list_timeout", "获取供应商模型列表超时").retryable()
+            })?
+    }
+
+    async fn read_provider_catalog(
+        &self,
+        credentials: AiProviderCredentials,
+    ) -> AppResult<FetchAiModelsResponse> {
         if credentials.provider.oauth_service == Some(super::domain::OAuthService::Antigravity) {
             return provider_oauth::google_catalog(&self.client, &credentials).await;
+        }
+        if credentials.provider.api_format == AiApiFormat::Gemini {
+            let base = provider_oauth::gemini_base(&credentials.provider.base_url);
+            let mut url = reqwest::Url::parse(&format!("{base}/models"))
+                .map_err(|_| AppErrorDto::new("ai.invalid_base_url", "Gemini 地址无效"))?;
+            let mut ids = std::collections::BTreeMap::new();
+            let mut seen = BTreeSet::new();
+            loop {
+                let page = self
+                    .request_json(
+                        &credentials,
+                        JsonRequestSpec {
+                            method: Method::GET,
+                            url: url.as_str(),
+                            body: None,
+                            multipart: None,
+                            max_bytes: MAX_MODEL_LIST_BYTES,
+                            action: "fetch_provider_models",
+                            endpoint: "/models",
+                            auth_strategy: HttpAuthStrategy::ProviderDefault,
+                            cancellation: None,
+                        },
+                    )
+                    .await?;
+                let parsed = parse_model_list(&page)?;
+                ids.extend(parsed.models.into_iter().map(|model| {
+                    (
+                        model.id.trim_start_matches("models/").to_string(),
+                        model.name,
+                    )
+                }));
+                if parsed.truncated || ids.len() > MAX_REMOTE_MODELS {
+                    return Ok(FetchAiModelsResponse {
+                        models: ids
+                            .into_iter()
+                            .take(MAX_REMOTE_MODELS)
+                            .map(|(id, name)| RemoteAiModel { id, name })
+                            .collect(),
+                        truncated: true,
+                    });
+                }
+                let Some(token) = page["nextPageToken"].as_str().filter(|s| !s.is_empty()) else {
+                    break;
+                };
+                if !seen.insert(token.to_owned()) {
+                    return Err(AppErrorDto::new(
+                        "ai.invalid_model_list",
+                        "Gemini 模型目录分页重复",
+                    ));
+                }
+                url.query_pairs_mut()
+                    .clear()
+                    .append_pair("pageToken", token);
+            }
+            return Ok(FetchAiModelsResponse {
+                models: ids
+                    .into_iter()
+                    .map(|(id, name)| RemoteAiModel { id, name })
+                    .collect(),
+                truncated: false,
+            });
         }
         let endpoint = match credentials.provider.oauth_service {
             Some(super::domain::OAuthService::OpenRouter) => "/models/user",
@@ -629,7 +859,7 @@ impl AiInvocationService {
         }
         let credentials = self
             .repository
-            .provider_credentials(&model.provider_id)
+            .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
         let format = credentials.provider.api_format;
         if model.category == AiModelCategory::Embedding {
@@ -639,7 +869,7 @@ impl AiInvocationService {
             return self.test_reranker_model(started, model, credentials).await;
         }
         let endpoint = match format {
-            AiApiFormat::ChatCompletions => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                 format!("{}/chat/completions", credentials.provider.base_url)
             }
             AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
@@ -651,7 +881,7 @@ impl AiInvocationService {
         // A configured vendor extension must not make the connectivity test less compatible
         // than the selected wire protocol itself.
         let body = match format {
-            AiApiFormat::ChatCompletions => json!({
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => json!({
                 "model": model.model_id,
                 "messages": [{"role": "user", "content": "请仅回复：OK"}],
                 "max_tokens": 16,
@@ -838,7 +1068,7 @@ impl AiInvocationService {
         let model = self.resolve_image_model(configured_model_id).await?;
         let credentials = self
             .repository
-            .provider_credentials(&model.provider_id)
+            .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
         use super::domain::ImageProtocol;
         let editing = !request.images.is_empty();
@@ -1048,11 +1278,11 @@ impl AiInvocationService {
             .await?;
         let credentials = self
             .repository
-            .provider_credentials(&model.provider_id)
+            .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
         let format = credentials.provider.api_format;
         let endpoint = match format {
-            AiApiFormat::ChatCompletions => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                 format!("{}/chat/completions", credentials.provider.base_url)
             }
             AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
@@ -1134,7 +1364,7 @@ impl AiInvocationService {
             AiApiFormat::Responses => {
                 json!({"model":name,"input":prompt,"max_output_tokens":1024,"store":false})
             }
-            AiApiFormat::ChatCompletions | AiApiFormat::AnthropicMessages => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini | AiApiFormat::AnthropicMessages => {
                 json!({"model":name,"messages":[{"role":"user","content":prompt}],"max_tokens":1024})
             }
         };
@@ -1282,6 +1512,7 @@ impl AiInvocationService {
             security_review,
             plan_mode,
             command_permission,
+            web_search,
             delegation_web_search,
             trace_contents,
             worker,
@@ -1300,24 +1531,23 @@ impl AiInvocationService {
         } = request;
         let read_only_command = security_review || plan_mode;
         let params = image_chat.1.agent_settings.host_parameters()?;
-        tracing::info!(target: "ai_agent::diagnostics", stage = "acquire_slots",
+        tracing::info!(target: "ai_agent::diagnostics", stage = "resolve_model",
             selected_mcp_services = mcp_plugin_ids.len(), "Agent preparation");
-        let _network_slot = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
-            _ = self.shutdown.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "应用正在退出")),
-            result = tokio::time::timeout(Duration::from_secs(params.slot_timeout_s.into()), self.request_slots.acquire()) => result
-                .map_err(|_| AppErrorDto::new("ai.agent_busy", "等待模型并发槽超时").retryable())?
-                .map_err(|_| AppErrorDto::new("ai.cancelled", "AI 服务已关闭"))?,
-        };
-        tracing::info!(target: "ai_agent::diagnostics", stage = "resolve_model", "Agent preparation");
         let model = self.resolve_chat_model(Some(model_id)).await?;
         let credentials = self
             .repository
-            .provider_credentials(&model.provider_id)
+            .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
         let options = TextInvocationOptions {
             generation: image_chat.1.scheduled.clone().unwrap_or_default(),
+            // Use the model's declared native search. The per-turn extra_body selection
+            // below still has precedence, including an explicit empty tools list.
+            semantic: SemanticAiOptions {
+                built_in_tools: model.config.built_in_tools.iter().copied()
+                    .filter(|tool| !read_only_command && *tool == BuiltInToolKind::WebSearch)
+                    .collect(),
+                ..SemanticAiOptions::default()
+            },
             defer_protocol_defaults: true,
             use_model_generation_defaults: true,
             use_model_semantic_defaults: true,
@@ -1343,6 +1573,7 @@ impl AiInvocationService {
             selections,
             false,
         )?;
+        request_reasoning_summary(&mut body, &credentials.provider);
         // Only provider-executed tools can be added here. Local functions remain owned by the Agent registry.
         let mut hosted_tools: Vec<_> = body["tools"]
             .as_array()
@@ -1363,6 +1594,21 @@ impl AiInvocationService {
             // to a remote conversation or let the new worker issue another image.
             restrict_recovered_responses(&mut body, &mut hosted_tools);
         }
+        let desktop_web_search = if !read_only_command && let Some(search) = web_search {
+            match search.get_settings().await {
+                Ok(settings) if settings.providers.iter().any(|provider| {
+                    Some(provider.provider) == settings.default_provider && provider.is_eligible()
+                }) => Some(search),
+                Ok(_) => None,
+                Err(error) => {
+                    tracing::warn!(target: "ai_agent::diagnostics", stage = "web_search_settings",
+                        error_code = %error.code, "Desktop web search settings unavailable");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let image_enabled = hosted_tools
             .iter()
             .any(|tool| tool["type"] == "image_generation");
@@ -1465,6 +1711,18 @@ impl AiInvocationService {
                 "git": (!plan_mode).then_some(&run.git_layout),
             })
         });
+        let originals = if read_only_command {
+            Vec::new()
+        } else {
+            image_chat.0.previous_images(image_chat.1).await?
+        };
+        // Preserve references even when the original turn was summarized.
+        let catalog = (has_conversation_summary && !originals.is_empty()).then(|| {
+            let paths = originals.iter().map(|image| format!("#{} /inputs/images/{}", image.sequence, image.name)).collect::<Vec<_>>().join("\n");
+            AiChatRequestMessage { role: "user", parts: vec![AiChatRequestPart::FileText(format!(
+                "Prior assistant image originals by message number. Use read_file to see an image, or pass literal read-only paths in execute (wsl-bash) to inspect or process original bytes:\n{paths}"
+            ))] }
+        });
         let mut input_files = HashMap::new();
         let mut grants = HashMap::new();
         let mut configuration = json!({
@@ -1478,16 +1736,16 @@ impl AiInvocationService {
             "runtimeParameters": &image_chat.1.agent_settings.parameters,
             "supportsVision": model.config.capabilities.supports_vision,
             "contextLimit": model.config.effective_chat_context_window(),
+            "contextFromModelProfile": agent_uses_native_context_profile(&model.config, &credentials.provider),
             "hasConversationSummary": has_conversation_summary,
             "desktopMemory": !read_only_command,
-            "memoryQuestion": user_message,
             "archiveAccess": messages.iter().flat_map(|message| &message.parts)
                 .any(|part| matches!(part, AiChatRequestPart::FileText(text) if text.starts_with("extract_archive attachmentId="))),
             "steering": !read_only_command,
             "windowsShell": cfg!(windows) && !read_only_command,
             "mcpManagement": mcp_manager.is_some(),
-            "mcpTools": mcp_session.as_ref().map(|session| session.tools()).unwrap_or_default(),
-            "messages": messages.iter().map(|message| {
+            "mcpTools": mcp_session.as_ref().map(|session| session.model_tools()).unwrap_or(json!([])),
+            "messages": messages.iter().take(messages.len().saturating_sub(1)).chain(catalog.iter()).chain(messages.last()).map(|message| {
                 let mut rendered = render_agent_message(credentials.provider.api_format, message, &mut input_files)?;
                 let mut counts = super::chat::ContextTokenBreakdown::default();
                 counts.add_message(message);
@@ -1508,6 +1766,12 @@ impl AiInvocationService {
             "thread": journal.thread, "task": journal.task, "resume": resume,
             "savedImages": image_chat.1.saved_image_count(),
         });
+        if !read_only_command && !security_review && !plan_mode {
+            configuration["commandAutoBackground"] = json!(true);
+        }
+        if desktop_web_search.is_some() {
+            configuration["desktopWebSearch"] = json!(true);
+        }
         if delegation_web_search.is_some() && !read_only_command {
             configuration["delegationWebSearch"] = json!(true);
         }
@@ -1534,6 +1798,7 @@ impl AiInvocationService {
             configuration["userInstructions"] = json!(settings.instructions.trim());
         }
         if !read_only_command {
+            let mut unavailable_delegation_models = Vec::new();
             for (tier, id) in settings.tiers() {
                 // Deleting an optional model must not strand unrelated main conversations.
                 let child = match self.resolve_chat_model(Some(id)).await {
@@ -1544,17 +1809,30 @@ impl AiInvocationService {
                             "ai.model_not_found" | "ai.model_category_mismatch"
                         ) =>
                     {
+                        unavailable_delegation_models.push(tier);
                         continue;
                     }
                     Err(error) => return Err(error),
                 };
-                let provider = self
+                let provider = match self
                     .repository
-                    .provider_credentials(&child.provider_id)
-                    .await?;
+                    .provider_credentials_for_key(&child.provider_id, child.api_key_id.as_deref())
+                    .await
+                {
+                    Ok(provider) => provider,
+                    Err(error) if matches!(error.code.as_str(),
+                        "ai.provider_not_found" | "ai.api_key_not_found"
+                        | "ai.invalid_stored_key" | "ai.oauth_reauth_required") =>
+                    {
+                        unavailable_delegation_models.push(tier);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let format = provider.provider.api_format;
                 let mut parameters =
                     build_text_request_body(format, &child.model_id, "", &child.config, &options)?;
+                request_reasoning_summary(&mut parameters, &provider.provider);
                 if let Some(fields) = parameters.as_object_mut() {
                     fields.retain(|key, _| {
                         matches!(
@@ -1571,7 +1849,7 @@ impl AiInvocationService {
                                 | "reasoning_effort"
                                 | "thinking"
                                 | "reasoning"
-                        )
+                        ) || (format == AiApiFormat::Gemini && key == "generationConfig")
                     });
                 }
                 configuration["delegationModels"][tier] = json!({
@@ -1580,6 +1858,7 @@ impl AiInvocationService {
                     "apiKey": provider.api_key.as_str(),
                     "format": format,
                     "contextLimit": child.config.effective_chat_context_window(),
+                    "contextFromModelProfile": agent_uses_native_context_profile(&child.config, &provider.provider),
                     "supportsVision": child.config.capabilities.supports_vision,
                     "parameters": parameters
                 });
@@ -1589,25 +1868,39 @@ impl AiInvocationService {
                     &mut grants,
                 );
             }
+            if !unavailable_delegation_models.is_empty() {
+                configuration["unavailableDelegationModels"] = json!(unavailable_delegation_models);
+            }
         }
         provider_oauth::agent_connection(&mut configuration, &credentials, &mut grants);
+        #[cfg(test)]
+        if self.test_legacy_tools {
+            configuration["toolProtocol"] = json!("legacy");
+        }
         // Never log configuration; credentials travel only over the inherited stdin pipe.
         let encoded =
             Zeroizing::new(serde_json::to_string(&configuration).map_err(|_| {
                 AppErrorDto::new("ai.agent_invalid_request", "无法编码 Agent 请求")
             })?);
         drop(configuration);
-        if encoded.len() > 64 * 1024 * 1024 {
+        if encoded.len() > MAX_REPLAYABLE_CHAT_BYTES {
             return Err(AppErrorDto::new(
                 "ai.agent_request_too_large",
                 "Agent 请求超过 64MB 上限",
             ));
         }
-        let (text, usage) = super::agent::stream(
+        // Acquire the model concurrency slot only after slow local prep (image resizing, MCP
+        // discovery, config encoding) finishes so those steps never starve other foreground chats.
+        tracing::info!(target: "ai_agent::diagnostics", stage = "acquire_slots",
+            selected_mcp_services = mcp_plugin_ids.len(), "Agent preparation");
+        let network_slot = self.acquire_agent_slot(cancellation, params.slot_timeout_s).await?;
+        let (text, usage) = Box::pin(super::agent::stream(
             encoded,
             cancellation,
             control,
             super::agent::RuntimeLaunch {
+                network_slot: Some(network_slot),
+                originals,
                 input_files,
                 grants,
                 ai: Some(self),
@@ -1622,6 +1915,7 @@ impl AiInvocationService {
                     command_permission,
                     supports_vision: model.config.capabilities.supports_vision,
                     resume,
+                    cli_timeout: Duration::from_secs(params.dependency_timeout_s.into()),
                 }),
                 blocking_slots,
                 project,
@@ -1631,11 +1925,12 @@ impl AiInvocationService {
                 prepared: worker.take(),
                 security_review,
                 plan_mode,
+                desktop_web_search,
                 delegation_web_search,
             },
             on_delta,
             on_event,
-        )
+        ))
         .await?;
         Ok(AiStreamResult {
             retained_context_tokens: None,
@@ -1663,11 +1958,11 @@ impl AiInvocationService {
         let model = self.resolve_chat_model(configured_model_id).await?;
         let credentials = self
             .repository
-            .provider_credentials(&model.provider_id)
+            .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
         let format = credentials.provider.api_format;
         let endpoint = match format {
-            AiApiFormat::ChatCompletions => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                 format!("{}/chat/completions", credentials.provider.base_url)
             }
             AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
@@ -1716,8 +2011,12 @@ impl AiInvocationService {
                 include.push(json!("web_search_call.action.sources"));
             }
         }
+        request_reasoning_summary(&mut body, &credentials.provider);
         if let Some(q) = observer.as_deref_mut() {
-            q.questions.configure(format, &mut body)?;
+            q.begin(&model.model_id);
+            if q.has_questions() {
+                q.questions.configure(format, &mut body)?;
+            }
         }
         let breakdown = request_breakdown(messages, &body);
         let limit = model.config.effective_chat_context_window();
@@ -1763,11 +2062,11 @@ impl AiInvocationService {
         let model = self.resolve_chat_model(Some(configured_model_id)).await?;
         let credentials = self
             .repository
-            .provider_credentials(&model.provider_id)
+            .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
         let format = credentials.provider.api_format;
         let endpoint = match format {
-            AiApiFormat::ChatCompletions => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                 format!("{}/chat/completions", credentials.provider.base_url)
             }
             AiApiFormat::Responses => format!("{}/responses", credentials.provider.base_url),
@@ -2045,9 +2344,9 @@ impl AiInvocationService {
                 }
             };
             let Some(chunk) = chunk else { break };
-            if raw.len().saturating_add(chunk.len()) > MAX_STREAM_RESPONSE_BYTES {
+            if raw.len().saturating_add(chunk.len()) > MAX_REPLAYABLE_CHAT_BYTES {
                 return Err(with_request_id(
-                    AppErrorDto::new("ai.response_too_large", "模型回复超过 2MB 上限"),
+                    AppErrorDto::new("ai.response_too_large", "单个模型流事件超过宿主传输预算"),
                     &request_id,
                 ));
             }
@@ -2169,6 +2468,7 @@ impl AiInvocationService {
         self.repository
             .create_model(AiModelInput {
                 provider_id: &request.provider_id,
+                api_key_id: request.api_key_id.as_deref(),
                 model_id: &model_id,
                 display_name: &display_name,
                 icon: icon.as_ref(),
@@ -2192,6 +2492,7 @@ impl AiInvocationService {
                 &request.id,
                 AiModelInput {
                     provider_id: &request.provider_id,
+                    api_key_id: request.api_key_id.as_deref(),
                     model_id: &model_id,
                     display_name: &display_name,
                     icon: icon.as_ref(),
@@ -2432,7 +2733,7 @@ fn configure_chat_payload(
     let object = body
         .as_object_mut()
         .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
-    let messages = if format != AiApiFormat::ChatCompletions
+    let messages = if !matches!(format, AiApiFormat::ChatCompletions | AiApiFormat::Gemini)
         && messages.first().is_some_and(|m| m.role == "system")
     {
         let preference = messages[0]
@@ -2497,7 +2798,7 @@ fn configure_chat_payload(
         .collect::<AppResult<_>>()?;
     object.insert("stream".into(), Value::Bool(true));
     match format {
-        AiApiFormat::ChatCompletions => {
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
             object.insert("messages".into(), Value::Array(rendered));
             object.insert("stream_options".into(), json!({"include_usage": true}));
         }
@@ -2529,7 +2830,7 @@ fn prediction_body(
             body["instructions"] = json!(instructions);
             body["store"] = json!(false);
         }
-        AiApiFormat::ChatCompletions => {
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
             body["messages"]
                 .as_array_mut()
                 .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造预测消息"))?
@@ -2545,7 +2846,7 @@ fn configure_text_stream_body(body: &mut Value, format: AiApiFormat) -> AppResul
         .as_object_mut()
         .ok_or_else(|| AppErrorDto::new("ai.invalid_request", "无法构造模型请求"))?;
     object.insert("stream".into(), Value::Bool(true));
-    if matches!(format, AiApiFormat::ChatCompletions) {
+    if matches!(format, AiApiFormat::ChatCompletions | AiApiFormat::Gemini) {
         object.insert("stream_options".into(), json!({"include_usage": true}));
     }
     Ok(())
@@ -2643,14 +2944,15 @@ fn render_chat_request_message(
                 }
             }
             (
-                AiApiFormat::ChatCompletions,
+                AiApiFormat::ChatCompletions | AiApiFormat::Gemini,
                 AiChatRequestPart::Text(text)
                 | AiChatRequestPart::FileText(text)
                 | AiChatRequestPart::Memory(text),
             ) => Ok(json!({"type": "text", "text": text})),
-            (AiApiFormat::ChatCompletions, AiChatRequestPart::ImageDataUrl(url)) => {
-                Ok(json!({"type": "image_url", "image_url": {"url": url}}))
-            }
+            (
+                AiApiFormat::ChatCompletions | AiApiFormat::Gemini,
+                AiChatRequestPart::ImageDataUrl(url),
+            ) => Ok(json!({"type": "image_url", "image_url": {"url": url}})),
             (
                 AiApiFormat::Responses,
                 AiChatRequestPart::Text(text)
@@ -2712,6 +3014,7 @@ fn with_provider_auth(
             // gateways. Native Anthropic uses `x-api-key`; compatible
             // providers commonly require `Authorization: Bearer` instead.
             .bearer_auth(api_key),
+        AiApiFormat::Gemini => request.header("x-goog-api-key", api_key),
         AiApiFormat::ChatCompletions | AiApiFormat::Responses => request.bearer_auth(api_key),
     }
 }
@@ -2763,6 +3066,7 @@ fn log_stream_request_body(
 
 fn stream_endpoint_name(format: AiApiFormat) -> &'static str {
     match format {
+        AiApiFormat::Gemini => "/models/:streamGenerateContent",
         AiApiFormat::ChatCompletions => "/chat/completions",
         AiApiFormat::Responses => "/responses",
         AiApiFormat::AnthropicMessages => "/messages",
@@ -2785,6 +3089,7 @@ fn anthropic_compat_model_catalog_url(base_url: &str) -> Option<String> {
 
 fn http_auth_scheme(format: AiApiFormat) -> &'static str {
     match format {
+        AiApiFormat::Gemini => "x-goog-api-key",
         AiApiFormat::ChatCompletions | AiApiFormat::Responses => "bearer",
         AiApiFormat::AnthropicMessages => "x-api-key+anthropic-version+bearer",
     }
@@ -2984,6 +3289,11 @@ pub(super) fn is_sensitive_request_key(key: &str) -> bool {
         normalized.as_str(),
         "apikey"
             | "authorization"
+            | "inlinedata"
+            | "thoughtsignature"
+            | "reasoningcontent"
+            | "reasoningdetails"
+            | "encryptedcontent"
             | "password"
             | "secret"
             | "token"
@@ -3180,13 +3490,21 @@ where
     }
     let value: Value = serde_json::from_str(&data)
         .map_err(|_| AppErrorDto::new("ai.invalid_response", "供应商返回了无效 SSE 数据"))?;
-    let value = if format == AiApiFormat::ChatCompletions
+    let mut value = if format == AiApiFormat::Gemini && value.get("error").is_none() {
+        provider_oauth::google_delta(&json!({"response":value}))?
+    } else if format == AiApiFormat::ChatCompletions
         && value.pointer("/response/candidates").is_some()
     {
         provider_oauth::google_delta(&value)?
     } else {
         value
     };
+    let mut observer = observer;
+    if format == AiApiFormat::ChatCompletions
+        && let Some(q) = observer.as_deref_mut()
+    {
+        q.normalize(&mut value);
+    }
     let event_type = value
         .get("type")
         .and_then(Value::as_str)
@@ -3204,7 +3522,7 @@ where
         q.observe(format, &value)?;
     }
     let current_finish_reason = match format {
-        AiApiFormat::ChatCompletions => value
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => value
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
@@ -3238,7 +3556,7 @@ where
         *finish_reason = current_finish_reason;
     }
     let delta = match format {
-        AiApiFormat::ChatCompletions => value
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => value
             .pointer("/choices/0/delta/content")
             .and_then(text_from_content),
         AiApiFormat::Responses => {
@@ -3267,7 +3585,7 @@ where
         }
     };
     let reasoning_delta = match format {
-        AiApiFormat::ChatCompletions => value
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => value
             .pointer("/choices/0/delta/reasoning_content")
             .or_else(|| value.pointer("/choices/0/delta/reasoning"))
             .and_then(Value::as_str)
@@ -3290,10 +3608,10 @@ where
     };
     let mut evidence = reasoning_delta.map(|_| AiProviderTestEvidence::Reasoning);
     if let Some(delta) = delta.filter(|value| !value.is_empty()) {
-        if output.len().saturating_add(delta.len()) > MAX_STREAM_RESPONSE_BYTES {
+        if output.len().saturating_add(delta.len()) > MAX_REPLAYABLE_CHAT_BYTES {
             return Err(AppErrorDto::new(
                 "ai.response_too_large",
-                "模型回复超过 2MB 上限",
+                "模型回复超过可保存的正文预算",
             ));
         }
         output.push_str(&delta);
@@ -3309,6 +3627,7 @@ where
     let terminal = match format {
         // finish_reason closes the choice; include_usage can arrive in the next SSE event.
         // [DONE] or transport EOF closes a Chat Completions stream.
+        AiApiFormat::Gemini => finish_reason.is_some(),
         AiApiFormat::ChatCompletions => false,
         AiApiFormat::Responses => {
             matches!(event_type, "response.completed" | "response.incomplete")
@@ -3316,7 +3635,7 @@ where
         AiApiFormat::AnthropicMessages => event_type == "message_stop",
     };
     let activity = match format {
-        AiApiFormat::ChatCompletions => {
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
             value.pointer("/choices/0/delta").is_some()
                 || value.pointer("/choices/0/finish_reason").is_some()
                 || has_usage
@@ -3342,7 +3661,7 @@ where
 
 fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
     let usage = match format {
-        AiApiFormat::ChatCompletions => value.get("usage"),
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => value.get("usage"),
         AiApiFormat::Responses => value
             .get("usage")
             .or_else(|| value.pointer("/response/usage")),
@@ -3433,6 +3752,36 @@ fn rerank_relevant_score(value: &Value) -> AppResult<f64> {
     Ok(relevant_score)
 }
 
+fn agent_uses_native_context_profile(config: &AiModelConfig, provider: &AiProvider) -> bool {
+    config.context_window.is_none()
+        && matches!(
+            (provider.api_format, provider.base_url.trim_end_matches('/')),
+            (AiApiFormat::ChatCompletions | AiApiFormat::Responses, "https://api.openai.com/v1")
+                | (AiApiFormat::AnthropicMessages, "https://api.anthropic.com/v1")
+        )
+}
+
+fn request_reasoning_summary(body: &mut Value, provider: &AiProvider) {
+    // A compatible endpoint or matching name does not establish summary support.
+    static SUPPORTED: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../agent-runtime/src/openai-summary-models.json"))
+            .unwrap_or_default()
+    });
+    if provider.api_format != AiApiFormat::Responses
+        || provider.base_url.trim_end_matches('/') != "https://api.openai.com/v1"
+        || !body["model"].as_str().is_some_and(|id| SUPPORTED.contains(&id))
+        || body["reasoning"]["effort"] == "none"
+    {
+        return;
+    }
+    if body.get("reasoning").is_none() {
+        body["reasoning"] = json!({});
+    }
+    if let Some(reasoning) = body.get_mut("reasoning").and_then(Value::as_object_mut) {
+        reasoning.entry("summary").or_insert(json!("auto"));
+    }
+}
+
 fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
     // OpenAI and Anthropic both use `data`, while a number of otherwise
     // compatible gateways return either a top-level array or `models`. Keep
@@ -3444,7 +3793,7 @@ fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
         .and_then(Value::as_array)
         .or_else(|| value.as_array())
         .ok_or_else(|| AppErrorDto::new("ai.invalid_model_list", "供应商模型列表格式无效"))?;
-    let mut ids = BTreeSet::new();
+    let mut ids = std::collections::BTreeMap::new();
     let mut truncated = false;
     for item in data {
         let id = item
@@ -3460,10 +3809,19 @@ fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
             truncated = true;
             break;
         }
-        ids.insert(id.to_string());
+        let name = ["displayName", "display_name", "name"]
+            .iter()
+            .find_map(|key| item.get(key).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != id)
+            .map(str::to_owned);
+        ids.insert(id.to_string(), name);
     }
     Ok(FetchAiModelsResponse {
-        models: ids.into_iter().map(|id| RemoteAiModel { id }).collect(),
+        models: ids
+            .into_iter()
+            .map(|(id, name)| RemoteAiModel { id, name })
+            .collect(),
         truncated,
     })
 }
@@ -3471,7 +3829,7 @@ fn parse_model_list(value: &Value) -> AppResult<FetchAiModelsResponse> {
 #[cfg(test)]
 fn extract_test_text(format: AiApiFormat, value: &Value) -> AppResult<String> {
     let text = match format {
-        AiApiFormat::ChatCompletions => value
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => value
             .pointer("/choices/0/message/content")
             .and_then(text_from_content),
         AiApiFormat::Responses => value
@@ -3693,6 +4051,7 @@ mod tests {
         let model = repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "mock-model",
                 display_name: "Mock model",
                 icon: None,
@@ -3770,6 +4129,7 @@ mod tests {
             .repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "gemini-image",
                 display_name: "Gemini",
                 icon: None,
@@ -4014,6 +4374,124 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provider_probe_has_no_writes_then_imports_only_selected_models() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({"data":[{"id":"a","name":"Friendly"},{"id":"b"},{"id":"c"}]}).to_string(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _, _) =
+            test_service(&base_url, AiApiFormat::Responses, AiModelConfig::default()).await;
+        let response = service
+            .probe_provider(crate::modules::ai::domain::ProbeAiProviderRequest {
+                base_url: base_url.clone(),
+                api_key: "draft-key".into(),
+                api_format: AiApiFormat::ChatCompletions,
+            })
+            .await
+            .expect("probe");
+        let raw = request.await.expect("request").to_lowercase();
+        assert!(
+            raw.starts_with("get /v1/models ") && raw.contains("authorization: bearer draft-key")
+        );
+        assert_eq!(response.models[0].name.as_deref(), Some("Friendly"));
+        assert_eq!(service.list_providers().await.expect("list").len(), 1);
+        let provider = service
+            .create_provider(CreateAiProviderRequest {
+                name: "Draft".into(),
+                icon: None,
+                base_url,
+                api_key: "draft-key".into(),
+                api_format: AiApiFormat::ChatCompletions,
+                model_ids: vec!["c".into(), "a".into(), "c".into()],
+                primary_api_key_label: None,
+                extra_api_keys: Vec::new(),
+            })
+            .await
+            .expect("save");
+        assert_eq!(provider.model_count, 2);
+        let rows = service
+            .list_models()
+            .await
+            .expect("models")
+            .into_iter()
+            .filter(|m| m.provider_id == provider.id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter().map(|m| m.model_id.as_str()).collect::<Vec<_>>(),
+            ["c", "a"]
+        );
+        assert!(
+            rows.iter()
+                .all(|m| !m.is_default && m.category == AiModelCategory::Text)
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_import_validates_before_writing_and_keeps_unselected_pool_unchanged() {
+        let (_directory, service, _, _) = test_service(
+            "https://example.com/v1",
+            AiApiFormat::Responses,
+            AiModelConfig::default(),
+        )
+        .await;
+        let mut request = CreateAiProviderRequest {
+            name: "Draft".into(),
+            icon: None,
+            base_url: "https://example.com/v1".into(),
+            api_key: "draft".into(),
+            api_format: AiApiFormat::ChatCompletions,
+            model_ids: vec!["ok".into(), " ".into()],
+            primary_api_key_label: None,
+            extra_api_keys: Vec::new(),
+        };
+        assert_eq!(
+            service
+                .create_provider(request.clone())
+                .await
+                .expect_err("bad ID")
+                .code,
+            "ai.invalid_model_id"
+        );
+        request.model_ids.clear();
+        let saved = service
+            .create_provider(request)
+            .await
+            .expect("same name after failure");
+        assert_eq!(saved.model_count, 0);
+        assert_eq!(service.list_models().await.expect("pool").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn provider_probe_rejects_invalid_credentials_without_writing() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 401,
+            body: "{}".into(),
+            headers: Vec::new(),
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _, _) =
+            test_service(&base_url, AiApiFormat::Responses, AiModelConfig::default()).await;
+        let probe = |api_key: &str| {
+            service.probe_provider(crate::modules::ai::domain::ProbeAiProviderRequest {
+                base_url: base_url.clone(),
+                api_key: api_key.into(),
+                api_format: AiApiFormat::Responses,
+            })
+        };
+        assert_eq!(
+            probe(" ").await.expect_err("empty key").code,
+            "ai.invalid_api_key"
+        );
+        assert!(probe("wrong-key").await.is_err());
+        request.await.expect("request");
+        assert_eq!(service.list_providers().await.expect("list").len(), 1);
+    }
+
+    #[tokio::test]
     async fn fetches_models_from_fixed_endpoint_with_bearer_header() {
         let (base_url, request) = spawn_mock(MockResponse {
             status: 200,
@@ -4079,6 +4557,110 @@ mod tests {
         assert!(lower_request.contains("x-api-key: mock-secret"));
         assert!(lower_request.contains("anthropic-version: 2023-06-01"));
         assert!(lower_request.contains("authorization: bearer mock-secret"));
+    }
+
+    #[tokio::test]
+    async fn gemini_model_catalog() {
+        let (url, req) = spawn_mock(MockResponse {
+            status: 200,
+            body: json!({"models":[{"name":"models/gemini-flash"}]}).to_string(),
+            headers: vec![],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_d, service, provider, _) =
+            test_service(&url, AiApiFormat::Gemini, AiModelConfig::default()).await;
+        let result = service
+            .fetch_provider_models(AiProviderIdRequest {
+                provider_id: provider.id,
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.models[0].id, "gemini-flash");
+        let request = req.await.unwrap().to_lowercase();
+        assert!(request.starts_with("get /v1/models "));
+        assert!(request.contains("x-goog-api-key: mock-secret"));
+        assert!(!request.contains("authorization:"));
+    }
+
+    #[test]
+    fn reasoning_separated_from_answer() {
+        let thoughts = parking_lot::Mutex::new(String::new());
+        let publish = |s: String| thoughts.lock().push_str(&s);
+        let mut observer = ChatStreamObserver::new("", None, &publish);
+        observer.begin("MiniMax-M2");
+        let mut output = String::new();
+        for item in [
+            json!({"content":"<thi"}),
+            json!({"content":"nk>计划</th"}),
+            json!({"content":"ink>结果"}),
+            json!({"reasoning_details":[{"text":"补充"}]}),
+            json!({"reasoning_content":"分析"}),
+        ] {
+            let frame = format!("data: {}", json!({"choices":[{"delta":item}]}));
+            parse_sse_event(
+                AiApiFormat::ChatCompletions,
+                frame.as_bytes(),
+                &mut output,
+                &mut AiStreamUsage::default(),
+                &mut None,
+                Some(&mut observer),
+                &mut |_| Ok(()),
+            )
+            .unwrap();
+        }
+        assert_eq!(output, "结果");
+        assert_eq!(thoughts.lock().as_str(), "计划补充分析");
+    }
+
+    #[tokio::test]
+    async fn gemini_native_probe() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"draft\"},{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n".into(),
+            headers: vec![("Content-Type".into(), "text/event-stream".into())],
+            delay: Duration::ZERO,
+        }).await;
+        let (_dir, service, _, model) =
+            test_service(&base_url, AiApiFormat::Gemini, AiModelConfig::default()).await;
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .unwrap();
+        assert_eq!(result.response_excerpt, "OK");
+        let request = request.await.unwrap();
+        assert!(
+            request
+                .starts_with("POST /v1/models/mock-model:streamGenerateContent?alt=sse HTTP/1.1")
+        );
+        assert!(request.to_lowercase().contains("x-goog-api-key:"));
+        assert!(!request.to_lowercase().contains("authorization:"));
+        let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "请仅回复：OK");
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 16);
+        assert!(body.get("messages").is_none());
+    }
+
+    #[tokio::test]
+    async fn gpt_summary_preferences() {
+        let (_dir, _service, native, _) =
+            test_service("https://api.openai.com/v1", AiApiFormat::Responses, AiModelConfig::default()).await;
+        let mut proxy = native.clone();
+        proxy.base_url = "https://gateway.example.invalid/v1".into();
+        for (provider, mut body, expected) in [
+            (&native, json!({"model":"gpt-5"}), Some(json!("auto"))),
+            (&native, json!({"model":"o4-mini"}), Some(json!("auto"))),
+            (&native, json!({"model":"gpt-5-chat-latest"}), None),
+            (&native, json!({"model":"gpt-4o"}), None),
+            (&native, json!({"model":"gpt-5","reasoning":{"effort":"none"}}), None),
+            (&native, json!({"model":"gpt-5","reasoning":{"summary":"concise"}}), Some(json!("concise"))),
+            (&native, json!({"model":"gpt-5","reasoning":{"summary":null}}), Some(Value::Null)),
+            (&proxy, json!({"model":"gpt-5","reasoning":{}}), None),
+            (&proxy, json!({"model":"gpt-5","reasoning":{"summary":"auto"}}), Some(json!("auto"))),
+        ] {
+            request_reasoning_summary(&mut body, provider);
+            assert_eq!(body["reasoning"].get("summary"), expected.as_ref());
+        }
     }
 
     #[tokio::test]
@@ -4306,6 +4888,7 @@ mod tests {
             AiApiFormat::ChatCompletions,
             AiApiFormat::AnthropicMessages,
             AiApiFormat::Responses,
+            AiApiFormat::Gemini,
         ] {
             let mut body = json!({});
             let messages = [
@@ -4330,7 +4913,8 @@ mod tests {
             assert_eq!(body.to_string().matches("memory-unique").count(), 1);
             assert_eq!(
                 match format {
-                    AiApiFormat::ChatCompletions => body["messages"][0]["content"].as_str(),
+                    AiApiFormat::ChatCompletions | AiApiFormat::Gemini =>
+                        body["messages"][0]["content"].as_str(),
                     AiApiFormat::Responses => body["instructions"].as_str(),
                     AiApiFormat::AnthropicMessages => body["system"].as_str(),
                 },
@@ -4340,11 +4924,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_preload_and_delete_reach_actual_plain_chat_requests() {
+        use super::super::{chat::{AiChatService, StartAiChatGenerationRequest}, memory::{AiMemoryChange, Judgment}};
+        use crate::infrastructure::ai_memory_repository::{Memories, enqueue};
+        use crate::tasks::TaskRegistry;
+
+        let dir = tempfile::tempdir().unwrap();
+        let persistence = Persistence::for_test(&dir.path().join("chat.sqlite"), Arc::new(TestDataProtector)).await;
+        let pool = persistence.pool_handle().unwrap();
+        let repo = Memories(&pool);
+        let new_chat = || AiChatService::new(&persistence, dir.path(), TaskRegistry::default(), Arc::new(Semaphore::new(4)), None);
+        let chat = new_chat();
+        repo.file_change(chat.memory_files(), AiMemoryChange::Configure { recall: true, contribute: true }).await.unwrap();
+        let a = uuid::Uuid::new_v4().to_string();
+        let b = uuid::Uuid::new_v4().to_string();
+        for (name, thread) in [("project-a", a.as_str()), ("project-b", b.as_str())] {
+            let project = uuid::Uuid::new_v4().to_string();
+            let workspace = dir.path().join(name).join("workspace");
+            std::fs::create_dir_all(&workspace).unwrap();
+            sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,sort_order,created_at,updated_at) VALUES(?,?,?,0,'1','1')")
+                .bind(&project).bind(name).bind(workspace.to_string_lossy().as_ref()).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO ai_chat_conversations(id,title,group_id,agent_mode,created_at,updated_at) VALUES(?,'已命名会话',?,0,'1','1')")
+                .bind(thread).bind(project).execute(&pool).await.unwrap();
+        }
+        for (source, thread, text, kind, personal) in [
+            ("global", a.as_str(), "GLOBAL_MEMORY_FIXTURE", "user", true),
+            ("local", a.as_str(), "PROJECT_A_MEMORY_FIXTURE", "project", false),
+        ] {
+            let mut tx = pool.begin().await.unwrap();
+            let reply = format!("reply-{source}");
+            sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,content,created_at,updated_at) VALUES(?,?,(SELECT count(*) FROM ai_chat_messages WHERE conversation_id=?),'user','记住以后遵循这项约定','1','1')")
+                .bind(source).bind(thread).bind(thread).execute(&mut *tx).await.unwrap();
+            sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,content,created_at,updated_at) VALUES(?,?,(SELECT count(*) FROM ai_chat_messages WHERE conversation_id=?),'assistant','已保存','1','1')")
+                .bind(&reply).bind(thread).bind(thread).execute(&mut *tx).await.unwrap();
+            assert!(enqueue(&mut tx, thread, source, &reply, "fixture", "fixture").await.unwrap());
+            tx.commit().await.unwrap();
+            let job = repo.claim().await.unwrap().unwrap();
+            let judgment: Judgment = serde_json::from_value(json!({"items":[{
+                "intent":"remember","quote":job.content,"topic":source,"rule":text,"category":kind,
+                "personal":personal,"relation":"new","target":null,"expires":null
+            }]})).unwrap();
+            judgment.validate(&job.content, &[]).unwrap();
+            repo.file_commit(chat.memory_files(), &job, vec![], judgment, None).await.unwrap();
+        }
+        repo.file_change(chat.memory_files(), AiMemoryChange::Configure { recall: true, contribute: false }).await.unwrap();
+
+        async fn capture(chat: &AiChatService, thread: &str) -> Value {
+            let event = json!({"choices":[{"delta":{"content":"收到"},"finish_reason":"stop"}]});
+            let (url, captured) = spawn_mock(MockResponse {
+                status: 200, body: format!("data: {event}\n\ndata: [DONE]\n\n"),
+                headers: vec![("Content-Type".into(), "text/event-stream".into())], delay: Duration::ZERO,
+            }).await;
+            let (_provider_directory, service, _, model) = test_service(&url, AiApiFormat::ChatCompletions, AiModelConfig::default()).await;
+            chat.preload_memory(Some(thread)).await.unwrap();
+            let request: StartAiChatGenerationRequest = serde_json::from_value(json!({
+                "conversationId":thread,"content":"请给一句简短的确认","attachmentIds":[],"modelConfigId":model.id,
+            })).unwrap();
+            let task = chat.start_generation(Arc::new(service), None, request, tauri::ipc::Channel::new(|_| Ok(())))
+                .await.unwrap();
+            assert!(!task.agent_execution);
+            let wire = tokio::time::timeout(Duration::from_secs(5), captured).await.unwrap().unwrap();
+            serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap()
+        }
+
+        let a_body = capture(&chat, &a).await.to_string();
+        assert_eq!(a_body.matches("GLOBAL_MEMORY_FIXTURE").count(), 1);
+        assert_eq!(a_body.matches("PROJECT_A_MEMORY_FIXTURE").count(), 1);
+        let b_body = capture(&chat, &b).await.to_string();
+        assert_eq!(b_body.matches("GLOBAL_MEMORY_FIXTURE").count(), 1);
+        assert!(!b_body.contains("PROJECT_A_MEMORY_FIXTURE"));
+        let entry = chat.memory_page(0, None).await.unwrap().entries.into_iter().find(|entry| entry.topic == "local").unwrap();
+        chat.change_memory(AiMemoryChange::Forget { id: entry.id, revision: entry.revision }).await.unwrap();
+        let reopened = new_chat();
+        let after = capture(&reopened, &a).await.to_string();
+        assert_eq!(after.matches("GLOBAL_MEMORY_FIXTURE").count(), 1);
+        assert!(!after.contains("PROJECT_A_MEMORY_FIXTURE"));
+        chat.shutdown();
+        reopened.shutdown();
+        chat.wait_for_shutdown().await;
+        reopened.wait_for_shutdown().await;
+    }
+
+    #[tokio::test]
     async fn memory_worker_uses_an_independent_request_and_survives_restart() {
         use crate::infrastructure::ai_memory_repository::{Memories, enqueue};
         use crate::modules::ai::{memory::AiMemoryChange, memory_worker::MemoryWorker};
         let message = "以后验收只看桌面";
-        let judgment = json!({"items":[{"quote":message,"intent":"remember","topic":"验收范围","rule":"仅验证桌面端","personal":true,"relation":"new"}]});
+        let judgment = json!({"items":[{"quote":message,"intent":"remember","topic":"验收范围","rule":"仅验证桌面端","category":"feedback","personal":true,"relation":"new"}]});
         let event =
             json!({"choices":[{"delta":{"content":judgment.to_string()},"finish_reason":"stop"}]});
         let (url, request) = spawn_mock(MockResponse {
@@ -4373,8 +5039,10 @@ mod tests {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        let files = super::super::memory_files::MemoryFiles::new(
+            dir.path().join("ai-memory"), Arc::new(Semaphore::new(1)));
         let worker = MemoryWorker::default();
-        worker.start(pool.clone(), Arc::new(service), Default::default());
+        worker.start(pool.clone(), Arc::new(service), Default::default(), files.clone());
         let receipt = tokio::time::timeout(Duration::from_secs(6), worker.receipt(&pool, "u"))
             .await
             .unwrap()
@@ -4395,9 +5063,12 @@ mod tests {
         worker.join().await;
         pool.close().await;
         let reopened = open().await.pool_handle().unwrap();
-        let view = Memories(&reopened).project("a", "r", "").await.unwrap();
+        let files = super::super::memory_files::MemoryFiles::new(
+            dir.path().join("ai-memory"), Arc::new(Semaphore::new(1)));
+        files.prepare().await.unwrap();
+        let view = files.snapshot("", true);
         assert!(view.text.contains("仅验证桌面端"));
-        assert_eq!(Memories(&reopened).page(0).await.unwrap().requests, 1);
+        assert_eq!(Memories(&reopened).receipt("u").await.unwrap().as_deref(), Some("已记住。"));
     }
 
     #[test]
@@ -4422,7 +5093,7 @@ mod tests {
                     assert_eq!(body["messages"][0]["content"], "history");
                     assert_eq!(body["max_tokens"], 2048);
                 }
-                AiApiFormat::ChatCompletions => {
+                AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                     assert_eq!(body["messages"][0]["content"], "rules");
                     assert_eq!(body["messages"][1]["content"], "history");
                     assert!(body.get("max_tokens").is_none());
@@ -4433,6 +5104,7 @@ mod tests {
 
     #[tokio::test]
     async fn prediction_sends_context_and_preferences_to_the_selected_model_only() {
+        use crate::modules::ai::memory::Job;
         use crate::modules::ai::chat::{
             AiChatService,
             prediction::{PredictionRequest, PredictionSource},
@@ -4458,9 +5130,6 @@ mod tests {
             ('u','a',0,'user','苹果有哪些营养成分？','1','1'),('r','a',1,'assistant','主要有膳食纤维和维生素。','1','1'),
             ('u2','a',2,'user','具体一点','1','1'),('r2','a',3,'assistant','每百克苹果约有2.4克膳食纤维。','1','1')")
             .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO ai_memory_entries(id,scope,topic,rule,kind,state,confirmed,last_seq,updated)
-            VALUES('m','','苹果','苹果营养按整颗算','explicit','active',1,1,1)")
-            .execute(&pool).await.unwrap();
         let tasks = crate::tasks::TaskRegistry::default();
         let chat = AiChatService::new(
             &persistence,
@@ -4469,6 +5138,36 @@ mod tests {
             Arc::new(Semaphore::new(4)),
             None,
         );
+        let memory_source = Job {
+            seq: 1,
+            source: "u".into(),
+            lease: String::new(),
+            model: model.id.clone(),
+            provider: model.provider_id.clone(),
+            scope: String::new(),
+            content: "苹果营养按整颗算".into(),
+            previous: String::new(),
+            cursor: 0,
+            attempts: 0,
+            epoch: 0,
+        };
+        let preference = serde_json::from_value(json!({
+            "items": [{
+                "intent": "remember",
+                "quote": "苹果营养按整颗算",
+                "topic": "苹果",
+                "rule": "苹果营养按整颗算",
+                "personal": true,
+                "category": "user",
+                "relation": "new"
+            }]
+        }))
+        .unwrap();
+        chat.memory_files()
+            .commit(&memory_source, Vec::new(), preference, 1, Vec::new())
+            .await
+            .unwrap();
+        chat.preload_memory(Some("a")).await.unwrap();
         let make = |reply_id: &str| PredictionRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
             model_config_id: model.id.clone(),
@@ -4498,7 +5197,7 @@ mod tests {
             context["messages"][3]["content"],
             "每百克苹果约有2.4克膳食纤维。"
         );
-        assert_eq!(context["preferences"][0], "苹果 · 苹果营养按整颗算");
+        assert_eq!(context["preferences"], json!(["苹果营养按整颗算"]));
         assert!(tasks.active_counts().is_empty());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ai_chat_messages")
@@ -4873,6 +5572,11 @@ mod tests {
         });
 
         let logged = request_body_for_log(&body);
+        let private = request_body_for_log(&json!({
+            "contents":[{"parts":[{"inlineData":{"data":"fixture-image"}},{"thoughtSignature":"fixture-sig"}]}],
+            "reasoning_content":"fixture-thinking", "encrypted_content":"fixture-token",
+        }));
+        assert!(!private.contains("fixture-"));
 
         assert!(logged.contains("请分析图片"));
         assert!(logged.contains("model-id"));

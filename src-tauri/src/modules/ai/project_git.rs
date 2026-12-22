@@ -51,11 +51,17 @@ enum Action {
         _staged: bool,
         #[serde(default)]
         paths: Vec<String>,
+        #[serde(default)]
+        offset: u64,
+        version: Option<String>,
     },
     Show {
         head: String,
         #[serde(default)]
         paths: Vec<String>,
+        #[serde(default)]
+        offset: u64,
+        version: Option<String>,
     },
     RemoteRead {
         remote: String,
@@ -214,6 +220,13 @@ fn valid_identity(name: &str, email: &str) -> bool {
         })
 }
 
+fn valid_diff_cursor(offset: u64, version: Option<&str>) -> bool {
+    match version {
+        None => offset == 0,
+        Some(version) => version.len() == 64 && object_id(version),
+    }
+}
+
 impl Action {
     fn expected_state(&self) -> Option<&str> {
         match self {
@@ -242,8 +255,10 @@ impl Action {
         }) && match self {
             Self::Status | Self::Connection | Self::Branches => true,
             Self::Log { limit, paths } => (1..=30).contains(limit) && valid_paths(paths, false),
-            Self::Diff { paths, .. } => valid_paths(paths, false),
-            Self::Show { head, paths } => object_id(head) && valid_paths(paths, false),
+            Self::Diff { paths, offset, version, .. } =>
+                valid_paths(paths, false) && valid_diff_cursor(*offset, version.as_deref()),
+            Self::Show { head, paths, offset, version } =>
+                object_id(head) && valid_paths(paths, false) && valid_diff_cursor(*offset, version.as_deref()),
             Self::RemoteRead {
                 remote,
                 repository,
@@ -476,12 +491,27 @@ fn tool_error(code: &str) -> AppErrorDto {
 }
 
 async fn exchange(request: &Value, cancellation: &CancellationToken) -> AppResult<Value> {
+    #[cfg(windows)]
+    let mut routed = request.clone();
+    #[cfg(windows)]
+    let request = &mut routed;
     let _permit = task_shell::acquire_slot()?;
     #[cfg(windows)]
     let mut command = {
         let root = std::env::var_os("SystemRoot").ok_or_else(unavailable)?;
         let mut command = Command::new(std::path::PathBuf::from(root).join("System32/wsl.exe"));
         command.creation_flags(0x08000000);
+        let path = std::path::Path::new(request["root"].as_str().ok_or_else(invalid)?);
+        if let Some(unc) = crate::modules::windows_path::normalize_wsl_unc_path(path) {
+            let mut parts = unc.to_str().ok_or_else(invalid)?.split('\\').skip(3);
+            let distro = parts.next().ok_or_else(invalid)?;
+            let dirs: Vec<_> = parts.collect();
+            if distro.starts_with('-') || dirs.iter().any(|p| matches!(*p, "." | "..")) {
+                return Err(invalid());
+            }
+            command.args(["--distribution", distro]);
+            request["root"] = json!(format!("/{}", dirs.join("/")));
+        }
         command.args(["--cd", "/", "--exec", "/usr/bin/python3"]);
         command
     };
@@ -707,5 +737,26 @@ pub(super) mod test_remote {
             .lock()
             .iter()
             .find_map(|(path, remote)| (path == Path::new(project)).then(|| remote.clone()))
+    }
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+#[ignore = "requires WSL git fixture"]
+async fn wsl_git_status_aliases() {
+    let root = std::env::var("TOOLBOX_TEST_WSL_PARENT").unwrap();
+    for path in [
+        root.clone(),
+        root.replace("wsl$", "wsl.localhost"),
+        root.replacen(r"\\", r"\\?\UNC\", 1),
+    ] {
+        let response = exchange(
+            &json!({"root":path,"action":"status"}),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response["kind"], "repository");
+        assert_eq!(response["branch"], "fixture");
     }
 }

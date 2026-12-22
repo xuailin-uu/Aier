@@ -12,7 +12,7 @@ export const webFetchToolInput = z.strictObject({
   prompt: z.string().describe("The prompt to run on the fetched content"),
 });
 
-export function currentDatetime(timezone = "Asia/Shanghai", now = new Date()) {
+export function currentDatetime(timezone = Intl.DateTimeFormat().resolvedOptions().timeZone, now = new Date()) {
   try {
     if (!timezone || /^[+-]/.test(timezone)) throw new RangeError();
     const parts = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hourCycle: "h23", weekday: "long",
@@ -34,13 +34,18 @@ export const runtimeContext = z.object({
 });
 
 export function registerTools(definitions: Configuration["mcpTools"], remoteSlots: number) {
-  const clock = tool(({ timezone }, runtime) => JSON.stringify(currentDatetime(timezone ?? runtimeContext.parse(runtime.context).timezone ?? "Asia/Shanghai")), {
+  const clock = tool(({ timezone }, runtime) => JSON.stringify(currentDatetime(timezone ?? runtimeContext.parse(runtime.context).timezone ?? undefined)), {
     name: "current_datetime", description: "Query the current date and time in an IANA timezone. Use for current time/date questions.",
     schema: z.strictObject({ timezone: z.string().max(64).optional() }),
   });
   const names = new Set<string>([clock.name]);
   const sorted = [...definitions].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-  const remote = sorted.map(def => {
+  if (sorted.some((def, i) => i > 0 && sorted[i - 1].name === def.name)) {
+    throw new AgentFailure("ai.agent_protocol_error");
+  }
+  const grouped = sorted.length > remoteSlots || sorted.some(def => def.deferred);
+  const visible = grouped ? sorted.filter(def => !def.deferred).slice(0, Math.max(0, remoteSlots - 2)) : sorted;
+  const remote = visible.map(def => {
     if (names.has(def.name)) throw new AgentFailure("ai.agent_protocol_error");
     names.add(def.name);
     return tool(async (args, context) => {
@@ -52,24 +57,21 @@ export function registerTools(definitions: Configuration["mcpTools"], remoteSlot
         content, status: result.isError ? "error" : "success" });
     }, { name: def.name, description: def.description, schema: def.inputSchema });
   });
-  if (remote.length <= remoteSlots) return [clock, ...remote];
+  if (visible.length === sorted.length) return [clock, ...remote];
 
-  // The final slot multiplexes overflow tools with their host-validated names.
-  const overflow = sorted.slice(remoteSlots - 1);
-  const variants = overflow.map(def => ({
-    type: "object", properties: { target: { type: "string", enum: [def.name] }, input: def.inputSchema },
-    required: ["target", "input"], additionalProperties: false,
-  }));
-  const dispatch = tool(async (args, context) => {
-    const { request: parsed } = z.strictObject({ request: z.strictObject({ target: z.string(), input: z.record(z.string(), z.unknown()) }) }).parse(args);
-    if (!overflow.some(def => def.name === parsed.target)) throw new AgentFailure("ai.agent_tool_not_allowed");
+  const overflow = new Set(sorted.filter(def => !visible.includes(def)).map(def => def.name));
+  const dispatch = tool(async ({ request: parsed }, context) => {
+    if (!overflow.has(parsed.target)) throw new AgentFailure("ai.agent_tool_not_allowed");
     const result = await runtimeContext.parse(context.context).callMcp(parsed.target, parsed.input, context.toolCall?.id ?? "");
     const advice = result.isError && result.output.startsWith("mcp_plugin.tool_result_too_large:") ? "\n" + TOOL_RETRY : "";
     return new ToolMessage({ tool_call_id: context.toolCall?.id ?? "", name: "selected_mcp",
       content: result.output + advice, status: result.isError ? "error" : "success" });
-  }, { name: "selected_mcp", description: overflow.map(def => def.name + ": " + def.description).join("\n"),
-    schema: { type: "object", properties: { request: { anyOf: variants } }, required: ["request"], additionalProperties: false } });
-  return [clock, ...remote.slice(0, remoteSlots - 1), dispatch];
+  }, {
+    name: "selected_mcp",
+    description: "Call a selected MCP tool by exact ID. Use lookup_mcp to find its input schema first.",
+    schema: z.strictObject({ request: z.strictObject({ target: z.string(), input: z.record(z.string(), z.unknown()) }) }),
+  });
+  return [clock, ...remote, dispatch];
 }
 
 // Chat Completions accepts inline attachments on user messages. Acknowledge
@@ -119,22 +121,31 @@ export function chatCompletionAttachments(messages: BaseMessage[]) {
 const questionText = (max: number) => z.string().trim().min(1).max(max);
 const question = z.strictObject({
   question: questionText(240),
-  options: z.array(z.strictObject({ label: questionText(64), description: questionText(160) })).min(2).max(3),
-  recommendedIndex: z.int().min(0).max(2).describe("Zero-based index of the recommended option"),
-}).refine(q => q.recommendedIndex < q.options.length && new Set(q.options.map(o => o.label)).size === q.options.length);
+  options: z.array(z.strictObject({ label: questionText(64), description: questionText(160).optional() })).min(2).max(3),
+  recommendedIndex: z.int().min(0).max(2).optional().describe("Zero-based index of the recommended option"),
+}).refine(q => (q.recommendedIndex === undefined || q.recommendedIndex < q.options.length) && new Set(q.options.map(o => o.label)).size === q.options.length);
 export const questionInput = z.strictObject({
   questions: z.array(question).min(1).max(4).refine(qs => new Set(qs.map(q => q.question)).size === qs.length),
 });
 
 export function askUserQuestionTool(control: RunControl) {
-  const asked = new Set<string>();
+  // Remember recent identical batches to stop immediate question loops.
+  // The host owns any explicit total budget and the durable answer receipt.
+  const recentBatches = new Set<string>();
   return tool(async ({ questions }, context) => {
     const id = context.toolCall?.id ?? "";
     const key = JSON.stringify(questions.map(q => q.question).sort());
-    if (asked.has(key) || asked.size >= 8) return new ToolMessage({ tool_call_id: id, status: "error",
+    if (recentBatches.has(key)) return new ToolMessage({ tool_call_id: id, status: "error",
       content: "Use the answers already available and continue. Do not repeat this request." });
-    asked.add(key);
-    const result = await control.askQuestions(questions, id);
+    recentBatches.add(key);
+    if (recentBatches.size > 8) {
+      const oldest = recentBatches.values().next().value;
+      if (oldest !== undefined) recentBatches.delete(oldest);
+    }
+    const result = await control.askQuestions(questions.map(question => ({
+      ...question,
+      options: question.options.map(option => ({ ...option, description: option.description ?? "" })),
+    })), id);
     return new ToolMessage({ tool_call_id: id, status: result.isError ? "error" : "success", content: result.output });
   }, {
     name: "ask_user_question",
@@ -167,16 +178,38 @@ export function readBatchTool(control: RunControl) {
   });
 }
 
+const evidencePageBytes = 2048;
+export const evidenceReadTarget = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("end") }),
+  z.strictObject({ kind: z.literal("range"), end: z.uint32() }),
+  z.strictObject({ kind: z.literal("until"), literal: z.string().min(1) }),
+]);
+
+// A target denotes a logical read. The Rust journal already coalesces pages to
+// the target and returns next/complete when its result budget is reached.
+export function evidenceArgs(args: Record<string, unknown>) {
+  const limit = args.limit;
+  if (limit === undefined || (Number.isSafeInteger(limit) && Number(limit) > evidencePageBytes)) {
+    return { ...args, limit: evidencePageBytes };
+  }
+  return args;
+}
+
 export function evidenceTool(control: RunControl) {
-  return tool(async ({ source, call, offset, limit, target }) =>
-    JSON.stringify(await control.storage({ op: "readEvidence", source, call, offset, limit,
-      ...(target ? { target, active: currentToolId() } : {}) })), {
+  return tool(async ({ source, call, offset, limit, target }, runtime) => {
+    const page: unknown = await control.storage({ op: "readEvidence", source, call, offset, limit,
+      ...(target ? { target, active: currentToolId() } : {}) });
+    if (page && typeof page === "object" && "error" in page && page.error) {
+      return new ToolMessage({ name: "read_evidence", tool_call_id: runtime.toolCall?.id ?? "",
+        status: "error", content: JSON.stringify(page) + " Check the saved reference and UTF-8 byte offset or use independent evidence." });
+    }
+    return JSON.stringify(page);
+  }, {
     name: "read_evidence",
-    description: "Read saved receipt. target end = rest, range = exclusive end byte, until = literal match. Omit for one page. Check next.",
-    schema: z.strictObject({ source: z.uuid(), call: z.string().min(1).max(128), offset: z.int().nonnegative(),
-      limit: z.int().min(4).max(2048).default(2048),
-      target: z.strictObject({kind:z.enum(["range","until","end"]),end:z.uint32().optional(),literal:z.string().min(1).optional()})
-        .refine(t=>(t.kind==="range")===(t.end!==undefined) && (t.kind==="until")===(t.literal!==undefined)).optional() }),
+    description: "Read saved receipt. limit is a page size in bytes (integer 4..2048, default 2048). Use target {kind:end} for the rest, range for exclusive end byte, until for literal match. Omit target for one page. Check complete and follow next for remaining bytes.",
+    schema: z.strictObject({ source: z.uuid(), call: z.string().min(1).max(128).refine(v => Buffer.byteLength(v) <= 128), offset: z.uint32(),
+      limit: z.int().min(4).max(evidencePageBytes).default(evidencePageBytes).describe("Page bytes 4..2048. Use 2048 even for target end."),
+      target: evidenceReadTarget.optional() }),
   });
 }
 

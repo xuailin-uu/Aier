@@ -83,7 +83,7 @@ export function McpPicker({
     if (disabled) return;
     for (let current = index; current >= 0 && current < visible.length; current += direction) {
       const plugin = visible[current];
-      if (!plugin || mcpSelectionBlockReason(plugin, selectedIds, plugins)) continue;
+      if (!plugin || mcpSelectionBlockReason(plugin, selectedIds)) continue;
       const id = `${listId}-${plugin.id}-selected`;
       pendingFocusRef.current = id;
       virtualizer.scrollToIndex(current, { align: "auto" });
@@ -144,7 +144,7 @@ export function McpPicker({
               const plugin = visible[row.index];
               if (!plugin) return null;
               const checked = selectedIds.includes(plugin.id);
-              const blockReason = mcpSelectionBlockReason(plugin, selectedIds, plugins);
+              const blockReason = mcpSelectionBlockReason(plugin, selectedIds);
               const remote = plugin.installKind === "remote";
               const LocationIcon = remote ? Cloud : Laptop;
               const connectionStatus = plugin.testStatus === "failed" ? "连接异常"

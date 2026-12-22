@@ -1,3 +1,2 @@
-// Match Rust MAX_AGENT_MCP_TOOLS and the Python 32-tool registry (one built-in).
-// Selection count follows tool capacity, never the management-operation concurrency.
-export const maxAgentMcpTools = 31;
+// Matches the Rust connection pool. Tool count per selected service is independent.
+export const maxAgentMcpConnections = 186;

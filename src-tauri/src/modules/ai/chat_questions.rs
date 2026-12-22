@@ -108,7 +108,7 @@ impl ChatQuestions {
             messages.push(json!({"role":"assistant","content":draft}));
             messages.push(json!({"role":"user","content":"Route the questions in that draft through ask_user_question. Return the structured call now."}));
         }
-        if format == AiApiFormat::ChatCompletions {
+        if matches!(format, AiApiFormat::ChatCompletions | AiApiFormat::Gemini) {
             messages.insert(0, json!({"role":"system","content":instruction}));
         } else {
             let key = if format == AiApiFormat::Responses {
@@ -130,7 +130,7 @@ impl ChatQuestions {
         }
         let function = json!({"name":NAME, "description":instruction, "parameters":POLICY.schema});
         let (tool, choice) = match format {
-            AiApiFormat::ChatCompletions => (
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => (
                 json!({"type":"function","function":function}),
                 json!({"type":"function","function":{"name":NAME}}),
             ),
@@ -169,7 +169,7 @@ impl ChatQuestions {
                 if let Some(choice) = body["tool_choice"].as_object_mut() {
                     choice.insert("disable_parallel_tool_use".into(), json!(true));
                 }
-            } else {
+            } else if format != AiApiFormat::Gemini {
                 body["parallel_tool_calls"] = json!(false);
             }
         }
@@ -188,7 +188,7 @@ impl ChatQuestions {
     pub fn observe(&mut self, format: AiApiFormat, event: &Value) -> AppResult<()> {
         let kind = event["type"].as_str().unwrap_or_default();
         match format {
-            AiApiFormat::ChatCompletions => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                 if let Some(s) = event
                     .pointer("/choices/0/delta/reasoning_content")
                     .and_then(Value::as_str)
@@ -202,6 +202,9 @@ impl ChatQuestions {
                     for c in calls {
                         if c["index"].as_u64().unwrap_or(0) != 0 {
                             return Err(invalid());
+                        }
+                        if let Some(sig) = c["thoughtSignature"].as_str() {
+                            self.blocks.push(json!(sig));
                         }
                         self.call.index = Some(0);
                         self.call.id.push_str(c["id"].as_str().unwrap_or_default());
@@ -344,7 +347,7 @@ impl ChatQuestions {
         let format = self.format.ok_or_else(invalid)?;
         let completed = match format {
             AiApiFormat::ChatCompletions => "tool_calls",
-            AiApiFormat::Responses => "stop",
+            AiApiFormat::Gemini | AiApiFormat::Responses => "stop",
             AiApiFormat::AnthropicMessages => "tool_use",
         };
         if reason != Some(completed)
@@ -371,9 +374,13 @@ impl ChatQuestions {
             return Err(invalid());
         }
         match format {
-            AiApiFormat::ChatCompletions => {
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                 let mut message = json!({"role":"assistant","content":text,"tool_calls":[{"id":self.call.id,"type":"function","function":{"name":NAME,"arguments":self.call.arguments}}]});
-                if !self.thinking.is_empty() {
+                if format == AiApiFormat::Gemini {
+                    if let Some(sig) = self.blocks.pop() {
+                        message["thoughtSignature"] = sig;
+                    }
+                } else if !self.thinking.is_empty() {
                     message["reasoning_content"] = json!(self.thinking);
                 }
                 self.history.push(message);
@@ -393,7 +400,7 @@ impl ChatQuestions {
         let result = answers.to_string();
         let id = &self.call.id;
         self.history.push(match format {
-            AiApiFormat::ChatCompletions => json!({"role":"tool","tool_call_id":id,"content":result}),
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini => json!({"role":"tool","tool_call_id":id,"content":result}),
             AiApiFormat::Responses => json!({"type":"function_call_output","call_id":id,"output":result}),
             AiApiFormat::AnthropicMessages => json!({"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":result}]}),
         });
@@ -440,7 +447,7 @@ mod tests {
             assert!(q.force);
             assert_eq!(body["tools"].as_array().unwrap().len(), 2);
             let reason = match format {
-                AiApiFormat::ChatCompletions => {
+                AiApiFormat::ChatCompletions | AiApiFormat::Gemini => {
                     for (id, name, arguments) in [("abc", NAME, ""), ("", "", &args().to_string())]
                     {
                         q.observe(format,&json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":name,"arguments":arguments}}]}}]})).unwrap();
@@ -474,7 +481,7 @@ mod tests {
             let items = next[key].as_array().unwrap();
             assert_eq!(
                 items.len(),
-                if format == AiApiFormat::ChatCompletions {
+                if matches!(format, AiApiFormat::ChatCompletions | AiApiFormat::Gemini) {
                     3
                 } else {
                     2

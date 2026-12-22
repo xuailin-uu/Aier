@@ -380,5 +380,6 @@ function formatContextRange([minimum, maximum]: [number, number]): string {
 export function shortApiFormatLabel(format: AiApiFormat): string {
   if (format === "chatCompletions") return "Chat Completions";
   if (format === "responses") return "Responses";
+  if (format === "gemini") return "Gemini";
   return "Anthropic";
 }

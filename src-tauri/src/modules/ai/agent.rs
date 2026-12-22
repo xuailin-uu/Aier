@@ -20,9 +20,6 @@ use super::service::AiStreamUsage;
 use crate::infrastructure::ai_agent_repository::{AgentJournal, StorageRequest};
 use crate::modules::mcp_plugins::{MAX_TOOL_ARGUMENT_BYTES, MAX_TOOL_RESULT_BYTES};
 
-// Includes worst-case JSON escaping of a 10 MiB result plus protocol metadata.
-const MAX_PROTOCOL_FRAME_BYTES: usize = 64 * 1024 * 1024;
-const MAX_PROTOCOL_BYTES: usize = 64 * 1024 * 1024;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -357,6 +354,9 @@ pub(crate) enum AgentEvent {
     Delta {
         text: String,
     },
+    Reasoning {
+        text: String,
+    },
     Activity,
     GeneratedImage {
         id: String,
@@ -412,6 +412,8 @@ pub struct BudgetLimit {
 #[derive(Clone, Copy, Deserialize)]
 pub(crate) struct LastRequestContext {
     pub(super) breakdown: super::chat::ContextTokenBreakdown,
+    #[serde(rename = "contextLimit")]
+    pub(super) context_limit: Option<u32>,
     pub(super) input: Option<u32>,
     pub(super) output: Option<u32>,
 }
@@ -510,7 +512,8 @@ impl ProtocolWait {
 
     fn window(&self) -> Duration {
         if self.models.is_empty() && self.retrying == 0 {
-            Duration::from_secs(90)
+            // The longest background operation can use the dependency deadline plus delivery time.
+            Duration::from_secs(555)
         } else {
             self.model_timeout
                 .unwrap_or(super::service::AGENT_MODEL_TIMEOUT)
@@ -756,6 +759,8 @@ impl RuntimeWorker {
 }
 
 pub(crate) struct RuntimeLaunch<'a> {
+    pub(super) network_slot: Option<tokio::sync::SemaphorePermit<'a>>,
+    pub(super) originals: Vec<super::task_shell::OriginalImage>,
     pub input_files: HashMap<String, &'a str>,
     pub grants: HashMap<String, (String, super::domain::OAuthService)>,
     pub ai: Option<&'a super::AiService>,
@@ -776,7 +781,41 @@ pub(crate) struct RuntimeLaunch<'a> {
     pub prepared: Option<RuntimeWorker>,
     pub security_review: bool,
     pub plan_mode: bool,
+    pub desktop_web_search: Option<&'a crate::modules::web_search::WebSearchService>,
     pub delegation_web_search: Option<&'a crate::modules::web_search::WebSearchService>,
+}
+
+#[cfg(all(test, windows))]
+impl<'a> RuntimeLaunch<'a> {
+    pub(crate) fn mcp_fixture(
+        chat: (&'a super::chat::AiChatService, &'a super::chat::ActiveChatTask),
+        blocking_slots: Arc<Semaphore>,
+        mcp_session: &'a crate::modules::mcp_plugins::AgentMcpSession,
+    ) -> Self {
+        Self {
+            network_slot: None,
+            originals: Vec::new(),
+            input_files: HashMap::new(),
+            grants: HashMap::new(),
+            ai: None,
+            chat,
+            image_model: None,
+            user_message: "",
+            command_permission: Default::default(),
+            journal: None,
+            skills: None,
+            blocking_slots,
+            project: None,
+            memory: None,
+            mcp_manager: None,
+            mcp_session: Some(mcp_session),
+            prepared: None,
+            security_review: false,
+            plan_mode: false,
+            desktop_web_search: None,
+            delegation_web_search: None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -785,11 +824,14 @@ enum ReviewFileRequest {
     List {
         directory: String,
         offset: usize,
+        after: Option<String>,
     },
     Read {
         path: String,
         #[serde(rename = "startLine")]
         start_line: usize,
+        #[serde(rename = "byteOffset")]
+        byte_offset: Option<u64>,
     },
 }
 
@@ -848,6 +890,31 @@ struct ActiveCall {
     changes: Option<AgentChangeSummary>,
 }
 
+// The wait only determines when the model gets a handle. The command keeps its own deadline.
+const COMMAND_BACKGROUND_YIELD: Duration = Duration::from_secs(10);
+
+struct PromotedCommand {
+    handle: String,
+    call: String,
+    name: String,
+    arguments: serde_json::Value,
+    token: CancellationToken,
+    deadline: tokio::time::Instant,
+    waiters: Vec<uuid::Uuid>,
+    join: tokio::task::JoinHandle<(super::sandbox::Sandbox, AppResult<serde_json::Value>)>,
+}
+
+#[cfg(windows)]
+fn bash_unavailable(result: &AppResult<serde_json::Value>) -> bool {
+    match result {
+        Ok(value) => match value["error"].as_str() {
+            Some(code) => value["notStarted"] == true && super::sandbox::wsl_unavailable(code),
+            None => matches!(value["exitCode"].as_i64(), Some(126 | 127)),
+        },
+        Err(error) => super::sandbox::wsl_unavailable(error.code.as_str()),
+    }
+}
+
 fn invalid_tool_order() -> AppErrorDto {
     AppErrorDto::new("ai.agent_protocol_error", "工具并发顺序无效")
 }
@@ -856,7 +923,7 @@ fn begin_tool(
     tools: &mut HashMap<String, ActiveCall>,
     call: &AgentToolCall,
     allow_delegation: bool,
-    allow_search: bool,
+    (allow_main_search, allow_child_search): (bool, bool),
     limits: (u32, u32),
 ) -> AppResult<()> {
     let parent = call.parent_call_id.as_deref();
@@ -878,12 +945,12 @@ fn begin_tool(
             && role.is_some()
             && (scoped
                 || (call.name == "search_web"
-                    && allow_search
+                    && allow_child_search
                     && role == Some(SubagentRole::Researcher)))
     } else {
         child_id.is_none()
             && task_id.is_none()
-            && call.name != "search_web"
+            && (call.name != "search_web" || allow_main_search)
             && !tools.values().any(|tool| tool.subagent_role.is_some())
     };
     let mut peers = tools.values().filter(|tool| {
@@ -1012,18 +1079,41 @@ async fn send_sandbox_reply(
         .app_error("ai.agent_process_lost", "文件沙盒回执发送失败")
 }
 
+// Keep large persisted replies out of the worker's 224 MiB heap. This is a
+// routing threshold only. The journal retains the full confirmed receipt.
+pub(super) async fn archive_large_mcp_reply(
+    store: &AgentJournal,
+    slots: Arc<Semaphore>,
+    call: &str,
+    output: String,
+) -> AppResult<String> {
+    let content = super::projects::blocking(slots, move || {
+        let mut value = serde_json::Value::String(output);
+        super::agent_trace::redact_credentials(&mut value, 0);
+        match value {
+            serde_json::Value::String(text) => Ok(text),
+            _ => Err(invalid_tool_order()),
+        }
+    })
+    .await?;
+    store
+        .storage(StorageRequest::PutEvidence {
+            call: call.to_owned(),
+            content,
+        })
+        .await?;
+    let args = serde_json::json!({"source": store.task, "call": call, "offset": 0, "limit": 2048});
+    Ok(format!(
+        "Full MCP result saved. Read pages with read_evidence {args}"
+    ))
+}
+
 async fn send_storage_reply(
     input: &mut tokio::process::ChildStdin,
     receipt: serde_json::Value,
 ) -> AppResult<()> {
     let mut response = serde_json::to_vec(&serde_json::json!({"storageResult":receipt}))
         .app_error("ai.agent_protocol_error", "无法编码宿主存储回执")?;
-    if response.len() >= MAX_PROTOCOL_FRAME_BYTES {
-        return Err(AppErrorDto::new(
-            "ai.agent_checkpoint_invalid",
-            "宿主存储回执超过上限",
-        ));
-    }
     response.push(b'\n');
     input
         .write_all(&response)
@@ -1057,11 +1147,11 @@ async fn review_files(
             return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
         }
         match request {
-            ReviewFileRequest::List { directory, offset } if list => {
-                project.review_directory(&directory, offset)
+            ReviewFileRequest::List { directory, offset, after } if list => {
+                project.review_directory(&directory, offset, after.as_deref(), &cancellation)
             }
-            ReviewFileRequest::Read { path, start_line } if read => {
-                project.review_file(&path, start_line)
+            ReviewFileRequest::Read { path, start_line, byte_offset } if read => {
+                project.review_file(&path, start_line, byte_offset, &cancellation)
             }
             _ => Err(invalid()),
         }
@@ -1082,6 +1172,8 @@ where
     E: FnMut(AgentEvent) -> AppResult<()> + Send,
 {
     let RuntimeLaunch {
+        mut network_slot,
+        originals,
         input_files,
         grants,
         ai,
@@ -1099,6 +1191,7 @@ where
         prepared,
         security_review,
         plan_mode,
+        desktop_web_search,
         delegation_web_search,
     } = launch;
     let params = chat.1.agent_settings.host_parameters()?;
@@ -1124,7 +1217,10 @@ where
         }
     };
     let mut sandbox = super::sandbox::Sandbox::default();
+    #[cfg(windows)]
+    let mut last_failed_bash = None::<String>;
     let environment = chat.1.agent_settings.shell_environment();
+    sandbox.set_originals(originals);
     sandbox.set_environment(environment.clone());
     sandbox.set_command_timeouts(params);
     let mut skill_session = None;
@@ -1157,8 +1253,16 @@ where
     let mut evidence_reads = tokio::task::JoinSet::new();
     let mut jobs = tokio::task::JoinSet::new();
     let mut running_jobs = HashMap::<String, CancellationToken>::new();
+    let mut promoted = None::<PromotedCommand>;
     let mut generation = None;
-    let mut question_batches = 0;
+    let mut question_calls = if chat.1.resume && params.max_question_batches != 0 {
+        match journal {
+            Some(store) => store.clarification_calls().await?.into_iter().collect::<HashSet<_>>(),
+            None => HashSet::new(),
+        }
+    } else {
+        HashSet::new()
+    };
     let child = &mut worker.child;
     let managing = std::sync::atomic::AtomicBool::new(false);
     let work = async {
@@ -1188,8 +1292,14 @@ where
                 .app_error("ai.agent_process_lost", "Agent 在暂停前断开")?;
         }
         let mut reader = BufReader::new(output);
-        let mut text = String::new();
-        let mut bytes = 0_usize;
+        // On resume, seed local text from the persisted message so tool events emitted before
+        // TextSnapshot cannot overwrite saved reply content with an empty string.
+        let mut text = if chat.1.resume {
+            chat.1.text.lock().clone()
+        } else {
+            String::new()
+        };
+        let mut received_bytes = 0_usize;
         let mut trace_parts = String::new();
         let mut next_trace_part = 0_u32;
         let mut failed_step: Option<AppErrorDto> = None;
@@ -1203,9 +1313,7 @@ where
         let mut idle = tokio::time::Instant::now() + idle_window;
         let mut line = Vec::new();
         loop {
-            // take() bounds allocation even if a broken runtime never sends a newline.
-            let remaining = MAX_PROTOCOL_FRAME_BYTES.saturating_sub(line.len());
-            let mut bounded = (&mut reader).take(remaining as u64);
+            let waiting_until = promoted.as_ref().map_or(idle, |command| idle.max(command.deadline));
             let read = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
@@ -1217,10 +1325,57 @@ where
                     idle = tokio::time::Instant::now() + idle_window;
                     continue;
                 }
-                _ = tokio::time::sleep_until(idle), if !*control.borrow() => {
+                _ = tokio::time::sleep_until(waiting_until), if !*control.borrow() => {
                     tracing::warn!(target: "ai_agent::diagnostics", timeout_kind = "protocol_idle",
                         limit_seconds = idle_window.as_secs(), "Agent timed out");
                     return Err(AppErrorDto::new("ai.agent_process_lost", "Agent 运行时长时间无响应"));
+                }
+                finished = async {
+                    match &mut promoted {
+                        Some(command) => (&mut command.join).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let command = promoted.take().ok_or_else(invalid_tool_order)?;
+                    let (returned, result) = finished.map_err(|_| invalid_tool_order())?;
+                    sandbox = returned;
+                    #[cfg(windows)]
+                    if command.name == "execute" && command.arguments["commandClass"].is_string() {
+                        last_failed_bash = bash_unavailable(&result).then(|| command.call.clone());
+                    }
+                    if command.name == "execute" && memory.is_some() && let Ok(value) = &result {
+                        repair_probes.observe(&command.call, &command.arguments, value);
+                    }
+                    let store = journal.ok_or_else(invalid_tool_order)?;
+                    if let Ok(value) = &result
+                        && let Some(summary) = value.pointer("/receipt/changeSummary")
+                        && let Ok(summary) = serde_json::from_value(summary.clone())
+                    {
+                        // A diff opens on its original mutation receipt, not the later collect call.
+                        if let Some(active) = active_tools.get_mut(&command.call) {
+                            active.changes = Some(summary);
+                        } else if let Some(calls) = calls {
+                            let original = calls.lock().iter().find(|call| call.id == command.call).cloned();
+                            if let Some(mut original) = original {
+                                original.change_summary = Some(summary);
+                                on_event(AgentEvent::Tool { call: original, step: None })?;
+                                let snapshot = serde_json::to_string(&*calls.lock())
+                                    .app_error("ai.chat_write_failed", "无法编码工具记录")?;
+                                store.persist_tools(snapshot, &text).await?;
+                            }
+                        }
+                    }
+                    let context = super::background::Context {
+                        store, epoch: generation.ok_or_else(invalid_tool_order)?, params,
+                        user: user_message, search: delegation_web_search, project: project.as_ref(),
+                        write_allowed: false,
+                    };
+                    let value = context.finish_host_command(&command.handle, result).await?;
+                    for id in command.waiters {
+                        send_storage_reply(&mut input, serde_json::json!({"id":id,"value":value})).await?;
+                    }
+                    idle = tokio::time::Instant::now() + idle_window;
+                    continue;
                 }
                 Some(joined) = jobs.join_next(), if !jobs.is_empty()=>{
                     let (key,reply)=joined.map_err(|_|invalid_tool_order())?;
@@ -1237,13 +1392,13 @@ where
                     send_sandbox_reply(&mut input, id, result).await?;
                     continue;
                 }
-                result = bounded.read_until(b'\n', &mut line) => result .app_error("ai.agent_process_lost", "Agent 输出通道已断开")?,
+                result = reader.read_until(b'\n', &mut line) => result .app_error("ai.agent_process_lost", "Agent 输出通道已断开")?,
             };
-            let frame_bytes = line.len();
+            received_bytes = received_bytes.saturating_add(line.len());
             if read == 0 || line.last() != Some(&b'\n') {
                 tracing::warn!(target: "ai_agent::diagnostics", eof = read == 0,
-                    frame_bytes = line.len(), total_bytes = bytes,
-                    "Agent protocol ended or exceeded budget before completion");
+                    frame_bytes = line.len(), total_bytes = received_bytes,
+                    "Agent protocol ended before completion");
                 return Err(AppErrorDto::new(
                     if read == 0 && journal.is_some() {
                         "ai.agent_process_lost"
@@ -1258,15 +1413,11 @@ where
                 .app_error("ai.agent_protocol_error", "Agent 流格式无效")?;
             line.clear();
             let event = if let AgentEvent::ModelTracePart { part, last, text } = event {
-                // The serialized trace of a 64 MiB input can expand when a provider re-encodes messages.
                 if part == 0 {
                     trace_parts.clear();
                     next_trace_part = 0;
                 }
-                if part != next_trace_part
-                    || part >= 64
-                    || trace_parts.len() + text.len() > 2 * MAX_PROTOCOL_FRAME_BYTES
-                {
+                if part != next_trace_part {
                     trace_parts.clear();
                     next_trace_part = 0;
                     tracing::warn!(target: "ai_agent::diagnostics", "Discarded invalid model trace segment");
@@ -1288,15 +1439,6 @@ where
             } else {
                 event
             };
-            if !matches!(event, AgentEvent::ModelTrace { .. }) {
-                bytes += frame_bytes;
-                if bytes > MAX_PROTOCOL_BYTES {
-                    return Err(AppErrorDto::new(
-                        "ai.agent_incomplete_response",
-                        "Agent 协议数据超过上限",
-                    ));
-                }
-            }
             match event {
                 AgentEvent::OAuthAccess { id, key } => {
                     let (provider, service) = grants.get(&key).ok_or_else(|| {
@@ -1428,14 +1570,43 @@ where
                                 g
                             }
                         };
+                        let write_allowed = command_permission == super::chat::AgentCommandPermission::FullAccess;
                         let context = super::background::Context {
                             store,
                             epoch,
                             params,
                             user: user_message,
                             search: delegation_web_search,
+                            project: project.as_ref(),
+                            write_allowed,
                         };
                         let key = handle.unwrap_or_default();
+                        if action == "awaitCommand" || action == "cancel"
+                            && promoted.as_ref().is_some_and(|command| command.handle == key)
+                        {
+                            if let Some(command) = promoted.as_mut().filter(|command| command.handle == key) {
+                                if action == "cancel" {
+                                    command.token.cancel();
+                                }
+                                // One internal await and one model cancellation can own replies.
+                                if command.waiters.len() >= 2 {
+                                    send_storage_reply(&mut input, serde_json::json!({"id":id,"error":"ai.agent_tool_busy"})).await?;
+                                } else {
+                                    command.waiters.push(id);
+                                }
+                            } else {
+                                let result = match store.job(&key).await {
+                                    Ok(job) => context.recover_host_command(&key, job).await,
+                                    Err(error) => Err(error),
+                                };
+                                let reply = match result {
+                                    Ok(value) => serde_json::json!({"id":id,"value":value}),
+                                    Err(error) => serde_json::json!({"id":id,"error":error.code}),
+                                };
+                                send_storage_reply(&mut input, reply).await?;
+                            }
+                            continue;
+                        }
                         if action == "execute" {
                             if running_jobs.contains_key(&key)
                                 || running_jobs.len() >= params.max_parallel_subagents as usize
@@ -1445,12 +1616,13 @@ where
                             let token = cancellation.child_token();
                             running_jobs.insert(key.clone(), token.clone());
                             idle_window = idle_window.max(Duration::from_secs(
-                                u64::from(params.dependency_timeout_s) + 15,
+                                u64::from(params.dependency_timeout_s).max(360) + 15,
                             ));
                             let slots = blocking_slots.clone();
                             let owner = store.clone();
                             let user = user_message.to_owned();
                             let search = delegation_web_search.cloned();
+                            let job_project = project.clone();
                             jobs.spawn(async move {
                                 let context = super::background::Context {
                                     store: &owner,
@@ -1458,9 +1630,11 @@ where
                                     params,
                                     user: &user,
                                     search: search.as_ref(),
+                                    project: job_project.as_ref(),
+                                    write_allowed,
                                 };
                                 let reply = match context.execute(&key, token, slots, data).await {
-                                    Ok(value) => serde_json::json!({"id":id,"value":value}),
+                                    Ok(value) => serde_json::json!({"id":id,"value":super::background::public_job(value)}),
                                     Err(error) => {
                                         serde_json::json!({"id":id,"error":error.code})
                                     }
@@ -1474,8 +1648,17 @@ where
                         {
                             token.cancel();
                         }
-                        let reply = match context.action(&action, parent, &key, data).await {
-                            Ok(value) => serde_json::json!({"id":id,"value":value}),
+                        let result = if action == "report" {
+                            if promoted.is_some() && store.job(&key).await?.pointer("/spec/verify").is_some_and(|verify| verify.is_string()) {
+                                Err(AppErrorDto::new("ai.task_writeback_conflict", "后台命令仍持有项目快照，请先收取命令再发布文件"))
+                            } else {
+                                context.report(&key, data, &mut sandbox, blocking_slots.clone(), cancellation).await
+                            }
+                        } else {
+                            context.action(&action, parent, &key, data).await
+                        };
+                        let reply = match result {
+                            Ok(value) => serde_json::json!({"id":id,"value":super::background::public_job(value)}),
                             Err(error) => serde_json::json!({"id":id,"error":error.code}),
                         };
                         send_storage_reply(&mut input, reply).await?;
@@ -1510,7 +1693,7 @@ where
                         | StorageRequest::ReadEvidence { .. } => {
                             Some("ai.agent_evidence_unavailable")
                         }
-                        StorageRequest::MemorySnapshot | StorageRequest::MemoryDelivered { .. } => {
+                        StorageRequest::MemorySnapshot | StorageRequest::MemoryRead { .. } | StorageRequest::MemorySearch { .. } => {
                             Some("ai.agent_memory_unavailable")
                         }
                         _ => None,
@@ -1628,31 +1811,49 @@ where
                             reply,
                             todos: None,
                         }
-                    } else if matches!(request, StorageRequest::MemorySnapshot | StorageRequest::DirectoryRules) {
-                        let recall = matches!(request, StorageRequest::MemorySnapshot);
+                    } else if matches!(request, StorageRequest::MemorySnapshot | StorageRequest::DirectoryRules
+                        | StorageRequest::MemoryRead { .. } | StorageRequest::MemorySearch { .. }) {
                         store.verify_owner(true).await?;
                         let memory = memory.cloned().ok_or_else(|| {
                             AppErrorDto::new("ai.agent_protocol_error", "本轮无记忆范围")
                         })?;
-                        let (text, rules) = super::projects::blocking(blocking_slots.clone(), move || {
-                            Ok(memory.snapshot_with_rules(recall))
-                        })
-                        .await?;
-                        let view = if recall { store.memory_view(&text, &rules).await? } else { serde_json::Value::String(rules) };
-                        if recall && view.as_str().is_none_or(|v| !v.is_empty()) && !reported_memory {
-                            reported_memory = true;
-                            on_event(AgentEvent::Tool {
-                                step: None,
-                                call: AgentToolCall::activity(
-                                    "read_memory",
-                                    AgentToolStatus::Completed,
-                                ),
-                            })?;
-                        }
-                        crate::infrastructure::ai_agent_repository::StorageCommit {
-                            reply: view,
-                            todos: None,
-                        }
+                        let view = if matches!(request, StorageRequest::DirectoryRules) {
+                            let (_, rules) = super::projects::blocking(blocking_slots.clone(), move || {
+                                Ok(memory.snapshot_with_rules(false))
+                            }).await?;
+                            serde_json::Value::String(rules)
+                        } else {
+                            let (scope, enabled) = chat.0.agent_memory_scope(chat.1).await?;
+                            let files = chat.0.memory_files();
+                            match request {
+                                StorageRequest::MemorySearch { query, offset } => {
+                                    if !enabled || query.trim().is_empty() || query.len() > 4096 {
+                                        return Err(super::memory::invalid());
+                                    }
+                                    let entries = files.search(&scope, &query);
+                                    let matches: Vec<_> = entries.iter().skip(offset).take(12).map(|entry| {
+                                        serde_json::json!({"path":format!("/memory/{}.md", entry.id), "line":1,
+                                            "text":format!("{} · {}",entry.category.name(),entry.topic)})
+                                    }).collect();
+                                    let next = offset.saturating_add(matches.len());
+                                    serde_json::json!({"matches":matches,"truncated":next<entries.len(),"nextPath":(next<entries.len()).then(|| format!("/memory/{next}"))})
+                                }
+                                StorageRequest::MemoryRead { id } => serde_json::json!(
+                                    if enabled { files.detail(&scope, &id) } else { None }),
+                                _ => {
+                                    let snapshot = files.snapshot(&scope, enabled);
+                                    if !snapshot.text.is_empty() && !reported_memory {
+                                        reported_memory = true;
+                                        on_event(AgentEvent::Tool {
+                                            step: None,
+                                            call: AgentToolCall::activity("read_memory", AgentToolStatus::Completed),
+                                        })?;
+                                    }
+                                    serde_json::json!(snapshot)
+                                }
+                            }
+                        };
+                        crate::infrastructure::ai_agent_repository::StorageCommit { reply: view, todos: None }
                     } else {
                         store.storage(request).await?
                     };
@@ -1715,12 +1916,6 @@ where
                     }
                 }
                 AgentEvent::TextSnapshot { text: snapshot } => {
-                    if snapshot.len() > 2 * 1024 * 1024 {
-                        return Err(AppErrorDto::new(
-                            "ai.response_too_large",
-                            "模型回复超过上限",
-                        ));
-                    }
                     text.clone_from(&snapshot);
                     on_event(AgentEvent::TextSnapshot { text: snapshot })?;
                 }
@@ -1821,6 +2016,7 @@ where
                             || name == "current_datetime"
                             || name == "create_scheduled_task"
                             || name == "read_evidence"
+                            || name == "search_web" && (desktop_web_search.is_some() || delegation_web_search.is_some())
                             || name == "extract_archive" && !security_review
                             || matches!(name.as_str(), "render_chart" | "render_ui")
                                 && !security_review
@@ -1867,25 +2063,69 @@ where
                             "提问不属于当前工具调用",
                         ));
                     }
-                    let (output, is_error) = if question_batches >= params.max_question_batches {
+                    use sha2::{Digest, Sha256};
+                    let operation = format!("clarification-{:x}", Sha256::digest(call_id.as_bytes()));
+                    let (output, is_error) = if params.max_question_batches != 0
+                        && question_calls.len() >= params.max_question_batches as usize
+                        && !question_calls.contains(&operation)
+                    {
                         (
                             "Question budget reached. Continue using available information."
                                 .to_string(),
                             true,
                         )
                     } else {
-                        match QuestionSession::with_timeout(
-                            id.to_string(),
-                            questions,
-                            Duration::from_secs(params.question_timeout_s.into()),
-                        ) {
+                        let wait = match params.question_timeout_s {
+                            0 if chat.1.scheduled.is_some() => Some(Duration::from_secs(360)),
+                            0 => None,
+                            seconds => Some(Duration::from_secs(seconds.into())),
+                        };
+                        let question_data = serde_json::json!({ "questions": &questions });
+                        match QuestionSession::with_timeout(id.to_string(), questions, wait) {
                             Ok(session) => {
-                                let session = Arc::new(session);
-                                question_batches += 1;
-                                on_event(AgentEvent::QuestionPanel(Some(session.clone())))?;
-                                let answers = session.result().await;
-                                on_event(AgentEvent::QuestionPanel(None))?;
-                                (answers.to_string(), false)
+                                let saved = if let Some(store) = journal {
+                                    match store.begin_operation(&operation, "sandbox.clarification", &question_data).await {
+                                        Ok(value) => value,
+                                        // Showing the same unanswered question again has no external side effect.
+                                        Err(error) if error.code == "ai.agent_operation_uncertain" => None,
+                                        Err(error) => return Err(error),
+                                    }
+                                } else {
+                                    None
+                                };
+                                if params.max_question_batches != 0 {
+                                    question_calls.insert(operation.clone());
+                                }
+                                if let Some(receipt) = saved {
+                                    receipt
+                                } else {
+                                    let session = Arc::new(if let Some(store) = journal {
+                                        session.restore_clarification(store, &operation).await?
+                                    } else {
+                                        session
+                                    });
+                                    let visible = session.snapshot().is_some();
+                                    let parked = visible && ai.is_some() && active_tools.len() == 1
+                                        && running_jobs.is_empty() && reads.is_empty()
+                                        && network_slot.take().is_some();
+                                    if visible {
+                                        on_event(AgentEvent::QuestionPanel(Some(session.clone())))?;
+                                    }
+                                    let answers = tokio::select! {
+                                        biased;
+                                        _ = cancellation.cancelled() => None,
+                                        answers = session.result() => Some(answers),
+                                    };
+                                    on_event(AgentEvent::QuestionPanel(None))?;
+                                    let answers = answers.ok_or_else(|| AppErrorDto::new("ai.cancelled", "AI 请求已取消"))?.to_string();
+                                    if let Some(store) = journal {
+                                        store.finish_operation(&operation, &answers, false).await?;
+                                    }
+                                    if parked && let Some(service) = ai {
+                                        network_slot = Some(service.acquire_agent_slot(cancellation, params.slot_timeout_s).await?);
+                                    }
+                                    (answers, false)
+                                }
                             }
                             Err(error) => (
                                 format!(
@@ -1908,8 +2148,23 @@ where
                     call_id,
                     id,
                     name,
-                    arguments,
+                    mut arguments,
                 } => {
+                    if name == "lookup_mcp" {
+                        let result = active_tools.get(&call_id)
+                            .filter(|call| call.name == "lookup_mcp" && call.parent.is_none())
+                            .and_then(|_| arguments.as_object().filter(|args| args.len() == 1))
+                            .and_then(|args| args.get("tool"))
+                            .and_then(serde_json::Value::as_str);
+                        let result = match (result, mcp_session) {
+                            (Some(alias), Some(session)) => session.tool_schema(alias).await,
+                            _ => Err(AppErrorDto::new(
+                                "mcp_plugin.tool_not_allowed", "本轮未授权读取该 MCP 工具定义",
+                            )),
+                        };
+                        send_sandbox_reply(&mut input, id, result).await?;
+                        continue;
+                    }
                     if name == "skills" && call_id == "@skills" {
                         let launch = skill_launch
                             .as_ref()
@@ -2062,7 +2317,17 @@ where
                         continue;
                     }
                     if name == "search_web" {
-                        let Some(search) = delegation_web_search else {
+                        let main = active.parent.is_none();
+                        let search = if active.name != "search_web" || active.requests != 1
+                            || security_review || plan_mode
+                        {
+                            None
+                        } else if main {
+                            desktop_web_search
+                        } else {
+                            delegation_web_search
+                        };
+                        let Some(search) = search else {
                             send_sandbox_reply(
                                 &mut input,
                                 id,
@@ -2081,13 +2346,15 @@ where
                         #[serde(deny_unknown_fields)]
                         struct Query {
                             query: String,
+                            start: Option<u32>,
                         }
-                        let Some(Query { query }) =
+                        let Some(Query { query, start }) =
                             serde_json::from_value(arguments)
                                 .ok()
                                 .filter(|input: &Query| {
                                     !input.query.trim().is_empty()
                                         && input.query.chars().count() <= 400
+                                        && (!main || input.start.is_none())
                                 })
                         else {
                             send_sandbox_reply(
@@ -2101,14 +2368,55 @@ where
                             .await?;
                             continue;
                         };
+                        if main {
+                            reads.push(async move {
+                                let result = search.search_with_sources(&query).await
+                                    .and_then(|output| serde_json::to_value(output).map_err(|_| {
+                                        AppErrorDto::new("web_search.invalid_result", "无法读取联网搜索结果")
+                                    }));
+                                (id, result)
+                            }.boxed());
+                            continue;
+                        }
                         reads.push(async move {
-                            let result = match tokio::time::timeout(Duration::from_secs(params.search_timeout_s.into()), search.search(&query)).await {
-                                Ok(Ok(results)) => Ok(serde_json::json!(results.into_iter().take(params.search_results as usize).map(|item| {
-                                    serde_json::json!({
-                                        "url": item.url, "title": item.title, "publishedAt": item.published_at,
-                                        "snippet": item.snippet.chars().take(params.search_snippet_chars as usize).collect::<String>(),
-                                    })
-                                }).collect::<Vec<_>>())),
+                            let result = match tokio::time::timeout(Duration::from_secs(params.search_timeout_s.into()), search.research_page(&query, params.search_results, params.search_timeout_s, start)).await {
+                                Ok(Ok((results, next))) => {
+                                    let page_size = params.search_results as usize;
+                                    let page_full = results.len() >= page_size;
+                                    let budget = params.search_snippet_chars as usize;
+                                    let previews = results.iter().take(page_size).map(|item| {
+                                        let end = item.snippet.char_indices().nth(budget)
+                                            .map_or(item.snippet.len(), |(end, _)| end);
+                                        serde_json::json!({
+                                            "url":item.url, "title":item.title, "publishedAt":item.published_at,
+                                            "snippet":&item.snippet[..end], "snippetTruncated":end < item.snippet.len(),
+                                        })
+                                    }).collect::<Vec<_>>();
+                                    let mut reference = None;
+                                    if (results.len() > previews.len() || previews.iter().any(|item| item["snippetTruncated"] == true))
+                                        && let Some(store) = journal
+                                    {
+                                        let mut evidence = serde_json::json!(results);
+                                        super::agent_trace::redact_credentials(&mut evidence, 0);
+                                        let call = format!("search-{}", uuid::Uuid::new_v4());
+                                        if store.storage(StorageRequest::PutEvidence {
+                                            call: call.clone(), content: evidence.to_string(),
+                                        }).await.is_ok() {
+                                            reference = Some(serde_json::json!({"source":store.task,"call":call,"offset":0,"limit":2048}));
+                                        }
+                                    }
+                                    Ok(serde_json::json!({
+                                        "results": previews, "providerPageFull": page_full, "nextStart": next,
+                                        "read_evidence": reference,
+                                        "coverage": if next.is_some() {
+                                            "Continue with the same query and start=nextStart. Read evidence for withheld rows on this page."
+                                        } else if page_full {
+                                            "This is one provider result page. Refine or split the query for additional coverage."
+                                        } else {
+                                            "The provider may omit sources beyond the returned results."
+                                        },
+                                    }))
+                                }
                                 Ok(Err(error)) => Err(error),
                                 Err(_) => Err(AppErrorDto::new("ai.agent_timeout", "调研搜索超时")),
                             };
@@ -2166,7 +2474,10 @@ where
                         let view = if security_review || context_only {
                             Ok(super::sandbox::Sandbox::default())
                         } else {
-                            sandbox.read_view(&scope, active.path.as_deref()).await
+                            let path = active.path.as_deref().filter(|path| {
+                                promoted.is_none() || path.starts_with("/inputs/images/") || path.starts_with("/screenshots/")
+                            });
+                            sandbox.read_view(&scope, path).await
                         };
                         reads.push(
                             async move {
@@ -2176,13 +2487,145 @@ where
                                         review_files(&scope, &name, arguments).await
                                     }
                                     Ok(mut view) => {
-                                        view.call(&scope, &name, &call_id, arguments).await
+                                        Box::pin(view.call(&scope, &name, &call_id, arguments)).await
                                     }
                                 };
                                 (id, result)
                             }
                             .boxed(),
                         );
+                        continue;
+                    }
+                    if let Some(command) = &promoted {
+                        send_sandbox_reply(&mut input, id, Err(AppErrorDto::new(
+                            "ai.agent_tool_busy",
+                            format!("后台命令仍持有工作快照，请先收取 {} 或推进独立步骤", command.handle),
+                        ))).await?;
+                        continue;
+                    }
+                    let auto_background = arguments.as_object_mut().and_then(|map| map.remove("autoBackground"))
+                        .is_some_and(|value| value == true)
+                        && matches!(name.as_str(), "execute" | "run_script")
+                        && arguments["operation"] == "run"
+                        && active.parent.is_none() && !security_review && !plan_mode
+                        && params.max_subagents != 0 && !sandbox.is_staging();
+                    #[cfg(windows)]
+                    let attempted_bash = name == "execute"
+                        && arguments["operation"] == "run"
+                        && arguments["commandClass"].is_string();
+                    if auto_background {
+                        if let Some(job) = scope.store.host_command_job(&call_id).await? {
+                            send_sandbox_reply(&mut input, id, Ok(serde_json::json!({
+                                "backgroundHandle":job["handle"],"timeoutMs":job["spec"]["timeoutMs"],
+                            }))).await?;
+                            continue;
+                        }
+                        let timeout_ms = match super::sandbox::command_timeout(
+                            arguments["timeoutMs"].as_u64(),
+                            u64::from(if project.is_some() { params.project_command_timeout_s }
+                                else { params.sandbox_command_timeout_s }) * 1000,
+                        ) {
+                            Ok(timeout) => timeout,
+                            Err(error) => {
+                                send_sandbox_reply(&mut input, id, Err(error)).await?;
+                                continue;
+                            }
+                        };
+                        if let Some(path) = &active.path {
+                            sandbox.materialize(&scope, path).await?;
+                        }
+                        sandbox.initialize(&scope).await?;
+                        let mut owner = std::mem::take(&mut sandbox);
+                        let command_yield = Arc::new(super::sandbox::CommandYield::default());
+                        owner.set_command_yield(Some(command_yield.clone()));
+                        let store = scope.store.clone();
+                        let job_project = project.clone();
+                        let slots = blocking_slots.clone();
+                        let token = cancellation.child_token();
+                        let running_token = token.clone();
+                        let command_call = call_id.clone();
+                        let command_name = name.clone();
+                        let command_args = arguments.clone();
+                        let mut run = Box::pin(async move {
+                            let scope = super::sandbox::Scope {
+                                project: job_project.as_ref(), store: &store, slots, cancellation: &running_token,
+                            };
+                            let result = tokio::select! {
+                                biased;
+                                _ = running_token.cancelled() => {
+                                    owner.close().await.and(Err(AppErrorDto::new("ai.cancelled", "后台命令已取消")))
+                                },
+                                result = owner.call(&scope, &command_name, &command_call, command_args) => result,
+                            };
+                            owner.set_command_yield(None);
+                            (owner, result)
+                        });
+                        managing.store(true, std::sync::atomic::Ordering::Release);
+                        let immediate = if arguments["commandClass"] == "long" {
+                            None
+                        } else {
+                            tokio::time::timeout(COMMAND_BACKGROUND_YIELD, &mut run).await.ok()
+                        };
+                        let registration = if immediate.is_none() && command_yield.to_background() {
+                            let registered = async {
+                                let epoch = scope.store.generation().await?;
+                                let job = scope.store.register_job(&call_id, &serde_json::json!({
+                                    "kind":"hostCommand","call":call_id,"timeoutMs":timeout_ms,
+                                }), params.max_subagents, epoch).await?;
+                                let handle = job["handle"].as_str().ok_or_else(invalid_tool_order)?.to_owned();
+                                Ok::<_, AppErrorDto>((epoch, handle, job["state"] == "accepted"))
+                            }.await;
+                            match registered {
+                                Ok(value) => Some(value),
+                                Err(error) => {
+                                    // The process may already be running. Do not drop or restart it.
+                                    tracing::warn!(code = %error.code, "Unable to register a background command; keeping its original wait");
+                                    command_yield.keep_foreground();
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let Some((epoch, handle, accepted)) = registration else {
+                            let (returned, result) = match immediate {
+                                Some(result) => result,
+                                None => run.await,
+                            };
+                            sandbox = returned;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            #[cfg(windows)]
+                            if attempted_bash {
+                                last_failed_bash = bash_unavailable(&result).then(|| call_id.clone());
+                            }
+                            if let Ok(value) = &result {
+                                if name == "execute" && memory.is_some() {
+                                    repair_probes.observe(&call_id, &arguments, value);
+                                }
+                                active.changes = value.pointer("/receipt/changeSummary")
+                                    .and_then(|summary| serde_json::from_value(summary.clone()).ok());
+                            }
+                            send_sandbox_reply(&mut input, id, result).await?;
+                            continue;
+                        };
+                        generation = Some(epoch);
+                        if accepted {
+                            promoted = Some(PromotedCommand {
+                                handle: handle.clone(), call: call_id, name, arguments, token,
+                                deadline: tokio::time::Instant::now() + Duration::from_millis(timeout_ms + 35_000),
+                                waiters: Vec::new(), join: tokio::spawn(run),
+                            });
+                        } else {
+                            // The single command lane cannot legitimately create
+                            // a second job with the same tool call identity.
+                            token.cancel();
+                            let (returned, _) = run.await;
+                            sandbox = returned;
+                        }
+                        managing.store(false, std::sync::atomic::Ordering::Release);
+                        send_sandbox_reply(&mut input, id, Ok(serde_json::json!({
+                            "backgroundHandle":handle,"timeoutMs":timeout_ms,
+                        }))).await?;
                         continue;
                     }
                     let result = async {
@@ -2207,16 +2650,15 @@ where
                             // CLI operations and background job collection own their cleanup.
                             let owns_cleanup = arguments["action"] != "run";
                             managing.store(owns_cleanup, std::sync::atomic::Ordering::Release);
-                            let result = session
-                                .dispatch(
-                                    &scope,
-                                    launch,
-                                    &mut sandbox,
-                                    &call_id,
-                                    arguments,
-                                    &mut on_event,
-                                )
-                                .await;
+                            let result = Box::pin(session.dispatch(
+                                &scope,
+                                launch,
+                                &mut sandbox,
+                                &call_id,
+                                arguments,
+                                &mut on_event,
+                            ))
+                            .await;
                             managing.store(false, std::sync::atomic::Ordering::Release);
                             idle = tokio::time::Instant::now() + idle_window;
                             return result;
@@ -2229,14 +2671,14 @@ where
                                 ));
                             }
                             managing.store(true, std::sync::atomic::Ordering::Release);
-                            let result = super::project_git::dispatch(
+                            let result = Box::pin(super::project_git::dispatch(
                                 &scope,
                                 &call_id,
                                 arguments,
                                 sandbox.is_staging(),
                                 command_permission,
                                 &mut on_event,
-                            )
+                            ))
                             .await;
                             managing.store(false, std::sync::atomic::Ordering::Release);
                             idle = tokio::time::Instant::now() + idle_window;
@@ -2244,6 +2686,15 @@ where
                         }
                         #[cfg(windows)]
                         if name == "execute" && arguments["operation"] == "runWindows" {
+                            if arguments["commandClass"].is_string()
+                                && (last_failed_bash.is_none()
+                                    || arguments["fallbackOf"].as_str() != last_failed_bash.as_deref())
+                            {
+                                return Err(AppErrorDto::new(
+                                    "ai.agent_tool_not_allowed",
+                                    "Windows 命令需要当前执行过程中最近一次符合条件的 WSL Bash 失败回执",
+                                ));
+                            }
                             if sandbox.is_staging() {
                                 return Err(AppErrorDto::new(
                                     "ai.agent_tool_not_allowed",
@@ -2251,7 +2702,7 @@ where
                                 ));
                             }
                             managing.store(true, std::sync::atomic::Ordering::Release);
-                            let result = super::windows_command::dispatch(
+                            let result = Box::pin(super::windows_command::dispatch(
                                 &scope,
                                 (&environment, params.windows_command_timeout_s),
                                 &call_id,
@@ -2259,7 +2710,7 @@ where
                                 user_message,
                                 command_permission,
                                 &mut on_event,
-                            )
+                            ))
                             .await;
                             managing.store(false, std::sync::atomic::Ordering::Release);
                             idle = tokio::time::Instant::now() + idle_window;
@@ -2288,27 +2739,25 @@ where
                             && let Some(trial) = super::t08_faults::Trial::at(project.directory())
                             && trial.replay_postcommit(&name, &arguments)
                         {
-                            let initial = sandbox
-                                .call(&scope, &name, &call_id, arguments.clone())
-                                .await?;
+                            let initial = Box::pin(sandbox.call(&scope, &name, &call_id, arguments.clone())).await?;
                             for _ in 0..2 {
-                                let repeated = sandbox
-                                    .call(&scope, &name, &call_id, arguments.clone())
-                                    .await?;
+                                let repeated = Box::pin(sandbox.call(&scope, &name, &call_id, arguments.clone())).await?;
                                 assert_eq!(initial, repeated);
                             }
                             trial.replayed(&call_id);
                             return Ok(initial);
                         }
-                        let result = sandbox
-                            .call(&scope, &name, &call_id, arguments.clone())
-                            .await?;
+                        let result = Box::pin(sandbox.call(&scope, &name, &call_id, arguments.clone())).await?;
                         if name == "execute" && memory.is_some() {
                             repair_probes.observe(&call_id, &arguments, &result);
                         }
                         Ok(result)
                     }
                     .await;
+                    #[cfg(windows)]
+                    if attempted_bash {
+                        last_failed_bash = bash_unavailable(&result).then(|| call_id.clone());
+                    }
                     if let Ok(value) = &result
                         && let Some(summary) = value.pointer("/receipt/changeSummary")
                     {
@@ -2509,6 +2958,17 @@ where
                             (output, is_error)
                         }
                     };
+                    let (output, is_error) = if let Some(store) = journal
+                        && output.len() > 10 * 1024 * 1024
+                        && output.len() <= MAX_TOOL_RESULT_BYTES
+                    {
+                        match archive_large_mcp_reply(store, blocking_slots.clone(), &call_id, output).await {
+                            Ok(pointer) => (pointer, is_error),
+                            Err(_) => ("ai.agent_evidence_unavailable: Large MCP result could not be archived. Verify the operation before retrying. Narrow read-only queries or paginate.".into(), true),
+                        }
+                    } else {
+                        (output, is_error)
+                    };
                     let mut response = serde_json::to_vec(&serde_json::json!({
                         "mcpResult": { "id": id, "output": output, "isError": is_error },
                     }))
@@ -2548,7 +3008,7 @@ where
                                 &mut active_tools,
                                 call,
                                 !security_review && !plan_mode && journal.is_some(),
-                                delegation_web_search.is_some(),
+                                (desktop_web_search.is_some(), delegation_web_search.is_some()),
                                 (
                                     params.max_parallel_reads,
                                     params.max_parallel_subagents.min(params.max_subagents),
@@ -2571,12 +3031,6 @@ where
                     }
                 }
                 AgentEvent::Delta { text: delta } => {
-                    if text.len() + delta.len() > 2 * 1024 * 1024 {
-                        return Err(AppErrorDto::new(
-                            "ai.response_too_large",
-                            "模型回复超过上限",
-                        ));
-                    }
                     on_delta(&delta)?;
                     text.push_str(&delta);
                 }
@@ -2588,7 +3042,7 @@ where
                     input_tokens,
                     output_tokens,
                 } => {
-                    if !running_jobs.is_empty()
+                    if promoted.is_some() || !running_jobs.is_empty()
                         || generation.is_some()
                             && !journal
                                 .ok_or_else(invalid_tool_order)?
@@ -2679,6 +3133,11 @@ where
         error_code = result.as_ref().err().map(|error| error.code.as_str()),
         request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
         %execution_id, "Agent runtime execution finished");
+    if let Some(command) = promoted {
+        command.token.cancel();
+        let (owner, _) = command.join.await.map_err(|_| invalid_tool_order())?;
+        sandbox = owner;
+    }
     jobs.shutdown().await;
     evidence_reads.shutdown().await;
     let skill_cleanup = match skill_session.as_mut() {
@@ -2707,6 +3166,17 @@ pub(super) fn step_error(
 ) -> AppErrorDto {
     let mut error = runtime_error(code);
     let phase = match stage {
+        DiagnosticStage::Model
+            if matches!(
+                code,
+                "ai.agent_tool_arguments_invalid"
+                    | "ai.agent_tool_arguments_too_large"
+                    | "ai.agent_tool_batch_limit"
+                    | "ai.agent_tool_not_allowed"
+            ) =>
+        {
+            format!("第 {step} 次模型返回的工具请求未通过校验，未派发")
+        }
         DiagnosticStage::Model => format!("第 {step} 次模型调用失败"),
         DiagnosticStage::Tool => format!("第 {step} 次工具调用失败"),
         DiagnosticStage::Runtime => "Agent 运行失败".into(),
@@ -2819,6 +3289,10 @@ pub(super) fn runtime_error(code: &str) -> AppErrorDto {
             "ai.context_length_exceeded",
             "Agent 工具与当前消息超过上下文窗口",
         ),
+        "ai.agent_project_rules_exceed_context" => (
+            "ai.agent_project_rules_exceed_context",
+            "适用项目规则与当前任务无法同时放入模型上下文，请缩小任务范围或选择更大窗口",
+        ),
         "ai.agent_tool_limit" => ("ai.agent_tool_limit", "Agent 注册的工具数量超过上限"),
         "ai.agent_tool_batch_limit" => (
             "ai.agent_tool_batch_limit",
@@ -2842,6 +3316,10 @@ pub(super) fn runtime_error(code: &str) -> AppErrorDto {
             "模型返回未完成的响应，未提供明确的截断原因",
         ),
         "ai.agent_tool_not_allowed" => ("ai.agent_tool_not_allowed", "Agent 请求了未注册的工具"),
+        "ai.agent_frame_too_large" => (
+            "ai.agent_frame_too_large",
+            "Agent 单条内部通信消息超过大小上限",
+        ),
         "ai.agent_protocol_error" => ("ai.agent_protocol_error", "Agent 内部通信格式无效"),
         "ai.agent_tool_arguments_invalid" => {
             ("ai.agent_tool_arguments_invalid", "Agent 工具参数无效")
@@ -2855,7 +3333,7 @@ pub(super) fn runtime_error(code: &str) -> AppErrorDto {
         }
         "ai.agent_tool_result_too_large" => (
             "ai.agent_tool_result_too_large",
-            "Agent 工具结果超过 10 MiB 上限",
+            "Agent 工具结果超过 200 MiB 上限",
         ),
         "ai.agent_empty_response" => ("ai.agent_empty_response", "Agent 未返回文本"),
         "ai.agent_model_interrupted" => (
@@ -2909,19 +3387,19 @@ mod runtime_path_tests {
     fn model_wait_survives_parallel_completion_and_retry_after() {
         use super::{DiagnosticOutcome::*, Duration, ProtocolWait};
         let mut wait = ProtocolWait::default();
-        assert_eq!(super::super::service::AGENT_MODEL_TIMEOUT.as_secs(), 360);
-        assert_eq!(wait.window(), Duration::from_secs(90));
+        assert_eq!(super::super::service::AGENT_MODEL_TIMEOUT.as_secs(), 7200);
+        assert_eq!(wait.window(), Duration::from_secs(555));
         wait.model(24, &Started).unwrap();
         wait.model(25, &Started).unwrap();
-        assert_eq!(wait.window(), Duration::from_secs(375));
+        assert_eq!(wait.window(), Duration::from_secs(7215));
         wait.model(24, &Completed).unwrap();
-        assert_eq!(wait.window(), Duration::from_secs(375));
+        assert_eq!(wait.window(), Duration::from_secs(7215));
         wait.model(25, &Failed).unwrap();
-        assert_eq!(wait.window(), Duration::from_secs(90));
+        assert_eq!(wait.window(), Duration::from_secs(555));
         wait.reconnect(1);
-        assert_eq!(wait.window(), Duration::from_secs(375));
+        assert_eq!(wait.window(), Duration::from_secs(7215));
         wait.reconnect(0);
-        assert_eq!(wait.window(), Duration::from_secs(90));
+        assert_eq!(wait.window(), Duration::from_secs(555));
         wait.model_timeout = Some(Duration::from_secs(720));
         wait.model(26, &Started).unwrap();
         assert_eq!(wait.window(), Duration::from_secs(735));
@@ -2959,16 +3437,16 @@ mod runtime_path_tests {
         let mut research = task("a", "researcher");
         let verify = task("b", "verifier");
         let third = task("c", "general-purpose");
-        assert!(begin_tool(&mut tools, &research, false, true, (2, 2)).is_err());
-        begin_tool(&mut tools, &research, true, true, (2, 2)).unwrap();
-        begin_tool(&mut tools, &verify, true, true, (2, 2)).unwrap();
-        assert!(begin_tool(&mut tools, &third, true, true, (2, 2)).is_err());
+        assert!(begin_tool(&mut tools, &research, false, (false, true), (2, 2)).is_err());
+        begin_tool(&mut tools, &research, true, (false, true), (2, 2)).unwrap();
+        begin_tool(&mut tools, &verify, true, (false, true), (2, 2)).unwrap();
+        assert!(begin_tool(&mut tools, &third, true, (false, true), (2, 2)).is_err());
         assert!(
             begin_tool(
                 &mut tools,
                 &child("search_web", &verify),
                 true,
-                true,
+                (false, true),
                 (2, 2)
             )
             .is_err()
@@ -2978,24 +3456,24 @@ mod runtime_path_tests {
                 &mut tools,
                 &child("write_file", &research),
                 true,
-                true,
+                (false, true),
                 (2, 2)
             )
             .is_err()
         );
-        assert!(begin_tool(&mut tools, &child("read_file", &third), true, true, (2, 2)).is_err());
+        assert!(begin_tool(&mut tools, &child("read_file", &third), true, (false, true), (2, 2)).is_err());
         let mut search = child("search_web", &research);
         let mut read = child("read_file", &verify);
-        assert!(begin_tool(&mut tools, &search, true, false, (2, 2)).is_err());
-        begin_tool(&mut tools, &search, true, true, (2, 2)).unwrap();
-        begin_tool(&mut tools, &read, true, true, (2, 2)).unwrap();
-        assert!(begin_tool(&mut tools, &child("grep", &verify), true, true, (2, 2)).is_err());
+        assert!(begin_tool(&mut tools, &search, true, (false, false), (2, 2)).is_err());
+        begin_tool(&mut tools, &search, true, (false, true), (2, 2)).unwrap();
+        begin_tool(&mut tools, &read, true, (false, true), (2, 2)).unwrap();
+        assert!(begin_tool(&mut tools, &child("grep", &verify), true, (false, true), (2, 2)).is_err());
         research.status = AgentToolStatus::Completed;
         assert!(finish_tool(&mut tools, &mut research).is_err());
         search.status = AgentToolStatus::Completed;
         finish_tool(&mut tools, &mut search).unwrap();
         finish_tool(&mut tools, &mut research).unwrap();
-        begin_tool(&mut tools, &third, true, true, (2, 2)).unwrap();
+        begin_tool(&mut tools, &third, true, (false, true), (2, 2)).unwrap();
         read.status = AgentToolStatus::Completed;
         finish_tool(&mut tools, &mut read).unwrap();
     }
@@ -3013,6 +3491,23 @@ mod runtime_path_tests {
         assert!(
             serde_json::from_str::<AgentEvent>(&typed.replace("input_tokens", "unknown")).is_err()
         );
+    }
+
+    #[test]
+    fn rejected_tool_proposal_is_not_a_provider_failure() {
+        let error = super::step_error(
+            "ai.agent_tool_arguments_invalid",
+            &super::DiagnosticStage::Model,
+            6,
+            None,
+            "AgentFailure",
+        );
+        assert!(
+            error
+                .message
+                .contains("第 6 次模型返回的工具请求未通过校验，未派发")
+        );
+        assert!(!error.message.contains("模型调用失败"));
     }
 
     #[test]
@@ -3046,6 +3541,7 @@ mod runtime_path_tests {
             "ai.agent_tool_result_invalid",
             "ai.agent_tool_result_too_large",
             "ai.agent_protocol_error",
+            "ai.agent_frame_too_large",
             "ai.agent_empty_response",
             "ai.agent_todos_pending",
             "ai.agent_output_limit",

@@ -74,7 +74,7 @@ pub enum AiProjectFileContent {
 }
 
 fn open_root(binding: &BoundDirectory) -> AppResult<Directory> {
-    let root = Directory::open_for_browsing(Path::new(&binding.path))?;
+    let root = Directory::open(Path::new(&binding.path))?;
     match binding.identity.as_deref() {
         Some(identity) if root.identity()? == identity => {}
         Some(_) => return Err(invalid_directory()),
@@ -115,7 +115,7 @@ fn open_directory(root: Directory, parts: &[String]) -> AppResult<Directory> {
             Ok(directory)
         }
         #[cfg(not(any(windows, target_os = "linux")))]
-        Directory::open_for_browsing(&directory.path.join(part))
+        Directory::open(&directory.path.join(part))
     })
 }
 

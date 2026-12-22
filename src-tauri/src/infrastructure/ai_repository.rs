@@ -13,8 +13,8 @@ use crate::infrastructure::database::Persistence;
 use crate::infrastructure::protection::DataProtector;
 use crate::modules::ai::domain::{
     AiApiFormat, AiGeneralSettings, AiIcon, AiModel, AiModelCategory, AiModelConfig,
-    AiModelPurpose, AiProvider, MAX_AI_MODELS, MAX_AI_PROVIDERS, UpdateAiGeneralSettingsRequest,
-    validate_ai_general_settings,
+    AiModelPurpose, AiProvider, AiProviderApiKey, MAX_AI_MODELS, MAX_AI_PROVIDERS,
+    UpdateAiGeneralSettingsRequest, validate_ai_general_settings,
 };
 
 #[derive(Clone)]
@@ -31,12 +31,22 @@ pub struct AiProviderCredentials {
 
 pub struct AiModelInput<'a> {
     pub provider_id: &'a str,
+    pub api_key_id: Option<&'a str>,
     pub model_id: &'a str,
     pub display_name: &'a str,
     pub icon: Option<&'a AiIcon>,
     pub category: AiModelCategory,
     pub is_default: bool,
     pub config: &'a AiModelConfig,
+}
+
+enum ProviderSetup<'a> {
+    Authorization(Option<(&'a str, Option<&'a str>)>),
+    Import {
+        models: &'a [(String, String)],
+        primary_label: &'a str,
+        extra_keys: &'a [(String, String)],
+    },
 }
 
 impl AiRepository {
@@ -100,7 +110,10 @@ impl AiRepository {
         .fetch_all(self.pool()?)
         .await
         .app_error("ai.storage_read_failed", "无法读取模型供应商")?;
-        rows.iter().map(provider_from_row).collect()
+        let mut providers: Vec<AiProvider> =
+            rows.iter().map(provider_from_row).collect::<AppResult<_>>()?;
+        self.attach_api_keys(&mut providers).await?;
+        Ok(providers)
     }
 
     pub async fn get_provider(&self, provider_id: &str) -> AppResult<AiProvider> {
@@ -117,7 +130,307 @@ impl AiRepository {
         .await
         .app_error("ai.storage_read_failed", "无法读取模型供应商")?
         .ok_or_else(|| AppErrorDto::new("ai.provider_not_found", "模型供应商不存在"))?;
-        provider_from_row(&row)
+        let mut provider = provider_from_row(&row)?;
+        if provider.oauth_service.is_none() {
+            provider.api_keys = self.list_provider_api_keys(&provider.id).await?;
+            provider.has_api_key = !provider.api_keys.is_empty();
+        }
+        Ok(provider)
+    }
+
+    async fn attach_api_keys(&self, providers: &mut [AiProvider]) -> AppResult<()> {
+        if providers.is_empty() {
+            return Ok(());
+        }
+        let rows = sqlx::query(
+            "SELECT k.id, k.provider_id, k.label, k.sort_order, k.created_at, k.updated_at, \
+             COUNT(m.id) AS model_count \
+             FROM ai_provider_api_keys k \
+             LEFT JOIN ai_models m ON m.api_key_id = k.id \
+             GROUP BY k.id \
+             ORDER BY k.provider_id ASC, k.sort_order ASC, k.created_at ASC",
+        )
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取供应商 API Key")?;
+        let mut grouped = std::collections::HashMap::<String, Vec<AiProviderApiKey>>::new();
+        for row in &rows {
+            let key = api_key_from_row(row)?;
+            grouped
+                .entry(key.provider_id.clone())
+                .or_default()
+                .push(key);
+        }
+        for provider in providers {
+            if provider.oauth_service.is_none() {
+                provider.api_keys = grouped.remove(&provider.id).unwrap_or_default();
+                provider.has_api_key = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn list_provider_api_keys(
+        &self,
+        provider_id: &str,
+    ) -> AppResult<Vec<AiProviderApiKey>> {
+        let rows = sqlx::query(
+            "SELECT k.id, k.provider_id, k.label, k.sort_order, k.created_at, k.updated_at, \
+             COUNT(m.id) AS model_count \
+             FROM ai_provider_api_keys k \
+             LEFT JOIN ai_models m ON m.api_key_id = k.id \
+             WHERE k.provider_id = ? \
+             GROUP BY k.id \
+             ORDER BY k.sort_order ASC, k.created_at ASC",
+        )
+        .bind(provider_id)
+        .fetch_all(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取供应商 API Key")?;
+        rows.iter().map(api_key_from_row).collect()
+    }
+
+    pub async fn create_provider_api_key(
+        &self,
+        provider_id: &str,
+        label: &str,
+        api_key: &str,
+    ) -> AppResult<AiProviderApiKey> {
+        let provider = self.get_provider(provider_id).await?;
+        if provider.oauth_service.is_some() {
+            return Err(AppErrorDto::new(
+                "ai.oauth_locked",
+                "授权供应商不支持添加 API Key",
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        let id = uuid::Uuid::new_v4().to_string();
+        let protected_key = self.protector.protect(api_key.as_bytes())?;
+        let mut tx = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法开始添加 API Key")?;
+        let sort_order: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM ai_provider_api_keys WHERE provider_id = ?",
+        )
+        .bind(provider_id)
+        .fetch_one(&mut *tx)
+        .await
+        .app_error("ai.storage_read_failed", "无法计算 API Key 排序")?;
+        sqlx::query(
+            "INSERT INTO ai_provider_api_keys \
+             (id, provider_id, label, protected_api_key, sort_order, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(provider_id)
+        .bind(label)
+        .bind(protected_key)
+        .bind(sort_order)
+        .bind(&now)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .app_error("ai.storage_write_failed", "无法添加 API Key")?;
+        tx.commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法保存 API Key")?;
+        let row = sqlx::query(
+            "SELECT k.id, k.provider_id, k.label, k.sort_order, k.created_at, k.updated_at, \
+             COUNT(m.id) AS model_count \
+             FROM ai_provider_api_keys k \
+             LEFT JOIN ai_models m ON m.api_key_id = k.id \
+             WHERE k.id = ? GROUP BY k.id",
+        )
+        .bind(&id)
+        .fetch_one(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取已添加的 API Key")?;
+        api_key_from_row(&row)
+    }
+
+    pub async fn update_provider_api_key(
+        &self,
+        provider_id: &str,
+        id: &str,
+        label: &str,
+        replacement_key: Option<&str>,
+    ) -> AppResult<AiProviderApiKey> {
+        let provider = self.get_provider(provider_id).await?;
+        if provider.oauth_service.is_some() {
+            return Err(AppErrorDto::new(
+                "ai.oauth_locked",
+                "授权供应商不支持修改 API Key",
+            ));
+        }
+        let exists: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM ai_provider_api_keys WHERE id = ? AND provider_id = ?",
+        )
+        .bind(id)
+        .bind(provider_id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法检查 API Key")?;
+        if exists.is_none() {
+            return Err(AppErrorDto::new("ai.api_key_not_found", "API Key 不存在"));
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法开始更新 API Key")?;
+        if let Some(api_key) = replacement_key {
+            let protected_key = self.protector.protect(api_key.as_bytes())?;
+            sqlx::query(
+                "UPDATE ai_provider_api_keys SET label = ?, protected_api_key = ?, updated_at = ? \
+                 WHERE id = ? AND provider_id = ?",
+            )
+            .bind(label)
+            .bind(&protected_key)
+            .bind(&now)
+            .bind(id)
+            .bind(provider_id)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.storage_write_failed", "无法更新 API Key")?;
+            let primary_id: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM ai_provider_api_keys WHERE provider_id = ? \
+                 ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+            )
+            .bind(provider_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .app_error("ai.storage_read_failed", "无法检查默认 API Key")?;
+            if primary_id.as_deref() == Some(id) {
+                sqlx::query(
+                    "UPDATE ai_providers SET protected_api_key = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(&protected_key)
+                .bind(&now)
+                .bind(provider_id)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.storage_write_failed", "无法同步默认 API Key")?;
+            }
+        } else {
+            sqlx::query(
+                "UPDATE ai_provider_api_keys SET label = ?, updated_at = ? \
+                 WHERE id = ? AND provider_id = ?",
+            )
+            .bind(label)
+            .bind(&now)
+            .bind(id)
+            .bind(provider_id)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.storage_write_failed", "无法更新 API Key 名称")?;
+        }
+        tx.commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法保存 API Key 更新")?;
+        let row = sqlx::query(
+            "SELECT k.id, k.provider_id, k.label, k.sort_order, k.created_at, k.updated_at, \
+             COUNT(m.id) AS model_count \
+             FROM ai_provider_api_keys k \
+             LEFT JOIN ai_models m ON m.api_key_id = k.id \
+             WHERE k.id = ? GROUP BY k.id",
+        )
+        .bind(id)
+        .fetch_one(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取已更新的 API Key")?;
+        api_key_from_row(&row)
+    }
+
+    pub async fn delete_provider_api_key(&self, provider_id: &str, id: &str) -> AppResult<()> {
+        let provider = self.get_provider(provider_id).await?;
+        if provider.oauth_service.is_some() {
+            return Err(AppErrorDto::new(
+                "ai.oauth_locked",
+                "授权供应商不支持删除 API Key",
+            ));
+        }
+        let mut tx = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法开始删除 API Key")?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ai_provider_api_keys WHERE provider_id = ?",
+        )
+        .bind(provider_id)
+        .fetch_one(&mut *tx)
+        .await
+        .app_error("ai.storage_read_failed", "无法检查 API Key 数量")?;
+        if total <= 1 {
+            return Err(AppErrorDto::new(
+                "ai.last_api_key",
+                "供应商至少需要保留一个 API Key",
+            ));
+        }
+        let deleted = sqlx::query(
+            "DELETE FROM ai_provider_api_keys WHERE id = ? AND provider_id = ?",
+        )
+        .bind(id)
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .app_error("ai.storage_write_failed", "无法删除 API Key")?;
+        if deleted.rows_affected() == 0 {
+            return Err(AppErrorDto::new("ai.api_key_not_found", "API Key 不存在"));
+        }
+        sqlx::query("UPDATE ai_models SET api_key_id = NULL WHERE api_key_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.storage_write_failed", "无法解除模型 API Key 绑定")?;
+        let next_primary: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT protected_api_key FROM ai_provider_api_keys WHERE provider_id = ? \
+             ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+        )
+        .bind(provider_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .app_error("ai.storage_read_failed", "无法读取新的默认 API Key")?;
+        if let Some(protected_key) = next_primary {
+            sqlx::query(
+                "UPDATE ai_providers SET protected_api_key = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(protected_key)
+            .bind(Utc::now().to_rfc3339())
+            .bind(provider_id)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.storage_write_failed", "无法同步默认 API Key")?;
+        }
+        tx.commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法完成 API Key 删除")?;
+        Ok(())
+    }
+
+    async fn ensure_api_key_belongs_to_provider(
+        &self,
+        provider_id: &str,
+        api_key_id: &str,
+    ) -> AppResult<()> {
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM ai_provider_api_keys WHERE id = ? AND provider_id = ?",
+        )
+        .bind(api_key_id)
+        .bind(provider_id)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.storage_read_failed", "无法检查 API Key 归属")?;
+        if existing.is_none() {
+            return Err(
+                AppErrorDto::new("ai.api_key_not_found", "所选 API Key 不属于当前供应商")
+                    .with_field("apiKeyId"),
+            );
+        }
+        Ok(())
     }
 
     pub async fn create_provider(
@@ -132,6 +445,55 @@ impl AiRepository {
             .await
     }
 
+    pub async fn create_provider_with_models(
+        &self,
+        name: &str,
+        icon: Option<&AiIcon>,
+        base_url: &str,
+        api_format: AiApiFormat,
+        api_key: &str,
+        models: &[(String, String)],
+    ) -> AppResult<AiProvider> {
+        self.create_provider_with_keys_and_models(
+            name,
+            icon,
+            base_url,
+            api_format,
+            api_key,
+            "默认 Key",
+            &[],
+            models,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_provider_with_keys_and_models(
+        &self,
+        name: &str,
+        icon: Option<&AiIcon>,
+        base_url: &str,
+        api_format: AiApiFormat,
+        api_key: &str,
+        primary_label: &str,
+        extra_keys: &[(String, String)],
+        models: &[(String, String)],
+    ) -> AppResult<AiProvider> {
+        self.save_provider(
+            name,
+            icon,
+            base_url,
+            api_format,
+            api_key,
+            ProviderSetup::Import {
+                models,
+                primary_label,
+                extra_keys,
+            },
+        )
+        .await
+    }
+
     pub(crate) async fn insert_provider(
         &self,
         name: &str,
@@ -141,6 +503,34 @@ impl AiRepository {
         api_key: &str,
         oauth: Option<(&str, Option<&str>)>,
     ) -> AppResult<AiProvider> {
+        self.save_provider(
+            name,
+            icon,
+            base_url,
+            api_format,
+            api_key,
+            ProviderSetup::Authorization(oauth),
+        )
+        .await
+    }
+
+    async fn save_provider(
+        &self,
+        name: &str,
+        icon: Option<&AiIcon>,
+        base_url: &str,
+        api_format: AiApiFormat,
+        api_key: &str,
+        setup: ProviderSetup<'_>,
+    ) -> AppResult<AiProvider> {
+        let (oauth, selected, primary_label, extra_keys) = match setup {
+            ProviderSetup::Authorization(oauth) => (oauth, &[][..], "默认 Key", &[][..]),
+            ProviderSetup::Import {
+                models,
+                primary_label,
+                extra_keys,
+            } => (None, models, primary_label, extra_keys),
+        };
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_providers")
             .fetch_one(self.pool()?)
             .await
@@ -155,6 +545,11 @@ impl AiRepository {
         let now = Utc::now().to_rfc3339();
         let id = uuid::Uuid::new_v4().to_string();
         let protected_key = self.protector.protect(api_key.as_bytes())?;
+        let mut tx = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("ai.storage_write_failed", "无法开始保存供应商")?;
         sqlx::query(
             "INSERT INTO ai_providers \
              (id, name, icon_json, base_url, api_format, protected_api_key, oauth_service, model_prefix, created_at, updated_at) \
@@ -165,14 +560,100 @@ impl AiRepository {
         .bind(serialize_icon(icon)?)
         .bind(base_url)
         .bind(api_format.as_storage_key())
-        .bind(protected_key)
+        .bind(&protected_key)
         .bind(oauth.map(|v| v.0))
         .bind(oauth.and_then(|v| v.1))
         .bind(&now)
         .bind(&now)
-        .execute(self.pool()?)
+        .execute(&mut *tx)
         .await
         .app_error("ai.storage_write_failed", "无法创建模型供应商")?;
+        let primary_key_id = if oauth.is_none() {
+            let key_id = uuid::Uuid::new_v4().to_string();
+            sqlx::query(
+                "INSERT INTO ai_provider_api_keys \
+                 (id, provider_id, label, protected_api_key, sort_order, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, 0, ?, ?)",
+            )
+            .bind(&key_id)
+            .bind(&id)
+            .bind(primary_label)
+            .bind(&protected_key)
+            .bind(&now)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .app_error("ai.storage_write_failed", "无法保存供应商默认 API Key")?;
+            for (index, (label, extra_key)) in extra_keys.iter().enumerate() {
+                let extra_protected = self.protector.protect(extra_key.as_bytes())?;
+                sqlx::query(
+                    "INSERT INTO ai_provider_api_keys \
+                     (id, provider_id, label, protected_api_key, sort_order, created_at, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(uuid::Uuid::new_v4().to_string())
+                .bind(&id)
+                .bind(label)
+                .bind(extra_protected)
+                .bind((index + 1) as i64)
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.storage_write_failed", "无法保存附加 API Key")?;
+            }
+            Some(key_id)
+        } else {
+            None
+        };
+        // The provider insert holds the writer lock until the whole selection commits.
+        if !selected.is_empty() {
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_models")
+                .fetch_one(&mut *tx)
+                .await
+                .app_error("ai.storage_read_failed", "无法检查模型数量")?;
+            if count + selected.len() as i64 > MAX_AI_MODELS {
+                return Err(AppErrorDto::new(
+                    "ai.model_limit",
+                    "所选模型超出模型池剩余容量，请减少选择后重试",
+                ));
+            }
+            let category = AiModelCategory::Text;
+            let first: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM ai_models WHERE default_scope = ?",
+            )
+            .bind(category.purpose().as_storage_key())
+            .fetch_one(&mut *tx)
+            .await
+            .app_error("ai.storage_read_failed", "无法计算模型排序")?;
+            let config = AiModelConfig::default();
+            let json = serde_json::to_string(&config)
+                .app_error("ai.invalid_config", "模型配置无法序列化")?;
+            for (offset, (model_id, display_name)) in selected.iter().enumerate() {
+                let input = AiModelInput {
+                    provider_id: &id,
+                    api_key_id: primary_key_id.as_deref(),
+                    model_id,
+                    display_name,
+                    icon: None,
+                    category,
+                    is_default: false,
+                    config: &config,
+                };
+                Self::write_model(
+                    &mut tx,
+                    &input,
+                    &uuid::Uuid::new_v4().to_string(),
+                    first + offset as i64,
+                    &now,
+                    &json,
+                )
+                .await?;
+            }
+        }
+        tx.commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法保存供应商和模型")?;
         self.get_provider(&id).await
     }
 
@@ -191,6 +672,11 @@ impl AiRepository {
         let now = Utc::now().to_rfc3339();
         let result = if let Some(api_key) = replacement_key {
             let protected_key = self.protector.protect(api_key.as_bytes())?;
+            let mut tx = self
+                .pool()?
+                .begin()
+                .await
+                .app_error("ai.storage_write_failed", "无法开始更新模型供应商")?;
             sqlx::query(
                 "UPDATE ai_providers SET name = ?, icon_json = ?, base_url = ?, api_format = ?, \
                  protected_api_key = ?, updated_at = ? WHERE id = ?",
@@ -199,11 +685,51 @@ impl AiRepository {
             .bind(serialize_icon(icon)?)
             .bind(base_url)
             .bind(api_format.as_storage_key())
-            .bind(protected_key)
+            .bind(&protected_key)
             .bind(&now)
             .bind(provider_id)
-            .execute(self.pool()?)
+            .execute(&mut *tx)
             .await
+            .app_error("ai.storage_write_failed", "无法更新模型供应商")?;
+            let primary_id: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM ai_provider_api_keys WHERE provider_id = ? \
+                 ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+            )
+            .bind(provider_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .app_error("ai.storage_read_failed", "无法检查默认 API Key")?;
+            if let Some(key_id) = primary_id {
+                sqlx::query(
+                    "UPDATE ai_provider_api_keys SET protected_api_key = ?, updated_at = ? \
+                     WHERE id = ?",
+                )
+                .bind(&protected_key)
+                .bind(&now)
+                .bind(key_id)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.storage_write_failed", "无法同步默认 API Key")?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO ai_provider_api_keys \
+                     (id, provider_id, label, protected_api_key, sort_order, created_at, updated_at) \
+                     VALUES (?, ?, ?, ?, 0, ?, ?)",
+                )
+                .bind(uuid::Uuid::new_v4().to_string())
+                .bind(provider_id)
+                .bind("默认 Key")
+                .bind(&protected_key)
+                .bind(&now)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await
+                .app_error("ai.storage_write_failed", "无法写入默认 API Key")?;
+            }
+            tx.commit()
+                .await
+                .app_error("ai.storage_write_failed", "无法提交模型供应商更新")?;
+            Ok(())
         } else {
             sqlx::query(
                 "UPDATE ai_providers SET name = ?, icon_json = ?, base_url = ?, api_format = ?, \
@@ -217,8 +743,10 @@ impl AiRepository {
             .bind(provider_id)
             .execute(self.pool()?)
             .await
+            .map(|_| ())
+            .app_error("ai.storage_write_failed", "无法更新模型供应商")
         };
-        result.app_error("ai.storage_write_failed", "无法更新模型供应商")?;
+        result?;
         self.get_provider(provider_id).await
     }
 
@@ -311,6 +839,47 @@ impl AiRepository {
             .map(Zeroizing::new)
             .map_err(|_| AppErrorDto::new("ai.invalid_stored_key", "模型供应商凭据无效"))
     }
+
+    async fn secret_for_key(
+        &self,
+        provider_id: &str,
+        api_key_id: Option<&str>,
+    ) -> AppResult<Zeroizing<String>> {
+        let encrypted: Option<Vec<u8>> = if let Some(key_id) = api_key_id {
+            let row = sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT protected_api_key FROM ai_provider_api_keys \
+                 WHERE id = ? AND provider_id = ?",
+            )
+            .bind(key_id)
+            .bind(provider_id)
+            .fetch_optional(self.pool()?)
+            .await
+            .app_error("ai.storage_read_failed", "无法读取 API Key 凭据")?;
+            if row.is_none() {
+                return Err(AppErrorDto::new(
+                    "ai.api_key_not_found",
+                    "所绑定的 API Key 不存在或不属于当前供应商",
+                ));
+            }
+            row
+        } else {
+            sqlx::query_scalar(
+                "SELECT protected_api_key FROM ai_provider_api_keys \
+                 WHERE provider_id = ? ORDER BY sort_order ASC, created_at ASC LIMIT 1",
+            )
+            .bind(provider_id)
+            .fetch_optional(self.pool()?)
+            .await
+            .app_error("ai.storage_read_failed", "无法读取默认 API Key 凭据")?
+        };
+        let Some(encrypted) = encrypted else {
+            return self.secret(provider_id).await;
+        };
+        String::from_utf8(self.protector.unprotect(&encrypted)?)
+            .map(Zeroizing::new)
+            .map_err(|_| AppErrorDto::new("ai.invalid_stored_key", "模型供应商凭据无效"))
+    }
+
     pub(crate) async fn load_grant(&self, p: &AiProvider) -> AppResult<Grant> {
         let service = p
             .oauth_service
@@ -323,15 +892,29 @@ impl AiRepository {
         }
         Grant::decode(&self.secret(&p.id).await?, service)
     }
+
     pub async fn provider_credentials(
         &self,
         provider_id: &str,
     ) -> AppResult<AiProviderCredentials> {
+        self.provider_credentials_for_key(provider_id, None).await
+    }
+
+    pub async fn provider_credentials_for_key(
+        &self,
+        provider_id: &str,
+        api_key_id: Option<&str>,
+    ) -> AppResult<AiProviderCredentials> {
         let mut provider = self.get_provider(provider_id).await?;
-        if matches!(
-            provider.oauth_service,
-            None | Some(OAuthService::OpenRouter)
-        ) {
+        if provider.oauth_service.is_none() {
+            let api_key = self.secret_for_key(provider_id, api_key_id).await?;
+            return Ok(AiProviderCredentials {
+                provider,
+                api_key,
+                project: None,
+            });
+        }
+        if matches!(provider.oauth_service, Some(OAuthService::OpenRouter)) {
             let api_key = self.secret(provider_id).await?;
             return Ok(AiProviderCredentials {
                 provider,
@@ -349,6 +932,28 @@ impl AiRepository {
             grant = self.load_grant(&provider).await?;
             if grant.due() {
                 grant.renew(&oauth_client()?).await?;
+                let secret = grant.encode()?;
+                provider = self
+                    .save_authorization(
+                        &provider,
+                        &provider.name,
+                        provider.icon.as_ref(),
+                        &provider.base_url,
+                        provider.api_format,
+                        &secret,
+                    )
+                    .await?;
+            }
+        }
+        if grant.needs_project() {
+            // Save rotated tokens before discovery. Re-read after waiting so concurrent
+            // requests reuse a successful lookup; save_authorization checks the revision.
+            static DISCOVERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _guard = DISCOVERY.lock().await;
+            provider = self.get_provider(provider_id).await?;
+            grant = self.load_grant(&provider).await?;
+            if grant.needs_project() {
+                grant.resolve_project(&oauth_client()?).await?;
                 let secret = grant.encode()?;
                 provider = self
                     .save_authorization(
@@ -392,10 +997,12 @@ impl AiRepository {
     pub async fn list_models(&self) -> AppResult<Vec<AiModel>> {
         let rows = sqlx::query(
             "SELECT m.id, m.provider_id, p.name AS provider_name, p.icon_json AS provider_icon_json, \
+             m.api_key_id, k.label AS api_key_label, \
              m.model_id, m.display_name, m.icon_json, \
              m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
              m.created_at, m.updated_at FROM ai_models m \
              JOIN ai_providers p ON p.id = m.provider_id \
+             LEFT JOIN ai_provider_api_keys k ON k.id = m.api_key_id \
              ORDER BY m.default_scope ASC, m.sort_order ASC, m.created_at ASC",
         )
         .fetch_all(self.pool()?)
@@ -407,10 +1014,12 @@ impl AiRepository {
     pub async fn get_model(&self, id: &str) -> AppResult<AiModel> {
         let row = sqlx::query(
             "SELECT m.id, m.provider_id, p.name AS provider_name, p.icon_json AS provider_icon_json, \
+             m.api_key_id, k.label AS api_key_label, \
              m.model_id, m.display_name, m.icon_json, \
              m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
              m.created_at, m.updated_at FROM ai_models m \
-             JOIN ai_providers p ON p.id = m.provider_id WHERE m.id = ?",
+             JOIN ai_providers p ON p.id = m.provider_id \
+             LEFT JOIN ai_provider_api_keys k ON k.id = m.api_key_id WHERE m.id = ?",
         )
         .bind(id)
         .fetch_optional(self.pool()?)
@@ -421,7 +1030,17 @@ impl AiRepository {
     }
 
     pub async fn create_model(&self, input: AiModelInput<'_>) -> AppResult<AiModel> {
-        self.get_provider(input.provider_id).await?;
+        let provider = self.get_provider(input.provider_id).await?;
+        if let Some(api_key_id) = input.api_key_id {
+            if provider.oauth_service.is_some() {
+                return Err(AppErrorDto::new(
+                    "ai.oauth_locked",
+                    "授权供应商模型不能绑定 API Key",
+                ));
+            }
+            self.ensure_api_key_belongs_to_provider(input.provider_id, api_key_id)
+                .await?;
+        }
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ai_models")
             .fetch_one(self.pool()?)
             .await
@@ -451,14 +1070,40 @@ impl AiRepository {
         if input.is_default {
             clear_default(&mut transaction, purpose).await?;
         }
+        Self::write_model(
+            &mut transaction,
+            &input,
+            &id,
+            sort_order,
+            &now,
+            &config_json,
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .app_error("ai.storage_write_failed", "无法创建模型配置")?;
+        self.get_model(&id).await
+    }
+
+    async fn write_model(
+        transaction: &mut Transaction<'_, Sqlite>,
+        input: &AiModelInput<'_>,
+        id: &str,
+        sort_order: i64,
+        now: &str,
+        config_json: &str,
+    ) -> AppResult<()> {
+        let purpose = input.category.purpose();
         sqlx::query(
             "INSERT INTO ai_models \
-             (id, provider_id, model_id, display_name, icon_json, category, default_scope, sort_order, \
+             (id, provider_id, api_key_id, model_id, display_name, icon_json, category, default_scope, sort_order, \
               is_default, config_json, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(&id)
+        .bind(id)
         .bind(input.provider_id)
+        .bind(input.api_key_id)
         .bind(input.model_id)
         .bind(input.display_name)
         .bind(serialize_icon(input.icon)?)
@@ -467,21 +1112,27 @@ impl AiRepository {
         .bind(sort_order)
         .bind(i64::from(input.is_default))
         .bind(config_json)
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *transaction)
+        .bind(now)
+        .bind(now)
+        .execute(&mut **transaction)
         .await
         .app_error("ai.storage_write_failed", "无法创建模型配置")?;
-        transaction
-            .commit()
-            .await
-            .app_error("ai.storage_write_failed", "无法创建模型配置")?;
-        self.get_model(&id).await
+        Ok(())
     }
 
     pub async fn update_model(&self, id: &str, update: AiModelInput<'_>) -> AppResult<AiModel> {
         let existing = self.get_model(id).await?;
-        self.get_provider(update.provider_id).await?;
+        let provider = self.get_provider(update.provider_id).await?;
+        if let Some(api_key_id) = update.api_key_id {
+            if provider.oauth_service.is_some() {
+                return Err(AppErrorDto::new(
+                    "ai.oauth_locked",
+                    "授权供应商模型不能绑定 API Key",
+                ));
+            }
+            self.ensure_api_key_belongs_to_provider(update.provider_id, api_key_id)
+                .await?;
+        }
         self.ensure_model_available(update.provider_id, update.model_id, Some(id))
             .await?;
         let purpose = update.category.purpose();
@@ -508,11 +1159,12 @@ impl AiRepository {
             clear_default(&mut transaction, purpose).await?;
         }
         sqlx::query(
-            "UPDATE ai_models SET provider_id = ?, model_id = ?, display_name = ?, icon_json = ?, category = ?, \
+            "UPDATE ai_models SET provider_id = ?, api_key_id = ?, model_id = ?, display_name = ?, icon_json = ?, category = ?, \
              default_scope = ?, sort_order = ?, is_default = ?, config_json = ?, updated_at = ? \
              WHERE id = ?",
         )
         .bind(update.provider_id)
+        .bind(update.api_key_id)
         .bind(update.model_id)
         .bind(update.display_name)
         .bind(serialize_icon(update.icon)?)
@@ -655,10 +1307,12 @@ impl AiRepository {
 
         let row = sqlx::query(
             "SELECT m.id, m.provider_id, p.name AS provider_name, p.icon_json AS provider_icon_json, \
+             m.api_key_id, k.label AS api_key_label, \
              m.model_id, m.display_name, m.icon_json, \
              m.category, m.default_scope, m.sort_order, m.is_default, m.config_json, \
              m.created_at, m.updated_at FROM ai_models m \
              JOIN ai_providers p ON p.id = m.provider_id \
+             LEFT JOIN ai_provider_api_keys k ON k.id = m.api_key_id \
              WHERE m.default_scope = ? \
              ORDER BY m.is_default DESC, m.sort_order ASC, m.created_at ASC LIMIT 1",
         )
@@ -704,12 +1358,29 @@ fn provider_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiProvider> {
         oauth_service,
         model_prefix: row.try_get("model_prefix").map_err(invalid_row)?,
         has_api_key: oauth_service.is_none(),
+        api_keys: Vec::new(),
         model_count: u32::try_from(model_count)
             .map_err(|_| AppErrorDto::new("ai.invalid_stored_provider", "模型供应商统计无效"))?,
         has_testable_model: row
             .try_get::<i64, _>("has_testable_model")
             .map_err(invalid_row)?
             != 0,
+        created_at: row.try_get("created_at").map_err(invalid_row)?,
+        updated_at: row.try_get("updated_at").map_err(invalid_row)?,
+    })
+}
+
+fn api_key_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiProviderApiKey> {
+    let sort_order: i64 = row.try_get("sort_order").map_err(invalid_row)?;
+    let model_count: i64 = row.try_get("model_count").map_err(invalid_row)?;
+    Ok(AiProviderApiKey {
+        id: row.try_get("id").map_err(invalid_row)?,
+        provider_id: row.try_get("provider_id").map_err(invalid_row)?,
+        label: row.try_get("label").map_err(invalid_row)?,
+        sort_order: u32::try_from(sort_order)
+            .map_err(|_| AppErrorDto::new("ai.invalid_stored_data", "API Key 排序无效"))?,
+        model_count: u32::try_from(model_count)
+            .map_err(|_| AppErrorDto::new("ai.invalid_stored_data", "API Key 模型统计无效"))?,
         created_at: row.try_get("created_at").map_err(invalid_row)?,
         updated_at: row.try_get("updated_at").map_err(invalid_row)?,
     })
@@ -735,6 +1406,8 @@ fn model_from_row(row: &sqlx::sqlite::SqliteRow) -> AppResult<AiModel> {
         provider_id: row.try_get("provider_id").map_err(invalid_row)?,
         provider_name: row.try_get("provider_name").map_err(invalid_row)?,
         provider_icon: icon_from_row(row, "provider_icon_json")?,
+        api_key_id: row.try_get("api_key_id").map_err(invalid_row)?,
+        api_key_label: row.try_get("api_key_label").map_err(invalid_row)?,
         model_id: row.try_get("model_id").map_err(invalid_row)?,
         display_name: row.try_get("display_name").map_err(invalid_row)?,
         icon: icon_from_row(row, "icon_json")?,
@@ -823,6 +1496,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provider_import_rolls_back_after_second_model_fails() {
+        let (_directory, repository) = repository().await;
+        let row = ("repeated".to_owned(), "Model".to_owned());
+        repository
+            .create_provider_with_models(
+                "Rollback",
+                None,
+                "https://example.com/v1",
+                AiApiFormat::Responses,
+                "test",
+                &[row.clone(), row],
+            )
+            .await
+            .expect_err("unique constraint");
+        assert!(
+            repository
+                .list_providers()
+                .await
+                .expect("providers")
+                .is_empty()
+        );
+        assert!(repository.list_models().await.expect("models").is_empty());
+    }
+
+    #[tokio::test]
     async fn provider_secret_is_protected_and_never_returned() {
         let (_directory, repository) = repository().await;
         let provider = repository
@@ -903,6 +1601,7 @@ mod tests {
         let model = repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "icon-model",
                 display_name: "Icon Model",
                 icon: Some(&model_icon),
@@ -945,6 +1644,7 @@ mod tests {
         let a = repository
             .create_model(AiModelInput {
                 provider_id: &first.id,
+                api_key_id: None,
                 model_id: "a-text",
                 display_name: "A Text",
                 icon: None,
@@ -958,6 +1658,7 @@ mod tests {
         let b = repository
             .create_model(AiModelInput {
                 provider_id: &second.id,
+                api_key_id: None,
                 model_id: "b-vision",
                 display_name: "B Vision",
                 icon: None,
@@ -1015,6 +1716,7 @@ mod tests {
         let model = repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "embed",
                 display_name: "Embed",
                 icon: None,
@@ -1036,6 +1738,7 @@ mod tests {
             repository
                 .create_model(AiModelInput {
                     provider_id: &provider.id,
+                    api_key_id: None,
                     model_id: "embed",
                     display_name: "Again",
                     icon: None,
@@ -1065,6 +1768,7 @@ mod tests {
         let first = repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "first",
                 display_name: "First",
                 icon: None,
@@ -1077,6 +1781,7 @@ mod tests {
         let second = repository
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "second",
                 display_name: "Second",
                 icon: None,
@@ -1105,5 +1810,170 @@ mod tests {
                 .id,
             second.id
         );
+    }
+
+    #[tokio::test]
+    async fn provider_supports_multiple_api_keys_and_binds_models() {
+        let (_directory, repository) = repository().await;
+        let provider = repository
+            .create_provider(
+                "多 Key 供应商",
+                None,
+                "https://example.com/v1",
+                AiApiFormat::ChatCompletions,
+                "key-alpha-secret",
+            )
+            .await
+            .expect("create provider");
+        assert_eq!(provider.api_keys.len(), 1);
+        let first_key = &provider.api_keys[0];
+        assert_eq!(first_key.label, "默认 Key");
+
+        let second_key = repository
+            .create_provider_api_key(&provider.id, "备用 Key", "key-beta-secret")
+            .await
+            .expect("create second key");
+
+        let other_provider = repository
+            .create_provider(
+                "其他供应商",
+                None,
+                "https://other.example.com/v1",
+                AiApiFormat::ChatCompletions,
+                "other-secret",
+            )
+            .await
+            .expect("create other provider");
+
+        // Reject cross-provider binding.
+        let cross_err = repository
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                api_key_id: Some(&other_provider.api_keys[0].id),
+                model_id: "cross-model",
+                display_name: "Cross Model",
+                icon: None,
+                category: AiModelCategory::Text,
+                is_default: false,
+                config: &AiModelConfig::default(),
+            })
+            .await
+            .expect_err("cross-provider key binding must fail");
+        assert_eq!(cross_err.code, "ai.api_key_not_found");
+
+        let model_a = repository
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                api_key_id: Some(&first_key.id),
+                model_id: "model-a",
+                display_name: "Model A",
+                icon: None,
+                category: AiModelCategory::Text,
+                is_default: false,
+                config: &AiModelConfig::default(),
+            })
+            .await
+            .expect("create model a");
+        let model_b = repository
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                api_key_id: Some(&second_key.id),
+                model_id: "model-b",
+                display_name: "Model B",
+                icon: None,
+                category: AiModelCategory::Text,
+                is_default: false,
+                config: &AiModelConfig::default(),
+            })
+            .await
+            .expect("create model b");
+        assert_eq!(model_a.api_key_id.as_deref(), Some(first_key.id.as_str()));
+        assert_eq!(model_b.api_key_id.as_deref(), Some(second_key.id.as_str()));
+        assert_eq!(model_b.api_key_label.as_deref(), Some("备用 Key"));
+
+        assert_eq!(
+            &*repository
+                .provider_credentials_for_key(&provider.id, model_a.api_key_id.as_deref())
+                .await
+                .expect("cred a")
+                .api_key,
+            "key-alpha-secret"
+        );
+        assert_eq!(
+            &*repository
+                .provider_credentials_for_key(&provider.id, model_b.api_key_id.as_deref())
+                .await
+                .expect("cred b")
+                .api_key,
+            "key-beta-secret"
+        );
+
+        // Updating a secondary key keeps the primary key intact.
+        let updated_second = repository
+            .update_provider_api_key(&provider.id, &second_key.id, "生产 Key", Some("key-beta-v2"))
+            .await
+            .expect("update second key");
+        assert_eq!(updated_second.label, "生产 Key");
+        assert_eq!(
+            &*repository
+                .provider_credentials_for_key(&provider.id, Some(&second_key.id))
+                .await
+                .expect("updated cred b")
+                .api_key,
+            "key-beta-v2"
+        );
+        assert_eq!(
+            &*repository
+                .provider_credentials(&provider.id)
+                .await
+                .expect("primary cred unchanged")
+                .api_key,
+            "key-alpha-secret"
+        );
+
+        // Deleting a secondary key clears the binding on model_b so it falls back to primary.
+        repository
+            .delete_provider_api_key(&provider.id, &second_key.id)
+            .await
+            .expect("delete second key");
+        let reloaded_b = repository.get_model(&model_b.id).await.expect("reload model b");
+        assert!(reloaded_b.api_key_id.is_none());
+        assert_eq!(
+            &*repository
+                .provider_credentials_for_key(&provider.id, reloaded_b.api_key_id.as_deref())
+                .await
+                .expect("fallback cred")
+                .api_key,
+            "key-alpha-secret"
+        );
+
+        // Cannot delete the last remaining key.
+        let last_err = repository
+            .delete_provider_api_key(&provider.id, &first_key.id)
+            .await
+            .expect_err("last key cannot be deleted");
+        assert_eq!(last_err.code, "ai.last_api_key");
+    }
+
+    #[tokio::test]
+    async fn oauth_provider_rejects_api_key_management() {
+        let (_directory, repository) = repository().await;
+        let provider = repository
+            .insert_provider(
+                "OAuth Test",
+                None,
+                "https://api.example.com/v1",
+                AiApiFormat::ChatCompletions,
+                "unused",
+                Some(("codex", None)),
+            )
+            .await
+            .expect("insert oauth provider");
+        assert!(provider.api_keys.is_empty());
+        let err = repository
+            .create_provider_api_key(&provider.id, "非法 Key", "sk-123")
+            .await
+            .expect_err("oauth provider must reject api key creation");
+        assert_eq!(err.code, "ai.oauth_locked");
     }
 }

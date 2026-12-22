@@ -38,7 +38,9 @@ function respond({ body }) {
   }
   assert.ok(body.messages.some(message => message.role === "user" && message.content === prompt));
   const git = body.tools.find(tool => tool.function.name === "project_git");
-  assert.match(JSON.stringify(git.function.parameters), /configureIdentity/);
+  const project = body.tools.find(tool => tool.function.name === "project");
+  if (git) assert.match(JSON.stringify(git.function.parameters), /configureIdentity/);
+  else assert.ok(project?.function.parameters.properties.target.enum.includes("git"));
   const last = body.messages.findLast(message => message.role === "tool");
   const step = last ? Number(last.tool_call_id.slice("git-".length)) + 1 : 0;
   const output = last ? JSON.parse(last.content) : null;
@@ -48,8 +50,9 @@ function respond({ body }) {
     assert.match(output.head, /^[a-f0-9]{40,64}$/);
     return sse("chatCompletions", { text: "已配置当前仓库身份并提交。" });
   }
-  return sse("chatCompletions", { calls: [{ id: "git-" + step, name: "project_git",
-    args: { request: requests[step](output) } }] });
+  const input = { request: requests[step](output) };
+  return sse("chatCompletions", { calls: [{ id: "git-" + step, name: git ? "project_git" : "project",
+    args: git ? input : { op: "call", target: "git", input } }] });
 }
 const server = await provider(request => {
   try {

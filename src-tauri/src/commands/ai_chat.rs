@@ -3,7 +3,7 @@ use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::ai::chat::prediction::PredictionRequest;
 use crate::modules::ai::chat::*;
-use crate::modules::ai::memory::{AiMemoryChange, AiMemoryPage};
+use crate::modules::ai::memory::{AiMemoryChange, AiMemoryPage, AiMemoryScope};
 use crate::modules::ai::transient_chat::*;
 use crate::modules::ai::{AiScheduleChange, AiSchedules};
 use tauri::State;
@@ -11,8 +11,13 @@ use tauri::ipc::Channel;
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_ai_memories(state: State<'_, AppState>, offset: u32) -> AppResult<AiMemoryPage> {
-    state.ai_chat.memory_page(offset).await
+pub async fn list_ai_memories(state: State<'_, AppState>, offset: u32, scope: Option<AiMemoryScope>) -> AppResult<AiMemoryPage> {
+    state.ai_chat.memory_page(offset, scope).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_ai_chat_memory(state: State<'_, AppState>, conversation_id: Option<String>) -> AppResult<()> {
+    state.ai_chat.preload_memory(conversation_id.as_deref()).await
 }
 #[tauri::command]
 #[specta::specta]

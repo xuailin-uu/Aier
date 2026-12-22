@@ -158,9 +158,11 @@ export function createRemoteModelRequest(
   providerId: string,
   modelId: string,
   prefix?: string | null,
+  apiKeyId?: string | null,
 ): CreateAiModelRequest {
   return {
     providerId,
+    apiKeyId: apiKeyId ?? null,
     modelId,
     displayName: remoteModelLabel(modelId, prefix),
     icon: null,

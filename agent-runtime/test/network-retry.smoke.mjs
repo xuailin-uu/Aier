@@ -24,15 +24,27 @@ test("F6 actual outgoing requests observe Retry-After and retain the original re
   assert.deepEqual(result.frames.filter(f => f.type === "reconnecting").map(f => f.attempt), [1, 0]);
 });
 
+test("Messages retries a 529 reply before streaming with the same request", async t => {
+  const server = await provider((_request, attempt) => attempt === 1
+    ? { status: 529, data: JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "fixture" } }) }
+    : sse("anthropicMessages", { text: "已恢复" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { format: "anthropicMessages" }));
+  assert.equal(result.text, "已恢复");
+  assert.equal(server.requests.length, 2);
+  assert.deepEqual(server.requests[0].body, server.requests[1].body);
+  assert.deepEqual(result.frames.filter(frame => frame.type === "reconnecting").map(frame => frame.attempt), [1, 0]);
+});
+
 test("F6 long Retry-After does not dispatch and F4 cancellation releases a pending wait", async t => {
-  for (const after of [361, 1]) {
+  for (const after of [7201, 1]) {
     const server = await provider(() => ({ status: 429, headers: { "retry-after": String(after) }, data: "{}" }));
     t.after(() => server.close());
     const { frames } = await runSidecar(config(server.url), { frame(event, { cancel }) {
       if (event.type === "reconnecting") cancel();
     } });
     assert.equal(server.requests.length, 1);
-    assert.deepEqual(frames.filter(f => ["done", "error"].includes(f.type)).map(f => f.code), after === 361 ? ["ai.rate_limited"] : []);
+    assert.deepEqual(frames.filter(f => ["done", "error"].includes(f.type)).map(f => f.code), after === 7201 ? ["ai.rate_limited"] : []);
     assert.equal(frames.some(f => f.type === "reconnecting"), after === 1);
   }
 });
@@ -59,19 +71,20 @@ test("F7 incomplete tool arguments and unregistered sending have zero dispatches
     const { frames } = await runSidecar(config(server.url, { mcpTools: partial ? [toolDef(name)] : [], messages: [{ role: "user", content: "只生成草稿" }] }));
     assert.equal(frames.at(-1).type, "error");
     assert.ok(!frames.some(f => ["tool", "mcpRequest", "done", "reconnecting"].includes(f.type)));
-    assert.equal(server.requests.length, partial ? 2 : 3);
+    assert.equal(server.requests.length, partial ? 2 : 14);
+    if (!partial) assert.equal(server.requests.at(-1).body.tools?.length ?? 0, 0);
   }
 });
 
-test("F8 repeated reads without new evidence terminate with their receipts", async t => {
-  const server = await provider((_request, n) => sse("chatCompletions", n < 6
-    ? { calls: [{ id: "r" + n, name: "read_file", args: { file_path: "/work/a.txt" } }] } : { text: "unexpected" }));
+test("F8 repeated reads without new evidence allow a verified final report", async t => {
+  const server = await provider((_request, n) => sse("chatCompletions", n < 5
+    ? { calls: [{ id: "r" + n, name: "read_file", args: { file_path: "/work/a.txt" } }] } : { text: "Verified the available evidence." }));
   t.after(() => server.close());
-  const { frames } = await runSidecar(config(server.url), { frame(event, { write }) {
+  const { frames } = await runSidecar(config(server.url, { runtimeParameters: { STALLED_READ_ROUNDS: 3 } }), { frame(event, { write }) {
     if (event.type === "sandboxRequest") write({ sandboxResult: { id: event.id, output: JSON.stringify(event.arguments.operation === "download" ? { error: null, data: Buffer.from("unchanged").toString("base64") } : { output: "unchanged", exitCode: 0, truncated: false }), isError: false } });
   } });
-  assert.equal(frames.at(-1).code, "ai.agent_no_new_evidence");
-  assert.equal(server.requests.length, 4);
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(server.requests.length, 5);
   assert.match(JSON.stringify(server.requests[3].body.messages), /produced no new evidence/);
   assert.equal(frames.filter(f => f.type === "tool" && f.call.status === "completed").length, 4);
 });

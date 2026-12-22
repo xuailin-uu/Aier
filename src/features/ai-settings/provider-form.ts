@@ -3,8 +3,17 @@ import type { AiApiFormat, AiIcon, AiProvider } from "../../lib/ipc/bindings";
 export const providerApiFormatOptions = [
   { value: "chatCompletions", label: "OpenAI Chat Completions" },
   { value: "responses", label: "OpenAI Responses API" },
+  { value: "gemini", label: "Gemini GenerateContent API" },
   { value: "anthropicMessages", label: "Anthropic Messages API" },
 ] as const satisfies readonly { value: AiApiFormat; label: string }[];
+
+export const providerAuthFilterOptions = [
+  { value: "all", label: "全部鉴权方式" },
+  { value: "apiKey", label: "API Key" },
+  { value: "oauth", label: "OAuth" },
+] as const;
+
+export type ProviderAuthFilter = (typeof providerAuthFilterOptions)[number]["value"];
 
 export type ProviderApiFormatFilter = AiApiFormat | "all";
 
@@ -39,14 +48,21 @@ export function filterProviders(
   providers: readonly AiProvider[],
   search: string,
   apiFormat: ProviderApiFormatFilter,
+  authFilter: ProviderAuthFilter = "all",
 ): AiProvider[] {
   const term = search.trim().toLocaleLowerCase();
-  return providers.filter((provider) =>
-    (apiFormat === "all" || provider.apiFormat === apiFormat) &&
-    (!term ||
-      provider.name.toLocaleLowerCase().includes(term) ||
-      provider.baseUrl.toLocaleLowerCase().includes(term)),
-  );
+  return providers.filter((provider) => {
+    const matchesAuth =
+      authFilter === "all" ||
+      (authFilter === "oauth" ? provider.oauthService !== null : provider.oauthService === null);
+    return (
+      matchesAuth &&
+      (apiFormat === "all" || provider.apiFormat === apiFormat) &&
+      (!term ||
+        provider.name.toLocaleLowerCase().includes(term) ||
+        provider.baseUrl.toLocaleLowerCase().includes(term))
+    );
+  });
 }
 
 export function validateProviderForm(

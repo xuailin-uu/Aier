@@ -1,19 +1,25 @@
-//! One optional idle project worker shares the two Agent slots with active turns.
+//! One optional idle project worker prepared per active project view.
+//! Active Agent tasks are not capped here.
 //! A worker receives no chat messages, model credentials or tool calls until claimed.
 use super::{agent::RuntimeWorker, project_startup::ProjectAssembly};
 use crate::error::{AppErrorDto, AppResult};
 use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
-use std::{path::PathBuf, sync::Arc, time::Duration};
-use tokio::sync::{Mutex, Semaphore, SemaphorePermit, oneshot};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
-static AGENT_SLOTS: Semaphore = Semaphore::const_new(2);
 const IDLE_TTL: Duration = Duration::from_secs(45);
 
 pub(super) struct AgentTicket {
     pub worker: Option<RuntimeWorker>,
     pub assembly: Option<Arc<ProjectAssembly>>,
-    _slot: SemaphorePermit<'static>,
 }
 
 impl AgentTicket {
@@ -29,15 +35,16 @@ struct Standby {
     project: String,
     view: String,
     assembly: Arc<ProjectAssembly>,
+    ready: Arc<AtomicBool>,
     cancel: CancellationToken,
     claim: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<Option<(RuntimeWorker, SemaphorePermit<'static>)>>,
+    task: tokio::task::JoinHandle<Option<RuntimeWorker>>,
 }
 
 impl Standby {
     async fn stop(self) {
         self.cancel.cancel();
-        if let Ok(Some((mut worker, _slot))) = self.task.await {
+        if let Ok(Some(mut worker)) = self.task.await {
             let _ = worker.stop().await;
         }
     }
@@ -74,12 +81,11 @@ impl ProjectPrewarm {
         if self.shutdown.is_cancelled() {
             return;
         }
-        let Ok(slot) = AGENT_SLOTS.try_acquire() else {
-            return;
-        };
         let cancel = self.shutdown.child_token();
         let stopping = cancel.clone();
         let prepared = assembly.clone();
+        let ready = Arc::new(AtomicBool::new(false));
+        let ready_flag = ready.clone();
         let registration = tasks.register(project.clone(), "ai-project-prewarm");
         let (claim, requested) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -88,6 +94,7 @@ impl ProjectPrewarm {
                     if wait_for_assignment(
                         &mut worker,
                         &prepared,
+                        &ready_flag,
                         requested,
                         stopping,
                         &tasks,
@@ -95,7 +102,7 @@ impl ProjectPrewarm {
                     )
                     .await
                     {
-                        Some((worker, slot))
+                        Some(worker)
                     } else {
                         if let Err(error) = worker.stop().await {
                             tracing::warn!(code = %error.code, "Agent standby cleanup failed");
@@ -115,6 +122,7 @@ impl ProjectPrewarm {
             project,
             view,
             assembly,
+            ready,
             cancel,
             claim,
             task,
@@ -122,33 +130,50 @@ impl ProjectPrewarm {
     }
 
     pub async fn acquire(&self, project: Option<&str>) -> AppResult<AgentTicket> {
-        let mut current = self.current.lock().await;
-        if self.shutdown.is_cancelled() {
+        let (shutdown, old) = {
+            let mut current = self.current.lock().await;
+            (self.shutdown.is_cancelled(), current.take())
+        };
+        if shutdown {
+            if let Some(old) = old {
+                old.stop().await;
+            }
             return Err(AppErrorDto::new("ai.cancelled", "应用正在退出"));
         }
         let mut assembly = None;
-        if let Some(old) = current.take() {
+        if let Some(old) = old {
             if project == Some(old.project.as_str()) {
-                assembly = Some(old.assembly);
-                let _ = old.claim.send(());
-                if let Ok(Some((worker, slot))) = old.task.await {
+                assembly = Some(old.assembly.clone());
+                if old.ready.load(Ordering::Acquire) {
+                    let _ = old.claim.send(());
+                    if let Ok(Some(worker)) = old.task.await {
+                        return Ok(AgentTicket {
+                            worker: Some(worker),
+                            assembly,
+                        });
+                    }
+                } else if old.task.is_finished() {
+                    let _ = old.task.await;
+                } else {
+                    // Standby is still preparing; do not block the first send up to 8s waiting for it.
+                    tokio::spawn(old.stop());
                     return Ok(AgentTicket {
-                        worker: Some(worker),
+                        worker: None,
                         assembly,
-                        _slot: slot,
                     });
                 }
             } else {
-                old.stop().await;
+                // Stop the superseded standby outside the lock so project switching does not stall TTFT.
+                tokio::spawn(old.stop());
+                return Ok(AgentTicket {
+                    worker: None,
+                    assembly: None,
+                });
             }
         }
-        let slot = AGENT_SLOTS.try_acquire().map_err(|_| {
-            AppErrorDto::new("ai.agent_busy", "最多同时运行 2 个 Agent 任务").retryable()
-        })?;
         Ok(AgentTicket {
             worker: None,
             assembly,
-            _slot: slot,
         })
     }
 
@@ -171,6 +196,7 @@ impl ProjectPrewarm {
 async fn wait_for_assignment(
     worker: &mut RuntimeWorker,
     assembly: &ProjectAssembly,
+    ready_flag: &AtomicBool,
     requested: oneshot::Receiver<()>,
     stopping: CancellationToken,
     tasks: &TaskRegistry,
@@ -185,6 +211,7 @@ async fn wait_for_assignment(
     if !ready {
         return false;
     }
+    ready_flag.store(true, Ordering::Release);
     tasks.set_state(&registration.id, TaskState::Running);
     tokio::select! {
         biased;

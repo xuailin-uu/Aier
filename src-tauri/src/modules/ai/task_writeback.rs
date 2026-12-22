@@ -163,7 +163,13 @@ mod tests {
         ];
         // A late occupant at the second target rolls back the first staged write.
         std::fs::write(path.join("b.py"), "external").unwrap();
-        assert!(commit_candidates(&changes, path, &token).is_err());
+        let conflict = commit_candidates(&changes, path, &token).unwrap_err();
+        assert_eq!(conflict.code, "ai.task_writeback_conflict");
+        assert!(
+            conflict.message.contains("/project/b.py"),
+            "{}",
+            conflict.message
+        );
         assert_eq!(std::fs::read(path.join("a.py")).unwrap(), b"before");
         assert_eq!(std::fs::read(path.join("b.py")).unwrap(), b"external");
         let changes = [

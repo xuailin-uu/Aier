@@ -10,10 +10,9 @@ use std::{
 };
 
 const MAX_HEADER: u64 = 16 * 1024;
-const MAX_SKILL: usize = 256 * 1024;
-const MAX_FILES: usize = 96;
-const MAX_ENTRIES: usize = 384;
-const MAX_ROOTS: usize = 16;
+// A pinned package is written as an operation receipt. Each input byte can
+// occupy four JSON bytes in the persisted array representation.
+const MAX_PINNED_BYTES: usize = crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES / 4;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,7 +181,7 @@ pub(super) fn package_dir(
     None
 }
 
-fn open(path: &Path) -> std::io::Result<File> {
+pub(super) fn open(path: &Path) -> std::io::Result<File> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || reparse(&meta) {
         return Err(std::io::Error::other("not a regular file"));
@@ -302,7 +301,7 @@ impl Registry {
                 custom,
             );
         }
-        for root in custom.iter().take(MAX_ROOTS) {
+        for root in custom {
             let key = format!(
                 "configured-{}",
                 &hash(root.to_string_lossy().as_bytes())[..12]
@@ -334,9 +333,6 @@ impl Registry {
         required: bool,
         custom: &[PathBuf],
     ) {
-        if self.records.len() >= MAX_ENTRIES {
-            return;
-        }
         if !safe_under(base, root) {
             self.diagnostics.push(format!(
                 "无法读取 Skill 目录或目录包含链接：{}",
@@ -363,14 +359,7 @@ impl Registry {
             self.diagnostics
                 .push(format!("无法读取 CLI 锁文件：{}", lockfile.display()));
         }
-        let mut scanned = 0;
-        for entry in entries.take(MAX_ENTRIES + 1) {
-            scanned += 1;
-            if scanned > MAX_ENTRIES || self.records.len() >= MAX_ENTRIES {
-                self.diagnostics
-                    .push(format!("Skill 扫描达到上限：{}", root.display()));
-                break;
-            }
+        for entry in entries {
             let Ok(entry) = entry else { continue };
             let Some(folder) = entry
                 .file_name()
@@ -543,7 +532,6 @@ pub(super) fn collect(root: &Path) -> AppResult<BTreeMap<String, Vec<u8>>> {
         root: &Path,
         path: &Path,
         depth: usize,
-        count: &mut usize,
         bytes: &mut usize,
         files: &mut BTreeMap<String, Vec<u8>>,
     ) -> std::io::Result<()> {
@@ -551,10 +539,6 @@ pub(super) fn collect(root: &Path) -> AppResult<BTreeMap<String, Vec<u8>>> {
             return Err(std::io::Error::other("unsafe directory"));
         }
         for entry in path.read_dir()? {
-            *count += 1;
-            if *count > MAX_FILES {
-                return Err(std::io::Error::other("too many files"));
-            }
             let entry = entry?;
             let item = entry.path();
             let relative = item.strip_prefix(root).map_err(std::io::Error::other)?;
@@ -566,17 +550,17 @@ pub(super) fn collect(root: &Path) -> AppResult<BTreeMap<String, Vec<u8>>> {
                 return Err(std::io::Error::other("resource link"));
             }
             if metadata.is_dir() {
-                walk(root, &item, depth + 1, count, bytes, files)?;
+                walk(root, &item, depth + 1, bytes, files)?;
                 continue;
             }
-            let data = read(&item, MAX_SKILL - *bytes)?;
+            let data = read(&item, MAX_PINNED_BYTES - *bytes)?;
             *bytes += data.len();
             files.insert(relative.to_string_lossy().replace('\\', "/"), data);
         }
         Ok(())
     }
     let mut files = BTreeMap::new();
-    walk(root, root, 0, &mut 0, &mut 0, &mut files).map_err(|error| {
+    walk(root, root, 0, &mut 0, &mut files).map_err(|error| {
         failure(
             "ai.skill_resource_invalid",
             format!(

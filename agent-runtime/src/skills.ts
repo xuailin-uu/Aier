@@ -1,7 +1,8 @@
 import { ToolMessage } from "@langchain/core/messages";
 import { tool } from "langchain";
 import { z } from "zod";
-import { AgentFailure, type RunControl } from "./protocol.js";
+import { textCost } from "./context-usage.js";
+import { COMMAND_TIMEOUT_MAX_MS, AgentFailure, type RunControl } from "./protocol.js";
 
 const candidate = z.object({
   id: z.string(), name: z.string(), source: z.string(), description: z.string(), status: z.string(),
@@ -11,7 +12,7 @@ const activation = z.object({
   rootDir: z.string(), body: z.string(), resources: z.array(z.string()), tools: z.array(z.string()),
   reason: z.string(), state: z.literal("active"),
 });
-const activations = z.array(activation).max(4);
+const activations = z.array(activation);
 const startup = z.object({
   catalog: z.array(candidate).max(12), activations,
   explicit: z.union([z.object({ id: z.string(), parameters: z.string() }),
@@ -19,10 +20,10 @@ const startup = z.object({
 });
 
 const id = z.string().min(1).max(128);
-const offset = z.int().min(0).max(100_000).optional();
+const offset = z.int().nonnegative().optional();
 const scope = z.enum(["project", "user"]);
 const agents = z.array(z.string().min(1).max(64)).min(1).max(12);
-const read = z.strictObject({ action: z.literal("read"), id, path: z.string().min(1).max(512), offset: z.int().min(0).max(256 * 1024).optional() });
+const read = z.strictObject({ action: z.literal("read"), id, path: z.string().min(1).max(512), offset: z.int().nonnegative().optional() });
 const operations = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("search"), query: z.string().min(1).max(200), remote: z.boolean().optional(), offset }),
   z.strictObject({ action: z.literal("list"), scope: scope.optional(), offset }),
@@ -37,7 +38,7 @@ const operations = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("check"), name: id.optional(), scope }),
   z.strictObject({ action: z.literal("update"), name: id, scope }),
-  z.strictObject({ action: z.literal("remove"), name: id, agents, scope }),
+  z.strictObject({ action: z.literal("remove"), name: id, agents: agents.optional(), scope }),
   z.strictObject({ action: z.literal("activate"), id }),
   z.strictObject({ action: z.literal("doctor"), id: id.optional() }),
   z.strictObject({ action: z.literal("reload") }),
@@ -48,7 +49,7 @@ const operations = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("run"), id, script: z.string().min(1).max(512), cwd: z.string().max(512).optional(),
     args: z.array(z.string().max(2048)).max(64).optional(),
-    env: z.record(z.string(), z.string().max(512)).optional(), timeoutMs: z.int().min(1).max(60_000).optional(),
+    env: z.record(z.string(), z.string().max(512)).optional(), timeoutMs: z.int().min(1).max(COMMAND_TIMEOUT_MAX_MS).optional(),
     background: z.boolean().optional(),
   }),
   z.strictObject({ action: z.literal("status"), taskId: id }),
@@ -89,14 +90,13 @@ export class SkillsSession {
     this.explicit = result.explicit;
   }
 
-  projection(budget: number, selected?: ReadonlySet<string>) {
+  projection(budget: number, selected?: ReadonlySet<string>, concise = false) {
     let used = 0;
     const parts: string[] = [];
     const append = (text: string) => {
-      // UTF-8 bytes conservatively bound this optional context contribution.
-      const bytes = Buffer.byteLength(text);
-      if (used + bytes > budget) return false;
-      used += bytes;
+      const tokens = textCost(text);
+      if (used + tokens > budget) return false;
+      used += tokens;
       parts.push(text);
       return true;
     };
@@ -111,9 +111,9 @@ export class SkillsSession {
         expectedTools: item.tools, reason: item.reason,
       }) + "\n" + item.body);
       if (!selected) this.contextStates.set(item.skillId, included ? "active" : "needs-reload");
-      if (!included) append("\nRead the pinned SKILL.md with skills read (follow nextOffset) for " + item.skillId);
+      if (!included) append("\nRead the pinned SKILL.md with " + (concise ? "skill read" : "skills read") + " (follow nextOffset) for " + item.skillId);
     }
-    if (!selected && this.catalog.some(item => item.id === "user/ego-browser" && item.status === "installed")) {
+    if (!concise && !selected && this.catalog.some(item => item.id === "user/ego-browser" && item.status === "installed")) {
       append("\nThe host found ego-browser already installed globally for the current user. "
         + "For a request to install and try it, the installation prerequisite is complete: call skills activate with id=user/ego-browser, then skills browse with that ID and the requested URL. "
         + "If the user specifically requests exercising the install action, use the exact rootDir from inspect or the verified official source. "

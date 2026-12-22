@@ -1,14 +1,20 @@
-import { runtimeDefaults } from "./protocol.js";
+import { COMMAND_TIMEOUT_MAX_MS, runtimeDefaults } from "./protocol.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { retryDelay } from "./network-retry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { BaseSandbox, type ExecuteResponse, type FileDownloadResponse, type FileUploadResponse } from "deepagents";
+import { BaseSandbox, type FileDownloadResponse, type FileUploadResponse } from "deepagents";
 import { tool } from "langchain";
+import { ToolMessage } from "@langchain/core/messages";
 import windowsReads from "./windows-read-commands.json" with { type: "json" };
 import { z } from "zod";
 import { AgentFailure, type RunControl } from "./protocol.js";
 
 export class SandboxError extends Error {}
+
+export const commandClass = z.enum(["ordinary", "long", "download", "proxy"]);
+export function wslRuntimeUnavailable(error: unknown) {
+  return typeof error === "string" && /^ai\.task_(?:shell|runtime)_unavailable(?:\s*:|$)/.test(error);
+}
 
 export const filesystemTools = ["ls", "read_file", "write_file", "edit_file", "glob", "grep", "execute"] as const;
 export const readTools = ["ls", "read_file", "glob", "grep"] as const;
@@ -30,10 +36,11 @@ export function filesystemArgs(name: string, args: Record<string, unknown>) {
   return next;
 }
 
-const execution = z.object({ output: z.string(), exitCode: z.number().nullable(), truncated: z.boolean() });
+const execution = z.object({ output: z.string(), exitCode: z.number().nullable(), truncated: z.boolean(),
+  error: z.string().nullable().optional(), notStarted: z.boolean().optional() });
 const transfer = z.object({ error: z.enum(["file_not_found", "invalid_path", "is_directory", "permission_denied"]).nullable(),
   data: z.string().optional() });
-const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; receipt?: string }>();
+const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; driveSearchNext?: { path: string; pattern: string; matches: number }; receipt?: string; wslUnavailable?: boolean }>();
 
 // BaseSandbox still normalizes offsets, resolves MIME types and parses
 // the response. Attach typed arguments only while it runs the matching tool.
@@ -51,11 +58,12 @@ export function currentToolId() {
 // stays bound to its originating desktop tool call.
 export class DesktopSandbox extends BaseSandbox {
   params = runtimeDefaults;
+  trackBackgroundCommand?: (handle: string, timeoutMs: number) => void;
   readonly id = "desktop-task";
   constructor(private readonly control: RunControl, private readonly project: boolean) { super(); }
 
   async withCall<T>(call: { id: string; name: string }, run: () => Promise<T>) {
-    const scope = { ...call, partial: false, driveSearchTruncated: false, receipt: undefined as string | undefined };
+    const scope = { ...call, partial: false, driveSearchTruncated: false, driveSearchNext: undefined as { path: string; pattern: string; matches: number } | undefined, receipt: undefined as string | undefined, wslUnavailable: false };
     const result = await activeCall.run(scope, run);
     return { result, ...scope };
   }
@@ -92,25 +100,48 @@ export class DesktopSandbox extends BaseSandbox {
     }
   }
 
-  async execute(command: string, timeoutMs?: number): Promise<ExecuteResponse> {
+  async execute(command: string, timeoutMs?: number): Promise<z.infer<typeof execution>> {
     const readQuery = snapshotQuery.getStore();
     return execution.parse(await this.request("run", { command, timeoutMs, ...(readQuery && {readQuery}) }));
   }
 
+  private async commandResult(args: Record<string, unknown>) {
+    const raw = await this.request("run", { ...args, ...(this.trackBackgroundCommand && { autoBackground: true }) });
+    const promoted = z.object({
+      backgroundHandle: z.string().regex(/^[0-9a-f]{64}$/),
+      timeoutMs: z.int().positive().max(COMMAND_TIMEOUT_MAX_MS),
+    }).safeParse(raw);
+    if (promoted.success && this.trackBackgroundCommand) {
+      const { backgroundHandle, timeoutMs } = promoted.data;
+      this.trackBackgroundCommand(backgroundHandle, timeoutMs);
+      return { handle: backgroundHandle };
+    }
+    return { result: execution.parse(raw) };
+  }
+
   commandTool() {
-    return tool(async ({ command, runtime = "wsl-bash", cwd, timeoutMs, description }) => {
-      let result: ExecuteResponse;
+    return tool(async ({ command, runtime = "wsl-bash", cwd, timeoutMs, description, commandClass, fallbackOf }, context) => {
+      let result: z.infer<typeof execution>;
       if (runtime === "wsl-bash") {
         if (cwd !== undefined) throw new SandboxError("cwd is a Windows host option. In WSL use cd within the command.");
-        result = await this.execute(command, timeoutMs);
+        const outcome = await this.commandResult({ command, timeoutMs, commandClass });
+        if (outcome.handle !== undefined) return "Command is running in the background. Continue independent work and collect this handle with the task tool: " + outcome.handle;
+        result = outcome.result;
+        const call = activeCall.getStore();
+        if (call && ((result.notStarted && wslRuntimeUnavailable(result.error)) || (!result.error && [126, 127].some(code => code === result.exitCode)))) {
+          call.wslUnavailable = true;
+        }
       } else {
-        result = execution.parse(await this.request("runWindows", { command, runtime, cwd, timeoutMs, description }));
+        result = execution.parse(await this.request("runWindows", { command, runtime, cwd, timeoutMs, description, commandClass, fallbackOf }));
       }
       // Match the pinned SDK's execute response, including legacy calls that omit runtime.
       const parts = [result.output];
       if (result.exitCode !== null) parts.push(`\n[Command ${result.exitCode === 0 ? "succeeded" : "failed"} with exit code ${result.exitCode}]`);
       if (result.truncated) parts.push("\n[Output was truncated due to size limits]");
-      return parts.join("");
+      const content = parts.join("");
+      return commandClass !== undefined && (result.error || result.exitCode !== 0)
+        ? new ToolMessage({ name: "execute", tool_call_id: context.toolCall?.id ?? "", content, status: "error" })
+        : content;
     }, {
       name: "execute",
       description: "Default wsl-bash is isolated. Never use Windows for staged verification. For other drives, locations outside selected directories and host CPU/process/service queries, use native Windows syntax with the requested absolute target or cwd. Direct reads use windows-powershell or machine-wide PowerShell 7 (windows-pwsh). For user /cmd, /powershell or /pwsh followed by whitespace, pass the remaining source verbatim once in that shell without cwd. Other host commands may require approval."
@@ -122,34 +153,43 @@ export class DesktopSandbox extends BaseSandbox {
         description: z.string().trim().min(1).max(180).optional().describe("For Windows commands that need confirmation, describe the action, target and effect on the user in one plain Chinese sentence. Mention changes or interruptions and any uncertainty. Do not paste the command."),
         runtime: z.enum(["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]).optional(),
         cwd: z.string().max(512).optional().describe("Windows only: absolute local drive directory. Omit for direct diagnostic queries; other Windows commands default to the host user's profile."),
-        timeoutMs: z.int().min(1).max(60000).optional().describe("Execution time limit in milliseconds. The system prompt specifies configured defaults and WSL limits."),
+        timeoutMs: z.int().min(1).max(COMMAND_TIMEOUT_MAX_MS).optional().describe("Command deadline in milliseconds. Omit to use the configured default for the execution environment."),
+        commandClass: commandClass.optional(),
+        fallbackOf: z.string().min(1).max(128).optional(),
       }),
     });
   }
 
   projectReviewTools() {
     return [
-      tool(async ({ directory, offset }) => JSON.stringify(await this.request("list", { directory, offset })), {
+      tool(async ({ directory, offset, after }) => JSON.stringify(await this.request("list", { directory, offset, after })), {
         name: "list_project_files",
-        description: "List one project directory. Use an empty directory for the project root and follow nextOffset for additional entries.",
+        description: "List one project directory. Use an empty directory for the project root. Pass nextAfter as after to continue in the same directory.",
         schema: z.strictObject({
           directory: z.string().max(240).default("").describe("Project-relative directory using forward slashes."),
           offset: z.int().min(0).max(2047).default(0),
+          after: z.string().min(1).optional(),
         }),
       }),
-      tool(async ({ path, startLine }) => JSON.stringify(await this.request("read", { path, startLine })), {
+      tool(async ({ path, startLine, byteOffset }) => JSON.stringify(await this.request("read", { path, startLine, byteOffset })), {
         name: "read_project_file",
-        description: "Read one page of a UTF-8 project file. firstLine is one-based. Follow nextLine when more context is needed.",
+        description: "Read one page of a UTF-8 project file. firstLine is one-based. Pass nextLine as startLine and nextByteOffset as byteOffset to continue, including within a long line.",
         schema: z.strictObject({
           path: z.string().min(1).max(240).describe("Project-relative file path using forward slashes."),
-          startLine: z.int().min(1).max(1048577).default(1),
+          startLine: z.int().positive().default(1),
+          byteOffset: z.int().nonnegative().optional(),
         }),
       }),
     ];
   }
 
   projectEditTool() {
-    return tool(async ({ action, command }) => {
+    return tool(async ({ action, command, path, version }) => {
+      if (action === "refresh" || action === "resolve") {
+        if (!path || command || (action === "resolve" ? !version : version !== undefined)) throw new SandboxError("refresh requires path only. resolve requires path and reviewed version.");
+        return JSON.stringify(await this.request("refreshEdit", { path, version }));
+      }
+      if (path !== undefined || version !== undefined) throw new SandboxError("path and version are only for conflicts");
       if (action === "begin") {
         if (command) throw new SandboxError("begin takes no verification command");
         await this.request("beginEdit", {});
@@ -160,25 +200,34 @@ export class DesktopSandbox extends BaseSandbox {
       return result.output + "\n[Verification exit code: " + result.exitCode + "]";
     }, {
       name: "project_edit",
-      description: "Begin a staged project edit, or run the final check and atomically publish the entire pending change set. A failed check retains the candidates. Use verify itself for the final check.",
+      description: "Begin a staged project edit, or run the final check and atomically publish the entire pending change set. A failed check retains the candidates. On file conflict refresh only that path. Read current from the returned /work copy (null means deleted), compare with the staged file and merge using edit_file. Ask about incompatible changes or deletion before proceeding. Then resolve with the reviewed version and verify again.",
       schema: z.strictObject({
-        action: z.enum(["begin", "verify"]),
+        action: z.enum(["begin", "verify", "refresh", "resolve"]),
+        path: z.string().optional().describe("Conflicting staged /project or /external file."),
+        version: z.string().optional().describe("Exact version returned by refresh, only for resolve."),
         command: z.string().optional().describe("Required for verify. Runs tests against the read-only candidates."),
       }),
     });
   }
 
   scriptTool() {
-    return tool(async input => {
-      const result = execution.parse(await this.request("run", { command: input }));
-      return result.output + "\n[Script exit code: " + result.exitCode + "]";
+    return tool(async ({ timeoutMs, commandClass, ...input }, context) => {
+      const outcome = await this.commandResult({ command: input, timeoutMs, commandClass });
+      if (outcome.handle !== undefined) return "Script is running in the background. Continue independent work and collect this handle with the task tool: " + outcome.handle;
+      const { result } = outcome;
+      const content = result.output + "\n[Script exit code: " + result.exitCode + "]";
+      return commandClass !== undefined && (result.error || result.exitCode !== 0)
+        ? new ToolMessage({ name: "run_script", tool_call_id: context.toolCall?.id ?? "", content, status: "error" })
+        : content;
     }, {
       name: "run_script",
-      description: "Run an existing Python or Node.js script directly in the task sandbox. Pass literal arguments in order.",
+      description: "Run an existing Python, Node.js or Bash script in WSL with literal arguments.",
       schema: z.strictObject({
-        runtime: z.enum(["python", "node"]),
+        runtime: z.enum(["python", "node", "bash"]),
         file_path: z.string().describe("Absolute script path under /project, /external, or /work"),
         args: z.array(z.string()).max(64).default([]),
+        timeoutMs: z.int().min(1).max(COMMAND_TIMEOUT_MAX_MS).optional(),
+        commandClass: commandClass.optional(),
       }),
     });
   }
@@ -211,7 +260,8 @@ export class DesktopSandbox extends BaseSandbox {
   override async glob(pattern: string, path = "/") {
     // An absolute drive glob carries its own search root, including a literal
     // filename supplied as the entire pattern.
-    const absolute = /^(\/mnt\/[a-z])\/(.+)$/s.exec(pattern);
+    const continuation = path.startsWith("/mnt/.glob-page/");
+    const absolute = continuation ? null : /^(\/mnt\/[a-z])\/(.+)$/s.exec(pattern);
     if (absolute) {
       path = absolute[1];
       const segments = absolute[2].split("/");
@@ -219,7 +269,7 @@ export class DesktopSandbox extends BaseSandbox {
       pattern = segments.join("/");
     }
     const projectFirst = path === "/";
-    if (!projectFirst && path !== "/mnt" && !/^\/mnt\/[a-z](?:\/|$)/.test(path)) return super.glob(pattern, path);
+    if (!continuation && !projectFirst && path !== "/mnt" && !/^\/mnt\/[a-z](?:\/|$)/.test(path)) return super.glob(pattern, path);
     if (projectFirst) {
       if (!pattern.includes("/")) pattern = "**/" + pattern;
       const local = await super.glob(pattern, this.root);
@@ -228,11 +278,14 @@ export class DesktopSandbox extends BaseSandbox {
       }
       path = "/mnt";
     }
-    const found = z.object({ paths: z.array(z.string()), truncated: z.boolean() })
+    const found = z.object({ paths: z.array(z.string()), truncated: z.boolean(), nextPath: z.string().optional() })
       .parse(await this.request("driveGlob", { path, pattern, projectFirst }));
     const scope = activeCall.getStore();
-    if (scope) scope.driveSearchTruncated = found.truncated;
-    if (!found.paths.length && found.truncated) return { error: "Drive search incomplete. Narrow the directory or use an absolute drive path." };
+    if (scope) {
+      scope.driveSearchTruncated = found.truncated;
+      scope.driveSearchNext = found.nextPath ? { path: found.nextPath, pattern, matches: found.paths.length } : undefined;
+    }
+    if (!found.paths.length && found.truncated && !found.nextPath) return { error: "Drive search incomplete. Narrow the directory or use an absolute drive path." };
     return { files: found.paths.map(path => ({ path })) };
   }
   override async read(filePath: string, offset = 0, limit = 100) {
@@ -243,17 +296,29 @@ export class DesktopSandbox extends BaseSandbox {
       }
       return snapshotQuery.run({kind:"read",path:filePath,offset,limit}, () => super.read(filePath, offset, limit));
     }
-    return z.object({ content: z.string().optional(), error: z.string().optional(), totalLines: z.number().optional(),
-      startLine: z.number().optional(), endLine: z.number().optional(), nextOffset: z.number().optional() })
+    const page = z.object({ content: z.string().optional(), error: z.string().optional(), totalLines: z.number().optional(),
+      startLine: z.number().optional(), endLine: z.number().optional(), nextOffset: z.number().optional(),
+      nextPath: z.string().optional() })
       .parse(await this.request("contextRead", { path: filePath, offset, limit: Math.min(limit, 8) }));
+    if (page.nextPath && page.content !== undefined) {
+      page.content += "\n[Line continues. Read path " + page.nextPath + " with offset 0.]";
+    }
+    return page;
+  }
+
+  async searchConversation({ pattern, path, glob, cursor }: {
+    pattern: string; path: string; glob?: string | null; cursor?: unknown;
+  }, limit = 8) {
+    return z.object({
+      matches: z.array(z.object({ path: z.string(), line: z.number(), text: z.string() })),
+      truncated: z.boolean(),
+      nextCursor: z.strictObject({ path: z.string(), line: z.int().nonnegative() }).optional(),
+    }).parse(await this.request("contextGrep", { path, pattern, glob, cursor, limit }));
   }
 
   override async grep(pattern: string, path = "/", glob: string | null = null, maxCount: number | null = null) {
     if (path === "/conversation" || path.startsWith("/conversation/")) {
-      return z.object({ matches: z.array(z.object({ path: z.string(), line: z.number(), text: z.string() })),
-        truncated: z.boolean() }).parse(await this.request("contextGrep", {
-        path, pattern, glob, limit: Math.min(maxCount ?? 8, 8),
-      }));
+      return this.searchConversation({ path, pattern, glob }, Math.min(maxCount ?? 8, 8));
     }
     const target = path === "/" ? this.root : path;
     if (!glob && activeCall.getStore()?.name === "grep" && /^\/(project|external|work)(?:\/|$)/.test(target)) {

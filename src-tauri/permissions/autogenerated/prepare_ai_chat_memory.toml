@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prepare-ai-chat-memory"
+description = "Enables the prepare_ai_chat_memory command without any pre-configured scope."
+commands.allow = ["prepare_ai_chat_memory"]
+
+[[permission]]
+identifier = "deny-prepare-ai-chat-memory"
+description = "Denies the prepare_ai_chat_memory command without any pre-configured scope."
+commands.deny = ["prepare_ai_chat_memory"]

@@ -368,30 +368,24 @@ test("Bash Only rejects a hidden file tool before any host dispatch", async t =>
 });
 
 for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["responses", "/responses"], ["anthropicMessages", "/messages"]]) {
-  test(format + " acknowledges only delivered memory revisions and redacts traced preferences", async t => {
-    const server = await provider((_, n) => sse(format, { text: n === 1 ? "READ" : "done" }));
+  test(format + " injects preloaded memory once without routing and redacts traced preferences", async t => {
+    const server = await provider(() => sse(format, { text: "done" }));
     t.after(() => server.close());
-    const sent = [];
-    const text = "<desktop_preferences>isolated-private-default</desktop_preferences>";
+    const operations = [];
     const result = await runSidecar(config(server.url, { format, traceContents: true, desktopMemory: true }), {
       frame(event, { write }) {
         if (event.type !== "storage") return;
+        operations.push(event.request.op);
         if (event.request.op === "memorySnapshot") {
-          write({ storageResult: { id: event.id, value: { text, versions: ["entry:2"] } } });
-        }
-        if (event.request.op === "memoryDelivered") {
-          sent.push(event.request.versions);
-          write({ storageResult: { id: event.id, value: null } });
+          write({ storageResult: { id: event.id, value: { text: "isolated-private-default", revision: "2:true" } } });
         }
       },
     });
     assert.equal(result.text, "done");
-    assert.deepEqual(sent, [["entry:2"]]);
-    assert.ok(!JSON.stringify(server.requests[0].body).includes("isolated-private-default"));
-    assert.ok(!server.requests[0].body.tools?.length);
-    const request = JSON.stringify(server.requests[1].body);
+    assert.deepEqual(operations, ["memorySnapshot"]);
+    assert.equal(server.requests.length, 1);
+    const request = JSON.stringify(server.requests[0].body);
     assert.equal(request.split("isolated-private-default").length, 2);
-    assert.match(request, /Omit excluded verification targets from the plan and tool calls/);
     assert.ok(!JSON.stringify(result.frames.filter(f => f.type === "modelTrace")).includes("isolated-private-default"));
   });
 
@@ -399,29 +393,31 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
     const snapshots = ["report language = French", "report language = Chinese", ""];
     let reads = 0;
     const tool = "current_datetime";
-    const server = await provider((_request, step) => sse(format, step === 1 ? { text: "READ" } : step < 4
+    const server = await provider((_request, step) => sse(format, step < 3
       ? { calls: [{ id: "memory-step-" + step, name: tool, args: { timezone: "UTC" } }] }
       : { text: "done" }));
     t.after(() => server.close());
-    const result = await runSidecar(config(server.url, { format, desktopMemory: true }), {
+    const result = await runSidecar(config(server.url, { format, desktopMemory: true,
+      ...(format === "responses" && { parameters: { previous_response_id: "resp_memory_fixture" } }),
+    }), {
       frame(event, { write }) {
         if (event.type === "storage" && event.request.op === "memorySnapshot") {
-          write({ storageResult: { id: event.id, value: snapshots[reads++] } });
+          write({ storageResult: { id: event.id, value: { text: snapshots[reads], revision: String(++reads) } } });
         }
       },
     });
     assert.equal(result.text, "done", JSON.stringify(result.frames.slice(-5)));
     assert.equal(reads, 3);
-    assert.equal(server.requests.length, 4);
-    for (const [index, { body }] of server.requests.slice(1).entries()) {
-      const system = format === "responses" ? body.instructions : format === "anthropicMessages"
-        ? JSON.stringify(body.system) : JSON.stringify(body.messages.filter(message => message.role === "system"));
+    assert.equal(server.requests.length, 3);
+    for (const [index, { body }] of server.requests.entries()) {
+      const system = systemInstruction(format, body);
       for (const snapshot of snapshots.filter(Boolean)) {
         assert.equal(system.split(snapshot).length - 1, Number(snapshot === snapshots[index]), system);
       }
       if (format === "responses") {
         assert.ok(body.input.every(message => message.role !== "system" && message.role !== "developer"));
         assert.equal(body.desktopMemory, undefined);
+        assert.equal(body.previous_response_id, index === 0 ? "resp_memory_fixture" : undefined);
       }
     }
   });
@@ -492,6 +488,8 @@ for (const [format, endpoint] of [["chatCompletions", "/chat/completions"], ["re
       assert.equal(req.body.temperature, 0.2);
       const wire = JSON.stringify(req.body);
       assert.equal(wire.split("Desktop Agent instructions v1.").length - 1, 1);
+      assert.match(wire, /tool-only turns are fine/);
+      assert.doesNotMatch(wire, /Before the first tool call/);
       assert.match(wire, /Work scope: local machine/);
       if (format === "responses") {
         assert.match(req.body.instructions, /^Desktop Agent instructions v1\./);
@@ -568,22 +566,33 @@ test("committed main graph TODOs replace the whole list and completion still wai
   assert.equal(frames.at(-1).type, "done");
 });
 
-for (const decision of ["SKIP", "invalid"]) {
-  test("memory routing avoids reads and isolates the decision: " + decision, async t => {
-    const server = await provider((_, n) => sse("chatCompletions", { text: n === 1 ? decision : "answer" }));
-    t.after(() => server.close());
-    const result = await runSidecar(config(server.url, { desktopMemory: true, messages: [
-      { role: "user", content: "old private data" }, { role: "assistant", content: "previous answer" },
-      { role: "user", content: "2 + 2?" },
-    ] }), { frame(event, { write }) {
-      if (event.type === "storage") write({ storageResult: { id: event.id, value: "" } });
-    } });
-    assert.equal(result.text, "answer");
-    assert.equal(server.requests.length, 2);
-    assert.ok(!JSON.stringify(server.requests[0].body).includes("old private data"));
-    assert.ok(!result.frames.some(e => e.request?.op === "memorySnapshot"));
+test("an empty memory snapshot has no extra provider request", async t => {
+  const server = await provider(() => sse("chatCompletions", { text: "answer" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { desktopMemory: true }), { frame(event, { write }) {
+    if (event.type === "storage") write({ storageResult: { id: event.id, value: { text: "", revision: "0:false" } } });
+  } });
+  assert.equal(result.text, "answer");
+  assert.equal(server.requests.length, 1);
+  assert.ok(!JSON.stringify(server.requests[0].body).includes("<desktop_preferences>"));
+});
+
+test("gemini injects the scoped memory into its one real system request", async t => {
+  const server = await provider(() => ({ data: "data: " + JSON.stringify({
+    candidates: [{ content: { parts: [{ text: "done" }] }, finishReason: "STOP" }],
+  }) + "\n\n" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, { format: "gemini", desktopMemory: true }), {
+    frame(event, { write }) {
+      if (event.type === "storage" && event.request.op === "memorySnapshot") {
+        write({ storageResult: { id: event.id, value: { text: "Gemini memory marker", revision: "1:true" } } });
+      }
+    },
   });
-}
+  assert.equal(result.text, "done");
+  assert.equal(server.requests.length, 1);
+  assert.equal(JSON.stringify(server.requests[0].body.systemInstruction).split("Gemini memory marker").length, 2);
+});
 
 test("a session can list and extract only on model request", async t => {
   const requests = [];
@@ -607,21 +616,55 @@ test("a session can list and extract only on model request", async t => {
   assert.ok(JSON.stringify(server.requests[2].body).includes("sample from archive"));
 });
 
-test("SKIP keeps directory rules without reading memory or sharing attachment text", async t => {
-  const server = await provider((_, n) => sse("chatCompletions", { text: n === 1 ? "SKIP" : "answer" }));
+test("disabling memory keeps loaded directory rules with no extra provider request", async t => {
+  const server = await provider(() => sse("chatCompletions", { text: "answer" }));
   t.after(() => server.close());
   const result = await runSidecar(config(server.url, {
-    desktopMemory: true, memoryQuestion: "2 + 2?",
+    desktopMemory: true,
     project: { context: "test", timezone: null, tempDirectory: tmpdir(), writable: true },
-    messages: [{ role: "user", content: "2 + 2? secret-attachment-content" }],
+    messages: [{ role: "user", content: "2 + 2?" }],
   }), { frame(event, { write }) {
     if (event.type === "storage") write({ storageResult: { id: event.id,
-      value: event.request.op === "directoryRules" ? "directory-rule-fixture" : "" } });
+      value: event.request.op === "directoryRules" ? "directory-rule-fixture" : { text: "", revision: "0:false" } } });
   } });
   assert.equal(result.text, "answer");
-  assert.ok(!JSON.stringify(server.requests[0].body).includes("secret-attachment-content"));
-  assert.ok(JSON.stringify(server.requests[1].body).includes("directory-rule-fixture"));
-  assert.ok(!result.frames.some(e => e.request?.op === "memorySnapshot"));
+  assert.equal(server.requests.length, 1);
+  assert.ok(JSON.stringify(server.requests[0].body).includes("directory-rule-fixture"));
+  assert.ok(!JSON.stringify(server.requests[0].body).includes("<desktop_preferences>"));
+});
+
+test("memory detail uses current versions without retaining deleted tool content", async t => {
+  const id = crypto.randomUUID();
+  const path = "/memory/" + id + ".md";
+  const server = await provider((_, step) => sse("chatCompletions", step === 1 ? { calls: [
+    { id: "detail", name: "read_file", args: { file_path: path } },
+  ] } : step === 2 ? { calls: [
+    { id: "clock-between-memory-reads", name: "current_datetime", args: { timezone: "UTC" } },
+  ] } : { text: "confirmed" }));
+  t.after(() => server.close());
+  let reads = 0;
+  let admissions = 0;
+  const result = await runSidecar(config(server.url, { desktopMemory: true, traceContents: true,
+    session: { task: crypto.randomUUID(), thread: crypto.randomUUID(), resume: false } }), {
+    frame(event, { write }) {
+      if (event.type !== "storage") return;
+      const request = event.request;
+      let value = null;
+      if (request.op === "memorySnapshot") value = { text: "", revision: reads ? "2:true" : "1:true" };
+      if (request.op === "memoryRead") {
+        assert.equal(request.id, id);
+        value = reads++ ? null : "private-memory-deletion-marker";
+      }
+      if (request.op === "admit") value = ++admissions;
+      if (request.op === "steering") value = { messages: [], positions: [], finish: true };
+      write({ storageResult: { id: event.id, value } });
+    },
+  });
+  assert.equal(result.text, "confirmed", JSON.stringify(result.frames.slice(-8)));
+  assert.equal(server.requests.length, 3);
+  assert.ok(JSON.stringify(server.requests[1].body).includes("private-memory-deletion-marker"));
+  assert.ok(!JSON.stringify(server.requests[2].body).includes("private-memory-deletion-marker"));
+  assert.ok(!JSON.stringify(result.frames).includes("private-memory-deletion-marker"));
 });
 
 test("successive early drafts resume the first open step and reject skipped or replaced todos", async t => {

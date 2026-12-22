@@ -10,6 +10,12 @@ import { useAgentArtifacts } from "./use-agent-artifacts";
 import { aiTextGenerationFailurePresentation, messageFailureReason } from "./generation-failure-toast";
 import { formatMessageDateTime } from "./message-time";
 
+const fullMessageTime = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "long",
+  timeStyle: "medium",
+  hourCycle: "h23",
+});
+
 type Props = {
   message: AiChatMessage;
   replyActions?: ReplyContextActions;
@@ -46,6 +52,11 @@ export function ChatMessageToolbar({ message, replyActions, latest, busy, copied
 
   const failed = finishedAssistant && message.status === "failed";
   const cancelled = finishedAssistant && message.status === "cancelled";
+  const userMessage = message.role === "user";
+  const timestamp = userMessage ? message.createdAt : message.updatedAt;
+  const timeLabel = formatMessageDateTime(timestamp);
+  const timeKind = userMessage ? "发送时间" : failed || cancelled ? "结束时间" : "生成完成时间";
+  const timeDescription = timeLabel ? timeKind + " " + fullMessageTime.format(new Date(timestamp)) : undefined;
   const reason = failed ? messageFailureReason(message.agentFailureCode, message.agentFailureMessage) : "";
   const text = message.content || reason;
   const image = message.generationKind === "imageGeneration";
@@ -83,7 +94,7 @@ export function ChatMessageToolbar({ message, replyActions, latest, busy, copied
         {(showActions || failed || cancelled) && (
           <div className="ai-chat-message__meta" data-interrupted={failed || cancelled}>
             {finishedAssistant && <WebSearchCitationLinks message={message} actions={replyActions} />}
-            <time dateTime={message.updatedAt}>{formatMessageDateTime(message.updatedAt)}</time>
+            {timeLabel && <time dateTime={timestamp} title={timeDescription} aria-label={timeDescription}>{timeLabel}</time>}
           </div>
         )}
       </MessageToolbar>

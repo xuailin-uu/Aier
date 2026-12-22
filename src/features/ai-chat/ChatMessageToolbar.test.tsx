@@ -1,6 +1,6 @@
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { conversationDisplayOrder, emptyMessagePages } from "./message-cache";
 import { AgentFileChanges } from "./AgentDiffPopover";
 import { ChatMessageToolbar } from "./ChatMessageToolbar";
@@ -37,6 +37,31 @@ it("所有已结束的 AI 回复都能分支，用户消息没有分支操作", 
     .toContain('aria-label="创建分支聊天"');
   expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, role: "user", status: "completed", content: "hi" }} />))
     .not.toContain("创建分支聊天");
+});
+
+it("显示用户消息原始发送时间和重新生成的回复完成时间", () => {
+  const sent = new Date(2026, 11, 20, 13, 14, 3).toISOString();
+  const completed = new Date(2026, 11, 22, 1, 9, 38).toISOString();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(2026, 11, 22, 1, 12));
+    const rows = conversationDisplayOrder(emptyMessagePages([
+      { ...message, id: "question", sequence: 1, role: "user", status: "completed",
+        content: "还有多少天过年", createdAt: sent, updatedAt: completed },
+      { ...message, status: "completed", content: "回复", createdAt: sent, updatedAt: completed },
+    ]).pages);
+    const user = renderToStaticMarkup(<ChatMessageToolbar {...props} message={rows[0]!} />);
+    expect(user).toContain('dateTime="' + sent + '"');
+    expect(user).toContain('title="发送时间 2026年12月20日 13:14:03"');
+    expect(user).toContain(">星期日 13:14</time>");
+
+    const assistant = renderToStaticMarkup(<ChatMessageToolbar {...props} message={rows[1]!} />);
+    expect(assistant).toContain('dateTime="' + completed + '"');
+    expect(assistant).toContain('title="生成完成时间 2026年12月22日 01:09:38"');
+    expect(assistant).toContain(">01:09</time>");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("有本轮净差异时只在回复终态显示差异入口", () => {

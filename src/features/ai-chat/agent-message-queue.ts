@@ -16,7 +16,9 @@ export type QueuedMessage = {
   status: "waiting" | "sending" | "held";
 };
 export type QueueInput = Omit<QueuedMessage, "id" | "status" | "draft" | "dragging">;
-export const maxFollowupBytes = 64 * 1024;
+const maxQueuedMessages = 128;
+const maxQueuedTextBytes = maxQueuedMessages * 64 * 1024;
+const textEncoder = new TextEncoder();
 
 export function canSteerQueuedMessage(
   item: Pick<QueuedMessage, "content" | "modelConfigId">,
@@ -40,15 +42,27 @@ export class AgentMessageQueue {
     this.listeners.forEach(listener => listener());
   }
 
+  canStoreContent(content: string, replacing?: string) {
+    const value = content.trim();
+    if (!value) return false;
+    let bytes = textEncoder.encode(value).length;
+    for (const item of this.items) {
+      if (item.id !== replacing) bytes += textEncoder.encode(item.content).length;
+      if (bytes > maxQueuedTextBytes) return false;
+    }
+    return bytes <= maxQueuedTextBytes;
+  }
+
   add(input: QueueInput) {
-    if (!input.content.trim() || new TextEncoder().encode(input.content).length > maxFollowupBytes)
-      throw new Error("消息不能为空，最多支持 64 KB 文本。");
-    if (this.items.length >= 128 || this.items.filter(item => item.conversationId === input.conversationId).length >= 32)
-      throw new Error("消息队列已满，请先发送或移除已有消息。");
-    this.publish([...this.items, { ...input, content: input.content.trim(), id: crypto.randomUUID(), status: "waiting" }]);
+    const content = input.content.trim();
+    if (!content) throw new Error("消息不能为空。");
+    if (this.items.length >= maxQueuedMessages || !this.canStoreContent(content))
+      throw new Error("消息队列已达容量，请先发送或移除已有消息。");
+    this.publish([...this.items, { ...input, content, id: crypto.randomUUID(), status: "waiting" }]);
   }
 
   update(id: string, patch: Partial<Pick<QueuedMessage, "content" | "status" | "immediate" | "draft" | "dragging">>) {
+    if (patch.content !== undefined && !this.canStoreContent(patch.content, id)) return;
     this.publish(this.items.map(item => item.id === id ? { ...item, ...patch } : item));
   }
 

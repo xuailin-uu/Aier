@@ -9,12 +9,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 
-pub(crate) const MAX_AGENT_MCP_TOOLS: usize = 31;
 pub(crate) const MAX_TOOL_ARGUMENT_BYTES: usize = 2 * 1024 * 1024;
-pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 10 * 1024 * 1024;
-const MAX_TOOL_SCHEMAS_BYTES: usize = 512 * 1024;
-const TOOL_TIMEOUT: Duration = Duration::from_secs(8);
-
+pub(crate) const MAX_TOOL_RESULT_BYTES: usize = 200 * 1024 * 1024;
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentMcpTool {
@@ -31,6 +27,7 @@ pub(crate) struct McpToolReply {
 pub(in crate::modules::mcp_plugins) struct ToolRequest {
     pub name: String,
     pub arguments: Value,
+    pub deadline: tokio::time::Instant,
     pub reply: oneshot::Sender<AppResult<McpToolReply>>,
 }
 
@@ -130,13 +127,17 @@ async fn serve_tools(
         if request.reply.is_closed() {
             continue;
         }
+        if tokio::time::Instant::now() >= request.deadline {
+            let _ = request.reply.send(Err(runtime_error("tool_timeout", "等待 MCP 工具调用超时")));
+            continue;
+        }
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Ok(()),
             // The calling turn can disappear while the page still owns this transport.
             // Retire an interrupted in-flight call before a later turn acquires the service.
             _ = request.reply.closed() => return Ok(()),
-            result = tokio::time::timeout(TOOL_TIMEOUT, call_tool(
+            result = tokio::time::timeout_at(request.deadline, call_tool(
                 service, &validators, &request.name, request.arguments,
                 channels.blocking_slots.clone(), &channels.secrets,
             )) => result.unwrap_or_else(|_| Err(runtime_error("tool_timeout", "MCP 工具调用超时"))),
@@ -165,7 +166,7 @@ async fn discover_tools(
     let mut names = HashSet::new();
     let mut cursors = HashSet::new();
     let mut cursor = None;
-    let mut total_bytes = 0;
+    let mut discovery_bytes = 0usize;
     loop {
         let page = service
             .list_tools(
@@ -174,12 +175,6 @@ async fn discover_tools(
             .await
             .map_err(|_| runtime_error("tool_discovery_failed", "无法读取 MCP 工具列表"))?;
         for tool in page.tools {
-            if definitions.len() >= MAX_AGENT_MCP_TOOLS {
-                return Err(runtime_error(
-                    "tool_limit",
-                    "所选服务最多提供 31 个 MCP 工具",
-                ));
-            }
             if tool.name.is_empty()
                 || tool.name.len() > 512
                 || tool.name.chars().any(char::is_control)
@@ -191,9 +186,8 @@ async fn discover_tools(
                 ));
             }
             let schema = Value::Object((*tool.input_schema).clone());
-            if !bounded_json(&schema, 32, &mut 4096)
-                || serde_json::to_vec(&schema).map_or(true, |bytes| bytes.len() > 64 * 1024)
-            {
+            let schema_bytes = serde_json::to_vec(&schema).map_or(usize::MAX, |bytes| bytes.len());
+            if !bounded_json(&schema, 32, &mut 4096) || schema_bytes > 64 * 1024 {
                 return Err(runtime_error(
                     "tool_schema_invalid",
                     "MCP 工具参数定义超过上限",
@@ -204,11 +198,11 @@ async fn discover_tools(
                 description: bounded_text(tool.description.as_deref().unwrap_or("MCP tool"), 4096),
                 input_schema: schema,
             };
-            total_bytes += serde_json::to_vec(&definition)
-                .map_err(|_| runtime_error("tool_schema_invalid", "MCP 工具参数定义无效"))?
-                .len();
-            if total_bytes > MAX_TOOL_SCHEMAS_BYTES {
-                return Err(runtime_error("tool_limit", "MCP 工具参数定义总量超过上限"));
+            discovery_bytes = discovery_bytes.saturating_add(
+                schema_bytes + definition.name.len() + definition.description.len(),
+            );
+            if discovery_bytes > MAX_TOOL_RESULT_BYTES {
+                return Err(runtime_error("tool_discovery_failed", "MCP 工具目录超过宿主存储预算"));
             }
             definitions.push(definition);
         }
@@ -216,7 +210,12 @@ async fn discover_tools(
         match &cursor {
             None => break,
             Some(value)
-                if value.len() <= 1024 && cursors.len() < 8 && cursors.insert(value.clone()) => {}
+                if value.len() <= 1024 && cursors.insert(value.clone()) => {
+                    discovery_bytes = discovery_bytes.saturating_add(value.len() + size_of::<String>());
+                    if discovery_bytes > MAX_TOOL_RESULT_BYTES {
+                        return Err(runtime_error("tool_discovery_failed", "MCP 工具目录超过宿主存储预算"));
+                    }
+                }
             Some(_) => {
                 return Err(runtime_error(
                     "tool_discovery_failed",
@@ -271,6 +270,7 @@ async fn call_tool(
         ));
     }
     let permit = blocking_slots
+        .clone()
         .acquire_owned()
         .await
         .map_err(|_| runtime_error("cancelled", "应用正在退出"))?;
@@ -302,13 +302,30 @@ async fn call_tool(
             ServiceError::Timeout { .. } => runtime_error("tool_timeout", "MCP 工具响应超时"),
             _ => runtime_error("tool_call_failed", "MCP 工具调用失败"),
         })?;
+    let permit = blocking_slots
+        .acquire_owned()
+        .await
+        .map_err(|_| runtime_error("cancelled", "应用正在退出"))?;
+    let secrets = secrets.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        encode_tool_reply(result, &secrets)
+    })
+    .await
+    .map_err(|_| runtime_error("tool_result_invalid", "无法处理 MCP 工具结果"))?
+}
+
+pub(super) fn encode_tool_reply(
+    result: rmcp::model::CallToolResult,
+    secrets: &[Zeroizing<String>],
+) -> AppResult<McpToolReply> {
     let is_error = result.is_error.unwrap_or(false);
     let mut output = serde_json::to_string(&result)
         .map_err(|_| runtime_error("tool_result_invalid", "MCP 工具结果格式无效"))?;
     if output.len() > MAX_TOOL_RESULT_BYTES {
         return Err(runtime_error(
             "tool_result_too_large",
-            "MCP 工具结果超过 10 MiB 上限；请缩小查询范围或分页后重试",
+            "MCP 工具结果超过 200 MiB 上限；请缩小查询范围或分页后重试",
         ));
     }
     for secret in secrets.iter().filter(|secret| !secret.is_empty()) {
@@ -318,12 +335,26 @@ async fn call_tool(
             serde_json::to_string(secret.as_str())
                 .map_err(|_| runtime_error("tool_result_invalid", "无法处理 MCP 工具结果"))?,
         );
-        output = output.replace(&encoded[1..encoded.len() - 1], "[REDACTED]");
+        let pattern = &encoded[1..encoded.len() - 1];
+        const MASK: &str = "[REDACTED]";
+        if pattern.len() < MASK.len() {
+            // Check expansion before allocating a potentially much larger replacement.
+            let room = (MAX_TOOL_RESULT_BYTES - output.len()) / (MASK.len() - pattern.len());
+            if output.matches(pattern).take(room + 1).count() > room {
+                return Err(runtime_error(
+                    "tool_result_too_large",
+                    "MCP 工具结果超过 200 MiB 上限；请缩小查询范围或分页后重试",
+                ));
+            }
+        }
+        if output.contains(pattern) {
+            output = output.replace(pattern, MASK);
+        }
     }
     if output.len() > MAX_TOOL_RESULT_BYTES {
         return Err(runtime_error(
             "tool_result_too_large",
-            "MCP 工具结果超过 10 MiB 上限；请缩小查询范围或分页后重试",
+            "MCP 工具结果超过 200 MiB 上限；请缩小查询范围或分页后重试",
         ));
     }
     Ok(McpToolReply { output, is_error })

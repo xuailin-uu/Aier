@@ -420,6 +420,7 @@
   --environment-user-tag-background: #e0f2fe;
   --environment-user-tag-foreground: #075985;
   --environment-system-tag-background: #dcfce7;
+  --agent-thinking-foreground: var(--muted-foreground);
   --environment-system-tag-foreground: #166534;
 
   --network-speed-excellent: #13862b;
@@ -658,6 +659,7 @@
   --ai-chat-agent-file-icon-min-lightness: 0.68;
   --ai-chat-agent-file-icon-max-lightness: 0.88;
   --environment-user-tag-background: #173a50;
+  --agent-thinking-foreground: var(--muted-foreground);
   --environment-user-tag-foreground: #bae6fd;
   --environment-system-tag-background: #163e2b;
   --environment-system-tag-foreground: #bbf7d0;

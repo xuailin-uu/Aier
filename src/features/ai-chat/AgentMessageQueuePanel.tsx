@@ -3,7 +3,7 @@ import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { Check, CornerDownRight, GripVertical, LoaderCircle, Pencil, Trash2, X } from "lucide-react";
 import { Table, TableBody, TableCell, TableRow } from "../../components/ui";
-import { agentMessageQueue as queue, canSteerQueuedMessage, maxFollowupBytes, type QueuedMessage } from "./agent-message-queue";
+import { agentMessageQueue as queue, canSteerQueuedMessage, type QueuedMessage } from "./agent-message-queue";
 import "./agent-message-queue.css";
 
 function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeModelConfigId: string | null | undefined }) {
@@ -16,7 +16,7 @@ function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeMo
     disabled: editing || sending,
     preview: { label: item.content.slice(0, 256) },
   });
-  const valid = !!item.draft?.trim() && new TextEncoder().encode(item.draft).length <= maxFollowupBytes;
+  const valid = item.draft !== undefined && queue.canStoreContent(item.draft, item.id);
   const save = () => {
     if (valid && item.draft !== undefined) queue.update(item.id, { content: item.draft.trim(), draft: undefined });
   };
@@ -32,7 +32,7 @@ function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeMo
     </TableCell>
     <TableCell>
       {editing
-        ? <textarea aria-label="编辑排队消息" rows={1} maxLength={maxFollowupBytes} autoFocus value={item.draft}
+        ? <textarea aria-label="编辑排队消息" rows={1} autoFocus value={item.draft}
             onChange={event => queue.update(item.id, { draft: event.target.value })}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing) return;

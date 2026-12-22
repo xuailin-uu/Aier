@@ -149,6 +149,14 @@ impl McpPluginRepository {
         }
     }
 
+    pub(crate) async fn display_name(&self, id: &str) -> AppResult<Option<String>> {
+        sqlx::query_scalar("SELECT display_name FROM mcp_plugins WHERE id = ?")
+            .bind(id)
+            .fetch_optional(self.pool()?)
+            .await
+            .app_error("mcp_plugin.storage_read_failed", "无法读取 MCP 插件名称")
+    }
+
     pub(crate) async fn get(&self, id: &str) -> AppResult<McpPluginRecord> {
         let row = sqlx::query("SELECT * FROM mcp_plugins WHERE id = ?")
             .bind(id)
@@ -287,6 +295,23 @@ impl McpPluginRepository {
             }
         })?;
         self.get(&record.id).await
+    }
+
+    pub(crate) async fn replace_agent_timeouts(
+        &self,
+        id: &str,
+        spec: &StoredInstallSpec,
+    ) -> AppResult<McpPluginRecord> {
+        let encoded = serde_json::to_string(spec)
+            .app_error("mcp_plugin.storage_serialize_failed", "无法保存 MCP 时限")?;
+        sqlx::query("UPDATE mcp_plugins SET install_spec_json=?, updated_at=? WHERE id=?")
+            .bind(encoded)
+            .bind(Utc::now().to_rfc3339())
+            .bind(id)
+            .execute(self.pool()?)
+            .await
+            .app_error("mcp_plugin.storage_write_failed", "无法保存 MCP 时限")?;
+        self.get(id).await
     }
 
     pub(crate) async fn replace_configuration(
@@ -876,6 +901,7 @@ mod tests {
             install_kind: McpInstallKind::Remote,
             transport: McpTransportKind::StreamableHttp,
             install_spec: StoredInstallSpec {
+                agent_timeouts: Default::default(),
                 schema_version: 1,
                 fields: vec![McpConfigField {
                     id: "TOKEN".into(),
@@ -901,6 +927,27 @@ mod tests {
             secrets: BTreeMap::from([("TOKEN".into(), "not-plaintext".into())]),
             artifact_path: None,
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_agent_timeouts_save_reopen_and_clear_without_changing_credentials() {
+        let (_dir, persistence, repository) = test_repository().await;
+        let plugin = repository.insert(remote_record("timeout-fixture")).await.unwrap();
+        let mut spec = plugin.install_spec;
+        assert_eq!(spec.agent_timeouts.startup().as_secs(), 30);
+        assert_eq!(spec.agent_timeouts.call().as_secs(), 60);
+        spec.agent_timeouts.startup_seconds = std::num::NonZeroU32::new(91);
+        spec.agent_timeouts.call_seconds = std::num::NonZeroU32::new(143);
+        repository.replace_agent_timeouts("timeout-fixture", &spec).await.unwrap();
+        let reopened = McpPluginRepository::from_persistence(&persistence, Arc::new(Semaphore::new(4)));
+        let item = reopened.get("timeout-fixture").await.unwrap();
+        assert_eq!(item.install_spec.agent_timeouts.startup().as_secs(), 91);
+        assert_eq!(item.install_spec.agent_timeouts.call().as_secs(), 143);
+        assert_eq!(item.secrets["TOKEN"], "not-plaintext");
+        spec.agent_timeouts = Default::default();
+        let restored = reopened.replace_agent_timeouts("timeout-fixture", &spec).await.unwrap();
+        assert_eq!(restored.install_spec.agent_timeouts.startup().as_secs(), 30);
+        assert_eq!(restored.install_spec.agent_timeouts.call().as_secs(), 60);
     }
 
     async fn test_repository() -> (tempfile::TempDir, Persistence, McpPluginRepository) {

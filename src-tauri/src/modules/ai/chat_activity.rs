@@ -12,25 +12,152 @@ use super::{
 };
 use crate::error::AppResult;
 
+fn reasoning_delta(event: &Value) -> Option<&str> {
+    let delta = &event["choices"][0]["delta"];
+    let text = match event["type"].as_str() {
+        Some("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
+            &event["delta"]
+        }
+        Some("content_block_delta") => &event["delta"]["thinking"],
+        _ => {
+            return [
+                "reasoning_content",
+                "reasoning",
+                "thinking",
+                "reasoning_text",
+            ]
+            .iter()
+            .find_map(|key| delta[*key].as_str().filter(|s| !s.is_empty()));
+        }
+    };
+    text.as_str().filter(|s| !s.is_empty())
+}
+
+// Buffer only the potential marker across SSE boundaries. Once the
+// visible answer starts, a literal tag in prose or code remains untouched.
+#[derive(Default)]
+struct ThinkingPrefix {
+    pending: String,
+    inside: bool,
+    done: bool,
+}
+
+impl ThinkingPrefix {
+    fn split(&mut self, delta: &mut Value, finished: bool) {
+        if self.done {
+            return;
+        }
+        let mut text = std::mem::take(&mut self.pending);
+        text.push_str(delta["content"].as_str().unwrap_or_default());
+        if text.is_empty() {
+            return;
+        }
+        if !self.inside {
+            if text.starts_with("<think>") {
+                self.inside = true;
+                text.drain(..7);
+            } else if !finished && "<think>".starts_with(&text) {
+                self.pending = text;
+                delta["content"] = json!("");
+                return;
+            } else {
+                self.done = true;
+                delta["content"] = json!(text);
+                return;
+            }
+        }
+        if let Some((thought, answer)) = text.split_once("</think>") {
+            self.done = true;
+            delta["reasoning_content"] = json!(thought);
+            delta["content"] = json!(answer);
+        } else {
+            let tail = (1..8)
+                .rev()
+                .find(|n| text.ends_with(&"</think>"[..*n]))
+                .unwrap_or(0);
+            self.pending = text.split_off(text.len() - tail);
+            delta["reasoning_content"] = json!(text);
+            delta["content"] = json!("");
+        }
+    }
+}
+
 pub(super) struct ChatStreamObserver<'a> {
     pub questions: ChatQuestions,
-    task: &'a ActiveChatTask,
+    prefix: Option<ThinkingPrefix>,
+    task: Option<&'a ActiveChatTask>,
+    publish: &'a (dyn Fn(String) + Sync),
     calls: ProviderCalls,
 }
 
 impl<'a> ChatStreamObserver<'a> {
-    pub fn new(prompt: &str, task: &'a ActiveChatTask) -> Self {
+    pub fn new(
+        prompt: &str,
+        task: Option<&'a ActiveChatTask>,
+        publish: &'a (dyn Fn(String) + Sync),
+    ) -> Self {
         Self {
-            questions: ChatQuestions::new(prompt),
+            questions: if task.is_some() {
+                ChatQuestions::new(prompt)
+            } else {
+                ChatQuestions::default()
+            },
+            prefix: None,
             task,
+            publish,
             calls: ProviderCalls::default(),
         }
     }
 
+    pub fn begin(&mut self, model: &str) {
+        let id = model.to_ascii_lowercase();
+        self.prefix = ["minimax", "qwen", "glm", "deepseek"]
+            .iter()
+            .any(|name| id.contains(name))
+            .then(ThinkingPrefix::default);
+    }
+
+    pub fn normalize(&mut self, event: &mut Value) {
+        let finished = event
+            .pointer("/choices/0/finish_reason")
+            .is_some_and(|v| !v.is_null());
+        if let Some(delta) = event
+            .pointer_mut("/choices/0/delta")
+            .filter(|v| v.is_object())
+        {
+            if let Some(prefix) = &mut self.prefix {
+                prefix.split(delta, finished);
+            }
+            if delta["reasoning_content"].is_null()
+                && let Some(items) = delta["reasoning_details"].as_array()
+            {
+                delta["reasoning_content"] = json!(
+                    items
+                        .iter()
+                        .filter_map(|v| v["text"].as_str())
+                        .collect::<String>()
+                );
+            }
+        }
+    }
+
+    pub fn has_questions(&self) -> bool {
+        self.task.is_some()
+    }
+
     pub fn observe(&mut self, format: AiApiFormat, event: &Value) -> AppResult<()> {
-        self.questions.observe(format, event)?;
+        if self.task.is_some() {
+            self.questions.observe(format, event)?;
+        }
+        if !self.questions.force
+            && let Some(delta) = reasoning_delta(event)
+        {
+            (self.publish)(delta.to_owned());
+        }
         self.calls.observe(format, event, |call| {
-            self.task.publish_agent_tool(call, None)
+            if let Some(task) = self.task {
+                task.publish_agent_tool(call, None)
+            }
         });
         Ok(())
     }

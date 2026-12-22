@@ -93,15 +93,19 @@ let pending;
 let reference;
 let buffer = "";
 function advance(body) {
-  assert.ok(body.tools.some(t => t.function.name === "manage_mcp"));
+  assert.ok(body.tools.some(t => ["mcp", "manage_mcp"].includes(t.function.name)));
   if (!pending) return flow.next();
   const last = body.messages.at(-1);
   assert.equal(last.tool_call_id, pending);
   let content = last.content;
-  if (content.startsWith("read_evidence ")) {
-    const [pointer, , ...preview] = content.split("\n");
-    if (pending.startsWith("call-")) return flow.next({ preview: preview.join("\n") });
-    reference = JSON.parse(pointer.slice("read_evidence ".length));
+  if (content.startsWith("read_evidence ") || content.startsWith("read ")) {
+    const [pointer, ...lines] = content.split("\n");
+    const [tool] = pointer.split(" ", 1);
+    const preview = (tool === "read" ? lines : lines.slice(1)).join("\n");
+    if (pending.startsWith("call-") && preview && !preview.startsWith("Full MCP result saved.")) {
+      return flow.next({ preview });
+    }
+    reference = JSON.parse(pointer.slice(tool.length + 1));
     buffer = "";
   } else if (reference) {
     const page = JSON.parse(content);
@@ -129,9 +133,11 @@ const server = await provider(({ body }, step) => {
     const { action, ...args } = next.value;
     counts.set(action, (counts.get(action) ?? 0) + 1);
     pending = action + "-" + step;
+    const compact = body.tools.some(t => t.function.name === "mcp");
     const call = action === "read_evidence"
-      ? { id: pending, name: action, args }
-      : { id: pending, name: "manage_mcp", args: { request: next.value } };
+      ? { id: pending, name: compact ? "read" : action, args }
+      : compact ? { id: pending, name: "mcp", args: { op: "manage", input: next.value } }
+        : { id: pending, name: "manage_mcp", args: { request: next.value } };
     return sse("chatCompletions", { calls: [call] });
   } catch (error) {
     console.error("FAIL", pending, error.message.slice(0, 160));

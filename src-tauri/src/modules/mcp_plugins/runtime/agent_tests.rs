@@ -21,13 +21,13 @@ struct Fixture {
 
 impl Fixture {
     async fn new(tools: Vec<serde_json::Value>, result: serde_json::Value) -> Self {
-        Self::with_pages(tools, result, false).await
+        Self::with_pages(tools, result, 0).await
     }
 
     async fn with_pages(
         tools: Vec<serde_json::Value>,
         result: serde_json::Value,
-        empty_first: bool,
+        empty_pages: usize,
     ) -> Self {
         let (client, server) = tokio::io::duplex(128 * 1024);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -46,15 +46,22 @@ impl Fixture {
                                            "serverInfo": {"name": "fixture", "version": "1"}})
                     }
                     "ping" => json!({}),
-                    "tools/list" if empty_first && request["params"]["cursor"].is_null() => {
-                        json!({"tools": [], "nextCursor": "p2"})
+                    "tools/list" => {
+                        let page = request["params"]["cursor"].as_str()
+                            .map(|cursor| cursor.parse::<usize>().expect("numeric fixture cursor"))
+                            .unwrap_or(0);
+                        if page < empty_pages {
+                            json!({"tools": [], "nextCursor": (page + 1).to_string()})
+                        } else {
+                            assert_eq!(page, empty_pages);
+                            json!({"tools": tools})
+                        }
                     }
-                    "tools/list" if empty_first && request["params"]["cursor"] != "p2" => {
-                        panic!("wrong cursor")
-                    }
-                    "tools/list" => json!({"tools": tools}),
                     "tools/call" => {
                         observed.fetch_add(1, Ordering::SeqCst);
+                        if request["params"]["name"] == "slow" {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                        }
                         result.clone()
                     }
                     _ => panic!("Unexpected fixture method"),
@@ -105,6 +112,7 @@ impl Fixture {
             .send(agent::ToolRequest {
                 name: name.into(),
                 arguments,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(3),
                 reply,
             })
             .await
@@ -182,6 +190,28 @@ async fn mcp_agent_discovers_and_calls_tools_on_one_connection() {
 }
 
 #[tokio::test]
+async fn mcp_agent_catalog_crosses_the_former_count_and_schema_budgets() {
+    let tools = (0..187)
+        .map(|index| {
+            let mut tool = probe();
+            tool["name"] = json!(format!("probe_{index}"));
+            tool["inputSchema"]["properties"]["value"]["description"] = json!("x".repeat(3000));
+            tool
+        })
+        .collect::<Vec<_>>();
+    assert!(serde_json::to_vec(&tools).unwrap().len() > 512 * 1024);
+    let mut fixture = Fixture::new(tools, json!({"content":[{"type":"text","text":"last"}]})).await;
+    let (definitions, _) = (&mut fixture.ready).await.unwrap().unwrap();
+    assert_eq!(definitions.len(), 187);
+    let invalid = fixture.call("probe_186", json!({"value":"bad"})).await;
+    assert_eq!(invalid.err().unwrap().code, "mcp_plugin.tool_arguments_invalid");
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    let receipt = fixture.call("probe_186", json!({"value":1})).await.unwrap();
+    assert!(receipt.output.contains("last"));
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn mcp_agent_rejects_unknown_tools_and_invalid_schema_arguments_before_dispatch() {
     let mut fixture = Fixture::new(vec![probe()], json!({"content": []})).await;
     (&mut fixture.ready).await.unwrap().unwrap();
@@ -228,24 +258,22 @@ async fn mcp_agent_preserves_tool_errors_and_redacts_credentials() {
     fixture.close().await;
 }
 
-#[tokio::test]
-async fn mcp_agent_rejects_large_results_without_returning_partial_success() {
-    let mut fixture = Fixture::new(
-        vec![probe()],
-        json!({"content": [{"type": "text", "text": "x".repeat(MAX_TOOL_RESULT_BYTES)}]}),
-    )
-    .await;
-    (&mut fixture.ready).await.unwrap().unwrap();
-    assert_eq!(
-        fixture
-            .call("probe", json!({"value": 1}))
-            .await
-            .err()
-            .unwrap()
-            .code,
-        "mcp_plugin.tool_result_too_large"
-    );
-    fixture.close().await;
+#[test]
+fn mcp_agent_serialized_result_boundary_includes_envelope() {
+    use rmcp::model::{CallToolResult, ContentBlock};
+    assert_eq!(MAX_TOOL_RESULT_BYTES, 200 * 1024 * 1024);
+    let make = |size| CallToolResult::success(vec![ContentBlock::text("x".repeat(size))]);
+    let payload = MAX_TOOL_RESULT_BYTES - serde_json::to_vec(&make(0)).unwrap().len();
+    let reply = encode_tool_reply(make(payload), &[]).unwrap();
+    assert_eq!(reply.output.len(), MAX_TOOL_RESULT_BYTES);
+    drop(reply);
+    let error = encode_tool_reply(make(payload + 1), &[]).err().unwrap();
+    assert_eq!(error.code, "mcp_plugin.tool_result_too_large");
+    let secrets = [zeroize::Zeroizing::new("x".to_string())];
+    let error = encode_tool_reply(make(payload / 10 + 1), &secrets)
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "mcp_plugin.tool_result_too_large");
 }
 
 #[tokio::test]
@@ -286,8 +314,8 @@ async fn mcp_agent_checks_the_serialized_argument_boundary() {
 }
 
 #[tokio::test]
-async fn mcp_agent_accepts_results_above_old_limit_and_at_new_boundary() {
-    for size in [16 * 1024 + 1, MAX_TOOL_RESULT_BYTES] {
+async fn mcp_agent_accepts_results_above_previous_limits() {
+    for size in [16 * 1024 + 1, 10 * 1024 * 1024 + 1] {
         let empty = json!({"content": [{"type": "text", "text": ""}]});
         let overhead = serde_json::to_string(&empty).unwrap().len();
         let mut fixture = Fixture::new(
@@ -305,7 +333,7 @@ async fn mcp_agent_accepts_results_above_old_limit_and_at_new_boundary() {
 
 #[tokio::test]
 async fn t11_f8_empty_page_with_cursor_continues_to_registered_tool() {
-    let mut fixture = Fixture::with_pages(vec![probe()], json!({"content":[]}), true).await;
+    let mut fixture = Fixture::with_pages(vec![probe()], json!({"content":[]}), 12).await;
     let (tools, _) = (&mut fixture.ready).await.unwrap().unwrap();
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].name, "probe");
@@ -316,6 +344,27 @@ async fn t11_f8_empty_page_with_cursor_continues_to_registered_tool() {
             .unwrap()
             .is_error
     );
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn mcp_agent_enforces_one_dispatch_deadline_for_a_slow_service() {
+    let mut fixture = Fixture::new(
+        vec![json!({"name":"slow","inputSchema":{"type":"object"}})],
+        json!({"content":[{"type":"text","text":"late"}]}),
+    ).await;
+    (&mut fixture.ready).await.unwrap().unwrap();
+    let (reply, result) = tokio::sync::oneshot::channel();
+    fixture.requests.send(agent::ToolRequest {
+        name: "slow".into(),
+        arguments: json!({}),
+        deadline: tokio::time::Instant::now() + Duration::from_millis(50),
+        reply,
+    }).await.unwrap();
+    let deadline_error = tokio::time::timeout(Duration::from_secs(2), result)
+        .await.unwrap().unwrap().err().unwrap();
+    assert_eq!(deadline_error.code, "mcp_plugin.tool_timeout");
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
     fixture.close().await;
 }

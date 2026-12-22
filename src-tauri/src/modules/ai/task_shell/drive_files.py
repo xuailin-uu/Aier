@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """Drive operations inside the same read-only mount namespace as the task shell."""
 import base64
-from collections import deque
 import fnmatch
 import json
+from itertools import islice
 import os
 from pathlib import Path
 import re
@@ -27,12 +27,8 @@ def download(path):
             meta = os.fstat(stream.fileno())
             if not stat.S_ISREG(meta.st_mode):
                 return {"error": "invalid_path"}
-            limit = 2 << 20
-            if meta.st_size <= limit:
-                data = stream.read(limit + 1)
-                if len(data) <= limit:
-                    return {"error": None, "data": base64.b64encode(data).decode("ascii")}
-            return {"error": "too_large"}
+            data = stream.read()
+            return {"error": None, "data": base64.b64encode(data).decode("ascii")}
     except IsADirectoryError:
         return {"error": "is_directory"}
     except (FileNotFoundError, NotADirectoryError):
@@ -41,71 +37,129 @@ def download(path):
         return {"error": "permission_denied"}
 
 
+def advance(parts, positions, name):
+    def include(output, position):
+        output.add(position)
+        while position < len(parts) and parts[position] == "**":
+            position += 1
+            output.add(position)
+
+    matches = set()
+    for i in positions:
+        if i == len(parts):
+            continue
+        if parts[i] == "**":
+            include(matches, i)
+        elif fnmatch.fnmatchcase(name.casefold(), parts[i]):
+            include(matches, i + 1)
+    return matches
+
+
 def drive_glob(query):
     root = Path(query["path"])
     pattern = query["pattern"]
     roots = sorted(Path("/mnt").glob("[a-z]")) if root == Path("/mnt") else [root]
-    # A whole-drive scan can exceed the command budget. Start with every drive
-    # and common document locations, then visit the remaining tree breadth-first.
-    paths = {}
+    root_names = [str(drive) for drive in roots]
+    state = query.get("state")
+    if state and state["roots"] != root_names:
+        return {"error": "ai.drive_search_stale"}
+    drive = state["drive"] if state else 0
+    stack = state["stack"] if state else []
+    covered = set(state["covered"]) if state else set()
+    denied = state["denied"] if state else False
+    paths = []
     size = 0
-    partial = False
     deadline = time.monotonic() + 3.5
 
     def add(path):
         nonlocal size
-        name = str(path)
-        if name not in paths:
-            size += len(json.dumps(name))
-            if len(paths) >= 128 or size > 24000:
-                return False
-            paths[name] = None
+        needed = len(json.dumps(path))
+        if paths and (len(paths) >= 128 or size + needed > 18_000):
+            return False
+        paths.append(path)
+        size += needed
         return True
 
-    basename = pattern.removeprefix("**/")
-    if root == Path("/mnt") and "/" not in basename and not any(c in basename for c in "*?["):
-        for drive in roots:
-            for profile in (drive / "Users").glob("*"):
-                if time.monotonic() >= deadline:
-                    return {"paths": list(paths), "truncated": True}
-                for folder in ("Desktop", "Documents", "Downloads"):
-                    candidate = profile / folder / basename
-                    if os.path.isfile(candidate) and not add(candidate):
-                        return {"paths": list(paths), "truncated": True}
-        for candidate in query.get("indexed", []):
-            if os.path.isfile(candidate) and not add(candidate):
-                return {"paths": list(paths), "truncated": True}
-        if paths:
-            return {"paths": list(paths), "truncated": True}
+    def page():
+        more = drive < len(roots)
+        result = {"paths": paths, "truncated": denied or more}
+        if more:
+            result["next"] = {"roots": root_names, "drive": drive, "stack": stack,
+                              "covered": sorted(covered), "denied": denied}
+        return result
 
-    # Match one glob segment at a time. Ordinary segments prune whole subtrees,
-    # ** descends without following links or junctions back into visited trees.
-    parts = pattern.split("/")
-    queue = deque((drive, 0) for drive in roots)
-    while queue:
-        directory, i = queue.popleft()
-        if time.monotonic() >= deadline:
-            partial = True
-            break
-        recursive = parts[i] == "**"
-        if recursive and i + 1 < len(parts):
-            queue.appendleft((directory, i + 1))
+    parts = pattern.casefold().split("/")
+    basename = pattern.removeprefix("**/")
+    if not state and root == Path("/mnt") and "/" not in basename and not any(c in basename for c in "*?["):
+        # Offer verified index hits immediately. The walk can still cover the other directories.
+        def likely_paths():
+            yield from query.get("indexed", [])
+            for drive_root in roots:
+                for profile in (drive_root / "Users").glob("*"):
+                    for folder in ("Desktop", "Documents", "Downloads"):
+                        yield str(profile / folder / basename)
+
+        for name in likely_paths():
+            if time.monotonic() >= deadline:
+                break
+            if name not in covered and os.path.isfile(name):
+                if not add(name):
+                    break
+                covered.add(name)
+        if paths:
+            return page()
+
+    start = {0}
+    while max(start) < len(parts) and parts[max(start)] == "**":
+        start.add(max(start) + 1)
+    while drive < len(roots) and time.monotonic() < deadline:
+        if not stack:
+            stack.append(["", 0, None])
+        directory = roots[drive]
+        positions = start
+        for name, _, _ in stack[1:]:
+            if not name or name in (".", "..") or "/" in name or "\\" in name:
+                return {"error": "ai.drive_search_stale"}
+            directory /= name
+            positions = advance(parts, positions, name)
+        frame = stack[-1]
         try:
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    if time.monotonic() >= deadline or len(queue) >= 8192:
-                        return {"paths": list(paths), "truncated": True}
-                    if not recursive and not fnmatch.fnmatchcase(entry.name.casefold(), parts[i].casefold()):
-                        continue
-                    if i == len(parts) - 1 and not add(entry.path):
-                        return {"paths": list(paths), "truncated": True}
-                    if (recursive or i + 1 < len(parts)) and entry.is_dir(follow_symlinks=False):
-                        queue.append((entry.path, i if recursive else i + 1))
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        except OSError:
-            partial = True
-    return {"paths": list(paths), "truncated": partial}
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            if frame[2] is not None:
+                return {"error": "ai.drive_search_stale"}
+            denied |= not isinstance(error, (FileNotFoundError, NotADirectoryError))
+        else:
+            try:
+                meta = os.fstat(fd)
+                stamp = [meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns]
+                if frame[2] is not None and frame[2] != stamp:
+                    return {"error": "ai.drive_search_stale"}
+                frame[2] = stamp
+                descend = False
+                with os.scandir(fd) as entries:
+                    for entry in islice(entries, frame[1], None):
+                        if time.monotonic() >= deadline:
+                            return page()
+                        matched = advance(parts, positions, entry.name)
+                        path = str(directory / entry.name)
+                        if len(parts) in matched and path not in covered and not add(path):
+                            return page()
+                        frame[1] += 1
+                        if any(pos < len(parts) for pos in matched) and entry.is_dir(follow_symlinks=False):
+                            stack.append([entry.name, 0, None])
+                            descend = True
+                            break
+                if descend:
+                    continue
+            except OSError:
+                denied = True
+            finally:
+                os.close(fd)
+        stack.pop()
+        if not stack:
+            drive += 1
+    return page()
 
 
 if __name__ == "__main__":

@@ -34,8 +34,8 @@ const MAX_INSTALL_PLANS: usize = 16;
 const INSTALL_PLAN_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_LIFECYCLE_OPERATIONS: usize = 2;
 // Agent connections live while the chat tab is open; management operations have a separate budget.
-// A registered service needs at least one of the Agent's 31 MCP tool slots.
-const MAX_AGENT_CONNECTIONS: usize = super::runtime::agent::MAX_AGENT_MCP_TOOLS;
+// Bound the processes and transports held by the desktop, independently of the tool catalog.
+const MAX_AGENT_CONNECTIONS: usize = 186;
 const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
 // The protocol phase is capped at 30s in McpRuntime; this outer bound also leaves
 // time for Job Object and Docker ownership cleanup to reach a terminal state.
@@ -460,16 +460,29 @@ impl McpPluginService {
                 if !patch {
                     offer_access_token(&mut candidate);
                 }
+                let mut submitted = request.values;
+                let before = candidate.install_spec.agent_timeouts;
+                if !patch {
+                    for (id, _, _, _, startup) in AGENT_TIMEOUT_FIELDS {
+                        if !candidate.install_spec.fields.iter().any(|field| field.id == id)
+                            && let Some(value) = submitted.remove(id)
+                        {
+                            let value = parse_agent_timeout(&value)?;
+                            if startup {
+                                candidate.install_spec.agent_timeouts.startup_seconds = value;
+                            } else {
+                                candidate.install_spec.agent_timeouts.call_seconds = value;
+                            }
+                        }
+                    }
+                }
                 let values = if patch {
-                    management::validate_plain_fields(
-                        &candidate.install_spec.fields,
-                        &request.values,
-                    )?;
+                    management::validate_plain_fields(&candidate.install_spec.fields, &submitted)?;
                     let mut merged = candidate.config.clone();
-                    merged.extend(request.values);
+                    merged.extend(submitted);
                     merged
                 } else {
-                    request.values
+                    submitted
                 };
                 let (config, secrets) = validate_values(
                     &candidate.install_spec.fields,
@@ -482,6 +495,15 @@ impl McpPluginService {
                     &config,
                     Some(&candidate.config),
                 )?;
+                if before != candidate.install_spec.agent_timeouts
+                    && config == candidate.config
+                    && secrets == candidate.secrets
+                {
+                    // Scheduling policy does not change the transport or credentials.
+                    let saved = service.0.repository
+                        .replace_agent_timeouts(&plugin_id, &candidate.install_spec).await?;
+                    return record_detail(saved);
+                }
                 let mut secrets = secrets;
                 if let StoredLaunchSpec::Remote { headers, .. } = &candidate.install_spec.launch
                     && headers.iter().any(|(name, h)| {
@@ -1068,7 +1090,9 @@ impl McpPluginService {
                 )
                 .await
         {
-            tracing::warn!(error_code = %error.code, "MCP chat page connection could not be restored");
+            tracing::warn!(target: "ai_agent::diagnostics", stage = "mcp_page_restore",
+                plugin_id = %id, error_code = %error.code, request_id = %error.request_id,
+                "MCP chat page connection could not be restored");
         }
         result
     }
@@ -1370,9 +1394,22 @@ fn offer_access_token(record: &mut McpPluginRecord) {
     );
 }
 
+const AGENT_TIMEOUT_FIELDS: [(&str, &str, &str, &str, bool); 2] = [
+    ("__toolbox_agent_startup_timeout", "Agent 连接时限（秒）", "30", "从获得启动许可到服务完成连接和工具发现。留空使用默认值。", true),
+    ("__toolbox_agent_call_timeout", "Agent 调用时限（秒）", "60", "单次工具请求从排队到返回的时限。留空使用默认值。", false),
+];
+
+fn parse_agent_timeout(value: &str) -> AppResult<Option<std::num::NonZeroU32>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value.parse().map(Some).map_err(|_| invalid_request("Agent 时限须为正整数秒，留空可恢复默认"))
+}
+
 fn record_detail(mut record: McpPluginRecord) -> AppResult<McpPluginDetail> {
     offer_access_token(&mut record);
-    let values = record.config.clone();
+    let mut values = record.config.clone();
     let secret_configured = record
         .install_spec
         .fields
@@ -1415,7 +1452,30 @@ fn record_detail(mut record: McpPluginRecord) -> AppResult<McpPluginDetail> {
     let oauth_supported = oauth_eligible(&record)
         && (record.install_spec.oauth_supported
             || record.test_status == McpPluginTestStatus::AuthRequired);
-    let fields = record.install_spec.fields.clone();
+    let mut fields = record.install_spec.fields.clone();
+    for (id, label, placeholder, description, startup) in AGENT_TIMEOUT_FIELDS {
+        if fields.iter().any(|field| field.id == id) {
+            continue;
+        }
+        let timeouts = record.install_spec.agent_timeouts;
+        let value = if startup { timeouts.startup_seconds } else { timeouts.call_seconds };
+        if let Some(value) = value {
+            values.insert(id.into(), value.to_string());
+        }
+        fields.push(McpConfigField {
+            id: id.into(),
+            label: label.into(),
+            description: Some(description.into()),
+            kind: McpConfigFieldKind::Number,
+            path_kind: None,
+            required: false,
+            secret: false,
+            advanced: true,
+            default_value: None,
+            placeholder: Some(placeholder.into()),
+            choices: Vec::new(),
+        });
+    }
     let capabilities = record.capabilities.clone();
     Ok(McpPluginDetail {
         market_detail_identifier: (!record.market_identifier.starts_with('-'))

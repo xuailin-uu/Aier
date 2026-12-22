@@ -207,9 +207,16 @@ impl AiChatService {
                 questions.next().unwrap_or_default(),
             ]
             .join(" ");
-            Memories(pool)
-                .prediction_preferences(thread.as_deref(), &query)
-                .await?
+            let (scope, enabled) = match thread.as_deref() {
+                Some(id) => self.memory_scope(id).await?,
+                None => (String::new(), self.memory_available().await?),
+            };
+            if enabled {
+                self.memory_files().search(&scope, &query).into_iter()
+                    .take(4).map(|entry| entry.rule).collect()
+            } else {
+                Vec::new()
+            }
         };
         let context =
             serde_json::json!({"messages": messages, "preferences": preferences}).to_string();

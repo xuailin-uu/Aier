@@ -7,6 +7,8 @@ import { composerDropHandlers, type DroppedFiles } from "../../lib/chat-drag";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { UserMessageContent } from "./UserMessageContent";
+import { appendReasoning, reasoningBoundary, type ReasoningStream } from "./reasoning-stream";
+import { isGptModel, ReasoningText } from "./AgentThinking";
 import { appendReplySelection } from "./message-context-actions";
 import type { ChatDraftRequest } from "./companion-panel-model";
 import { Channel } from "@tauri-apps/api/core";
@@ -110,6 +112,8 @@ type DraftAttachment = LocalAttachment & {
 };
 
 type TransientMessage = {
+  thought?: ReasoningStream | undefined;
+  gpt?: boolean;
   id: string;
   role: AiChatRole;
   content: string;
@@ -280,9 +284,14 @@ export function AiTransientSideChat({
     }
     if (activeTaskIdRef.current && event.taskId !== activeTaskIdRef.current) return;
     activeTaskIdRef.current = event.taskId;
+    if (payload.type === "reasoningDelta") {
+      updateAssistant(message => ({ ...message, thought: appendReasoning(message.thought, payload.delta, !!message.gpt) }));
+      return;
+    }
     if (payload.type === "textDelta") {
       updateAssistant((message) => ({
         ...message,
+        thought: reasoningBoundary(message.thought),
         content: payload.snapshot ? payload.delta : message.content + payload.delta,
       }));
       return;
@@ -427,6 +436,7 @@ export function AiTransientSideChat({
     const assistantMessage: TransientMessage = {
       id: crypto.randomUUID(),
       role: "assistant",
+      gpt: isGptModel(model?.modelId),
       content: "",
       status: "streaming",
       attachments: [],
@@ -514,6 +524,21 @@ export function AiTransientSideChat({
             )}
             <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
               <MessageContent>
+                {message.thought?.raw.trim() && (!message.gpt || message.status === "streaming") && (
+                  !message.gpt && message.thought.segments?.length
+                    ? message.thought.segments.map((seg, segIndex) => (
+                      <ReasoningText
+                        key={seg.id}
+                        text={seg.raw}
+                        draft={false}
+                        active={message.status === "streaming" && !message.content && segIndex === (message.thought?.segments?.length ?? 1) - 1}
+                      />
+                    ))
+                    : (
+                      <ReasoningText text={message.thought.raw} draft={!!message.gpt}
+                        active={message.status === "streaming" && !message.content} />
+                    )
+                )}
                 {message.role === "user" && message.content ? (
                   <UserMessageContent content={message.content} />
                 ) : message.content ? (
@@ -521,6 +546,7 @@ export function AiTransientSideChat({
                     {message.content}
                   </MessageResponse>
                 ) : message.status === "streaming" ? (
+                  message.thought?.raw.trim() ? null :
                   messages[index - 1]?.attachments.some(file => file.mediaType.startsWith("image/")) ? <ImageScanningStatus /> :
                   <Shimmer as="span" className="ai-chat-thinking">正在思考…</Shimmer>
                 ) : null}

@@ -59,6 +59,12 @@ export function AiGeneralSettingsPage() {
     retry: false,
     queryFn: () => commandData(commands.getAiGeneralSettings()),
   });
+  const toolchain = useQuery({
+    queryKey: ["ai", "agent-toolchain"],
+    queryFn: () => commandData(commands.probeAiAgentToolchain()),
+    enabled: false,
+    retry: false,
+  });
   const [saving, setSaving] = useState(false);
   const display = useAgentProcessDisplay();
   const delivery = useAgentMessageDelivery();
@@ -233,6 +239,26 @@ export function AiGeneralSettingsPage() {
         )}
       </SettingsGroup>
       <MemorySettings />
+      <SettingsGroup title="Agent 执行环境">
+        <SettingsRow title="WSL 工具检测" description="检查 Bash、Node.js、Python 和 WSL 沙盒依赖。">
+          <Button disabled={toolchain.isFetching} onClick={() => void toolchain.refetch()}>
+            {toolchain.isFetching ? "正在检测…" : "检测"}
+          </Button>
+        </SettingsRow>
+        {toolchain.data && (
+          <>
+            <SettingsRow title="Bash"><span role="status">{toolchain.data.bash ?? "缺失"}</span></SettingsRow>
+            <SettingsRow title="Node.js"><span role="status">{toolchain.data.node ?? "缺失"}</span></SettingsRow>
+            <SettingsRow title="Python"><span role="status">{toolchain.data.python ?? "缺失"}</span></SettingsRow>
+            <SettingsRow title="WSL 沙盒">
+              <span role="status">{toolchain.data.sandboxReady ? "依赖就绪" : "缺少 bubblewrap、systemd 或 cgroup v2"}</span>
+            </SettingsRow>
+          </>
+        )}
+        {toolchain.isError && (
+          <SettingsRow title="检测结果"><span role="alert">{errorMessage(toolchain.error)}</span></SettingsRow>
+        )}
+      </SettingsGroup>
       <SettingsGroup title="项目">
         <SettingsRow title="项目终端" description="选择新建终端时使用的 Shell。">
           <Select

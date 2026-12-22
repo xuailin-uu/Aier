@@ -96,7 +96,8 @@ import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { AgentTodoProgress } from "./AgentTodoProgress";
 import { isVisibleAgentTool } from "./agent-execution-model";
 import { ChatMessageToolbar, renderMessageFailure } from "./ChatMessageToolbar";
-import { AgentExecution } from "./AgentThinking";
+import { appendReasoning, reasoningBoundary, type ReasoningStream } from "./reasoning-stream";
+import { AgentExecution, isGptModel, ReasoningText } from "./AgentThinking";
 import { AgentFileChanges } from "./AgentDiffPopover";
 import { ChatArtifactsButton } from "./ChatArtifactsButton";
 import { UserMessageContent } from "./UserMessageContent";
@@ -205,6 +206,7 @@ import {
   type AiChatGroup,
   type CreateAiChatGroupRequest,
   type AiChatGenerationKind,
+  type AiModel,
   type AiChatMessage,
   type AiChatMessagePage,
   type AiChatStreamEvent,
@@ -558,6 +560,9 @@ export function AiChatPage() {
   const queuedMessages = useSyncExternalStore(agentMessageQueue.subscribe, agentMessageQueue.snapshot);
   const selectedQueue = useMemo(() => queuedMessages.filter(item => item.conversationId === selectedId), [queuedMessages, selectedId]);
   // UI timing for the latest 60 generations; never infer regeneration time from message creation.
+  // Ephemeral provider output stays out of persisted messages and future prompts.
+  const [thoughts, setThoughts] = useState<Record<string, ReasoningStream>>({});
+  const chatModelsRef = useRef<readonly AiModel[]>([]);
   const generationStartsRef = useRef(new Map<string, number>());
   const rememberGenerationStart = useCallback((messageId: string, startedAt: number) => {
     const starts = generationStartsRef.current;
@@ -671,6 +676,10 @@ export function AiChatPage() {
     ? selectedGroup?.id
     : undefined;
   useEffect(() => {
+    if (pathname !== "/ai/chat" || workspaceView !== "conversation") return;
+    void commands.prepareAiChatMemory(selectedId ?? null).catch(() => undefined);
+  }, [pathname, workspaceView, selectedId, activeProject, selectedGroup?.projectDirectory]);
+  useEffect(() => {
     if (activeProject) {
       void projectEntry.enter(activeProject, selectedIdRef.current).catch(() => undefined);
     } else {
@@ -714,6 +723,12 @@ export function AiChatPage() {
     () => messagesQuery.data?.pages.flatMap(page => page.items) ?? [],
     [messagesQuery.data],
   );
+  useEffect(() => { chatModelsRef.current = chatModels; }, [chatModels]);
+  useEffect(() => {
+    const live = new Set([...storedMessages.map(m => m.id), ...Object.values(activeTasks).map(t => t.assistantMessageId)]);
+    setThoughts(current => Object.keys(current).every(id => live.has(id)) ? current
+      : Object.fromEntries(Object.entries(current).filter(([id]) => live.has(id))));
+  }, [storedMessages, activeTasks]);
   const model =
     chatModels.find((candidate) => candidate.id === selected?.modelConfigId) ??
     chatModels.find((candidate) => candidate.isDefault) ??
@@ -1084,6 +1099,11 @@ export function AiChatPage() {
     if (action === "resubscribe") setSubscriptionRevision(value => value + 1);
     if (action !== "deliver" && payload.type !== "titleUpdated") return;
     if (payload.type === "started") {
+      setThoughts(current => {
+        const next = { ...current };
+        delete next[payload.task.assistantMessageId];
+        return next;
+      });
       activeTasksRef.current = {
         ...activeTasksRef.current,
         [conversationId]: payload.task,
@@ -1210,18 +1230,60 @@ export function AiChatPage() {
         ? { ...applyPendingText(message, pendingText), replySurfaces: payload.replySurfaces } : message);
       return;
     }
+    if (payload.type === "reasoningDelta") {
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      const id = task.assistantMessageId;
+      const selectedModel = chatModelsRef.current.find(m => m.id === task.modelConfigId)
+        ?? chatModelsRef.current.find(m => m.isDefault) ?? chatModelsRef.current[0];
+      const gpt = isGptModel(selectedModel?.modelId);
+      const cachedPages = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
+      const cachedMessage = cachedPages?.pages.flatMap(page => page.items).find(item => item.id === id);
+      const pendingText = pendingTextUpdatesRef.current.get(conversationId);
+      const textOffsetUtf16 = pendingText?.assistantMessageId === id
+        ? (pendingText.snapshot ? pendingText.content.length : (cachedMessage?.content.length ?? 0) + pendingText.content.length)
+        : (cachedMessage?.content.length ?? 0);
+      const toolCount = cachedMessage?.toolCalls.length ?? 0;
+      setThoughts(current => ({ ...current, [id]: appendReasoning(current[id], payload.delta, gpt, { toolCount, textOffsetUtf16 }) }));
+      return;
+    }
+    if (payload.type === "toolCalls" || payload.type === "textDelta") {
+      const task = activeTasksRef.current[conversationId];
+      if (task?.taskId === event.taskId) {
+        const id = task.assistantMessageId;
+        setThoughts(current => {
+          const next = reasoningBoundary(current[id]);
+          return next && next !== current[id] ? { ...current, [id]: next } : current;
+        });
+      }
+    }
     if (payload.type === "toolCalls") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
+      const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
+      const previous = cached?.pages.flatMap(page => page.items).find(item => item.id === task.assistantMessageId);
+      const completed = new Set(previous?.toolCalls.filter(call => call.status === "completed").map(call => call.id));
+      const newCompletions = payload.calls.filter(call => call.status === "completed" && !completed.has(call.id));
       // Commit preceding text and its tool boundary in the same render, including on resubscription.
       const pendingText = pendingTextUpdatesRef.current.get(conversationId);
       pendingTextUpdatesRef.current.delete(conversationId);
       mapCachedMessages(queryClient, conversationId, (message) =>
         message.id === task.assistantMessageId ? { ...applyPendingText(message, pendingText), toolCalls: payload.calls } : message,
       );
-      const latest = payload.calls.at(-1);
-      if (latest?.name === "manage_mcp" && latest.status === "completed") {
+      if (newCompletions.some(call => call.name === "manage_mcp")) {
         void queryClient.invalidateQueries({ queryKey: ["mcp-plugins"] });
+      }
+      if (newCompletions.some(call => {
+        if (call.name !== "skills") return false;
+        try {
+          const action: unknown = JSON.parse(call.arguments)?.request?.action;
+          return action === "install" || action === "update" || action === "remove" || action === "reload";
+        } catch {
+          return false;
+        }
+      })) {
+        void queryClient.invalidateQueries({ queryKey: ["ai", "settings-skills", "installed"] });
+        void queryClient.invalidateQueries({ queryKey: ["ai-chat", "installed-skills"] });
       }
       return;
     }
@@ -1928,6 +1990,12 @@ export function AiChatPage() {
           ? imageGenerationOptions
           : null,
       }, channel));
+      const regeneratedAt = new Date(startedAt).toISOString();
+      mapCachedMessages(queryClient, selected.id, (candidate) =>
+        candidate.id === task.userMessageId
+          ? { ...candidate, createdAt: regeneratedAt, updatedAt: regeneratedAt }
+          : candidate,
+      );
       if (original.attachments.some(attachment => attachment.kind === "image")) {
         void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
       }
@@ -3274,6 +3342,11 @@ export function AiChatPage() {
                   const answer = following?.role === "assistant" ? following : undefined;
                   const sent = message.role === "user" ? messageCommand(message.content, message.generationKind, !!answer?.webSearch) : null;
                   const source = message.sourceReply ?? message;
+                  const thought = thoughts[source.id];
+                  const reasoning = thought && !thought.draft ? thought.raw : undefined;
+                  const reasoningSegments = thought && !thought.draft ? thought.segments : undefined;
+                  const draft = message.status === "streaming" && (thought?.draft ?? isGptModel(usageModel?.modelId))
+                    ? thought?.raw ?? "" : undefined;
                   const generatedImage =
                     message.role === "assistant" &&
                     message.generationKind === "imageGeneration";
@@ -3317,8 +3390,22 @@ export function AiChatPage() {
                       )}
                       <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
                         <MessageContent>
+                          {!showAgentExecution && (reasoningSegments?.length ? reasoningSegments.map((seg, segIndex) => (
+                            <ReasoningText
+                              key={seg.id}
+                              text={seg.raw}
+                              draft={false}
+                              active={message.status === "streaming" && !message.content && segIndex === reasoningSegments.length - 1}
+                            />
+                          )) : reasoning?.trim() && (
+                            <ReasoningText text={reasoning} draft={false} active={message.status === "streaming" && !message.content} />
+                          ))}
+                          {!showAgentExecution && draft?.trim() && <ReasoningText text={draft} draft />}
                           {showAgentExecution ? (
                             <AgentExecution
+                              draft={draft}
+                              reasoning={reasoning}
+                              reasoningSegments={reasoningSegments}
                               imageOwner={{ conversationId: message.conversationId, messageId: source.id }}
                               segment={message.sourceReply ? "afterSteering" : undefined}
                               display={processDisplay}
@@ -3350,6 +3437,7 @@ export function AiChatPage() {
                               {message.role === "assistant" ? planModeMarkdown(message.content) : message.content}
                             </MessageResponse>
                           ) : message.status === "streaming" && !generatedImage && !searchingWeb ? (
+                            draft?.trim() || reasoning?.trim() ? null :
                             scanningImage ? <ImageScanningStatus /> :
                             <Shimmer as="span" className="ai-chat-thinking">
                               正在思考…

@@ -45,9 +45,9 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const OPERATION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 const DOCKER_COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
-// Transport envelope allows JSON escaping; decoded tool results still have a 10 MiB cap.
-const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(65);
+// Allow JSON unicode escapes plus the JSON-RPC envelope. Do not preallocate this budget.
+const MAX_RESPONSE_BYTES: usize = 6 * agent::MAX_TOOL_RESULT_BYTES + 4 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const LOCAL_PROCESS_MEMORY_BYTES: usize = 512 * 1024 * 1024;
 const TRANSPORT_CHANNEL_CAPACITY: usize = 16;
@@ -157,7 +157,8 @@ impl McpRuntime {
             StoredLaunchSpec::Remote { url, headers } => {
                 let rendered_url = render_url_template(url, config, secrets)?;
                 let mut rendered_headers = render_headers(headers, config, secrets)?;
-                let (url, client) = remote_connection(&rendered_url).await?;
+                let inspect = matches!(&operation, agent::SessionOperation::Inspect);
+                let (url, client) = remote_connection(&rendered_url, inspect).await?;
                 let oauth_token = secrets.get("__oauth_access_token").cloned();
                 if oauth_token.is_some() {
                     rendered_headers.remove(&http::header::AUTHORIZATION);
@@ -170,6 +171,7 @@ impl McpRuntime {
                             rendered_headers,
                             oauth_token,
                             cancellation,
+                            if inspect { Duration::from_secs(10) } else { spec.agent_timeouts.startup() },
                         )
                         .await?;
                         let service = ()
@@ -1010,13 +1012,13 @@ fn percent_encode(value: &str) -> String {
         .collect()
 }
 
-async fn remote_connection(value: &str) -> AppResult<(Url, reqwest::Client)> {
+async fn remote_connection(value: &str, inspect: bool) -> AppResult<(Url, reqwest::Client)> {
     #[cfg(test)]
     if let Ok(pair) = super::install_matrix::REMOTE.try_with(|remote| remote.connect(value)) {
         return Ok(pair);
     }
     let url = guarded_remote_url(value).await?;
-    let client = guarded_http_client(&url).await?;
+    let client = guarded_http_client(&url, inspect).await?;
     Ok((url, client))
 }
 
@@ -1041,7 +1043,7 @@ async fn guarded_remote_url(value: &str) -> AppResult<Url> {
     Ok(url)
 }
 
-async fn guarded_http_client(url: &Url) -> AppResult<reqwest::Client> {
+async fn guarded_http_client(url: &Url, inspect: bool) -> AppResult<reqwest::Client> {
     let host = url
         .host_str()
         .ok_or_else(|| runtime_error("remote_url_invalid", "远程 MCP 地址无效"))?;
@@ -1057,14 +1059,14 @@ async fn guarded_http_client(url: &Url) -> AppResult<reqwest::Client> {
             "远程 MCP 地址指向受限网络",
         ));
     }
-    reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .redirect(Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
-        .timeout(REQUEST_TIMEOUT)
         .pool_max_idle_per_host(0)
-        .resolve_to_addrs(host, &addresses)
-        .build()
+        .resolve_to_addrs(host, &addresses);
+    let client = if inspect { client.timeout(REQUEST_TIMEOUT) } else { client };
+    client.build()
         .map_err(|_| runtime_error("client_failed", "无法初始化 MCP 网络客户端"))
 }
 
@@ -1120,6 +1122,7 @@ impl LegacySseTransport {
         headers: HashMap<HeaderName, HeaderValue>,
         oauth_token: Option<String>,
         cancellation: &CancellationToken,
+        endpoint_timeout: Duration,
     ) -> AppResult<Self> {
         let mut request = client
             .get(sse_url.clone())
@@ -1160,7 +1163,7 @@ impl LegacySseTransport {
         let post_url_result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(runtime_error("cancelled", "MCP 连接测试已取消")),
-            result = tokio::time::timeout(Duration::from_secs(10), endpoint_rx) => {
+            result = tokio::time::timeout(endpoint_timeout, endpoint_rx) => {
                 match result {
                     Ok(Ok(result)) => result,
                     Ok(Err(_)) => Err(runtime_error("connection_failed", "旧版 SSE 连接意外关闭")),
@@ -1271,6 +1274,8 @@ async fn read_legacy_sse(
             result = response.chunk() => result,
         };
         let Ok(Some(chunk)) = next else { break };
+        // Previous chunks have already been scanned up to the unfinished line.
+        let mut scanned = pending.len();
         pending.extend_from_slice(&chunk);
         if pending.len() > MAX_RESPONSE_BYTES {
             if let Some(sender) = endpoint_tx.take() {
@@ -1281,8 +1286,9 @@ async fn read_legacy_sse(
             }
             break;
         }
-        while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
-            let mut line = pending.drain(..=newline).collect::<Vec<_>>();
+        while let Some(offset) = pending[scanned..].iter().position(|byte| *byte == b'\n') {
+            let mut line = pending.drain(..=scanned + offset).collect::<Vec<_>>();
+            scanned = 0;
             line.pop();
             if line.last() == Some(&b'\r') {
                 line.pop();

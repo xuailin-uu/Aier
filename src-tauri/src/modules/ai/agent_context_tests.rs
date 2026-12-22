@@ -10,7 +10,7 @@ mod delegation;
 // The fixture selects its next response solely from the captured wire request.
 pub(super) fn delta(body: &Value) -> Option<Value> {
     #[cfg(windows)]
-    if let Some(reply) = skill_live::browser_delta(body) {
+    if let Some(reply) = super::stack::delta(body).or_else(|| skill_live::browser_delta(body)) {
         return Some(reply);
     }
     if let Some(reply) = skills_delta(body).or_else(|| delegation::delta(body)) {
@@ -50,6 +50,21 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
         json!({"role":"assistant","tool_calls":[
         {"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
     };
+    if wire.contains("P0C_STAGED_PROJECT_FIXTURE") && body["tools"].is_array() {
+        let action = |id, input| call(id, "project", json!({"op":"call","target":"changes","input":input}));
+        return Some(match last["tool_call_id"].as_str() {
+            None => action("stage-begin", json!({"action":"begin"})),
+            Some("stage-begin") => call("stage-write", "write",
+                json!({"path":"file.txt","content":"verified fixture"})),
+            Some("stage-write") => {
+                let command = if wire.contains("P0C_STAGED_PROJECT_FIXTURE fail") { "exit 7" }
+                    else { "test \"$(cat file.txt)\" = 'verified fixture'" };
+                action("stage-check", json!({"action":"verify","command":command}))
+            }
+            Some("stage-check") => text("staging fixture complete".into()),
+            _ => text("unexpected staging receipt".into()),
+        });
+    }
     let source = || {
         wire.split("T09_SOURCE=")
             .nth(1)?
@@ -350,6 +365,90 @@ async fn t09_context_receipt_roundtrip() {
 }
 
 #[tokio::test]
+#[ignore = "bundled Node, temporary project, isolated SQLite and loopback provider"]
+async fn previous_file_read_survives_source_replacement() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "model-one",
+        AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let project = root.path().join("previous-read");
+    std::fs::create_dir(&project).unwrap();
+    let path = project.join("events.log");
+    let marker = uuid::Uuid::new_v4().to_string();
+    let log = format!(
+        "{}item_date EMPTY {marker}\n{}",
+        "ok observation\n".repeat(120),
+        "ok observation\n".repeat(240)
+    );
+    std::fs::write(&path, log).unwrap();
+    let scope = chat.bind_scope(project).await.unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("previous read".into()),
+            group_id: Some(scope.id),
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let send = |prompt: &str| {
+        chat.start_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, prompt),
+            Channel::new(|_| Ok(())),
+        )
+    };
+    let first = send("T09_CAPTURE 读取原始日志").await.unwrap();
+    let capture = terminal_message(&chat, &first).await;
+    assert_eq!(capture.content, format!("T09_SOURCE={} E4", first.task_id));
+    assert!(!capture.content.contains(&marker));
+    std::fs::write(&path, "replacement only").unwrap();
+    requests.lock().clear();
+    let next = send("T09_RECALL 从上轮读取记录中定位失败字段")
+        .await
+        .unwrap();
+    let recalled = terminal_message(&chat, &next).await;
+    assert_eq!(recalled.content, "E4 item_date EMPTY", "{recalled:?}");
+    assert!(!recalled.tool_calls.is_empty());
+    assert!(
+        recalled
+            .tool_calls
+            .iter()
+            .all(|call| call.name == "read_evidence")
+    );
+    assert!(recalled.tool_calls.iter().any(|call| {
+        call.output
+            .as_deref()
+            .is_some_and(|text| text.contains(&marker))
+    }));
+    assert!(
+        requests
+            .lock()
+            .iter()
+            .any(|body| body["messages"]
+                .as_array()
+                .is_some_and(
+                    |messages| messages.iter().any(|message| message["role"] == "tool"
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(&marker)))
+                ))
+    );
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
 #[ignore = "requires the bundled Node runtime and isolated loopback provider"]
 async fn efficiency_host_receipts() {
     let (base, requests, server) = mock_provider().await;
@@ -511,8 +610,21 @@ async fn mixed_read_concurrency_roundtrip() {
     );
     assert_eq!(message.tool_calls.len(), 32);
     let captured = requests.lock();
-    assert_eq!(captured.len(), 2);
-    let messages = captured[1]["messages"].as_array().unwrap();
+    // Memory routing is an independent, tool-free request. Count it separately
+    // so the two agent turns still catch any unintended tool-batch retries.
+    let (turns, routing): (Vec<_>, Vec<_>) = captured.iter().partition(|body| {
+        body["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty())
+    });
+    assert_eq!(routing.len(), 1);
+    assert!(
+        routing[0]["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|prompt| prompt.contains("READ") && prompt.contains("SKIP"))
+    );
+    assert_eq!(turns.len(), 2);
+    let messages = turns[1]["messages"].as_array().unwrap();
     for i in 0..32 {
         let id = format!("mixed-{i}");
         let tool = messages.iter().find(|m| m["tool_call_id"] == id).unwrap();
@@ -525,7 +637,7 @@ async fn mixed_read_concurrency_roundtrip() {
 #[tokio::test]
 async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
     use crate::infrastructure::ai_agent_repository::StorageRequest;
-    let (_dir, chat, _, model, _) = fixture("http://127.0.0.1:1").await;
+    let (directory, chat, _, model, _) = fixture("http://127.0.0.1:1").await;
     async fn run(chat: &AiChatService, thread: &str, model: &str) -> AgentJournal {
         let (u, a) = chat
             .create_generation_messages(&request(thread, "test"), &[])
@@ -542,6 +654,7 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
                 &a.id,
                 &RunOptions {
                     scheduled: None,
+                    runtime_parameters: None,
                     steering_closed: false,
                     command_permission: Default::default(),
                     model: model.into(),
@@ -557,6 +670,39 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
             .unwrap();
         store
     }
+    let prompt_thread = conversation(&chat, true, &model.id).await;
+    let clarification = run(&chat, &prompt_thread.id, &model.id).await;
+    let questions = json!([
+        {"question":"范围","options":[{"label":"目录","description":""},{"label":"单文件","description":""}]},
+        {"question":"输出","options":[{"label":"概要","description":""},{"label":"全文","description":""}]}
+    ]);
+    let arguments = json!({"questions":questions});
+    clarification.begin_operation("restart-question", "sandbox.clarification", &arguments).await.unwrap();
+    let open = |id| crate::modules::ai::agent_questions::QuestionSession::with_timeout(
+        id, serde_json::from_value(questions.clone()).unwrap(), Some(Duration::from_secs(30)),
+    ).unwrap();
+    let first = open("first".into()).restore_clarification(&clarification, "restart-question").await.unwrap();
+    let before = serde_json::to_value(first.snapshot()).unwrap();
+    first.respond("first", Some((0, crate::modules::ai::agent_questions::AgentQuestionAnswer::Choice(1)))).await.unwrap();
+    drop(first);
+    let other_pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(directory.path().join("agent.sqlite")),
+    ).await.unwrap();
+    let reopened = AgentJournal::new(&other_pool, &prompt_thread.id, &clarification.task);
+    assert!(reopened.begin_operation("restart-question", "sandbox.clarification", &arguments).await.unwrap().is_none());
+    let panel = open("second".into()).restore_clarification(&reopened, "restart-question").await.unwrap();
+    let restored = serde_json::to_value(panel.snapshot()).unwrap();
+    assert_eq!(restored["answers"][0]["choice"], 1);
+    assert_eq!(restored["expiresAtMs"], before["expiresAtMs"]);
+    panel.respond("second", None).await.unwrap();
+    let answers = panel.result().await;
+    assert_eq!(answers["answers"][0]["answer"], "单文件");
+    assert_eq!(answers["answers"][1]["source"], "skipped");
+    reopened.finish_operation("restart-question", &answers.to_string(), false).await.unwrap();
+    assert_eq!(reopened.begin_operation("restart-question", "sandbox.clarification", &arguments)
+        .await.unwrap().unwrap(), (answers.to_string(), false));
+    other_pool.close().await;
+
     let thread = conversation(&chat, true, &model.id).await;
     let other = conversation(&chat, true, &model.id).await;
     let ordinary = chat
@@ -766,26 +912,44 @@ API_KEY=private-fixture-value",
     assert_eq!(reopened.download_bytes(key, 8).await.unwrap(), b"abc");
     assert!(foreign.download_bytes(key, 8).await.is_err());
     assert_eq!(full["matchOffset"], 65532);
-    let mut partial = "API_KEY=fixture-private\npartial text".to_string();
-    let refs =
-        crate::modules::ai::tool_logs::archive(&owner, &mut partial, &mut String::new(), false)
-            .await;
+    use crate::modules::ai::tool_logs::StoredCapture;
+    let mut partial = StoredCapture::default();
+    partial.push(&owner, "stdout", b"API_KEY=fixture-private\npartial text").await.unwrap();
+    let mut partial_output = json!({});
+    let refs = partial.finish(&owner, &mut partial_output, false).await;
     assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0]["read_evidence"]["complete"], false);
+    assert_eq!(refs[0]["complete"], false);
     assert!(refs[0]["read_evidence"]["call"].is_string());
-    assert!(!partial.contains("fixture-private"));
+    assert!(!partial_output.to_string().contains("fixture-private"));
     assert!(!json!(refs).to_string().contains("partial text"));
-    let mut stdout = logs.clone();
-    let mut stderr = "x\n".repeat(19000) + "API_KEY=fixture-private\nerror src/中文.ts:45:2";
-    crate::modules::ai::tool_logs::archive(&owner, &mut stdout, &mut stderr, true).await;
-    for stream in [&stdout, &stderr] {
-        let info: Value =
-            serde_json::from_str(stream.rsplit_once("\n[").unwrap().1.trim_end_matches("]\n"))
-                .unwrap();
+
+    let command_log = "样本".repeat(190000) + "\n" + &logs;
+    let stderr = "x\n".repeat(19000) + "API_KEY=fixture-private\nerror src/中文.ts:45:2";
+    let mut captured = StoredCapture::default();
+    for (stream, value) in [("stdout", &command_log), ("stderr", &stderr)] {
+        for block in value.as_bytes().chunks(4093) {
+            captured.push(&owner, stream, block).await.unwrap();
+        }
+    }
+    let mut preview = json!({});
+    let refs = captured.finish(&owner, &mut preview, true).await;
+    assert_eq!(refs.len(), 2);
+    assert!(preview["stdout"].as_str().unwrap().contains("测ERROR尾"));
+    assert!(!preview.to_string().contains("fixture-private"));
+    for info in refs {
+        assert_eq!(info["complete"], true);
         let read=serde_json::from_value::<StorageRequest>(json!({"op":"readEvidence","source":owner.task,"call":info["read_evidence"]["call"],"limit":1024,"offset":0,"target":{"kind":"end"}})).unwrap();
         let restored = owner.storage(read).await.unwrap().reply;
         if info["stream"] == "stdout" {
-            assert_eq!(restored["text"], logs);
+            let manifest: Value = serde_json::from_str(restored["text"].as_str().unwrap()).unwrap();
+            assert_eq!(manifest["kind"], "commandLogSegments");
+            let mut joined = String::new();
+            for part in manifest["parts"].as_array().unwrap() {
+                let read=serde_json::from_value::<StorageRequest>(json!({"op":"readEvidence","source":owner.task,"call":part,"limit":1024,"offset":0,"target":{"kind":"end"}})).unwrap();
+                let restored = owner.storage(read).await.unwrap().reply;
+                joined.push_str(restored["text"].as_str().unwrap());
+            }
+            assert_eq!(joined, command_log);
         } else {
             assert_eq!(info["reportedLocation"], "src/中文.ts:45:2");
             assert_eq!(
@@ -794,6 +958,19 @@ API_KEY=private-fixture-value",
             );
         }
     }
+    sqlx::query("CREATE TRIGGER fixture_reject_log BEFORE INSERT ON ai_agent_evidence
+        WHEN NEW.call_id LIKE 'log-%' BEGIN SELECT RAISE(FAIL, 'fixture disk unavailable'); END")
+        .execute(chat.pool().unwrap()).await.unwrap();
+    let mut unavailable = StoredCapture::default();
+    unavailable.push(&owner, "stderr", &b"x".repeat(40 * 1024)).await.unwrap();
+    let mut process = json!({"exitCode":7});
+    let result = unavailable.finish(&owner, &mut process, true).await;
+    assert_eq!(process["exitCode"], 7);
+    assert_eq!(process["logTruncated"], true);
+    assert_eq!(result[0]["complete"], false);
+    assert!(result[0]["error"].is_string());
+    assert!(result[0]["read_evidence"].is_null());
+    sqlx::query("DROP TRIGGER fixture_reject_log").execute(chat.pool().unwrap()).await.unwrap();
     assert_eq!(full["text"], &logs[..logs.len() - 3]);
     use crate::modules::ai::{context_files, sandbox::Scope};
     let cancel = CancellationToken::new();
@@ -816,6 +993,7 @@ API_KEY=private-fixture-value",
         "sample=013".into(),
         None,
         8,
+        None,
     )
     .await
     .unwrap();
@@ -838,7 +1016,7 @@ API_KEY=private-fixture-value",
             .is_string()
     );
     assert!(
-        context_files::grep(&scope, "/conversation/../", "sample=013".into(), None, 8)
+        context_files::grep(&scope, "/conversation/../", "sample=013".into(), None, 8, None)
             .await
             .is_err()
     );
@@ -880,6 +1058,28 @@ API_KEY=private-fixture-value",
             .unwrap()
             .contains("private-fixture-value")
     );
+    let size = 10 * 1024 * 1024 + 1;
+    let pointer = crate::modules::ai::agent::archive_large_mcp_reply(
+        &owner,
+        std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+        "large-mcp",
+        format!("{}tail", "x".repeat(size)),
+    )
+    .await
+    .unwrap();
+    assert!(pointer.contains("read_evidence") && pointer.contains(&owner.task));
+    let last = owner
+        .storage(StorageRequest::ReadEvidence {
+            source: uuid::Uuid::parse_str(&owner.task).unwrap(),
+            call: "large-mcp".into(),
+            offset: size as u32,
+            limit: 4,
+            target: None,
+            active: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(last.reply["text"], "tail");
     chat.delete_conversation(&thread.id).await.unwrap();
     assert!(!dir.exists());
 }
@@ -1444,12 +1644,15 @@ fn skills_delta(body: &Value) -> Option<Value> {
         let (id, request) = match last["tool_call_id"].as_str() {
             None => (
                 "install-source",
-                json!({"action": "install", "source":input["source"],
-                "name": name, "scope":"project"}),
+                json!({"op":"install","input":{"source":input["source"],"name":name,"scope":"project"}}),
             ),
             Some("install-source") if last["content"].as_str()?.contains("previewMatches") => (
                 "activate-source",
-                json!({"action":"activate","id":format!("project/{name}")}),
+                json!({"op":"activate","id":format!("project/{name}")}),
+            ),
+            Some("activate-source") if name == "local-skill" => (
+                "read-source",
+                json!({"op":"read","id":"project/local-skill","input":{"path":"references/note.md"}}),
             ),
             _ => {
                 return Some(json!({"role":"assistant","content":"Skill source fixture finished"}));
@@ -1457,7 +1660,7 @@ fn skills_delta(body: &Value) -> Option<Value> {
         };
         return Some(
             json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
-            "function":{"name":"skills","arguments":json!({"request":request}).to_string()}}]}),
+            "function":{"name":"skill","arguments":request.to_string()}}]}),
         );
     }
     if latest_user == "Skill CLI host fixture"
@@ -1867,11 +2070,14 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
     std::fs::create_dir(&project).unwrap();
     let scope = chat.bind_scope(project.clone()).await.unwrap();
 
-    let manifest =
-        |name| format!("---\nname: {name}\ndescription: Source fixture\n---\nPreflight.\n");
+    let manifest = |name| {
+        format!("---\nname: {name}\ndescription: Source fixture\n---\nSKILL_GUIDANCE_{name}\n")
+    };
     let directory = root.path().join("local source");
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("SKILL.md"), manifest("local-skill")).unwrap();
+    std::fs::create_dir(directory.join("references")).unwrap();
+    std::fs::write(directory.join("references/note.md"), "SKILL_RESOURCE_QA").unwrap();
     let archive = root.path().join("release.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
     zip.start_file(
@@ -1997,6 +2203,14 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
             .iter()
             .find(|call| call.id == "install-source")
             .unwrap();
+        let id = format!("project/{name}");
+        let settings =
+            serde_json::to_value(chat.settings_skills(Some(&scope.id)).await.unwrap()).unwrap();
+        let in_settings = settings
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|skill| skill["id"] == id);
         if approve == Some(false) {
             assert_eq!(install.status, AgentToolStatus::Failed);
             assert!(
@@ -2007,6 +2221,7 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
                     .contains("ai.skill_declined")
             );
             assert!(!installed.exists());
+            assert!(in_settings.is_none());
             continue;
         }
         assert_eq!(install.status, AgentToolStatus::Completed, "{message:?}");
@@ -2023,6 +2238,39 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
                     && call.status == AgentToolStatus::Completed),
             "{message:?}"
         );
+        let picker =
+            serde_json::to_value(chat.list_installed_skills(&conv.id).await.unwrap()).unwrap();
+        assert!(in_settings.is_some());
+        assert_eq!(
+            in_settings,
+            picker
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|skill| skill["id"] == id)
+        );
+        let local = serde_json::to_value(chat.settings_skills(None).await.unwrap()).unwrap();
+        assert!(
+            !local
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| skill["id"] == id)
+        );
+        if name == "local-skill" {
+            let read = message
+                .tool_calls
+                .iter()
+                .find(|call| call.id == "read-source")
+                .unwrap();
+            assert_eq!(read.status, AgentToolStatus::Completed);
+            assert!(
+                read.output
+                    .as_deref()
+                    .unwrap()
+                    .contains("SKILL_RESOURCE_QA")
+            );
+        }
         let lock: Value =
             serde_json::from_slice(&std::fs::read(project.join("skills-lock.json")).unwrap())
                 .unwrap();
@@ -2031,6 +2279,37 @@ async fn skill_host_installs_verified_sources_without_a_provider_target() {
         assert_eq!(entry["sourceUrl"], source);
     }
     assert_eq!(fetched.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let captured = requests.lock().clone();
+    let local_requests: Vec<_> = captured
+        .iter()
+        .filter(|wire| {
+            wire["messages"].as_array().unwrap().iter().any(|message| {
+                message["role"] == "user"
+                    && message["content"].as_str().is_some_and(|text| {
+                        text.starts_with("Skill source fixture ") && text.contains("local-skill")
+                    })
+            })
+        })
+        .collect();
+    let activated = local_requests
+        .iter()
+        .find(|wire| {
+            wire["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["tool_call_id"] == "activate-source")
+        })
+        .unwrap();
+    let system = |wire: &Value| {
+        wire["messages"][0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(!system(local_requests[0]).contains("SKILL_GUIDANCE_local-skill"));
+    assert!(system(activated).contains("SKILL_GUIDANCE_local-skill"));
+    assert!(!system(activated).contains("SKILL_RESOURCE_QA"));
     assert!(
         requests
             .lock()
@@ -2150,6 +2429,106 @@ async fn skill_host_streams_douyin_device_image_only_to_the_active_reply() {
             !receipt.contains(&image) && !receipt.contains("verification_url")
         })
     }));
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn agent_selected_projects_send_full_rules_to_the_model() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = project_model_fixture(
+        &base, "fixture", "context-rules", AiApiFormat::ChatCompletions,
+        Arc::new(TestDataProtector), 32_768, 512,
+    ).await;
+    for marked in [false, true] {
+        let name = if marked { "marked-rules" } else { "plain-rules" };
+        let project = root.path().join(name);
+        let group = if marked {
+            chat.create_group(CreateAiChatGroupRequest {
+                name: name.into(),
+                existing_group_id: None,
+                existing_directory: None,
+                create_directory: true,
+                parent_directory: chat.select_project_parent(root.path().into()).unwrap(),
+            }).await.unwrap()
+        } else {
+            std::fs::create_dir(&project).unwrap();
+            chat.bind_scope(project.clone()).await.unwrap()
+        };
+        let source = project.join("src");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("file.txt"), "fixture").unwrap();
+        let root_tail = format!("ROOT_RULE_TAIL_{name}");
+        let nested_tail = format!("NESTED_RULE_TAIL_{name}");
+        let root_rules = "# Work conventions\n" .to_string() + &"x".repeat(8192) + "\n" + &root_tail + "\n";
+        let nested_rules = "# Nested conventions\n" .to_string() + &"y".repeat(4096) + "\n" + &nested_tail + "\n";
+        std::fs::write(project.join("AGENTS.md"), root_rules).unwrap();
+        std::fs::write(source.join("AGENTS.md"), nested_rules).unwrap();
+        let conversation = chat.create_conversation(CreateAiChatConversationRequest {
+            title: Some("Rules fixture".into()), group_id: Some(group.id),
+            agent_mode: true, model_config_id: Some(model.id.clone()),
+        }).await.unwrap();
+        let prompt = format!("WINDOW_POLICY {name} inspect /project/src/file.txt");
+        let task = chat.start_generation(ai.clone(), None, request(&conversation.id, &prompt),
+            Channel::new(|_| Ok(()))).await.unwrap();
+        let finished = terminal_message(&chat, &task).await;
+        assert_eq!(finished.status, AiChatMessageStatus::Completed, "{finished:?}");
+        let sent = requests.lock();
+        let execution = sent.iter().find(|body| {
+            body["tools"].as_array().is_some_and(|tools| !tools.is_empty())
+                && body["messages"].as_array().is_some_and(|messages| {
+                    messages.iter().any(|m| m["role"] == "user" && m["content"] == prompt)
+                })
+        }).expect("normal Agent model request");
+        let wire = execution.to_string();
+        assert!(wire.contains(&root_tail), "{name}: root rule was omitted");
+        assert!(wire.contains(&nested_tail), "{name}: nested rule was omitted");
+    }
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+#[ignore = "requires the bundled runtime, WSL task sandbox and native writeback on Windows"]
+async fn concise_project_candidates_publish_only_after_the_real_check() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    for (verdict, expected) in [("fail", "original fixture"), ("pass", "verified fixture")] {
+        let project = root.path().join(verdict);
+        std::fs::create_dir(&project).unwrap();
+        let path = project.join("file.txt");
+        std::fs::write(&path, "original fixture").unwrap();
+        let group = chat.bind_scope(project).await.unwrap();
+        let conversation = chat.create_conversation(CreateAiChatConversationRequest {
+            title: Some("Staged fixture".into()), group_id: Some(group.id),
+            agent_mode: true, model_config_id: Some(model.id.clone()),
+        }).await.unwrap();
+        let prompt = format!("P0C_STAGED_PROJECT_FIXTURE {verdict}");
+        let task = chat.start_generation(ai.clone(), None, request(&conversation.id, &prompt),
+            Channel::new(|_| Ok(()))).await.unwrap();
+        let finished = terminal_message(&chat, &task).await;
+        assert_eq!(finished.status, AiChatMessageStatus::Completed, "{finished:?}");
+        let receipt = finished.tool_calls.iter().find(|entry| entry.id == "stage-check").unwrap();
+        assert_eq!(receipt.name, "project_edit");
+        let published = cfg!(windows) && verdict == "pass";
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),
+            if published { expected } else { "original fixture" }, "{receipt:?}");
+        assert_eq!(receipt.status, if published { AgentToolStatus::Completed } else { AgentToolStatus::Failed }, "{receipt:?}");
+        if verdict == "pass" && !published {
+            assert!(receipt.output.as_deref().is_some_and(|text| text.contains("ai.task_writeback_unavailable")), "{receipt:?}");
+        }
+        let wire = requests.lock();
+        let first = wire.iter().find(|body| body["tools"].as_array().is_some_and(|tools| !tools.is_empty())
+            && body["messages"].as_array().is_some_and(|messages| messages.iter()
+                .any(|m| m["role"] == "user" && m["content"] == prompt))).unwrap();
+        assert!(first["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "project"));
+        assert!(!first["tools"].as_array().unwrap().iter().any(|tool| tool["function"]["name"] == "project_edit"));
+    }
     chat.shutdown();
     chat.wait_for_shutdown().await;
     server.abort();

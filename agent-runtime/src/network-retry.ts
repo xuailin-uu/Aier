@@ -19,9 +19,15 @@ export async function retryModelRequest<T>(
   control: RunControl, stream: ModelStream, budgetMs: number, invoke: () => Promise<T>,
   beforeRetry: (error: unknown) => Promise<void>, allowLocalContinuation = false, params = runtimeDefaults,
 ) {
-  const deadline = performance.now() + budgetMs;
+  let deadline = performance.now() + budgetMs;
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new AgentFailure("ai.agent_model_timeout")), budgetMs);
+  // Waiting and retries share a deadline. Only real response progress renews it.
+  stream.onStreamProgress = () => {
+    if (timeout.signal.aborted) return;
+    deadline = performance.now() + budgetMs;
+    timer.refresh();
+  };
   const limit = timeout.signal;
   const signal = AbortSignal.any([control.abort.signal, limit]);
   const initialBytes = stream.receivedBytes;
@@ -63,6 +69,7 @@ export async function retryModelRequest<T>(
     if (limit.aborted) throw new AgentFailure("ai.agent_model_timeout");
     throw error;
   } finally {
+    stream.onStreamProgress = undefined;
     clearTimeout(timer);
     stream.requestSignal = undefined;
     if (attempt && !control.abort.signal.aborted) await control.emit({ type: "reconnecting", attempt: 0 });

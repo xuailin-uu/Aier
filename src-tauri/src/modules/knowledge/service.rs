@@ -249,6 +249,7 @@ mod tests {
         let embedding = models
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "embedding",
                 display_name: "Embedding",
                 icon: None,

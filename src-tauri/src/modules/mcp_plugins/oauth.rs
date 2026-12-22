@@ -334,26 +334,20 @@ async fn receive_callback(
 pub(crate) enum LoopbackRoute {
     Ipv4,
     Localhost,
-    LocalhostOAuth,
 }
 
 impl LoopbackRoute {
-    fn path(self) -> &'static str {
-        match self {
-            Self::Ipv4 | Self::Localhost => "/callback",
-            Self::LocalhostOAuth => "/oauth-callback",
-        }
-    }
+    const PATH: &'static str = "/callback";
 
     fn authority(self, port: u16) -> String {
         match self {
             Self::Ipv4 => format!("127.0.0.1:{port}"),
-            Self::Localhost | Self::LocalhostOAuth => format!("localhost:{port}"),
+            Self::Localhost => format!("localhost:{port}"),
         }
     }
 
     pub(crate) fn redirect(self, port: u16) -> String {
-        format!("http://{}{}", self.authority(port), self.path())
+        format!("http://{}{}", self.authority(port), Self::PATH)
     }
 }
 
@@ -386,7 +380,9 @@ pub(crate) async fn receive_loopback_callback(
         let mut parts = first_line.split_whitespace();
         let method = parts.next().unwrap_or_default();
         let target = parts.next().unwrap_or_default();
-        if method != "GET" || target.split_once('?').map(|(path, _)| path) != Some(route.path()) {
+        if method != "GET"
+            || target.split_once('?').map(|(path, _)| path) != Some(LoopbackRoute::PATH)
+        {
             let response =
                 b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(response).await;

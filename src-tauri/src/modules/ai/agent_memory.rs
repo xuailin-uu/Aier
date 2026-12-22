@@ -634,9 +634,9 @@ impl Memory {
                 };
                 if path != "AGENTS.md" {
                     let directory = format!("目录规则 /{mount}/{path}\n{prefix}{suffix}\n");
-                    if required.len() + directory.len() <= PROJECT_BYTES {
-                        required.push_str(&directory);
-                    }
+                    // Required directory rules use the scoped rule-file read budget.
+                    // Recall preferences use the smaller optional memory budget below.
+                    required.push_str(&directory);
                     push(&directory);
                 }
                 if recall && let Ok(entries) = project_entries(body) {

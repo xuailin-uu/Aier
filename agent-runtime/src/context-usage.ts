@@ -59,7 +59,7 @@ export function contextMessageTokens(message: BaseMessage, format: Configuration
   return media + textBytes / 2;
 }
 
-function textCost(text: string): number {
+export function textCost(text: string): number {
   if (!text) return 0;
   let ascii = 0;
   let nonAscii = 0;
@@ -106,16 +106,16 @@ export function contextUsage(body: Record<string, unknown>, history: BaseMessage
     }
     if (AIMessage.isInstance(message)) {
       for (const call of message.tool_calls ?? []) {
-        if (!call.id || !["read_file", "grep"].includes(call.name)) continue;
+        if (!call.id || !["read_file", "read", "grep", "search"].includes(call.name)) continue;
         const path = call.args.file_path ?? call.args.filePath ?? call.args.path;
         const kind = typeof path === "string" && path.startsWith("/conversation/") ? "chat"
-          : typeof path === "string" && path.startsWith("/memories/") ? "memory" : "files";
+          : typeof path === "string" && (path === "/memory" || path.startsWith("/memory/") || path.startsWith("/memories/")) ? "memory" : "files";
         fileReads.set(call.id, kind);
       }
     }
     const kind = "desktopContextKind" in metadata && metadata.desktopContextKind === "memory" ? "memory"
       : ToolMessage.isInstance(message) && message.status !== "error"
-        ? fileReads.get(message.tool_call_id) ?? (message.name === "read_file" ? "files" : "chat") : "chat";
+        ? fileReads.get(message.tool_call_id) ?? ((message.name === "read_file" || message.name === "read") ? "files" : "chat") : "chat";
     if (typeof message.content === "string") counts[kind] += textCost(message.content);
     else for (const block of message.content) {
       if (isImageBlock(block)) continue;

@@ -7,17 +7,17 @@ use crate::infrastructure::{database::Persistence, protection::TestDataProtector
 use serde_json::json;
 
 #[test]
-fn mcp_agent_selection_rejects_duplicates_invalid_ids_and_excess_connections() {
+fn mcp_agent_selection_distinguishes_capacity_from_duplicates_and_invalid_ids() {
     assert!(validate_agent_plugin_ids(&["first".into(), "second".into()]).is_ok());
     assert!(validate_agent_plugin_ids(&["same".into(), "same".into()]).is_err());
     assert!(validate_agent_plugin_ids(&["first".into(), "second".into(), "third".into()]).is_ok());
-    let ids = (0..MAX_SELECTED_MCP_PLUGINS)
+    let ids = (0..super::MAX_AGENT_CONNECTIONS)
         .map(|index| format!("service-{index}"))
         .collect::<Vec<_>>();
     assert!(validate_agent_plugin_ids(&ids).is_ok());
     let mut too_many = ids;
     too_many.push("excess".into());
-    assert!(validate_agent_plugin_ids(&too_many).is_err());
+    assert!(validate_agent_plugin_ids(&too_many).is_ok());
     assert!(validate_agent_plugin_ids(&["../foreign".into()]).is_err());
 }
 
@@ -87,6 +87,7 @@ impl InstalledFixture {
                     install_kind: McpInstallKind::Mcpb,
                     transport: McpTransportKind::Stdio,
                     install_spec: StoredInstallSpec {
+                        agent_timeouts: Default::default(),
                         schema_version: 1,
                         fields: vec![McpConfigField {
                             id: "marker".into(),
@@ -378,31 +379,10 @@ async fn mcp_agent_windows_live_model_roundtrip() {
         Ok("1"),
         "Live model tests require explicit authorization"
     );
-    let raw = zeroize::Zeroizing::new(
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.env"))
-            .expect("test model configuration"),
-    );
-    let values: std::collections::BTreeMap<_, _> = raw
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            let key = key.trim();
-            ["MODEL", "OPENAI_BASE_URL", "OPENAI_API_KEY"]
-                .contains(&key)
-                .then(|| {
-                    (
-                        key.to_owned(),
-                        zeroize::Zeroizing::new(value.trim().trim_matches(['\'', '"']).to_owned()),
-                    )
-                })
-        })
+    let values: std::collections::BTreeMap<_, _> = ["MODEL", "OPENAI_BASE_URL", "OPENAI_API_KEY"]
+        .into_iter()
+        .map(|name| (name, zeroize::Zeroizing::new(std::env::var(name).expect("isolated live model configuration"))))
         .collect();
-    for key in ["MODEL", "OPENAI_BASE_URL", "OPENAI_API_KEY"] {
-        assert!(
-            values.get(key).is_some_and(|value| !value.is_empty()),
-            "Missing test model configuration"
-        );
-    }
     verify_model_roundtrip(
         values["MODEL"].as_str(),
         values["OPENAI_BASE_URL"].as_str(),
@@ -630,27 +610,11 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         encoded,
         &cancellation,
         receiver,
-        crate::modules::ai::agent::RuntimeLaunch {
-            input_files: Default::default(),
-            grants: Default::default(),
-            ai: None,
-            chat: (&chat, &active),
-            image_model: None,
-            #[cfg(windows)]
-            user_message: "",
-            command_permission: Default::default(),
-            journal: None,
-            skills: None,
-            blocking_slots: fixture.blocking_slots.clone(),
-            project: None,
-            memory: None,
-            mcp_manager: None,
-            mcp_session: Some(&session),
-            prepared: None,
-            security_review: false,
-            plan_mode: false,
-            delegation_web_search: None,
-        },
+        crate::modules::ai::agent::RuntimeLaunch::mcp_fixture(
+            (&chat, &active),
+            fixture.blocking_slots.clone(),
+            &session,
+        ),
         |_| Ok(()),
         |event| {
             if let crate::modules::ai::agent::AgentEvent::Tool { call, .. } = event {

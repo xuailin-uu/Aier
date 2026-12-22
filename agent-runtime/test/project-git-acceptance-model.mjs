@@ -15,7 +15,9 @@ const server = await provider(({ body }) => {
     const user = body.messages.findLast(message => message.role === "user");
     const scenario = cases.find(item => item.prompt === user?.content);
     assert.ok(scenario, "request must match a natural-language fixture");
-    assert.ok(body.tools?.some(tool => tool.function.name === "project_git"));
+    const legacy = body.tools?.some(tool => tool.function.name === "project_git");
+    assert.ok(legacy || body.tools?.some(tool => tool.function.name === "project"
+      && tool.function.parameters.properties.target.enum.includes("git")));
 
     const last = body.messages.findLast(message => message.role === "tool");
     const previous = last ? Number(last.tool_call_id.split("-").at(-1)) : -1;
@@ -25,6 +27,8 @@ const server = await provider(({ body }) => {
       if (step.error) {
         assert.ok(last.content.startsWith(step.error + ":"), last.content);
       } else {
+        assert.ok(last.content.trimStart().startsWith("{"),
+          scenario.id + " " + step.action + " returned " + last.content.split("\n", 1)[0]);
         const output = JSON.parse(last.content);
         for (const [field, expected] of Object.entries(step.result ?? {})) {
           assert.deepEqual(output[field], expected);
@@ -64,7 +68,8 @@ const server = await provider(({ body }) => {
       request.head = version.head;
     }
     return sse("chatCompletions", { calls: [{
-      id: "git-" + next, name: "project_git", args: { request },
+      id: "git-" + next, name: legacy ? "project_git" : "project",
+      args: legacy ? { request } : { op: "call", target: "git", input: { request } },
     }] });
   } catch (error) {
     console.error("Git acceptance model:", error.message);

@@ -4,6 +4,7 @@ import type {
   AiChatMessageStatus,
   AiChatTaskStatus,
 } from "../../lib/ipc/bindings";
+import type { ReasoningSegment } from "./reasoning-stream";
 
 export type AgentToolPresentation =
   | { kind: "tool"; toolName: string }
@@ -32,6 +33,7 @@ export type AgentExecutionStage =
   | ToolStageModel
   | { kind: "operations"; tools: [ToolStageModel, ToolStageModel, ...ToolStageModel[]] }
   | { kind: "text"; content: string }
+  | { kind: "reasoning"; id: string; content: string }
   | { kind: "surface"; item: AgentReplySurface }
   | {
       kind: "current";
@@ -99,10 +101,12 @@ export function buildAgentExecutionLayout(
   status: AiChatMessageStatus,
   taskStatus?: AiChatTaskStatus,
   replySurfaces: readonly AgentReplySurface[] = [],
+  reasoningSegments: readonly ReasoningSegment[] = [],
 ): AgentExecutionLayout {
   const stages: AgentExecutionStage[] = [];
   let contentOffset = 0;
   let surfaceIndex = 0;
+  let reasoningIndex = 0;
 
   const pushTextThrough = (offset: number) => {
     let boundary = Math.min(content.length, Math.max(contentOffset, offset));
@@ -115,8 +119,21 @@ export function buildAgentExecutionLayout(
     contentOffset = boundary;
   };
 
+  const pushReasoningThrough = (toolCount: number, textOffset: number) => {
+    for (
+      let seg = reasoningSegments[reasoningIndex];
+      seg && seg.toolCount <= toolCount && seg.textOffsetUtf16 <= textOffset;
+      seg = reasoningSegments[++reasoningIndex]
+    ) {
+      if (!seg.raw.trim()) continue;
+      pushTextThrough(seg.textOffsetUtf16);
+      stages.push({ kind: "reasoning", id: seg.id, content: seg.raw });
+    }
+  };
+
   const pushSurfacesThrough = (toolCount: number) => {
     for (let surface = replySurfaces[surfaceIndex]; surface && surface.toolCount <= toolCount; surface = replySurfaces[++surfaceIndex]) {
+      pushReasoningThrough(surface.toolCount, surface.textOffsetUtf16);
       pushTextThrough(surface.textOffsetUtf16);
       stages.push({ kind: "surface", item: surface });
     }
@@ -134,14 +151,15 @@ export function buildAgentExecutionLayout(
   }
   for (const [index, call] of calls.entries()) {
     pushSurfacesThrough(index);
+    const offset = call.textOffsetUtf16;
+    const hasOffset = typeof offset === "number" && Number.isSafeInteger(offset);
+    pushReasoningThrough(index, hasOffset ? offset : content.length);
     if (!isVisibleAgentTool(call)) continue;
     const parent = call.parentCallId && delegates.get(call.parentCallId)?.delegation;
     if (parent) {
       parent.tools.push(describeTool(call));
       continue;
     }
-    const offset = call.textOffsetUtf16;
-    const hasOffset = typeof offset === "number" && Number.isSafeInteger(offset);
     pushTextThrough(hasOffset ? offset : contentOffset);
     const tool = delegates.get(call.id) ?? describeTool(call);
     const previous = stages.at(-1);
@@ -157,6 +175,7 @@ export function buildAgentExecutionLayout(
     }
   }
   pushSurfacesThrough(Number.POSITIVE_INFINITY);
+  pushReasoningThrough(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
 
   const trailingText = content.slice(contentOffset);
   // Until completion this is another execution text segment, not a separate
@@ -330,6 +349,18 @@ const delegationRoles = new Map([
   ["context-reader", "上下文子智能体"], ["researcher", "调研子智能体"],
   ["verifier", "复核子智能体"], ["general-purpose", "通用子智能体"],
 ]);
+
+export function isSubagentCall(call: AgentToolCall): boolean {
+  return delegationAssignment(call) !== null;
+}
+
+export function countSubagentCalls(calls: readonly AgentToolCall[]): number {
+  let count = 0;
+  for (const call of calls) {
+    if (isSubagentCall(call)) count += 1;
+  }
+  return count;
+}
 
 function delegationAssignment(call: AgentToolCall) {
   if (call.name !== "task" || !call.id.startsWith("subagent:")) return null;

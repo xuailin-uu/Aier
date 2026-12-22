@@ -228,3 +228,93 @@ test("joined answer reopens as one answer without replaying a tool or inheriting
   assert.equal(server.requests.length, 3);
   assert.ok(server.requests.every(({ body }) => !("max_output_tokens" in body)));
 });
+
+for (const protocol of ["legacy", "concise", "concise-v2"]) {
+  test("resuming a " + protocol + " graph retains its tool wire contract and avoids re-dispatch", async t => {
+    const target = "mcp__fixture__saved";
+    const direct = protocol !== "concise";
+    const backend = journal();
+    const task = randomUUID(), thread = randomUUID();
+    let effects = 0, pid;
+    const server = await provider((_, n) => sse("chatCompletions", n === 1 ? {
+      calls: [{ id: "persisted", name: direct ? target : "mcp",
+        args: direct ? { value: 9 } : { op: "call", id: target, input: { value: 9 } } }],
+    } : { text: "Recovered from receipt." }));
+    t.after(() => server.close());
+    const execute = resume => runSidecar(config(server.url, {
+      mcpTools: [toolDef(target)],
+      toolProtocol: resume ? (protocol === "legacy" ? "concise" : "legacy")
+        : protocol === "concise-v2" ? undefined : protocol,
+      session: { task, thread, resume },
+    }), {
+      onSpawn(child) { pid = child; },
+      expectCrash: !resume,
+      frame(event, context) {
+        if (event.type === "mcpRequest") {
+          effects++;
+          context.write({ mcpResult: { id: event.id, output: "PERSISTED_CORE_RECEIPT", isError: false } });
+          return;
+        }
+        if (!resume && event.stage === "model" && event.outcome === "started" && event.step === 2) {
+          process.kill(pid, "SIGKILL");
+          return;
+        }
+        backend.storage(event, context);
+      },
+    });
+    await execute(false);
+    const recovered = await execute(true);
+    assert.equal(recovered.frames.at(-1).type, "done");
+    assert.equal(effects, 1);
+    const { body } = server.requests.at(-1);
+    const alias = direct ? target : "mcp";
+    assert.equal(body.messages.find(m => m.tool_call_id === "persisted").content, "PERSISTED_CORE_RECEIPT");
+    assert.equal(body.messages.find(m => m.tool_calls?.some(call => call.id === "persisted")).tool_calls[0].function.name, alias);
+    assert.ok(body.tools.some(t => t.function.name === alias));
+    assert.equal(body.tools.some(t => t.function.name === target), direct);
+  });
+}
+
+for (const [format, model, parameters, readLimit] of [
+  ["anthropicMessages", "claude-opus-4-6", {}, body => body.max_tokens],
+  ["gemini", "gemini-fixture", { generationConfig: { maxOutputTokens: 177, thinkingConfig: { includeThoughts: false } },
+    temperature: 0 }, body => body.generationConfig.maxOutputTokens],
+]) {
+  test("resume preserves the actual wire generation limit in " + format, async t => {
+    const name = "mcp__fixture__saved";
+    const server = await provider(async (_, n) => {
+      if (n === 2) await new Promise(resolve => setTimeout(resolve, 2000).unref());
+      if (format === "anthropicMessages") return sse(format, n === 1
+        ? { calls: [{ name, id: "saved", args: { value: 1 } }] } : { text: "resumed" });
+      const part = n === 1 ? { functionCall: { name, args: { value: 1 } }, thoughtSignature: "fixture" } : { text: "resumed" };
+      return { data: "data: " + JSON.stringify({ candidates: [{ content: { parts: [part] }, finishReason: "STOP" }] }) + "\n\n" };
+    });
+    t.after(() => server.close());
+    const { storage } = journal();
+    const session = { thread: randomUUID(), task: randomUUID(), resume: false };
+    const payload = config(server.url, { format, model, contextLimit: 128000, parameters,
+      mcpTools: [toolDef(name)], modelTimeoutMs: 1200, session });
+    let dispatches = 0;
+    const frame = (event, ctx) => {
+      if (event.type === "mcpRequest") {
+        dispatches++;
+        ctx.write({ mcpResult: { id: event.id, isError: false, output: "saved evidence" } });
+      }
+      storage(event, ctx);
+    };
+    const stopped = await runSidecar(payload, { frame });
+    assert.equal(stopped.frames.at(-1)?.code, "ai.agent_model_timeout");
+    const recovered = await runSidecar({ ...payload, session: { ...session, resume: true } }, { frame });
+    assert.equal(recovered.text, "resumed");
+    assert.equal(recovered.frames.at(-1)?.type, "done");
+    assert.equal(dispatches, 1);
+    assert.equal(server.requests.length, 3);
+    for (const { body } of server.requests) {
+      assert.equal(readLimit(body), format === "gemini" ? 177 : 16384);
+      if (format === "gemini") {
+        assert.equal(body.generationConfig.temperature, 0);
+        assert.equal(body.generationConfig.thinkingConfig.includeThoughts, false);
+      }
+    }
+  });
+}

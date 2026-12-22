@@ -7,7 +7,6 @@ use crate::{
     app::AppState,
     error::{AppErrorDto, AppResult},
     modules::{
-        ai::domain::AiProviderIdRequest,
         api_collections::configuration::{CollectionAuthType, CollectionSecretPurpose},
         translation::domain::{TranslationCredentialField, TranslationProviderKind},
         vector_databases::domain::VectorDatabaseEngine,
@@ -25,6 +24,8 @@ use crate::{
 pub enum CredentialField {
     Provider {
         provider_id: String,
+        #[serde(default)]
+        api_key_id: Option<String>,
     },
     Vector {
         engine: VectorDatabaseEngine,
@@ -111,9 +112,12 @@ impl CredentialField {
             return Ok("••••••".into());
         }
         let value = match self {
-            Self::Provider { provider_id } => state
+            Self::Provider {
+                provider_id,
+                api_key_id,
+            } => state
                 .ai
-                .reveal_provider_api_key(AiProviderIdRequest { provider_id })
+                .reveal_provider_api_key_for(&provider_id, api_key_id.as_deref())
                 .await?
                 .api_key
                 .clone(),

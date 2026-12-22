@@ -18,14 +18,20 @@ async function run(t, format, replies, overrides = {}, onFrame) {
   const server = await provider((_request, index) => replies[index - 1]
     ? sse(format, replies[index - 1]) : { status: 400, data: "{}" });
   t.after(() => server.close());
+  const resultReports = new Map();
   const counts = { model: 0, tool: 0 };
   const result = await runSidecar(config(server.url, {
     format, session: { thread: randomUUID(), task: source, resume: false }, ...overrides,
   }), { frame(event, { write }) {
     onFrame?.(event, write);
+    if (event.type === "tool" && event.call.name === "task" && event.call.status === "completed") {
+      resultReports.set(event.call.id, event.call.output);
+    }
     if (event.type !== "storage") return;
     const r = event.request;
-    const value = r.op === "admit" ? ++counts[r.kind] : r.op === "readEvidence" ? { text: "PRIVATE_RECEIPT" } : null;
+    const saved = resultReports.get(r.call);
+    const value = r.op === "admit" ? ++counts[r.kind] : r.op === "readEvidence" ? { text: "PRIVATE_RECEIPT" }
+      : r.op === "putEvidence" && saved ? Array.from(saved).slice(0, 512).join("") : null;
     write({ storageResult: { id: event.id, value } });
   } });
   return { ...result, requests: server.requests.map(request => request.body), counts };
@@ -37,7 +43,7 @@ for (const format of ["responses", "anthropicMessages"]) {
     const result = await run(t, format, [
       { calls: [delegate] },
       { calls: [{ id: "call_inner", name: "read_evidence", args: { source, call: "file", offset: 0 } }] },
-      { text: "😀".repeat(700) },
+      { text: "😀".repeat(3200) },
       { text: "done" },
     ], parameters ? { parameters } : {});
     assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-3)));
@@ -47,8 +53,7 @@ for (const format of ["responses", "anthropicMessages"]) {
     assert.deepEqual(completed.map(frame => frame.call.name), ["read_evidence", "task"]);
     assert.match(completed[0].call.id, /^context-reader:[0-9a-f-]{36}$/);
     const report = completed[1].call.output;
-    assert.equal(Array.from(report).length, 500);
-    assert.ok(report.endsWith("[report truncated]"));
+    assert.equal(Array.from(report).length, 3200);
     const child = result.requests[2], parent = result.requests[3];
     if (format === "responses") {
       assert.ok(child.input.some(item => item.type === "function_call_output" && item.call_id === "call_inner"));
@@ -62,9 +67,25 @@ for (const format of ["responses", "anthropicMessages"]) {
     }
     assert.match(JSON.stringify(child), /PRIVATE_RECEIPT/);
     assert.doesNotMatch(JSON.stringify(parent), /PRIVATE_RECEIPT|call_inner/);
-    assert.ok(JSON.stringify(parent).includes(report));
+    assert.ok(!JSON.stringify(parent).includes(report));
+    assert.match(JSON.stringify(parent), /read_evidence/);
   });
 }
+
+test("research delegation runs beyond the old 360 graph steps", async t => {
+  const readCount = 186;
+  const reads = Array.from({ length: readCount }, (_, index) => ({
+    calls: [{ id: "long-read-" + index, name: "read_evidence",
+      args: { source, call: "receipt-" + index, offset: 0 } }],
+  }));
+  const researcher = { ...delegate, args: { ...delegate.args, subagent_type: "researcher" } };
+  const result = await run(t, "chatCompletions", [
+    { calls: [researcher] }, ...reads, { text: "Research receipts complete." }, { text: "done" },
+  ], { contextLimit: 128000 });
+  assert.equal(result.text, "done", JSON.stringify(result.frames.slice(-4)));
+  assert.equal(result.frames.filter(frame => frame.type === "tool" &&
+    frame.call.name === "read_evidence" && frame.call.status === "completed").length, readCount);
+});
 
 test("context-reader completes long investigations past the previous graph step limit", async t => {
   const reads = Array.from({ length: 20 }, (_, index) => ({
@@ -108,7 +129,7 @@ test("a repeated listing cannot interrupt a fresh file read in the same verifier
   assert.match(JSON.stringify(result.requests[5].messages), /Verified the lockfile/);
 });
 
-test("a child that cannot find new evidence after re-planning returns a local failure to the parent", async t => {
+test("a child that cannot find new evidence after re-planning returns a verified report to the parent", async t => {
   const read = id => ({ id, name: "read_evidence", args: { source, call: "file", offset: 0 } });
   const result = await run(t, "chatCompletions", [
     { calls: [delegate] },
@@ -116,18 +137,19 @@ test("a child that cannot find new evidence after re-planning returns a local fa
     { calls: [read("second")] },
     { calls: [read("third")] },
     { calls: [read("fourth")] },
+    { text: "Checked remaining sources." },
     { text: "Continued with the available evidence." },
-  ]);
+  ], { runtimeParameters: { STALLED_READ_ROUNDS: 3 } });
   assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-4)));
   assert.equal(result.text, "Continued with the available evidence.");
-  assert.deepEqual(result.counts, { model: 6, tool: 5 });
+  assert.deepEqual(result.counts, { model: 7, tool: 5 });
   assert.match(JSON.stringify(result.requests[4].messages), /produced no new evidence/);
-  assert.match(JSON.stringify(result.requests[5].messages), /Subagent failed: ai.agent_no_new_evidence/);
-  assert.ok(!JSON.stringify(result.requests[5].messages).includes("PRIVATE_RECEIPT"));
+  assert.match(JSON.stringify(result.requests[6].messages), /Checked remaining sources/);
+  assert.ok(!JSON.stringify(result.requests[6].messages).includes("PRIVATE_RECEIPT"));
   const tools = result.frames.filter(frame => frame.type === "tool").map(frame => frame.call);
   assert.equal(tools.filter(call => call.name === "read_evidence" && call.status === "completed").length, 4);
-  assert.match(tools.find(call => call.name === "task" && call.status === "failed")?.output,
-    /Subagent failed: ai.agent_no_new_evidence/);
+  assert.match(tools.find(call => call.name === "task" && call.status === "completed")?.output,
+    /Checked remaining sources/);
 });
 
 test("a child may list its default workspace with the root shortcut", async t => {
@@ -146,10 +168,10 @@ test("a child may list its default workspace with the root shortcut", async t =>
 
 test("rejects provider IDs in the host's private reader receipt namespace", async t => {
   const invalid = { calls: [{ ...delegate, id: "context-reader:" + randomUUID() }] };
-  const result = await run(t, "chatCompletions", [invalid, invalid, invalid]);
+  const result = await run(t, "chatCompletions", Array(14).fill(invalid));
   assert.deepEqual(result.frames.at(-1), { type: "error", code: "ai.agent_tool_arguments_invalid" });
   assert.equal(result.counts.tool, 0);
-  assert.equal(result.requests.length, 3);
+  assert.equal(result.requests.length, 14);
 });
 
 test("delegation stays registered when MCP tools fill the remaining slots", async t => {
@@ -164,7 +186,8 @@ test("delegation stays registered when MCP tools fill the remaining slots", asyn
     assert.ok(names.includes("render_ui"));
     assert.ok(names.includes("background_task") && names.includes("read_batch"));
     assert.equal(names.includes("selected_mcp"), count > 14);
-    const direct = definitions.slice(0, count > 14 ? 13 : count).map(definition => definition.name);
+    assert.equal(names.includes("lookup_mcp"), count > 14);
+    const direct = definitions.slice(0, count > 14 ? 12 : count).map(definition => definition.name);
     assert.deepEqual(names.filter(name => name.startsWith("mcp__")).sort(), direct);
   }
 });
@@ -190,7 +213,7 @@ test("explicit 使用多智能体 runs independent child graphs even with a full
         }
         assert.equal(names.length, 32);
         assert.ok(names.includes("task") && names.includes("selected_mcp"));
-        assert.match(body.tools.find(item => item.function.name === "selected_mcp").function.description, /mcp__read_30/);
+        assert.match(body.tools.find(item => item.function.name === "selected_mcp").function.description, /lookup_mcp/);
         const input = JSON.stringify(body.messages);
         assert.match(input, /Research report/);
         assert.match(input, /Verification report/);
@@ -386,7 +409,7 @@ for (const invalid of ["json", "scope", "tool", "size", "id"]) for (const correc
     assert.equal(text, "Integrated verified evidence.");
     assert.equal(searched, corrects ? 1 : 0);
     assert.equal(parentQueries, useParentMcp ? 1 : 0);
-    assert.equal(attempts, corrects ? 3 : 2);
+    assert.equal(attempts, corrects ? 3 : 7);
     assert.ok(!frames.some(frame => frame.type === "tool" && frame.call.arguments.includes("DO_NOT_REPLAY")));
     const receipts = frames.filter(frame => frame.type === "tool" && frame.call.name === "task" && frame.call.status !== "running")
       .map(frame => [JSON.parse(frame.call.arguments).subagent_type, frame.call.status]).sort();
@@ -422,11 +445,14 @@ test("per-assignment routing uses the configured provider, protocol, budget and 
 
 test("routing distinguishes role, effort and workload and leaves unconfigured tiers on the main model", async t => {
   const { delegationTier } = await import("../dist/test-modules/context-reader.js");
+  const { runtimeParameters } = await import("../dist/test-modules/protocol.js");
   assert.equal(delegationTier("context-reader", "读取一个文件"), "light");
   assert.equal(delegationTier("researcher", "比较两个来源"), "standard");
   assert.equal(delegationTier("context-reader", "分析死锁根因"), "advanced");
   assert.equal(delegationTier("verifier", "验证所有模块"), "advanced");
-  assert.equal(delegationTier("context-reader", "查".repeat(1800)), "advanced");
+  assert.equal(delegationTier("context-reader", "查".repeat(1800)), "light");
+  const explicit = runtimeParameters.parse({ ADVANCED_TASK_CHARS: 1600 });
+  assert.equal(delegationTier("context-reader", "查".repeat(1800), explicit), "advanced");
   const result = await run(t, "chatCompletions", [
     { calls: [delegate] }, { text: "main at work" }, { text: "done" },
   ], { delegationModels: {} });
@@ -482,7 +508,9 @@ test("runtime preferences disable delegation and cap the next run even for an ex
   assert.equal(result.text, "single report");
   assert.deepEqual(result.requests[0].tools.map(tool => tool.function.name), ["task"]);
   assert.ok(!result.requests.at(-1).tools.some(tool => tool.function.name === "task"));
-  assert.equal(result.frames.find(f => f.call?.name === "task" && f.call.status === "completed").call.output.length, 87);
+  assert.equal(result.frames.find(f => f.call?.name === "task" && f.call.status === "completed").call.output.length, 500);
+  assert.match(JSON.stringify(result.requests.at(-1)), /read_evidence/);
+  assert.ok(!JSON.stringify(result.requests.at(-1)).includes("一".repeat(88)));
 });
 
 test("a serial delegation preference queues two independent assignments", async t => {
@@ -578,4 +606,55 @@ test("child may spend longer than one model deadline waiting for a tool", async 
   });
   const report = result.frames.find(f => f.call?.name === "task" && f.call.status === "completed");
   assert.equal(report?.call.output, "child completed after waiting");
+});
+
+test("Gemini oversized page hints preserve the requested end and use host-sized pages", async t => {
+  const limits = [100000,65536,100000,50000,65536,100000];
+  const result = await run(t, "anthropicMessages", [
+    ...limits.map((limit,i) => ({calls:[{name:"read_evidence",id:"read-"+i,
+      args:{source,call:"file-"+i,offset:0,limit,target:{kind:"end"}}}]})), {text:"done"},
+  ], {}, undefined);
+  const reads = result.frames.filter(f => f.type === "storage" && f.request.op === "readEvidence");
+  assert.equal(reads.length, limits.length);
+  for (const {request} of reads) {
+    assert.equal(request.limit,2048);
+    assert.deepEqual(request.target,{kind:"end"});
+  }
+  assert.match(result.requests[0].tools.find(t => t.name==="read_evidence").description,/4\.\.2048/);
+  assert.equal(result.frames.at(-1).type,"done");
+});
+
+test("invalid evidence offsets never reach Rust and a valid sibling can finish", async t => {
+  const read = (id,offset,limit) => ({id,name:"read_evidence",args:{source,call:"file",offset,limit}});
+  const result = await run(t,"chatCompletions",[
+    {calls:[read("overflow",2**32,4),read("negative",-1,2048),read("zero",0,0),read("ok",0,4)]},
+    {text:"done"},
+  ]);
+  assert.equal(result.counts.tool,1);
+  assert.equal(result.frames.at(-1).type,"done");
+  const replies=result.requests[1].messages.filter(m=>m.role==="tool");
+  assert.equal(replies.length,4);
+  assert.match(replies.find(m=>m.tool_call_id==="overflow").content,/offset.*4294967295/);
+  assert.match(replies.find(m=>m.tool_call_id==="zero").content,/limit.*4/);
+  assert.match(replies.find(m=>m.tool_call_id==="ok").content,/PRIVATE_RECEIPT/);
+});
+
+test("child argument repair exhaustion remains local and permits independent evidence",async t=>{
+  const bad = id=>({calls:[{id,name:"read_evidence",args:{source,call:"file",offset:0,limit:-1}}]});
+  const result=await run(t,"chatCompletions",[
+    {calls:[delegate]},...Array.from({length:7},(_,i)=>bad("bad"+i)),
+    {calls:[{id:"correct",name:"read_evidence",args:{source,call:"file",offset:0,limit:2048}}]},
+    {text:"Read verified."},{text:"done"},
+  ]);
+  assert.equal(result.text,"done");
+  assert.match(JSON.stringify(result.requests[8].messages),/Not dispatched/);
+  assert.equal(result.counts.tool,2);
+});
+
+test("the page budget stays distinct from a logical target or next page",async()=>{
+  const {evidenceArgs}=await import("../dist/test-modules/tools.js");
+  for(const limit of [4,2048,undefined,100000,0,-1,2.5,"2048",null]){
+    const args={source,call:"file",offset:10,limit};
+    assert.deepEqual(evidenceArgs(args),{...args,limit:limit===undefined||limit===100000?2048:limit});
+  }
 });

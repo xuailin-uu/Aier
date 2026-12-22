@@ -1,4 +1,4 @@
-use super::{AiService, memory::*};
+use super::{AiService, memory::*, memory_files::MemoryFiles};
 use crate::{
     error::{AppErrorDto, AppResult},
     infrastructure::ai_memory_repository::Memories,
@@ -19,7 +19,13 @@ pub(super) struct MemoryWorker {
     handle: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 impl MemoryWorker {
-    pub fn start(&self, pool: SqlitePool, ai: Arc<AiService>, tasks: TaskRegistry) {
+    pub fn start(
+        &self,
+        pool: SqlitePool,
+        ai: Arc<AiService>,
+        tasks: TaskRegistry,
+        files: MemoryFiles,
+    ) {
         let mut handle = self.handle.lock();
         if handle.is_some() || self.shutdown.is_cancelled() {
             return;
@@ -30,18 +36,22 @@ impl MemoryWorker {
         let stop = self.shutdown.clone();
         let registration = tasks.register("ai-memory", "memory-session");
         tasks.set_state(&registration.id, TaskState::Running);
+        files.begin_loading();
         *handle = Some(tauri::async_runtime::spawn(async move {
             let repo = Memories(&pool);
-            let mut next_sweep = tokio::time::Instant::now();
+            if let Err(error) = repo.refresh_files(&files, false).await {
+                tracing::warn!(code=%error.code, "memory file startup deferred");
+            }
+            files.end_loading();
             loop {
                 if stop.is_cancelled() || registration.cancellation.is_cancelled() {
                     break;
                 }
-                if tokio::time::Instant::now() >= next_sweep {
-                    if repo.sweep(chrono::Utc::now().timestamp()).await.is_err() {
-                        tracing::warn!("memory cleanup deferred")
-                    }
-                    next_sweep = tokio::time::Instant::now() + Duration::from_secs(3600);
+                if let Err(error) = repo.refresh_files(&files, false).await {
+                    tracing::warn!(code=%error.code, "memory file refresh deferred");
+                }
+                if let Err(error) = repo.withdraw_files(&files).await {
+                    tracing::warn!(code=%error.code, "memory source withdrawal deferred");
                 }
                 let sleep = match repo.claim().await {
                     Ok(Some(job)) => {
@@ -51,7 +61,7 @@ impl MemoryWorker {
                             biased;
                             _=registration.cancellation.cancelled()=>None,
                             _=cancel.cancelled()=>None,
-                            result=judge(&ai,&repo,&job,&cancel)=>Some(result)
+                            result=judge(&ai,&repo,&files,&job,&cancel)=>Some(result)
                         };
                         *current.lock() = None;
                         match result {
@@ -67,35 +77,12 @@ impl MemoryWorker {
                         done.notify_waiters();
                         continue;
                     }
-                    Ok(None) => {
-                        if let Ok(Some(review)) = repo.review().await {
-                            let cancel = stop.child_token();
-                            *current.lock() = Some(cancel.clone());
-                            let output = if review.prompt.is_empty() {
-                                String::new()
-                            } else {
-                                tokio::select! {
-                                    _=registration.cancellation.cancelled()=>String::new(),
-                                    _=cancel.cancelled()=>String::new(),
-                                    result=tokio::time::timeout(Duration::from_secs(30),ai.judge_memory(&review.model,&review.provider,&review.prompt,&cancel))=>{
-                                        if let Ok(Ok(r))=result{
-                                            let _=repo.record_cost(r.usage.input_tokens.unwrap_or_default(),r.usage.output_tokens.unwrap_or_default()).await;
-                                            r.text
-                                        }else{String::new()}
-                                    }
-                                }
-                            };
-                            *current.lock() = None;
-                            let _ = repo.finish_review(&review, &output).await;
-                            continue;
-                        }
-                        repo.next_delay().await.unwrap_or(Some(30)).unwrap_or(3600)
-                    }
+                    Ok(None) => repo.next_delay().await.unwrap_or(Some(30)).unwrap_or(3600),
                     Err(_) => 30,
                 };
                 tokio::select! {
                     _=wake.notified()=>{},
-                    _=tokio::time::sleep_until(next_sweep.min(tokio::time::Instant::now()+Duration::from_secs(sleep)))=>{},
+                    _=tokio::time::sleep(Duration::from_secs(sleep))=>{},
                     _=stop.cancelled()=>break,
                     _=registration.cancellation.cancelled()=>break,
                 }
@@ -144,15 +131,17 @@ impl Drop for MemoryWorker {
 async fn judge(
     ai: &AiService,
     repo: &Memories<'_>,
+    files: &MemoryFiles,
     j: &Job,
     cancel: &CancellationToken,
 ) -> AppResult<()> {
     if j.content.trim().is_empty() || sensitive(&j.content) || prohibited(&j.content) {
         return repo
-            .commit(
+            .file_commit(
+                files,
                 j,
-                &[],
-                &Judgment {
+                vec![],
+                Judgment {
                     items: vec![],
                     ignore: Some("private".into()),
                 },
@@ -177,7 +166,7 @@ async fn judge(
     } else {
         &j.previous
     };
-    let mut peers = repo.related(&j.scope, text, true).await?;
+    let mut peers = files.peers(&j.scope, text);
     let mut input = prompt(text, previous, &peers, !j.scope.is_empty());
     while input.len() > 9000 && !peers.is_empty() {
         peers.pop();
@@ -202,5 +191,5 @@ async fn judge(
         .trim();
     let judgment: Judgment = serde_json::from_str(output).map_err(|_| invalid())?;
     judgment.validate(text, &peers)?;
-    repo.commit(j, &peers, &judgment, next).await
+    repo.file_commit(files, j, peers, judgment, next).await
 }

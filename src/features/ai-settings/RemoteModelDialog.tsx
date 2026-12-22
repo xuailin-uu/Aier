@@ -19,10 +19,16 @@ export function RemoteModelDialog({
   onRemove,
   onGoToPool,
 }: {
-  catalog: { provider: AiProvider; models: RemoteAiModel[]; truncated: boolean };
+  catalog: {
+    provider: AiProvider;
+    apiKeyId?: string | null;
+    apiKeyLabel?: string | null;
+    models: RemoteAiModel[];
+    truncated: boolean;
+  };
   configuredModels: readonly AiModel[];
   onOpenChange: (open: boolean) => void;
-  onAdd: (providerId: string, modelId: string) => Promise<AiModel>;
+  onAdd: (providerId: string, modelId: string, apiKeyId?: string | null) => Promise<AiModel>;
   onRemove: (modelId: string) => Promise<void>;
   onGoToPool?: () => void;
 }) {
@@ -57,7 +63,7 @@ export function RemoteModelDialog({
     setPendingModelId(modelId);
     setActionError(null);
     try {
-      const created = await onAdd(catalog.provider.id, modelId);
+      const created = await onAdd(catalog.provider.id, modelId, catalog.apiKeyId ?? null);
       setOptimisticRemoved((current) => {
         const next = new Set(current);
         next.delete(modelId);
@@ -104,6 +110,7 @@ export function RemoteModelDialog({
               </Dialog.Title>
               <Dialog.Description>
                 {catalog.provider.oauthService === "openrouter" ? "已按 OpenRouter 账号偏好和策略筛选。" : ""}
+                {catalog.apiKeyLabel ? `当前使用 API Key：${catalog.apiKeyLabel}。添加的模型将自动绑定到该 Key。` : ""}
                 共 {catalog.models.length} 个模型，仅在本窗口临时展示。
                 {catalog.truncated ? " 结果已按上限截断。" : ""}
                 添加时先按文本模型进入模型池，可在模型池继续配置与测试。
@@ -144,6 +151,11 @@ export function RemoteModelDialog({
                       <AiIconName icon={configured?.icon ?? catalog.provider.icon} kind="model">
                         <code title={remote.id}>{remoteModelLabel(remote.id, catalog.provider.modelPrefix)}</code>
                       </AiIconName>
+                      {configured && (catalog.provider.apiKeys?.length ?? 0) > 1 && configured.apiKeyLabel && (
+                        <span className="settings-entry__status" title={`当前绑定：${configured.apiKeyLabel}`}>
+                          {configured.apiKeyLabel}
+                        </span>
+                      )}
                       {configured ? (
                         <Button
                           className="settings-action settings-action--delete remote-model-row__added"

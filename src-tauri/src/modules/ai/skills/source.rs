@@ -1,5 +1,5 @@
 use super::{
-    registry::{collect, failure, plain_dir, read, safe_under},
+    registry::{collect, failure, open, plain_dir, safe_under},
     valid_source,
 };
 use crate::error::{AppResult, ResultExt};
@@ -7,8 +7,6 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
-
-const MAX_SOURCE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) enum InstallSource {
@@ -124,11 +122,11 @@ impl InstallSource {
             Ok((package, false))
         } else {
             let package = staging.join("input-file");
-            let bytes = read(path, MAX_SOURCE_BYTES).app_error(
-                "ai.skill_source_invalid",
-                "Skill 文件不可读、包含重解析点或超过 10 MiB",
-            )?;
-            fs::write(&package, bytes)
+            let mut source = open(path)
+                .app_error("ai.skill_source_invalid", "Skill 文件不可读或包含重解析点")?;
+            let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&package)
+                .app_error("ai.skill_io_failed", "无法新建本地 Skill 暂存文件")?;
+            std::io::copy(&mut source, &mut output)
                 .app_error("ai.skill_io_failed", "无法暂存本地 Skill 文件")?;
             Ok((package, true))
         }

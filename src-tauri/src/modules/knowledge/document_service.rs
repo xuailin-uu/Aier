@@ -1485,6 +1485,7 @@ mod pipeline_tests {
             .models
             .create_model(AiModelInput {
                 provider_id: &provider.id,
+                api_key_id: None,
                 model_id: "embedding-test",
                 display_name: "Embedding",
                 icon: None,

@@ -23,7 +23,7 @@ def main():
     run = worker.run
     worker.GH = "/usr/bin/false"
 
-    def transport(argv, root, deadline, env=worker.ENV):
+    def transport(argv, root, deadline, env=worker.ENV, page_offset=None):
         if Path(root).resolve().parent != remote.parent:
             raise worker.Rejected("path_unavailable")
         if argv[0] == worker.GH:
@@ -36,7 +36,7 @@ def main():
             argv = [str(remote) if part == URL else
                     "protocol.file.allow=always" if part == "protocol.https.allow=always" else part
                     for part in argv]
-        return run(argv, root, deadline, env)
+        return run(argv, root, deadline, env, page_offset)
 
     worker.run = transport
     try:

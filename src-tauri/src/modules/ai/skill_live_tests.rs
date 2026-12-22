@@ -251,6 +251,7 @@ async fn live_instagram_screenshot_reaches_model_and_preview() {
     config.capabilities.supports_vision = true;
     ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
         id: model.id.clone(),
+        api_key_id: None,
         provider_id: model.provider_id,
         model_id: model.model_id,
         display_name: model.display_name,

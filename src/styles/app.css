@@ -10584,7 +10584,21 @@ button.settings-action.settings-action--primary.el-button {
 .ai-chat-agent-thinking__text { min-width:0; padding:var(--space-1) 0; color:var(--agent-thought-foreground); font-size:var(--text-sm); }
 .ai-chat-agent-thinking__text .ai-element-message__response { --text-color:var(--agent-thought-foreground); color:var(--agent-thought-foreground); }
 .ai-chat-agent-thinking__text .ai-element-message__response :where(h1,h2,h3,h4,h5,h6) { color:inherit; }
-.ai-chat-agent-current-stage[data-status="thinking"] { --agent-thought-foreground:var(--muted-foreground); color:var(--muted-foreground); }
+.ai-chat-agent-current-stage[data-status="thinking"] { --agent-thought-foreground:var(--agent-thinking-foreground); color:var(--agent-thinking-foreground); }
+.ai-chat-agent-current-stage[data-status="thinking"] .ai-chat-thinking { min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+.ai-chat-reasoning__trigger[data-marquee="true"] { width:100%; max-width:100%; flex-wrap:nowrap; }
+.ai-chat-reasoning-marquee { flex:1 1 auto; min-width:0; overflow:hidden; white-space:nowrap; color:var(--agent-thinking-foreground); }
+.ai-chat-reasoning-marquee__track { display:inline-block; white-space:nowrap; transform:translateX(var(--ai-chat-reasoning-marquee-shift, 0px)); }
+@media (prefers-reduced-motion: no-preference) {
+  .ai-chat-reasoning-marquee[data-overflow="true"] .ai-chat-reasoning-marquee__track {
+    transition:transform 90ms linear;
+    will-change:transform;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-chat-reasoning-marquee__track { transition:none; }
+}
+@media (prefers-reduced-motion: reduce) { .ai-chat-agent-current-stage[data-status="thinking"] .ai-element-shimmer { color:var(--agent-thinking-foreground); background-image:none; } }
 .ai-chat-agent-thinking .ai-element-shimmer { color:transparent; background-image:var(--ai-shimmer-gradient),linear-gradient(var(--agent-thought-foreground),var(--agent-thought-foreground)); }
 @media (prefers-reduced-motion: reduce) { .ai-chat-agent-thinking .ai-element-shimmer { color:var(--agent-thought-foreground); background-image:none; } }
 .ai-chat-agent-current-stage,.ai-chat-agent-tool__trigger { display:flex; width:100%; min-width:0; align-items:center; gap:var(--space-2); padding:var(--space-1) 0; border:0; border-radius:var(--radius-xs); color:var(--muted-foreground); background:transparent; font:inherit; font-size:var(--text-sm); text-align:left; }

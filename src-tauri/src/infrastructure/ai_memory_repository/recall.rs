@@ -1,14 +1,18 @@
 use super::*;
 use crate::modules::ai::chat::{AiChatRole, prediction::PredictionTurn};
+#[cfg(test)]
 use serde::Serialize;
+#[cfg(test)]
 use std::collections::HashSet;
 
+#[cfg(test)]
 #[derive(Default, Serialize)]
 pub(crate) struct Projection {
     pub text: String,
     pub versions: Vec<String>,
 }
 
+#[cfg(test)]
 fn terms(input: &str) -> HashSet<String> {
     let mut words = HashSet::new();
     let mut last = None;
@@ -42,6 +46,7 @@ fn terms(input: &str) -> HashSet<String> {
     }
     words
 }
+#[cfg(test)]
 async fn revocation_pending(conn: &mut SqliteConnection, key: &str) -> AppResult<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM ai_memory_events e JOIN ai_chat_messages m ON m.id=e.source
@@ -98,6 +103,7 @@ impl Memories<'_> {
     }
 
     // A suggestion is not an Agent turn. Never change delivery/usage records.
+    #[cfg(test)]
     pub async fn prediction_preferences(
         &self,
         thread: Option<&str>,
@@ -133,6 +139,7 @@ impl Memories<'_> {
         Ok(preferences)
     }
 
+    #[cfg(test)]
     pub async fn related(
         &self,
         scope: &str,
@@ -186,10 +193,12 @@ impl Memories<'_> {
         Ok(ranked.into_iter().take(12).map(|(_, c)| c).collect())
     }
 
+    #[cfg(test)]
     pub async fn project(&self, thread: &str, reply: &str, legacy: &str) -> AppResult<Projection> {
         self.project_with_rules(thread, reply, legacy, "").await
     }
 
+    #[cfg(test)]
     pub async fn project_with_rules(
         &self,
         thread: &str,
@@ -247,10 +256,12 @@ impl Memories<'_> {
         }
         Ok(view)
     }
+    #[cfg(test)]
     pub async fn usage(&self, reply: &str, versions: &[String], state: &str) -> AppResult<()> {
         self.usage_with_evidence(reply, versions, state, None).await
     }
 
+    #[cfg(test)]
     pub(super) async fn usage_with_evidence(
         &self,
         reply: &str,
@@ -289,6 +300,7 @@ impl Memories<'_> {
         tx.commit().await.map_err(db)
     }
 
+    #[cfg(test)]
     pub async fn sweep(&self, t: i64) -> AppResult<()> {
         let day = 86400;
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;

@@ -315,3 +315,26 @@ test("two independent reads overlap, replies may reverse, and a write fences the
   assert.ok(events.indexOf("barrier:running") > Math.max(events.indexOf("first:completed"), events.indexOf("second:completed")));
   assert.ok(events.indexOf("last:running") > events.indexOf("barrier:completed"));
 });
+
+test("project_edit refresh and resolve bind a single reviewed version without running a command", async () => {
+  const requests = [];
+  const backend = new DesktopSandbox({
+    async callSandbox(name, id, args) {
+      assert.equal(name, "project_edit");
+      requests.push(JSON.parse(JSON.stringify(args)));
+      return { output: JSON.stringify({ version: "reviewed", current: "/work/current-reviewed" }), isError: false };
+    },
+  }, true);
+  const edit = backend.projectEditTool();
+  const path = "/project/src/a.ts";
+  const run = args => backend.withCall({ id: args.action, name: "project_edit" }, () => edit.invoke(args));
+  const { result } = await run({ action: "refresh", path });
+  await run({ action: "resolve", path, version: JSON.parse(result).version });
+  await assert.rejects(run({ action: "resolve", path }));
+  await assert.rejects(run({ action: "refresh", path, command: "true" }));
+  await assert.rejects(run({ action: "verify", path, command: "true" }));
+  assert.deepEqual(requests, [
+    { operation: "refreshEdit", path },
+    { operation: "refreshEdit", path, version: "reviewed" },
+  ]);
+});

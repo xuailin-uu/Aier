@@ -26,10 +26,11 @@ use tauri_specta::{Builder, collect_commands, collect_events};
 use app::AppState;
 use commands::ai::{
     authorize_ai_provider, available_ai_oauth_services, cancel_ai_provider_oauth, create_ai_model,
-    create_ai_provider, delete_ai_model, delete_ai_provider, fetch_ai_provider_models,
+    create_ai_provider, create_ai_provider_api_key, delete_ai_model, delete_ai_provider,
+    delete_ai_provider_api_key, fetch_ai_provider_models,
     get_ai_general_settings, list_ai_models, list_ai_providers, preview_delete_ai_provider,
-    reorder_ai_models, reveal_ai_provider_api_key, test_ai_model, update_ai_general_settings,
-    update_ai_model, update_ai_provider,
+    probe_ai_agent_toolchain, probe_ai_provider, reorder_ai_models, reveal_ai_provider_api_key, test_ai_model,
+    update_ai_general_settings, update_ai_model, update_ai_provider, update_ai_provider_api_key,
 };
 use commands::ai_chat::{
     append_ai_chat_message, available_ai_reply_files, cancel_ai_chat_task,
@@ -41,7 +42,7 @@ use commands::ai_chat::{
     list_ai_generated_images, list_ai_installed_skills, list_ai_memories, list_ai_project_files,
     list_ai_schedules, list_ai_settings_skills, move_ai_chat_conversation, open_ai_message_file,
     open_ai_message_link, pick_ai_agent_scope, pick_ai_project_parent, predict_ai_message,
-    prepare_ai_chat_project, preview_ai_message_link, read_ai_agent_artifact_bytes,
+    prepare_ai_chat_memory, prepare_ai_chat_project, preview_ai_message_link, read_ai_agent_artifact_bytes,
     read_ai_agent_artifacts, read_ai_agent_diff_files, read_ai_agent_diff_preview,
     read_ai_agent_diff_text, read_ai_agent_image, read_ai_agent_reply_screenshot,
     read_ai_chat_attachment, read_ai_drop_file, read_ai_drop_image, read_ai_project_file,
@@ -354,6 +355,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             cancel_mcp_plugin_operation::<CommandMetadataRuntime>,
             read_credential_field::<CommandMetadataRuntime>,
             get_ai_general_settings,
+            probe_ai_agent_toolchain,
             update_ai_general_settings,
             list_ai_providers,
             available_ai_oauth_services,
@@ -362,8 +364,12 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             create_ai_provider,
             update_ai_provider,
             reveal_ai_provider_api_key,
+            create_ai_provider_api_key,
+            update_ai_provider_api_key,
+            delete_ai_provider_api_key,
             preview_delete_ai_provider,
             delete_ai_provider,
+            probe_ai_provider,
             fetch_ai_provider_models,
             test_ai_model,
             list_ai_models,
@@ -392,6 +398,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             delete_ai_chat_group,
             list_ai_chat_conversations,
             list_ai_memories,
+            prepare_ai_chat_memory,
             change_ai_memory,
             search_ai_chat_conversations,
             create_ai_chat_conversation,
@@ -637,9 +644,25 @@ pub fn export_bindings(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(feature = "desktop")]
+const TOKIO_WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
+
+#[cfg(feature = "desktop")]
+fn install_tokio_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    // Deep Agent/Skill async state machines in Debug builds can approach Tokio's default 2 MiB
+    // worker stack. Reserve 8 MiB (committed lazily on demand by the OS) alongside future boxing.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(TOKIO_WORKER_STACK_SIZE)
+        .build()?;
+    tauri::async_runtime::set(runtime.handle().clone());
+    Ok(runtime)
+}
+
+#[cfg(feature = "desktop")]
 pub fn run() -> tauri::Result<()> {
     use modules::ui_performance::{native_stage, process_started_at};
     let process_started = process_started_at();
+    let _runtime = install_tokio_runtime()?;
     install_rustls_crypto_provider();
     let bindings_started = std::time::Instant::now();
     let bindings = specta_builder::<tauri::Wry>();

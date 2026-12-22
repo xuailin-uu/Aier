@@ -28,6 +28,7 @@ describe("AI 文本生成失败 Toast", () => {
   it("消息优先显示已保存的失败说明，并兼容只有错误码的历史记录", () => {
     expect(messageFailureReason("ai.insufficient_quota", "第 6 次模型调用失败：额度不足（HTTP 429）"))
       .toBe("第 6 次模型调用失败：额度不足（HTTP 429）");
+    expect(messageFailureReason("ai.agent_frame_too_large", null)).toBe("Agent 单条通信消息过大");
     expect(messageFailureReason("ai.agent_output_limit", null)).toBe("模型达到输出上限");
     expect(messageFailureReason("ai.agent_missing_end", null)).toBe("模型响应缺少结束标记");
     expect(messageFailureReason("ai.agent_continuation_mismatch", null)).toBe("模型续写未能衔接");

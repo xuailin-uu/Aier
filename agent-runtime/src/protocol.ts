@@ -4,26 +4,31 @@ import { z } from "zod";
 import parameterCatalog from "./runtime-parameters.json" with { type: "json" };
 
 export const MODEL_TIMEOUT_MS = parameterCatalog.MODEL_TIMEOUT_S.default * 1000;
-const parameterKeys = Object.keys(parameterCatalog) as (keyof typeof parameterCatalog)[];
+type ParameterKey = keyof typeof parameterCatalog;
+type OptionalParameter = "MAX_SUBAGENTS" | "MAX_TOOL_BATCH" | "STANDARD_TASK_CHARS" | "ADVANCED_TASK_CHARS";
+const parameterKeys = Object.keys(parameterCatalog) as ParameterKey[];
 export const runtimeParameters = z.strictObject(Object.fromEntries(parameterKeys.map(key => {
   const spec = parameterCatalog[key];
-  return [key, z.int().min(spec.min).max(spec.max).default(spec.default)];
-})) as Record<keyof typeof parameterCatalog, z.ZodDefault<z.ZodInt>>)
-  .refine(values => values.STANDARD_TASK_CHARS <= values.ADVANCED_TASK_CHARS);
+  const field = z.int().min(spec.min).max(spec.max);
+  return [key, spec.default === null ? field.optional() : field.default(spec.default)];
+})) as Record<Exclude<ParameterKey, OptionalParameter>, z.ZodDefault<z.ZodInt>> &
+  Record<OptionalParameter, z.ZodOptional<z.ZodInt>>)
+  .refine(values => (values.STANDARD_TASK_CHARS ?? 0) <= (values.ADVANCED_TASK_CHARS ?? Infinity));
 export const runtimeDefaults = runtimeParameters.parse({});
-export const FRAME_LIMIT = 64 * 1024 * 1024;
+export const TRACE_CHUNK_THRESHOLD = 64 * 1024 * 1024;
 export const TOOL_ARGUMENT_LIMIT = 2 * 1024 * 1024;
-export const RESULT_LIMIT = 10 * 1024 * 1024;
-// Rust owns the 60 s decision deadline. Allow time on either side for the private pipe.
-export const QUESTION_REPLY_MS = 70_000;
+export const RESULT_LIMIT = 200 * 1024 * 1024;
+// Rust uses this deadline for unattended runs when no timeout was configured.
+const UNATTENDED_QUESTION_MS = 360_000;
 export const MCP_MANAGEMENT_REPLY_MS = 660_000;
 // GitHub writes through selected MCP tools can wait for a host confirmation.
-export const MCP_TOOL_REPLY_MS = 75_000;
-// Includes the project shell's 60 s command, WSL collection and NTFS readback.
-export const EXECUTE_REPLY_MS = 95_000;
-// The native shell can spend 60 seconds awaiting a desktop decision before execution.
-export const WINDOWS_EXECUTE_REPLY_MS = EXECUTE_REPLY_MS + 60_000;
-export const SKILLS_REPLY_MS = 205_000;
+// Collection and readback follow execution. Windows can also wait for host approval.
+const commandReturnGraceMs = 35_000;
+const windowsApprovalGraceMs = 60_000;
+// Node timers round an out-of-range delay down to 1 ms. Keep the full reply
+// interval representable even for an explicit command timeout.
+export const COMMAND_TIMEOUT_MAX_MS = 0x7fff_ffff - commandReturnGraceMs - windowsApprovalGraceMs;
+
 export const PROJECT_GIT_REPLY_MS = 114_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
 
@@ -42,22 +47,24 @@ const mcpTools = z.array(z.strictObject({
     name: z.string().regex(/^mcp__[A-Za-z0-9_-]{1,59}$/),
     description: z.string(),
     inputSchema: z.record(z.string(), z.unknown()),
-  })).max(31).default([]);
-const projectContext = z.strictObject({ context: z.string().max(17000), timezone: z.string().max(64).nullable(),
+    deferred: z.literal(true).optional(),
+  })).default([]);
+const projectContext = z.strictObject({ context: z.string(), timezone: z.string().max(64).nullable(),
   writable: z.boolean().optional(), git: z.strictObject({
     kind: z.enum(["worktree", "linkedOrUnsupported", "directory"]),
     files: z.array(z.enum([".gitignore", ".gitattributes", ".gitmodules"])).max(3),
   }).nullish() });
-const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)])).max(31).optional();
+const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)])).optional();
 export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional(), skillsEnabled: z.boolean().optional() });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
 const modelConnection = z.strictObject({
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
-  format: z.enum(["chatCompletions", "responses", "anthropicMessages"]),
+  format: z.enum(["chatCompletions", "responses", "anthropicMessages", "gemini"]),
   oauth: z.strictObject({ service: z.enum(["codex", "claude", "antigravity", "xai"]), project: z.string().nullable() }).optional(),
   parameters: z.record(z.string(), z.unknown()),
   supportsVision: z.boolean().optional(),
   contextLimit: z.int().positive(),
+  contextFromModelProfile: z.boolean().optional(),
 });
 export const configuration = z.strictObject({
   project: projectContext.extend({ tempDirectory: z.string().min(1).max(32768) }).nullish(),
@@ -70,7 +77,10 @@ export const configuration = z.strictObject({
     standard: modelConnection.optional(),
     advanced: modelConnection.optional(),
   }).optional(),
+  unavailableDelegationModels: z.array(z.enum(["light", "standard", "advanced"])).optional(),
   hostedTools: z.array(z.looseObject({ type: z.enum(["image_generation", "web_search", "web_search_preview"]) })).max(32).optional(),
+  // Trusted startup override for new tasks. Recovery follows the saved checkpoint protocol.
+  toolProtocol: z.enum(["legacy", "concise"]).optional(),
   session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean(), savedImages: z.uint32().optional() }).optional(),
   benchmarkBudget: z.strictObject({ modelCalls: z.int().min(0).max(24), toolDispatches: z.int().min(0).max(20),
     inputTokens: z.int().nonnegative(), outputTokens: z.int().nonnegative() }).optional(),
@@ -80,13 +90,14 @@ export const configuration = z.strictObject({
   hasConversationSummary: z.boolean().optional(),
   unavailableMcp,
   desktopMemory: z.boolean().optional(),
-  memoryQuestion: z.string().optional(),
   archiveAccess: z.boolean().optional(),
+  commandAutoBackground: z.literal(true).optional(),
   steering: z.boolean().optional(),
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
   scheduledRun: z.boolean().optional(),
   delegationWebSearch: z.boolean().optional(),
+  desktopWebSearch: z.boolean().optional(),
   skillsEnabled: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
   planModePrompt: z.string().min(1).max(16_384).optional(),
@@ -126,7 +137,7 @@ export class AgentFailure extends Error {
 }
 
 const controlFailureCodes = new Set([
-  "ai.cancelled", "app.shutting_down", "ai.agent_protocol_error", "ai.agent_checkpoint_invalid",
+  "ai.cancelled", "app.shutting_down", "ai.agent_protocol_error", "ai.agent_frame_too_large", "ai.agent_checkpoint_invalid",
   "ai.agent_checkpoint_missing", "ai.agent_checkpoint_timeout", "ai.agent_task_mismatch", "ai.agent_storage_limit",
 ]);
 
@@ -236,7 +247,24 @@ export async function diagnostic(emit: Emit, stage: string, outcome: string, ste
     error_code: error ? errorCode(error) : null, exception_kind: error ? kind : "none", http_status: info.status ?? null });
 }
 
-// Parse bytes before decoding so split UTF-8 characters and missing line terminators have a hard bound.
+export async function writeFrame(frame: Record<string, unknown>, write: (line: string) => Promise<void>) {
+  const payload = JSON.stringify(frame) + "\n";
+  const size = Buffer.byteLength(payload);
+  if (frame.type === "modelTrace" && size >= TRACE_CHUNK_THRESHOLD) {
+    // Split large traces to avoid a second full-sized JSON envelope.
+    let part = 0;
+    for (let offset = 0; offset < payload.length; part++) {
+      let end = Math.min(offset + 2 * 1024 * 1024, payload.length);
+      if (end < payload.length && /[\uD800-\uDBFF]/.test(payload[end - 1]!)) end--;
+      await write(JSON.stringify({ type: "modelTracePart", part, last: end === payload.length, text: payload.slice(offset, end) }) + "\n");
+      offset = end;
+    }
+    return;
+  }
+  await write(payload);
+}
+
+// Parse bytes before decoding so split UTF-8 characters remain intact.
 export class FrameReader {
   private chunks: Buffer[] = [];
   private size = 0;
@@ -246,7 +274,6 @@ export class FrameReader {
       const newline = chunk.indexOf(10, start);
       const end = newline < 0 ? chunk.length : newline;
       this.size += end - start;
-      if (this.size >= FRAME_LIMIT) throw new AgentFailure("ai.agent_protocol_error");
       if (end > start) this.chunks.push(chunk.subarray(start, end));
       if (newline < 0) return;
       const data = Buffer.concat(this.chunks, this.size);
@@ -267,6 +294,7 @@ export class RunControl {
   private readonly storageRequests = new Map<string, (value: z.infer<typeof storageReply>) => void>();
   readonly abort = new AbortController();
   private readWidth = runtimeDefaults.MAX_PARALLEL_READS;
+  private questionReplyMs: number | undefined;
   constructor(readonly emit: Emit) {}
   configureReads(parameters: Configuration["runtimeParameters"]) {
     const { min, max } = parameterCatalog.MAX_PARALLEL_READS;
@@ -275,6 +303,11 @@ export class RunControl {
       throw new AgentFailure("ai.agent_invalid_request");
     }
     this.readWidth = width;
+  }
+  configureQuestions(config: Configuration) {
+    const explicit = config.runtimeParameters.QUESTION_TIMEOUT_S * 1000;
+    const deadline = explicit || (config.scheduledRun ? UNATTENDED_QUESTION_MS : 0);
+    this.questionReplyMs = deadline ? deadline + 10_000 : undefined;
   }
   stop(reason: unknown) {
     this.abort.abort(reason);
@@ -331,7 +364,7 @@ export class RunControl {
     if (saved !== true) throw new AgentFailure("ai.agent_protocol_error");
   }
 
-  private async hostValue(frame: (id: string) => Record<string, unknown>, timeoutMs = 15000) {
+  private async hostValue(frame: (id: string) => Record<string, unknown>, timeoutMs = 300_000) {
     this.abort.signal.throwIfAborted();
     if (this.storageRequests.size >= 64) throw new AgentFailure("ai.agent_protocol_error");
     const id = randomUUID();
@@ -394,10 +427,15 @@ export class RunControl {
     this.pending.set(id, { type, resolve });
     const cancel = () => reject(signal.reason);
     signal.addEventListener("abort", cancel, { once: true });
-    const replyMs = type === "sandboxRequest" && name === "execute" && args.operation === "runWindows" ? WINDOWS_EXECUTE_REPLY_MS
-      : type === "questionRequest" ? QUESTION_REPLY_MS : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS : type === "mcpRequest" ? MCP_TOOL_REPLY_MS
-      : name === "skills" ? SKILLS_REPLY_MS : name === "project_git" ? PROJECT_GIT_REPLY_MS : name === "execute" || name === "run_script" || name === "project_edit" ? EXECUTE_REPLY_MS : 22000;
-    const timer = setTimeout(() => {
+    const command = type === "sandboxRequest" && ["execute", "run_script", "project_edit"].includes(name);
+    const requestedMs = typeof args.timeoutMs === "number" && Number.isInteger(args.timeoutMs)
+      && args.timeoutMs > 0 && args.timeoutMs <= COMMAND_TIMEOUT_MAX_MS ? args.timeoutMs : 360_000;
+    const commandReplyMs = requestedMs + commandReturnGraceMs
+      + (args.operation === "runWindows" ? windowsApprovalGraceMs : 0);
+    const replyMs = type === "questionRequest" ? this.questionReplyMs : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS
+      : type === "mcpRequest" || name === "skills" || name === "lookup_mcp" ? undefined
+      : name === "project_git" ? PROJECT_GIT_REPLY_MS : command ? commandReplyMs : name === "search_web" ? 123_000 : 22000;
+    const timer = replyMs === undefined ? undefined : setTimeout(() => {
       // The host may still be finishing the operation. Keep a bounded identity
       // for its late reply and require outcome verification before a redispatch.
       this.pending.delete(id);

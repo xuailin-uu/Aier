@@ -29,8 +29,9 @@ impl AgentJournal {
         let mut tx = self.pool.begin().await.map_err(|_| invalid())?;
         let inserted=sqlx::query("INSERT INTO ai_agent_jobs(task_id,handle,parent_call,spec,state)
          SELECT task_id,?,?,?,'accepted' FROM ai_agent_runs r WHERE task_id=? AND thread_id=? AND attempts=?
-         AND (SELECT count(*) FROM ai_agent_jobs j WHERE j.task_id=r.task_id) < ? ON CONFLICT DO NOTHING")
-         .bind(&key).bind(parent).bind(&encoded).bind(&self.task).bind(&self.thread).bind(generation).bind(limit)
+         AND (? OR (SELECT count(*) FROM ai_agent_jobs j WHERE j.task_id=r.task_id
+             AND json_extract(j.spec,'$.kind')<>'hostCommand') < ?) ON CONFLICT DO NOTHING")
+         .bind(&key).bind(parent).bind(&encoded).bind(&self.task).bind(&self.thread).bind(generation).bind(spec["kind"] == "hostCommand").bind(limit)
          .execute(&mut *tx).await.map_err(|_|invalid())?;
         if inserted.rows_affected() == 1 {
             self.reserve_bytes(&mut tx, encoded.len() + key.len() + parent.len())
@@ -48,6 +49,18 @@ impl AgentJournal {
             .fetch_all(&self.pool)
             .await
             .map_err(|_| invalid())
+    }
+
+    pub(crate) async fn host_command_job(&self, parent: &str) -> AppResult<Option<Value>> {
+        self.verify_owner(true).await?;
+        let handle: Option<String> = sqlx::query_scalar(
+            "SELECT handle FROM ai_agent_jobs WHERE task_id=? AND parent_call=?
+             AND json_extract(spec,'$.kind')='hostCommand'",
+        ).bind(&self.task).bind(parent).fetch_optional(&self.pool).await.map_err(|_| invalid())?;
+        match handle {
+            Some(handle) => self.job(&handle).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     pub(crate) async fn open_jobs(&self) -> AppResult<Vec<String>> {

@@ -42,6 +42,7 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.agent_runtime_missing": "Agent 运行时未安装",
   "ai.agent_runtime_failed": "Agent 运行时异常",
   "ai.agent_generation_failed": "Agent 执行中断",
+  "ai.agent_frame_too_large": "Agent 单条通信消息过大",
   "ai.agent_protocol_error": "Agent 消息格式无效",
   "ai.agent_incomplete_response": "Agent 响应未完成",
   "ai.agent_output_limit": "模型达到输出上限",

@@ -107,6 +107,17 @@ impl AgentJournal {
         glob: &str,
         count: u32,
     ) -> AppResult<Vec<ContextFile>> {
+        self.context_paths_from(path, pattern, glob, count, None).await
+    }
+
+    pub(crate) async fn context_paths_from(
+        &self,
+        path: &str,
+        pattern: &str,
+        glob: &str,
+        count: u32,
+        from: Option<&str>,
+    ) -> AppResult<Vec<ContextFile>> {
         self.verify_owner(true).await?;
         // Exclude subsequent turns during recovery, retired assistant versions, and summary command rows.
         let rows = sqlx::query(
@@ -115,15 +126,22 @@ impl AgentJournal {
              files(path,leaf,id,call,content,seq) AS (
                SELECT '/conversation/messages/'||m.sequence||'.txt',m.sequence||'.txt',m.id,NULL,m.content,m.sequence
                FROM ai_chat_messages m,boundary b WHERE m.conversation_id=?2 AND m.sequence<b.seq
-                 AND m.generation_kind='chat' AND m.is_context_compression=0 AND (m.status='completed' OR m.role='user')
+                 AND m.generation_kind='chat' AND m.is_context_compression=0 AND (m.status='completed' OR m.role='user'
+                   OR (m.role='assistant' AND m.status IN ('failed','cancelled') AND trim(m.content)<>''
+                     AND (m.agent_task_id IS NOT NULL OR m.agent_failure_code IS NOT NULL OR m.tool_calls_json<>'[]' OR m.todos_json<>'[]')))
                UNION ALL
                SELECT '/conversation/evidence/'||e.task_id||'/'||lower(hex(e.call_id))||'.txt',lower(hex(e.call_id))||'.txt',
                       e.task_id,e.call_id,e.content,m.sequence
                FROM ai_chat_messages m JOIN ai_agent_evidence e ON m.agent_task_id=e.task_id,boundary b
-               WHERE m.conversation_id=?2 AND (m.sequence<b.seq OR e.task_id=?1))
-             SELECT path,id,call FROM files WHERE (path=?3 OR substr(path,1,length(?3)+1)=?3||'/')
-               AND leaf GLOB ?4 AND (?5='' OR instr(content,?5)>0) ORDER BY seq DESC,path LIMIT ?6"
-        ).bind(&self.task).bind(&self.thread).bind(path).bind(glob).bind(pattern).bind(count)
+               WHERE m.conversation_id=?2 AND (m.sequence<b.seq OR e.task_id=?1)),
+             matched AS (SELECT path,id,call,seq FROM files WHERE
+               (path=?3 OR substr(path,1,length(?3)+1)=?3||'/') AND leaf GLOB ?4 AND (?5='' OR instr(content,?5)>0)),
+             position AS (SELECT seq FROM matched WHERE path=?7)
+             SELECT path,id,call FROM matched
+             WHERE ?7 IS NULL OR seq<(SELECT seq FROM position)
+               OR (seq=(SELECT seq FROM position) AND path>=?7)
+             ORDER BY seq DESC,path LIMIT ?6"
+        ).bind(&self.task).bind(&self.thread).bind(path).bind(glob).bind(pattern).bind(count).bind(from)
             .fetch_all(&self.pool).await.app_error("ai.chat_read_failed","无法检索会话原文")?;
         rows.into_iter()
             .map(|r| {

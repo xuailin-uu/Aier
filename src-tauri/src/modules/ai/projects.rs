@@ -1,7 +1,7 @@
 //! Scoped access to user-selected local projects. The creation tool only creates
 //! new files. Verified edits use the separate writeback transaction.
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,13 +13,29 @@ use tokio::sync::Semaphore;
 use crate::error::{AppErrorDto, AppResult};
 
 pub(in crate::modules::ai) mod browser;
+#[cfg(windows)]
+mod wsl;
 pub use browser::{
     AiFileSource, AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest, AiReplyPreview,
     SaveAiFileSourceRequest,
 };
 
+fn check_review_cancel(cancel: &tokio_util::sync::CancellationToken) -> AppResult<()> {
+    if cancel.is_cancelled() {
+        return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消"));
+    }
+    Ok(())
+}
+
+fn project_config_invalid() -> AppErrorDto {
+    AppErrorDto::new(
+        "ai.project_config_invalid",
+        "项目配置或规则文件不可读取、格式无效或超出大小限制",
+    )
+}
+
 pub(super) fn browse_only(path: &Path) -> bool {
-    path.parent().is_none() || crate::modules::windows_path::normalize_wsl_unc_path(path).is_some()
+    path.parent().is_none()
 }
 
 const MARKER: &str = ".toolbox-project";
@@ -27,7 +43,7 @@ const MARKER: &str = ".toolbox-project";
 fn invalid_directory() -> AppErrorDto {
     AppErrorDto::new(
         "ai.project_directory_invalid",
-        "请选择可访问的普通本地目录，项目目录及其上级不能包含链接",
+        "请检查本地或 WSL 项目目录是否可访问、身份是否变化，以及目录或上级是否包含链接",
     )
 }
 
@@ -231,22 +247,6 @@ impl Directory {
         Self::open_existing(path)?.ok_or_else(invalid_directory)
     }
 
-    fn open_for_browsing(path: &Path) -> AppResult<Self> {
-        #[cfg(windows)]
-        if browse_only(path) {
-            let (path, handles) =
-                crate::infrastructure::platform::windows::ai_project_files::lock_browse_directory(
-                    path,
-                )
-                .map_err(|_| invalid_directory())?;
-            return Ok(Self {
-                path,
-                _ancestors: handles,
-            });
-        }
-        Self::open(path)
-    }
-
     fn open_existing(path: &Path) -> AppResult<Option<Self>> {
         if !path.is_absolute()
             || path.components().count() > 128
@@ -259,7 +259,7 @@ impl Directory {
         #[cfg(windows)]
         {
             let (path, handles) =
-                match crate::infrastructure::platform::windows::ai_project_files::lock_directory(
+                match crate::infrastructure::platform::windows::ai_project_files::lock_project_directory(
                     path,
                 ) {
                     Ok(value) => value,
@@ -337,12 +337,31 @@ impl Directory {
         limit: u64,
         exact_spelling: bool,
     ) -> AppResult<Option<Vec<u8>>> {
-        let invalid = || {
-            AppErrorDto::new(
-                "ai.project_config_invalid",
-                "项目配置或规则文件不可读取、格式无效或超出大小限制",
-            )
+        let invalid = project_config_invalid;
+        let Some(file) = self.open_verified_input(name, limit, exact_spelling)? else {
+            return Ok(None);
         };
+        let mut text = Vec::new();
+        if limit == u64::MAX {
+            std::io::Read::read_to_end(&mut &file, &mut text).map_err(|_| invalid())?;
+        } else {
+            file.take(limit.saturating_add(1))
+                .read_to_end(&mut text)
+                .map_err(|_| invalid())?;
+        }
+        if text.len() as u64 > limit {
+            return Err(invalid());
+        }
+        Ok(Some(text))
+    }
+
+    fn open_verified_input(
+        &self,
+        name: &str,
+        limit: u64,
+        exact_spelling: bool,
+    ) -> AppResult<Option<File>> {
+        let invalid = project_config_invalid;
         let file = match self.open_input(name) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -374,14 +393,7 @@ impl Directory {
         }
         #[cfg(not(windows))]
         let _ = exact_spelling;
-        let mut text = Vec::new();
-        file.take(limit + 1)
-            .read_to_end(&mut text)
-            .map_err(|_| invalid())?;
-        if text.len() as u64 > limit {
-            return Err(invalid());
-        }
-        Ok(Some(text))
+        Ok(Some(file))
     }
 
     fn assembly(&self, prior: Option<&Arc<ProjectAssembly>>) -> AppResult<Arc<ProjectAssembly>> {
@@ -393,17 +405,6 @@ impl Directory {
             self.read_input("config.toml", 8192)?,
             self.read_input("AGENTS.md", super::agent_memory::RULE_FILE_BYTES)?
                 .map(super::agent_memory::without_managed_rules)
-                .transpose()?
-                .map(|rules| {
-                    if rules.len() > 8192 {
-                        Err(AppErrorDto::new(
-                            "ai.project_config_invalid",
-                            "项目规则超出 8 KiB 上限",
-                        ))
-                    } else {
-                        Ok(rules)
-                    }
-                })
                 .transpose()?,
             prior,
         )
@@ -506,7 +507,7 @@ impl Selection {
     }
 
     pub fn open_project(path: &Path) -> AppResult<Self> {
-        Self::from_directory(Directory::open_for_browsing(path)?)
+        Self::open(path)
     }
 
     fn from_directory(directory: Directory) -> AppResult<Self> {
@@ -731,12 +732,6 @@ impl ProjectRun {
             path.display(),
             rules.prompt
         ));
-        if assembly.prompt.encode_utf16().count() > 17000 {
-            return Err(AppErrorDto::new(
-                "ai.project_config_invalid",
-                "目录规则超过上下文上限",
-            ));
-        }
         self.additional = Some((extra, rules.writable));
         Ok(())
     }
@@ -802,11 +797,23 @@ impl ProjectRun {
         if actual.bytes != expected.bytes
             || (expected.version.starts_with("win:") && expected.version != actual.version)
         {
-            return Err(stale_file());
+            return Err(AppErrorDto::new(
+                "ai.task_writeback_conflict",
+                format!(
+                    "写回冲突 /{mount}/{name}：清单版本或长度变化，预期 {} 字节，实际 {} 字节",
+                    expected.bytes, actual.bytes
+                ),
+            ));
         }
         let hash = budget.digest(&mut file)?;
         if !expected.version.starts_with("win:") && expected.version != hash {
-            return Err(stale_file());
+            return Err(AppErrorDto::new(
+                "ai.task_writeback_conflict",
+                format!(
+                    "写回冲突 /{mount}/{name}：预期摘要 {}，实际 {hash}",
+                    expected.version
+                ),
+            ));
         }
         Ok(hash)
     }
@@ -893,11 +900,19 @@ impl ProjectRun {
         &self,
         directory: &str,
         offset: usize,
+        after: Option<&str>,
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> AppResult<serde_json::Value> {
-        const SCAN_LIMIT: usize = 2048;
         const PAGE_SIZE: usize = 48;
-        if offset >= SCAN_LIMIT {
+        // Earlier recordings use an offset. New pages use the last displayed name.
+        if offset >= 2048 || (after.is_some() && offset != 0) {
             return Err(review_path_error());
+        }
+        if let Some(name) = after {
+            if name.contains('/') {
+                return Err(review_path_error());
+            }
+            check_review_path(name)?;
         }
         let dir;
         let base = if directory.is_empty() {
@@ -906,13 +921,18 @@ impl ProjectRun {
             dir = self.open_review_directory(directory)?;
             &dir
         };
-        let mut listing = fs::read_dir(base.base()).map_err(|_| review_path_error())?;
-        let mut entries = Vec::new();
-        for entry in listing.by_ref().take(SCAN_LIMIT) {
+        let listing = fs::read_dir(base.base()).map_err(|_| review_path_error())?;
+        let mut entries = std::collections::BTreeSet::new();
+        let pending = offset + PAGE_SIZE + 1;
+        for entry in listing {
+            check_review_cancel(cancel)?;
             let entry = entry.map_err(|_| review_path_error())?;
             let Some(name) = entry.file_name().into_string().ok() else {
                 continue;
             };
+            if after.is_some_and(|after| name.as_str() <= after) {
+                continue;
+            }
             let relative = if directory.is_empty() {
                 name.clone()
             } else {
@@ -920,21 +940,20 @@ impl ProjectRun {
             };
             let kind = entry.file_type().map_err(|_| review_path_error())?;
             if (kind.is_dir() || kind.is_file()) && check_review_path(&relative).is_ok() {
-                entries.push((name, if kind.is_dir() { "directory" } else { "file" }));
+                entries.insert((name, if kind.is_dir() { "directory" } else { "file" }));
+                if entries.len() > pending {
+                    entries.pop_last();
+                }
             }
         }
-        entries.sort_unstable();
-        let next = offset + PAGE_SIZE;
-        let next_offset = (next < entries.len()).then_some(next);
-        let entries: Vec<_> = entries
-            .into_iter()
-            .skip(offset)
-            .take(PAGE_SIZE)
-            .map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind }))
-            .collect();
+        let has_more = entries.len() == pending;
+        let entries = entries.into_iter().skip(offset).take(PAGE_SIZE).collect::<Vec<_>>();
+        let next_after = has_more.then(|| &entries[PAGE_SIZE - 1].0);
+        let next_offset = (has_more && after.is_none() && offset + PAGE_SIZE < 2048).then_some(offset + PAGE_SIZE);
+        let entries = entries.iter().map(|(name, kind)| serde_json::json!({ "name": name, "kind": kind })).collect::<Vec<_>>();
         Ok(serde_json::json!({
-            "directory": directory, "entries": entries, "nextOffset": next_offset,
-            "scanLimited": listing.next().is_some(),
+            "directory": directory, "entries": entries, "nextAfter": next_after, "nextOffset": next_offset,
+            "scanLimited": false,
         }))
     }
 
@@ -942,12 +961,13 @@ impl ProjectRun {
         &self,
         path: &str,
         start_line: usize,
+        byte_offset: Option<u64>,
+        cancel: &tokio_util::sync::CancellationToken,
     ) -> AppResult<serde_json::Value> {
-        const FILE_LIMIT: u64 = 1024 * 1024;
         const PAGE_BYTES: usize = 4096;
         const PAGE_LINES: usize = 120;
         check_review_path(path)?;
-        if start_line == 0 || start_line > FILE_LIMIT as usize + 1 {
+        if start_line == 0 {
             return Err(review_path_error());
         }
         let dir;
@@ -957,40 +977,46 @@ impl ProjectRun {
         } else {
             (&self.root, path)
         };
-        let bytes = base
-            .read_bytes_with_spelling(name, FILE_LIMIT, true)
+        let file = base.open_verified_input(name, u64::MAX, true)
             .map_err(|_| review_path_error())?
             .ok_or_else(review_path_error)?;
-        let source = std::str::from_utf8(&bytes).map_err(|_| review_path_error())?;
+        let length = file.metadata().map_err(|_| review_path_error())?.len();
+        let mut reader = BufReader::new(file);
+        let offset = if let Some(offset) = byte_offset {
+            if offset > length {
+                return Err(review_path_error());
+            }
+            reader.seek(SeekFrom::Start(offset)).map_err(|_| review_path_error())?
+        } else {
+            for _ in 1..start_line {
+                check_review_cancel(cancel)?;
+                if reader.skip_until(b'\n').map_err(|_| review_path_error())? == 0 {
+                    break;
+                }
+            }
+            reader.stream_position().map_err(|_| review_path_error())?
+        };
+        let mut bytes = Vec::with_capacity(PAGE_BYTES + 4);
+        reader.take(PAGE_BYTES as u64 + 4).read_to_end(&mut bytes).map_err(|_| review_path_error())?;
+        let source = match std::str::from_utf8(&bytes) {
+            Ok(source) => source,
+            Err(error) if error.error_len().is_none() && offset + (bytes.len() as u64) < length =>
+                std::str::from_utf8(&bytes[..error.valid_up_to()]).map_err(|_| review_path_error())?,
+            Err(_) => return Err(review_path_error()),
+        };
         if source.contains('\0') {
             return Err(review_path_error());
         }
-        let mut lines = source.lines().skip(start_line - 1).peekable();
-        let mut text = String::new();
-        let mut line_count = 0;
-        let mut truncated_line = false;
-        while let Some(line) = lines.peek() {
-            if line_count == PAGE_LINES {
-                break;
-            }
-            if text.len() + line.len() + 1 > PAGE_BYTES {
-                if line_count == 0 {
-                    text.push_str(&line[..line.floor_char_boundary(PAGE_BYTES)]);
-                    truncated_line = line.len() > text.len();
-                    lines.next();
-                    line_count += 1;
-                }
-                break;
-            }
-            text.push_str(line);
-            text.push('\n');
-            lines.next();
-            line_count += 1;
-        }
+        let limited = &source[..source.floor_char_boundary(source.len().min(PAGE_BYTES))];
+        let end = limited.split_inclusive('\n').take(PAGE_LINES).map(str::len).sum::<usize>();
+        let text = &limited[..end];
+        let next = offset + end as u64;
+        let has_more = next < length;
+        let next_line = start_line.saturating_add(text.bytes().filter(|&byte| byte == b'\n').count());
         Ok(serde_json::json!({
             "path": path, "firstLine": start_line, "text": text,
-            "nextLine": lines.peek().map(|_| start_line + line_count),
-            "truncatedLine": truncated_line,
+            "nextLine": has_more.then_some(next_line), "nextByteOffset": has_more.then_some(next),
+            "truncatedLine": has_more && !text.ends_with('\n'),
         }))
     }
 
@@ -1109,10 +1135,29 @@ impl ProjectRun {
     }
 
     #[cfg(windows)]
+    pub(super) fn parent_identity(&self, path: &str) -> AppResult<Option<String>> {
+        let (mount, name) = path
+            .strip_prefix('/')
+            .and_then(|p| p.split_once('/'))
+            .ok_or_else(invalid_directory)?;
+        super::task_shell::validate_path(name)?;
+        let root = self.local_root(mount)?;
+        Directory::open_existing(&root.path.join(name))
+            .and_then(|dir| dir.map(|d| d.identity()).transpose())
+            .map_err(|_| {
+                AppErrorDto::new(
+                    "ai.task_writeback_conflict",
+                    format!("写回冲突 {path}：无法核对父目录身份"),
+                )
+            })
+    }
+
+    #[cfg(windows)]
     pub(super) async fn commit(
         self: &Arc<Self>,
         slots: Arc<Semaphore>,
         files: Vec<super::task_writeback::Change>,
+        parents: std::collections::BTreeMap<String, Option<String>>,
         budget: WritebackBudget,
     ) -> AppResult<()> {
         let writing = self
@@ -1123,12 +1168,21 @@ impl ProjectRun {
         let run = self.clone();
         blocking(slots, move || {
             run.validate_managed_rules(&files)?;
-            let result =
-                crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates(
-                    &files,
-                    |mount| Ok(run.local_root(mount)?.path.as_path()),
-                    &budget,
-                );
+            for (path, expected) in parents {
+                budget.check()?;
+                if run.parent_identity(&path)? != expected {
+                    let reason = if expected.is_some() {
+                        "预期原父目录，实际已删除或替换"
+                    } else {
+                        "预期父目录不存在，实际已创建"
+                    };
+                    return Err(AppErrorDto::new(
+                        "ai.task_writeback_conflict",
+                        format!("写回冲突 {path}：{reason}"),
+                    ));
+                }
+            }
+            let result = run.commit_project_files(&files, &budget);
             drop(run);
             drop(writing);
             result
@@ -1195,7 +1249,11 @@ impl ProjectRun {
                 let virtual_path = format!("/{mount}/{relative}");
                 let room = snapshot.files.len() + snapshot.layout.len() < 96;
                 if kind.is_dir() {
-                    if Directory::open(&root.path.join(&relative)).is_ok() {
+                    if let Ok(_opened) = Directory::open(&root.path.join(&relative)) {
+                        #[cfg(windows)]
+                        snapshot
+                            .directories
+                            .insert(virtual_path.clone(), Some(_opened.identity()?));
                         if room {
                             snapshot.layout.insert(virtual_path, 0o755);
                         } else {
@@ -1321,6 +1379,158 @@ fn cleanup_failed() -> AppErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_pages_reach_the_end_of_a_large_directory_and_utf8_file() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let binding = Selection::open_project(root.path()).unwrap();
+        let project = ProjectRun::open_selected(root.path(), &binding.identity, scratch.path()).unwrap();
+        for index in 0..2057 {
+            fs::write(root.path().join(format!("entry-{index:04}.txt")), b"").unwrap();
+        }
+        let body = "中文".repeat(180_000) + "完";
+        fs::write(root.path().join("report.txt"), &body).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut after: Option<String> = None;
+        let mut paths = Vec::new();
+        loop {
+            let page = project.review_directory("", 0, after.as_deref(), &cancel).unwrap();
+            paths.extend(page["entries"].as_array().unwrap().iter().map(|item| {
+                item["name"].as_str().unwrap().to_owned()
+            }));
+            after = page["nextAfter"].as_str().map(str::to_owned);
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paths.len(), 2058);
+        assert_eq!(paths[2056], "entry-2056.txt");
+        assert_eq!(paths.last().unwrap(), "report.txt");
+
+        let mut offset = None;
+        let mut restored = String::new();
+        loop {
+            let page = project.review_file("report.txt", 1, offset, &cancel).unwrap();
+            restored.push_str(page["text"].as_str().unwrap());
+            offset = page["nextByteOffset"].as_u64();
+            if offset.is_none() {
+                break;
+            }
+        }
+        assert_eq!(restored, body);
+        assert!(restored.len() > 1024 * 1024);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a WSL test parent"]
+    fn wsl_project_roundtrip() {
+        let parent = std::env::var_os("TOOLBOX_TEST_WSL_PARENT").expect("WSL test parent");
+        let dir = tempfile::tempdir_in(parent).unwrap();
+        let root = dir.path();
+        let created = NewProject::create(root, "NewProject".into(), "test").unwrap();
+        ProjectRun::prepare(created.path(), "test").unwrap();
+        created.rollback();
+        if let Some(links) = std::env::var_os("TOOLBOX_TEST_WSL_LINKS") {
+            let links = PathBuf::from(links);
+            assert!(Directory::open(&links.join("link")).is_err());
+            assert!(Directory::open(&links.join("normal")).is_ok());
+            assert!(
+                Directory::open(&links)
+                    .unwrap()
+                    .read_input("hard", 64)
+                    .is_err()
+            );
+        }
+        fs::write(root.join("AGENTS.md"), "test rules").unwrap();
+        fs::write(root.join("sample.txt"), "hello").unwrap();
+        let binding = Selection::open_project(root).unwrap();
+        assert!(!browse_only(root));
+        assert!(ProjectRun::prepare_selected(root, "wrong").is_err());
+        ProjectRun::prepare_selected(root, &binding.identity).unwrap();
+        let run =
+            ProjectRun::open_selected(root, &binding.identity, &std::env::temp_dir()).unwrap();
+        assert!(
+            run.sandbox_snapshot()
+                .unwrap()
+                .files
+                .contains_key("/project/sample.txt")
+        );
+
+        use super::super::task_writeback::{Change, Entry};
+        use sha2::{Digest, Sha256};
+        let budget = WritebackBudget::new(Default::default());
+        let hash = |bytes: &[u8]| Entry::File(format!("{:x}", Sha256::digest(bytes)));
+        let edit = Change {
+            path: "/project/sample.txt".into(),
+            before: Some(hash(b"hello")),
+            after: Some(hash(b"new")),
+            bytes: b"new".to_vec(),
+            moved_from: None,
+            copied_from: None,
+        };
+        let folder = Change {
+            path: "/project/src".into(),
+            before: None,
+            after: Some(Entry::Directory),
+            bytes: vec![],
+            ..edit.clone()
+        };
+        let create = Change {
+            path: "/project/src/main.rs".into(),
+            before: None,
+            ..edit.clone()
+        };
+        let bad = Change {
+            after: Some(hash(b"bad")),
+            ..create.clone()
+        };
+        assert!(
+            run.commit_project_files(&[edit.clone(), folder.clone(), bad], &budget)
+                .is_err()
+        );
+        assert_eq!(fs::read(root.join("sample.txt")).unwrap(), b"hello");
+        assert!(!root.join("src").exists());
+        run.commit_project_files(&[edit.clone(), folder, create.clone()], &budget)
+            .unwrap();
+        assert_eq!(fs::read(root.join("sample.txt")).unwrap(), b"new");
+        assert_eq!(fs::read(root.join("src/main.rs")).unwrap(), b"new");
+        assert!(run.commit_project_files(&[edit], &budget).is_err());
+        let delete = Change {
+            before: create.after.clone(),
+            after: None,
+            ..create.clone()
+        };
+        let moved = Change {
+            path: "/project/main.rs".into(),
+            moved_from: Some(create.path.clone()),
+            bytes: vec![],
+            ..create
+        };
+        run.commit_project_files(&[delete, moved], &budget).unwrap();
+        assert_eq!(fs::read(root.join("main.rs")).unwrap(), b"new");
+        assert!(!root.join("src/main.rs").exists());
+    }
+
+    #[test]
+    fn selected_project_rules_have_the_same_read_budget_with_or_without_a_marker() {
+        let parent = tempfile::tempdir().unwrap();
+        let marked = NewProject::create(parent.path(), "marked".into(), "id").unwrap();
+        let plain = parent.path().join("plain");
+        fs::create_dir(&plain).unwrap();
+        let tail = "\n- Keep the final project rule.\n";
+        for size in [8192, 8193] {
+            let rules = "# Project rules\n".to_owned();
+            let rules = rules.clone() + &"x".repeat(size - rules.len() - tail.len()) + tail;
+            for root in [marked.path(), plain.as_path()] {
+                fs::write(root.join("AGENTS.md"), &rules).unwrap();
+                let binding = Selection::open_project(root).unwrap();
+                let project = ProjectRun::prepare_selected(root, &binding.identity).unwrap();
+                assert!(project.prompt.ends_with(&rules));
+            }
+        }
+    }
 
     #[test]
     fn project_preflight_rechecks_changed_policy_and_rejects_linked_config() {

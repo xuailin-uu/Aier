@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { configuration, diagnostic, FrameReader, FRAME_LIMIT, errorCode, AgentFailure, RunControl, TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
+import { configuration, diagnostic, FrameReader, errorCode, AgentFailure, RunControl, RESULT_LIMIT, TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
 import { currentDatetime } from "../dist/test-modules/tools.js";
 import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 
-test("model steps default to six minutes and private overrides cannot extend the deadline", () => {
+test("model steps default to two hours and private overrides cannot extend the deadline", () => {
   const settings = config("http://127.0.0.1:1234");
-  assert.equal(configuration.parse(settings).modelTimeoutMs, 360_000);
-  assert.equal(configuration.safeParse({ ...settings, modelTimeoutMs: 360_001 }).success, false);
+  assert.equal(configuration.parse(settings).modelTimeoutMs, 7_200_000);
+  assert.equal(configuration.safeParse({ ...settings, modelTimeoutMs: 7_200_001 }).success, false);
   assert.equal(configuration.safeParse({ ...settings, modelTimeoutMs: 0 }).success, false);
 });
 
@@ -38,11 +38,6 @@ test("UTF-8 split frames and coalesced controls", () => {
   for (const chunk of [bytes.subarray(0,11), bytes.subarray(11)]) reader.feed(chunk, v => parsed.push(v));
   assert.deepEqual(parsed, [{text:"🕰️"},{paused:true}]);
   assert.throws(() => reader.feed(Buffer.from([0xff,10]), () => {}));
-});
-test("unterminated FrameReader input has a hard byte bound", () => {
-  const reader = new FrameReader(), chunk = Buffer.alloc(1024 * 1024, 32);
-  for (let size = chunk.length; size < FRAME_LIMIT; size += chunk.length) reader.feed(chunk, assert.fail);
-  assert.throws(() => reader.feed(chunk, assert.fail), { code: "ai.agent_protocol_error" });
 });
 test("date fields follow IANA daylight saving transitions", () => {
   assert.match(currentDatetime("America/New_York", new Date("2025-03-09T06:59:00Z")).iso8601,/01:59:00.000-05:00$/);
@@ -91,9 +86,13 @@ test("aborting a paused boundary uses its original timeout", async () => {
 test("an oversized correlated broker reply becomes a tool error and leaves the next call usable", async () => {
   let frame;
   const control = new RunControl(async event => { frame = event; });
+  assert.equal(RESULT_LIMIT, 200 * 1024 * 1024);
+  const atLimit = control.callMcp("mcp__probe", {}, "at-limit");
+  control.receive({ mcpResult: { id: frame.id, output: "x".repeat(RESULT_LIMIT), isError: false } });
+  assert.equal((await atLimit).output.length, RESULT_LIMIT);
   const oversized = control.callMcp("mcp__probe", {}, "too-large");
   const oversizedId = frame.id;
-  control.receive({ mcpResult: { id: oversizedId, output: "x".repeat(10 * 1024 * 1024 + 1), isError: false } });
+  control.receive({ mcpResult: { id: oversizedId, output: "x".repeat(RESULT_LIMIT + 1), isError: false } });
   const receipt = await oversized;
   assert.equal(receipt.isError, true);
   assert.match(receipt.output, /^ai.agent_tool_result_too_large:/);
@@ -229,11 +228,11 @@ test("parallel boundaries share one pause transition and resume or cancel togeth
 test("runtime parameter defaults, bounds and incompatible routing thresholds", async () => {
   const { runtimeParameters } = await import("../dist/test-modules/protocol.js");
   const defaults = runtimeParameters.parse({});
-  assert.equal(defaults.MAX_SUBAGENTS, 6);
+  assert.equal(defaults.MAX_SUBAGENTS, undefined);
   assert.equal(runtimeParameters.parse({ MAX_SUBAGENTS: 100, MAX_PARALLEL_SUBAGENTS: 50 }).MAX_PARALLEL_SUBAGENTS, 50);
-  assert.equal(defaults.MODEL_TIMEOUT_S, 360);
+  assert.equal(defaults.MODEL_TIMEOUT_S, 7200);
   for (const patch of [{ NOT_SUPPORTED: 1 }, { MAX_SUBAGENTS: 101 }, { MAX_PARALLEL_SUBAGENTS: 51 }, { SUBAGENT_TIMEOUT_S: 1 }, { MAX_PARALLEL_READS: 0 },
-    { MODEL_TIMEOUT_S: "60" }, { MODEL_RETRIES: -1 }, { ADVANCED_TASK_CHARS: 32 }]) {
+    { MODEL_TIMEOUT_S: "60" }, { MODEL_RETRIES: -1 }, { STANDARD_TASK_CHARS: 48, ADVANCED_TASK_CHARS: 32 }]) {
     assert.equal(runtimeParameters.safeParse(patch).success, false);
   }
 });
@@ -245,4 +244,61 @@ test("unexpected SDK failures retain only the safe exception category", async ()
   assert.equal(frames[0].exception_kind, "TypeError");
   assert.equal(frames[0].error_code, "ai.agent_model_interrupted");
   assert.doesNotMatch(JSON.stringify(frames), /private sdk data/);
+});
+
+for(const format of ["chatCompletions","anthropicMessages","responses"]) {
+  test(format+" exhausts parameter repairs without aborting the agent",async t=>{
+    const server=await provider((_r,n)=>sse(format,n<=13?
+      {calls:[{id:"bad"+n,name:"current_datetime",args:{timezone:123,secret:"private-rejected-value"}}]}:
+      n===14?{calls:[{id:"valid",name:"current_datetime",args:{timezone:"UTC"}}]}:{text:"finished"}));
+    t.after(()=>server.close());
+    const result=await runSidecar(config(server.url,{format}));
+    assert.equal(result.text,"finished",JSON.stringify(result.frames.slice(-3)));
+    assert.equal(result.frames.at(-1).type,"done");
+    assert.match(JSON.stringify(server.requests[1].body),/current_datetime.timezone.*string.*number/);
+    assert.match(JSON.stringify(server.requests[13].body),/Not dispatched/);
+    assert.doesNotMatch(JSON.stringify(server.requests.slice(1)),/private-rejected-value/);
+    assert.deepEqual(result.frames.filter(f=>f.type==="tool"&&f.call.status==="completed").map(f=>f.call.id),["valid"]);
+  });
+}
+
+test("MCP JSON Schema rejects only the invalid sibling with zero correction budget", async t => {
+  const name = "mcp__fixture_read";
+  const def = toolDef(name);
+  def.inputSchema.properties.value.maximum = 5;
+  const server = await provider((_r,n) => sse("chatCompletions",n===1 ? {calls:[
+    {id:"denied",name,args:{value:6}}, {id:"accepted",name,args:{value:4}},
+  ]} : {text:"ok"}));
+  t.after(()=>server.close());
+  const {frames,text} = await runSidecar(config(server.url,{mcpTools:[def],runtimeParameters:{TOOL_CORRECTIONS:0}}),{
+    frame(event,{write}) {
+      if(event.type==="mcpRequest") write({mcpResult:{id:event.id,output:"value=4",isError:false}});
+    },
+  });
+  assert.equal(text,"ok");
+  assert.deepEqual(frames.filter(f=>f.type==="mcpRequest").map(f=>f.callId),["accepted"]);
+  assert.match(JSON.stringify(server.requests[1].body.messages),/value: maximum 5/);
+});
+
+test("an invalid envelope with no repair budget permits only a verified text report",async t=>{
+  const call={name:"current_datetime",id:"duplicate",args:{}};
+  const server=await provider((_r,n)=>sse("chatCompletions",n===1?{calls:[call,call]}:{text:"No time verified."}));
+  t.after(()=>server.close());
+  const {frames,text}=await runSidecar(config(server.url,{runtimeParameters:{TOOL_CORRECTIONS:0}}));
+  assert.equal(text,"No time verified.");
+  assert.equal(frames.at(-1).type,"done");
+  assert.equal(server.requests.at(-1).body.tools?.length??0,0);
+  assert.ok(!frames.some(f=>f.type==="tool"));
+});
+
+test("persistent schema failures finish with a report instead of an endless tool loop",async t=>{
+  const server=await provider(({body},n)=>sse("chatCompletions",body.tools?.length
+    ? {calls:[{name:"current_datetime",id:"invalid"+n,args:{timezone:false}}]}
+    : {text:"Unable to verify time."}));
+  t.after(()=>server.close());
+  const {frames,text}=await runSidecar(config(server.url,{runtimeParameters:{TOOL_CORRECTIONS:0,STALLED_READ_ROUNDS:2}}));
+  assert.equal(text,"Unable to verify time.");
+  assert.equal(frames.at(-1).type,"done");
+  assert.equal(server.requests.length,3);
+  assert.ok(!frames.some(f=>f.type==="tool"));
 });

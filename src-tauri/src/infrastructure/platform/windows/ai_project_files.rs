@@ -18,9 +18,8 @@ pub(crate) fn lock_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     pin_directory_ancestry(path)
 }
 
-// WSL shares are supported by the project browser as a separate read-only
-// boundary. The project write broker still accepts only local drive paths.
-pub(crate) fn lock_browse_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
+// Only project bindings may use WSL shares. Windows commands retain local drive validation.
+pub(crate) fn lock_project_directory(path: &Path) -> io::Result<(PathBuf, Vec<File>)> {
     use std::path::Component;
     let Some(path) = crate::modules::windows_path::normalize_wsl_unc_path(path) else {
         return lock_directory(path);
@@ -277,7 +276,13 @@ pub(crate) fn commit_scoped_candidates<'a>(
         if let Some(ref expected) = change.before {
             verify_transacted(tx, target, expected, budget).map_err(|mut error| {
                 if error.code == "ai.task_writeback_conflict" {
-                    error.message = format!("项目文件已变化或被占用：{}", change.path);
+                    let kind = if *expected == Entry::Directory {
+                        "目录"
+                    } else {
+                        "文件"
+                    };
+                    error.message =
+                        format!("写回冲突 {}：预期原{kind}，{}", change.path, error.message);
                 }
                 error
             })?;
@@ -326,7 +331,7 @@ pub(crate) fn commit_scoped_candidates<'a>(
             unsafe {
                 DeleteFileTransactedW(&HSTRING::from(locations[&change.path].as_os_str()), tx)
             }
-            .map_err(|e| windows_conflict("删除文件", e))?;
+            .map_err(|e| windows_conflict(&format!("删除文件 {}", change.path), e))?;
         }
     }
     for target in directories_to_remove.iter().rev() {
@@ -347,7 +352,7 @@ pub(crate) fn commit_scoped_candidates<'a>(
                 tx,
             )
         }
-        .map_err(|e| windows_conflict("创建目录", e))?;
+        .map_err(|e| windows_conflict(&format!("创建目录 {}（预期不存在）", change.path), e))?;
     }
     for change in changes {
         budget.check()?;
@@ -386,9 +391,29 @@ pub(crate) fn commit_scoped_candidates<'a>(
         } else if matches!(change.after, Some(Entry::File(_))) {
             use std::io::{Seek, Write};
             let existing = matches!(change.before, Some(Entry::File(_)));
-            let mut file = transacted_file(tx, &locations[&change.path], existing, false)?;
+            let mut file = transacted_file(tx, &locations[&change.path], existing, false).map_err(
+                |mut error| {
+                    if error.code == "ai.task_writeback_conflict" {
+                        let expected = if existing {
+                            "原文件可写"
+                        } else {
+                            "文件不存在"
+                        };
+                        error.message = format!(
+                            "写回冲突 {}：预期{expected}，{}",
+                            change.path, error.message
+                        );
+                    }
+                    error
+                },
+            )?;
             if let Some(Entry::File(hash)) = &change.before {
-                verify_bytes(&mut file, hash, budget)?;
+                verify_bytes(&mut file, hash, budget).map_err(|mut error| {
+                    if error.code == "ai.task_writeback_conflict" {
+                        error.message = format!("写回冲突 {}：{}", change.path, error.message);
+                    }
+                    error
+                })?;
             }
             file.rewind().map_err(|_| unavailable())?;
             file.write_all(&change.bytes).map_err(|_| unavailable())?;
@@ -494,8 +519,12 @@ fn verify_bytes(
     expected: &str,
     budget: &WritebackBudget,
 ) -> crate::error::AppResult<()> {
-    if budget.digest(file)? != expected {
-        return Err(conflict());
+    let actual = budget.digest(file)?;
+    if actual != expected {
+        return Err(crate::error::AppErrorDto::new(
+            "ai.task_writeback_conflict",
+            format!("预期摘要 {expected}，实际 {actual}"),
+        ));
     }
     Ok(())
 }

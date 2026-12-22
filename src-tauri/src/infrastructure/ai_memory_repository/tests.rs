@@ -8,7 +8,7 @@ async fn setup() -> SqlitePool {
         .unwrap();
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     for id in ["a", "b"] {
-        sqlx::query("INSERT INTO ai_chat_groups(id,name,sort_order,created_at,updated_at) VALUES(?,?,0,'1','1')").bind(id).bind(id).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,sort_order,created_at,updated_at) VALUES(?,?,?,0,'1','1')").bind(id).bind(id).bind(format!("/fixture/{id}")).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO ai_chat_conversations(id,title,group_id,created_at,updated_at) VALUES(?,?,?,'1','1')").bind(id).bind(id).bind(id).execute(&pool).await.unwrap();
     }
     Memories(&pool)
@@ -38,6 +38,8 @@ async fn save(pool: &SqlitePool, j: &Job, intent: Intent, same: bool, rule: &str
     let judgment = Judgment {
         ignore: None,
         items: vec![Proposal {
+                category: None,
+                keywords: Vec::new(),
             intent,
             quote: j.content.clone(),
             topic: "验收范围".into(),
@@ -221,45 +223,49 @@ async fn controls_stop_inflight_lock_and_protect_explicit() {
     assert_eq!(repo.page(0).await.unwrap().entries[0].rule, "默认桌面");
 }
 #[tokio::test]
-async fn deleting_a_source_immediately_retracts_votes_but_keeps_manual_preferences() {
+async fn deleting_a_source_retracts_file_evidence_but_keeps_manual_preferences() {
     let pool = setup().await;
     let repo = Memories(&pool);
-    for id in ["a1", "a2"] {
-        save(
-            &pool,
-            &submit(&pool, id, "验收只看桌面").await,
-            Intent::Correct,
-            true,
-            "仅检查桌面",
-        )
-        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let files = MemoryFiles::new(dir.path().join("ai-memory"), std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
+    for (id, message, intent) in [
+        ("a1", "验收只看桌面", Intent::Correct),
+        ("a2", "验收只看桌面", Intent::Correct),
+    ] {
+        let job = submit(&pool, id, message).await;
+        let peers = files.peers(&job.scope, message);
+        let target = peers.first().map(|peer| peer.id.clone());
+        let relation = if target.is_some() { Relation::Same } else { Relation::New };
+        let judged = Judgment { ignore: None, items: vec![Proposal {
+            intent, quote: message.into(), topic: "验收范围".into(), rule: "仅检查桌面".into(),
+            category: Some(MemoryCategory::Feedback), keywords: vec![], personal: false,
+            relation, target, expires: None,
+        }]};
+        judged.validate(message, &peers).unwrap();
+        repo.file_commit(&files, &job, peers, judged, None).await.unwrap();
     }
-    assert_eq!(repo.page(0).await.unwrap().entries[0].state, "active");
-    sqlx::query("DELETE FROM ai_chat_messages WHERE id='a1'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let entry = repo.page(0).await.unwrap().entries.remove(0);
-    assert_eq!((entry.state.as_str(), entry.evidence), ("candidate", 1));
-    sqlx::query("DELETE FROM ai_chat_messages WHERE id='a2'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(repo.page(0).await.unwrap().total, 0);
-    save(
-        &pool,
-        &submit(&pool, "a3", "记住以后只验桌面").await,
-        Intent::Remember,
-        true,
-        "仅检查桌面",
-    )
-    .await;
-    sqlx::query("DELETE FROM ai_chat_conversations WHERE id='a'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let manual = repo.page(0).await.unwrap().entries.remove(0);
-    assert_eq!((manual.state.as_str(), manual.evidence), ("active", 0));
+    let scope = active_scope(&pool, "a").await.unwrap();
+    assert!(files.snapshot(&scope, true).text.contains("仅检查桌面"));
+    assert!(!files.snapshot(&active_scope(&pool, "b").await.unwrap(), true).text.contains("仅检查桌面"));
+    sqlx::query("DELETE FROM ai_chat_messages WHERE id='a1'").execute(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT source FROM ai_memory_revoked_sources").fetch_one(&pool).await.unwrap(), "a1");
+    repo.withdraw_files(&files).await.unwrap();
+    assert!(files.snapshot(&scope, true).text.is_empty());
+    assert_eq!(files.peers(&scope, "").len(), 1);
+    sqlx::query("DELETE FROM ai_chat_messages WHERE id='a2'").execute(&pool).await.unwrap();
+    repo.withdraw_files(&files).await.unwrap();
+    assert!(files.peers(&scope, "").is_empty());
+
+    let job = submit(&pool, "a3", "记住以后只验桌面").await;
+    repo.file_commit(&files, &job, vec![], Judgment { ignore: None, items: vec![Proposal {
+        intent: Intent::Remember, quote: job.content.clone(), topic: "验收范围".into(),
+        rule: "仅检查桌面".into(), category: Some(MemoryCategory::Feedback), keywords: vec![],
+        personal: false, relation: Relation::New, target: None, expires: None,
+    }]}, None).await.unwrap();
+    sqlx::query("DELETE FROM ai_chat_conversations WHERE id='a'").execute(&pool).await.unwrap();
+    repo.withdraw_files(&files).await.unwrap();
+    assert!(files.snapshot(&scope, true).text.contains("仅检查桌面"));
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM ai_memory_entries").fetch_one(&pool).await.unwrap(), 0);
 }
 
 #[tokio::test]
@@ -426,6 +432,8 @@ fn deleting_project_files_or_negating_a_request_cannot_erase_memory() {
         let judgment = Judgment {
             ignore: None,
             items: vec![Proposal {
+                category: None,
+                keywords: Vec::new(),
                 intent: Intent::Forget,
                 quote: quote.into(),
                 topic: peer.topic.clone(),
@@ -470,6 +478,8 @@ fn untrusted_and_invented_evidence_is_rejected() {
         let mut j = Judgment {
             ignore: None,
             items: vec![Proposal {
+                category: None,
+                keywords: Vec::new(),
                 intent: Intent::Remember,
                 quote: text.into(),
                 topic: "验收".into(),

@@ -13,6 +13,13 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+pub(super) fn public_job(mut job: Value) -> Value {
+    if let Some(payload) = job.get_mut("payload").and_then(Value::as_object_mut) {
+        payload.remove("privateCandidate");
+    }
+    job
+}
+
 fn denied() -> AppErrorDto {
     AppErrorDto::new(
         "ai.agent_tool_not_allowed",
@@ -36,6 +43,17 @@ enum Goal {
         url: String,
         sha256: Option<String>,
         mime: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Command {
+        command: String,
+        timeout_ms: Option<u64>,
+        verify: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    HostCommand {
+        call: String,
+        timeout_ms: u64,
     },
     Evidence {
         source: uuid::Uuid,
@@ -101,6 +119,15 @@ fn parse(spec: &Value, user: &str, network: bool) -> AppResult<Goal> {
                 return Err(denied());
             }
         }
+        Goal::Command { command, timeout_ms, verify }
+            if !command.trim().is_empty() && !command.contains('\0') && command.len() <= 16_384
+                && verify.as_ref().is_none_or(|text| !text.trim().is_empty() && !text.contains('\0') && text.len() <= 16_384) =>
+        {
+            super::sandbox::command_timeout(*timeout_ms, 1)?;
+        }
+        Goal::HostCommand { call, timeout_ms } if !call.is_empty() => {
+            super::sandbox::command_timeout(Some(*timeout_ms), 1)?;
+        }
         Goal::Evidence { .. } => {}
         _ => return Err(denied()),
     }
@@ -114,8 +141,92 @@ pub(super) struct Context<'a> {
     pub params: HostParameters,
     pub user: &'a str,
     pub search: Option<&'a WebSearchService>,
+    pub project: Option<&'a std::sync::Arc<super::projects::ProjectRun>>,
+    pub write_allowed: bool,
 }
 impl Context<'_> {
+    fn verify_write_scope(&self) -> AppResult<()> {
+        if !self.write_allowed || !self.project.is_some_and(|project| project.writable_mount("project")) {
+            return Err(denied());
+        }
+        if !super::task_shell::writeback_qualified() {
+            return Err(super::sandbox::background_writeback_unavailable());
+        }
+        Ok(())
+    }
+
+    pub async fn finish_host_command(&self, key: &str, result: AppResult<Value>) -> AppResult<Value> {
+        let job = self.store.job(key).await?;
+        match job["state"].as_str() {
+            Some("accepted") => match result {
+                Ok(payload) => {
+                    self.store.transition_job(key, self.epoch, "accepted", "received", Some(&payload)).await?;
+                }
+                Err(error) if error.code == "ai.cancelled" => {
+                    return self.store.transition_job(key, self.epoch, "accepted", "cancelled", None).await;
+                }
+                Err(error) => {
+                    let code = if error.code == "ai.task_shell_timeout" {
+                        "ai.agent_operation_uncertain"
+                    } else {
+                        &error.code
+                    };
+                    return self.store.transition_job(key, self.epoch, "accepted", "failed",
+                        Some(&json!({"error":code,"message":error.message}))).await;
+                }
+            },
+            Some("received") => (),
+            _ => return Ok(job),
+        }
+        self.store.transition_job(key, self.epoch, "received", "completed",
+            Some(&json!("Command receipt received"))).await
+    }
+
+    pub async fn recover_host_command(&self, key: &str, job: Value) -> AppResult<Value> {
+        let Goal::HostCommand { call, .. } = parse(&job["spec"], self.user, self.search.is_some())?
+        else {
+            return Err(denied());
+        };
+        if !matches!(job["state"].as_str(), Some("accepted" | "received")) {
+            return Ok(job);
+        }
+        let saved = self.store.completed_sandbox_command(&super::sandbox::mutation_key(&call)).await?;
+        self.finish_host_command(key, saved.ok_or_else(|| AppErrorDto::new(
+            "ai.agent_operation_uncertain", "命令中断且没有终态回执，请先核对已执行结果",
+        ))).await
+    }
+
+    pub async fn report(
+        &self,
+        key: &str,
+        data: Option<Value>,
+        sandbox: &mut super::sandbox::Sandbox,
+        slots: std::sync::Arc<tokio::sync::Semaphore>,
+        cancel: &CancellationToken,
+    ) -> AppResult<Value> {
+        let job = self.store.job(key).await?;
+        let data = if matches!(parse(&job["spec"], self.user, self.search.is_some())?, Goal::Command { verify: Some(_), .. }) {
+            self.verify_write_scope()?;
+            if job["state"] != "received" || cancel.is_cancelled() || self.store.generation().await? != self.epoch {
+                return Err(denied());
+            }
+            #[cfg(windows)]
+            {
+                let scope = super::sandbox::Scope { project: self.project, store: self.store, slots, cancellation: cancel };
+                let receipt = sandbox.publish_background_edit(&scope, key, job["payload"]["privateCandidate"].clone()).await?;
+                Some(json!(receipt.to_string()))
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (slots, sandbox);
+                return Err(super::sandbox::background_writeback_unavailable());
+            }
+        } else {
+            data
+        };
+        self.action("report", "", key, data).await
+    }
+
     pub async fn action(
         &self,
         action: &str,
@@ -127,8 +238,20 @@ impl Context<'_> {
             return Ok(json!(self.store.open_jobs().await?));
         }
         if action == "start" {
-            let spec = data.ok_or_else(denied)?;
-            parse(&spec, self.user, self.search.is_some())?;
+            let mut spec = data.ok_or_else(denied)?;
+            let goal = parse(&spec, self.user, self.search.is_some())?;
+            if matches!(goal, Goal::HostCommand { .. }) {
+                return Err(denied());
+            }
+            if let Goal::Command { command, verify, .. } = goal {
+                if let Some(verify) = verify {
+                    self.verify_write_scope()?;
+                    spec["verify"] = json!(format!("{:x}", Sha256::digest(verify.as_bytes())));
+                }
+                // The operation intent and its output survive a restart. Raw shell
+                // text can contain credentials and remains inside the active broker.
+                spec["command"] = json!(format!("{:x}", Sha256::digest(command.as_bytes())));
+            }
             return self
                 .store
                 .register_job(parent, &spec, self.params.max_subagents, self.epoch)
@@ -199,15 +322,33 @@ impl Context<'_> {
             return Err(denied());
         }
         let goal = parse(&job["spec"], self.user, self.search.is_some())?;
-        let timeout = if matches!(goal, Goal::Search { .. }) {
-            self.params.search_timeout_s
+        let command_ms = match &goal {
+            Goal::Command { timeout_ms, .. } => Some(super::sandbox::command_timeout(
+                *timeout_ms,
+                u64::from(if self.project.is_some() { self.params.project_command_timeout_s }
+                    else { self.params.sandbox_command_timeout_s }) * 1000,
+            )?),
+            _ => None,
+        };
+        let timeout = match &goal {
+            Goal::Command { .. } => Duration::from_millis(command_ms.unwrap_or_default()) + Duration::from_secs(12),
+            Goal::Search { .. } => Duration::from_secs(self.params.search_timeout_s.into()),
+            _ => Duration::from_secs(self.params.dependency_timeout_s.into()),
+        };
+        let run_arguments = plan.as_ref();
+        let review_plan = if command_ms.is_some() {
+            run_arguments.and_then(|data| data.get("plan")).cloned()
         } else {
-            self.params.dependency_timeout_s
+            plan.clone()
         };
         let execute = async {
             match goal {
                 Goal::Search { query } => {
-                    let mut items = self.search.ok_or_else(denied)?.search(&query).await?;
+                    let mut items = self
+                        .search
+                        .ok_or_else(denied)?
+                        .search_for_agent(&query, self.params.search_results, self.params.search_timeout_s)
+                        .await?;
                     let count = items.len();
                     let limit = self.params.search_snippet_chars as usize;
                     let partial = count > self.params.search_results as usize
@@ -223,6 +364,49 @@ impl Context<'_> {
                     self.download(key, public_url(&url, self.user)?, sha256, mime)
                         .await
                 }
+                Goal::Command { command: digest, verify, .. } => {
+                    let command = run_arguments.and_then(|data| data["command"].as_str()).ok_or_else(|| {
+                        AppErrorDto::new("ai.agent_background_command_interrupted", "命令未返回回执，恢复后需要重新提交")
+                    })?;
+                    if format!("{:x}", Sha256::digest(command.as_bytes())) != digest {
+                        return Err(denied());
+                    }
+                    if let Some(expected) = verify {
+                        self.verify_write_scope()?;
+                        let verify = run_arguments.and_then(|data| data["verify"].as_str()).ok_or_else(denied)?;
+                        if format!("{:x}", Sha256::digest(verify.as_bytes())) != expected {
+                            return Err(denied());
+                        }
+                        #[cfg(windows)]
+                        {
+                            let scope = super::sandbox::Scope { project: self.project, store: self.store,
+                                slots: slots.clone(), cancellation: &cancel };
+                            let candidate = super::sandbox::Sandbox::prepare_background_edit(
+                                &scope, command, verify, command_ms.ok_or_else(denied)?,
+                            ).await?;
+                            return Ok(json!({"privateCandidate":candidate,"verified":true}));
+                        }
+                        #[cfg(not(windows))]
+                        return Err(super::sandbox::background_writeback_unavailable());
+                    }
+                    let snapshot = if let Some(project) = self.project.cloned() {
+                        super::projects::blocking(slots.clone(), move || project.sandbox_snapshot()).await?
+                    } else {
+                        super::sandbox::Snapshot::default()
+                    };
+                    let external = snapshot.files.keys().any(|path| path.starts_with("/external/"))
+                        || snapshot.layout.keys().any(|path| path.starts_with("/external/"));
+                    let result = super::task_shell::TaskShell::default().read_only_at(
+                        json!({"command":command,"project":self.project.is_some(),"projectWritable":false,
+                            "external":external,"externalWritable":false,"capture":false,"network":false,
+                            "hostDrives":false,"timeoutMs":command_ms,"files":snapshot.files,
+                            "layout":snapshot.layout,"catalog":snapshot.catalog}),
+                        &cancel,
+                        Some(self.store),
+                    ).await?;
+                    Ok(result)
+                }
+                Goal::HostCommand { .. } => Err(denied()),
                 Goal::Evidence {
                     source,
                     call,
@@ -246,7 +430,7 @@ impl Context<'_> {
         let result = tokio::select! {
             biased;
             _=cancel.cancelled()=>return Err(AppErrorDto::new("ai.cancelled","已取消")),
-            r=tokio::time::timeout(Duration::from_secs(timeout.into()),execute)=>r.unwrap_or_else(|_|Err(AppErrorDto::new("ai.agent_timeout","后台任务超时")))
+            r=tokio::time::timeout(timeout,execute)=>r.unwrap_or_else(|_|Err(AppErrorDto::new("ai.agent_timeout","后台任务超时")))
         };
         let (to, value) = match result {
             Ok(value) => ("received", value),
@@ -256,7 +440,7 @@ impl Context<'_> {
             .store
             .transition_job(key, self.epoch, "accepted", to, Some(&value))
             .await?;
-        if let Some(plan) = plan
+        if let Some(plan) = review_plan
             && to == "received"
         {
             let spec = job["spec"].clone();
@@ -414,6 +598,8 @@ pub(super) async fn check_transfer(store: &AgentJournal, epoch: i64, key: &str) 
         epoch,
         user: "",
         search: None,
+        project: None,
+        write_allowed: false,
         params: super::agent_settings::AiAgentSettings::default()
             .host_parameters()
             .unwrap(),

@@ -17,6 +17,7 @@ pub mod domain;
 pub mod link_preview;
 pub mod memory;
 mod memory_worker;
+pub(crate) mod memory_files;
 pub mod message_links;
 mod project_git;
 mod project_startup;

@@ -76,13 +76,20 @@ async fn project_model_fixture(
         },
         ..AiModelConfig::default()
     };
+    let category = if model_name == "generated-history-fixture" {
+        config.capabilities.supports_vision = true;
+        AiModelCategory::Multimodal
+    } else {
+        AiModelCategory::Text
+    };
     let first = repository
         .create_model(AiModelInput {
             provider_id: &provider.id,
+            api_key_id: None,
             model_id: model_name,
             display_name: "First",
             icon: None,
-            category: AiModelCategory::Text,
+            category,
             is_default: true,
             config: &config,
         })
@@ -92,10 +99,11 @@ async fn project_model_fixture(
     let second = repository
         .create_model(AiModelInput {
             provider_id: &provider.id,
+            api_key_id: None,
             model_id: "model-two",
             display_name: "Second",
             icon: None,
-            category: AiModelCategory::Text,
+            category,
             is_default: false,
             config: &config,
         })
@@ -278,7 +286,7 @@ pub(crate) async fn project_mcp_roundtrip(
 }
 
 #[tokio::test]
-async fn first_title_is_visible_while_foreground_answer_is_pending() {
+async fn first_title_waits_for_output_but_not_for_completion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let (_dir, chat, ai, model, _) = fixture(&base).await;
@@ -291,13 +299,16 @@ async fn first_title_is_visible_while_foreground_answer_is_pending() {
         })
         .await
         .unwrap();
-    let release = CancellationToken::new();
-    let hold = release.clone();
+    let start_answer = CancellationToken::new();
+    let finish_answer = CancellationToken::new();
+    let start = start_answer.clone();
+    let finish = finish_answer.clone();
     let server = tokio::spawn(async move {
         let mut pending = JoinSet::new();
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let gate = hold.clone();
+            let start = start.clone();
+            let finish = finish.clone();
             pending.spawn(async move {
                 let mut bytes = Vec::new();
                 let mut buf = [0; 4096];
@@ -311,13 +322,30 @@ async fn first_title_is_visible_while_foreground_answer_is_pending() {
                     }
                 }
                 let title = String::from_utf8_lossy(&bytes).contains("<conversation>");
-                let text = if title { "<title>异步命名</title>" } else {
-                    gate.cancelled().await;
-                    "complete"
+                let first = if title {
+                    assert!(start.is_cancelled(), "titling started before the foreground response");
+                    json!({"choices":[{"delta":{"content":"<title>异步命名</title>"},"finish_reason":"stop"}]})
+                } else {
+                    start.cancelled().await;
+                    json!({"choices":[{"delta":{"content":"complete"},"finish_reason":null}]})
                 };
-                let data = format!("data: {}\n\ndata: [DONE]\n\n",json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]}));
-                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",data.len(),data);
-                socket.write_all(response.as_bytes()).await.unwrap();
+                let chunk = format!("data: {first}\n\n");
+                let stop = json!({"choices":[{"delta":{},"finish_reason":"stop"}]});
+                let end = if title {
+                    "data: [DONE]\n\n".to_owned()
+                } else {
+                    format!("data: {stop}\n\ndata: [DONE]\n\n")
+                };
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    chunk.len() + end.len()
+                );
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                socket.write_all(chunk.as_bytes()).await.unwrap();
+                if !title {
+                    finish.cancelled().await;
+                }
+                socket.write_all(end.as_bytes()).await.unwrap();
             });
         }
         while let Some(done) = pending.join_next().await {
@@ -338,6 +366,12 @@ async fn first_title_is_visible_while_foreground_answer_is_pending() {
         .start_generation(ai, None, request(&conv.id, "新建一个示例项目"), sink)
         .await
         .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), rx.recv())
+            .await
+            .is_err()
+    );
+    start_answer.cancel();
     let title = tokio::time::timeout(Duration::from_secs(12), rx.recv())
         .await
         .unwrap()
@@ -351,7 +385,7 @@ async fn first_title_is_visible_while_foreground_answer_is_pending() {
             .status,
         AiChatMessageStatus::Streaming
     );
-    release.cancel();
+    finish_answer.cancel();
     assert_eq!(
         terminal_message(&chat, &task).await.status,
         AiChatMessageStatus::Completed
@@ -543,6 +577,178 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
 }
 
 #[tokio::test]
+#[ignore = "bundled Node, isolated loopback Responses provider and WSL shell"]
+async fn generated_history_responses_and_readonly_originals() {
+    let (url, requests, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = project_model_fixture(
+        &url,
+        "mock-only",
+        "generated-history-fixture",
+        AiApiFormat::Responses,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (user, assistant) = chat
+        .create_generation_messages(&request(&conv.id, "generate two"), &[])
+        .await
+        .unwrap();
+    let registration = chat.inner.tasks.register(conv.id.clone(), "ai-chat");
+    let mut active = ActiveChatTask::new(
+        AiChatTask {
+            model_config_id: None,
+            task_id: registration.id,
+            conversation_id: conv.id.clone(),
+            user_message_id: user.id,
+            assistant_message_id: assistant.id,
+            generation_kind: AiChatGenerationKind::Chat,
+            agent_execution: true,
+            context_compression: false,
+            status: AiChatTaskStatus::Running,
+        },
+        registration.cancellation,
+        None,
+    );
+    let mut expected = Vec::new();
+    for i in 0..2 {
+        let bytes = if i == 0 { "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4AWJiaGD4DwAAAP//y74BWwAAAAZJREFUAwACjgGC7W1GIgAAAABJRU5ErkJggg==" } else { "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }.to_owned();
+        chat.complete_generated_image(
+            &active,
+            AiImageGenerationResult {
+                model: model.clone(),
+                data_base64: bytes.clone(),
+            },
+            i == 1,
+        )
+        .await
+        .unwrap();
+        expected.push(format!("data:image/png;base64,{bytes}"));
+    }
+    assert!(chat.previous_images(&active).await.unwrap().is_empty());
+    let turn = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, "verify originals"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let reply = terminal_message(&chat, &turn).await;
+    assert_eq!(reply.content, "checked", "{reply:?}");
+    let body = requests
+        .lock()
+        .iter()
+        .filter(|b| b["input"].is_array())
+        .cloned()
+        .collect::<Vec<_>>();
+    let body = body
+        .iter()
+        .find(|b| b["input"].to_string().contains("/inputs/images/"))
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing image paths: {:?}",
+                body.iter().map(|b| &b["input"]).collect::<Vec<_>>()
+            )
+        });
+    let input = body["input"].as_array().unwrap();
+    let images = input
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .flat_map(|m| m["content"].as_array().into_iter().flatten())
+        .filter_map(|block| block["image_url"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(images, expected, "{input:?}");
+    assert!(!body.to_string().contains("desktop-attachment-"));
+    active.task.user_message_id = turn.user_message_id;
+    let originals = chat.previous_images(&active).await.unwrap();
+    assert_eq!(originals.len(), 2);
+    active.task.conversation_id = uuid::Uuid::new_v4().to_string();
+    assert!(chat.previous_images(&active).await.unwrap().is_empty());
+    let paths = originals
+        .iter()
+        .map(|file| format!("/inputs/images/{}", file.name))
+        .collect::<Vec<_>>();
+    assert!(paths.iter().all(|path| body.to_string().contains(path)));
+    chat.persist_context_summary(&conv.id, "Earlier images", 1, 2, &model.id, None)
+        .await
+        .unwrap();
+    requests.lock().clear();
+    let follow = chat
+        .start_generation(
+            ai,
+            None,
+            request(&conv.id, "recall archived image"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let recalled = terminal_message(&chat, &follow).await;
+    assert_eq!(recalled.content, "checked", "{recalled:?}");
+    let captured = requests
+        .lock()
+        .iter()
+        .filter(|b| b["input"].is_array())
+        .map(|b| b["input"].to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        captured
+            .iter()
+            .any(|b| b.contains(&paths[0]) && !b.contains(&expected[0])),
+        "{captured:?}"
+    );
+    assert!(
+        captured.iter().any(|b| b.contains(&expected[0])),
+        "{recalled:?} {captured:?}"
+    );
+    let mut shell = super::super::task_shell::TaskShell::default();
+    shell.originals = originals;
+    let frame = |command: String| {
+        json!({"capture":true,"project":false,"native":true,"network":false,
+        "files":{},"catalog":{},"layout":{},"verify":false,"timeoutMs":10000,"command":command})
+    };
+    let error = shell
+        .exchange::<Value>(frame(format!(
+            "cat /inputs/images/{}",
+            uuid::Uuid::new_v4()
+        )))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "ai.attachment_not_found");
+    let size = shell.originals[0].bytes;
+    shell.originals[0].bytes = ORIGINAL_STAGING_BYTES + 1;
+    let limit = shell
+        .exchange::<Value>(frame(format!("cat {}", paths[0])))
+        .await
+        .unwrap_err();
+    assert_eq!(limit.code, "ai.attachment_total_limit");
+    shell.originals[0].bytes = size;
+    let command = format!(
+        r#"set -e; for f in {}; do base64 -w0 "$f"; echo; done; ! touch {}; printf processed > /work/result.txt"#,
+        paths.join(" "),
+        paths[0]
+    );
+    let receipt: Value = shell.exchange(frame(command)).await.unwrap();
+    assert_eq!(receipt["exitCode"], 0, "{receipt:?}");
+    assert!(receipt["stderr"].as_str().unwrap().contains("Read-only"));
+    assert_eq!(
+        receipt["stdout"],
+        expected
+            .iter()
+            .map(|s| format!("{}\n", s.split_once(',').unwrap().1))
+            .collect::<String>()
+    );
+    assert_eq!(receipt["files"]["/work/result.txt"], "cHJvY2Vzc2Vk");
+    shell.close().await.unwrap();
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
 async fn agent_context_keeps_readable_inputs_when_an_attachment_is_missing() {
     let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
     let conv = conversation(&chat, true, &model.id).await;
@@ -669,6 +875,10 @@ async fn historical_media_keeps_the_previous_answer_in_the_followup_context() {
 #[path = "agent_context_tests.rs"]
 mod context;
 
+#[cfg(windows)]
+#[path = "agent_stack_tests.rs"]
+mod stack;
+
 #[cfg(target_os = "linux")]
 #[path = "agent_project_git_tests.rs"]
 mod project_git;
@@ -677,6 +887,8 @@ mod project_git;
 #[path = "agent_memory_tests.rs"]
 mod memory;
 
+// Recall has its own model request. Check it separately so it cannot consume
+// a fixture's injected main-step failure or mask an extra tool retry.
 fn is_recall_probe(body: &Value) -> bool {
     body["tools"].as_array().is_none_or(Vec::is_empty)
         && body["messages"][0]["content"]
@@ -766,12 +978,71 @@ async fn bounded_provider(
                 }
             };
             captured.lock().push(body.clone());
+            if body["model"] == "generated-history-fixture" && body["input"].is_array() {
+                let response = json!({"id":"resp","object":"response","created_at":1,"model":"generated-history-fixture","status":"completed",
+                    "output":[{"type":"message","id":"msg","role":"assistant","status":"completed","content":[{"type":"output_text","text":"checked","annotations":[]}]}],
+                    "usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}});
+                let events = [
+                    json!({"type":"response.created","response":{"id":"resp","status":"in_progress","output":[]}}),
+                    json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","role":"assistant","status":"in_progress","content":[]}}),
+                    json!({"type":"response.output_text.delta","item_id":"msg","output_index":0,"content_index":0,"delta":"checked"}),
+                    json!({"type":"response.output_item.done","output_index":0,"item":response["output"][0]}),
+                    json!({"type":"response.completed","response":response}),
+                ];
+                let wire = body["input"].to_string();
+                let events = if wire.contains("recall archived image")
+                    && !wire.contains("function_call_output")
+                    && !wire.contains("data:image/")
+                    && wire.contains("/inputs/images/")
+                {
+                    let name = wire
+                        .split_once("/inputs/images/")
+                        .unwrap()
+                        .1
+                        .chars()
+                        .take(40)
+                        .collect::<String>();
+                    let args = json!({"file_path":format!("/inputs/images/{name}")}).to_string();
+                    let mut call = json!({"type":"function_call","id":"fc_view","call_id":"view","name":"read_file","arguments":""});
+                    let added =
+                        json!({"type":"response.output_item.added","output_index":0,"item":call});
+                    call["arguments"] = json!(args);
+                    let mut done = response.clone();
+                    done["output"] = json!([call]);
+                    vec![
+                        events[0].clone(),
+                        added,
+                        json!({"type":"response.function_call_arguments.delta","item_id":"fc_view","output_index":0,"delta":args}),
+                        json!({"type":"response.function_call_arguments.done","item_id":"fc_view","output_index":0,"arguments":args}),
+                        json!({"type":"response.output_item.done","output_index":0,"item":call}),
+                        json!({"type":"response.completed","response":done}),
+                    ]
+                } else {
+                    events.to_vec()
+                };
+                let data = events
+                    .iter()
+                    .map(|event| {
+                        format!(
+                            "event: {}\ndata: {event}\n\n",
+                            event["type"].as_str().unwrap()
+                        )
+                    })
+                    .collect::<String>();
+                stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();
+                continue;
+            }
             if body["messages"].as_array().is_some_and(|messages| {
                 messages
                     .iter()
-                    .any(|m| m["content"] == "model timeout after clock")
+                    .any(|m| m["content"] == "model timeout after clock: what time")
                     && messages.last().is_some_and(|m| m["role"] == "tool")
-            }) && captured.lock().len() == 2
+            }) && captured
+                .lock()
+                .iter()
+                .filter(|body| !is_recall_probe(body))
+                .count()
+                == 2
             {
                 tokio::time::sleep(Duration::from_millis(1650)).await;
                 continue;
@@ -812,7 +1083,10 @@ async fn bounded_provider(
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|m| m["content"] == "T04 fixture");
+                .any(|m| {
+                    m["content"] == "T04 fixture"
+                        || cfg!(windows) && m["content"] == "并行校验登录图片验证码（栈回归夹具）"
+                });
             let after_plan = body["messages"]
                 .as_array()
                 .unwrap()
@@ -839,7 +1113,7 @@ async fn bounded_provider(
             let project_tool = body["messages"].as_array().unwrap().iter().any(|m| {
                 m["content"] == "write report"
                     || m["content"] == "write external report"
-                    || m["content"] == "T04 fixture"
+                    || recovery
             });
             let external = body["messages"]
                 .as_array()
@@ -984,7 +1258,70 @@ async fn bounded_provider(
                 let (kind, _) = text.strip_prefix("chart fixture ")?.split_once('\n')?;
                 matches!(kind, "line" | "bar").then_some(kind)
             });
-            let delta = if messages
+            let concise = body["tools"].as_array().is_some_and(|tools| {
+                tools.iter().any(|tool| tool["function"]["name"] == "plan")
+            });
+            let background_write = messages.iter().find_map(|message| {
+                message["content"].as_str()?.strip_prefix("BACKGROUND_PROJECT_WRITE ")
+            });
+            let automatic_background = messages.iter().find_map(|message| {
+                message["content"].as_str()?.strip_prefix("AUTO_BACKGROUND ")
+            });
+            let delta = if let Some(mode) = automatic_background {
+                let last = messages.last().unwrap();
+                let call = |id: &str, name: &str, args: Value| json!({"role":"assistant","tool_calls":[{
+                    "index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}
+                }]});
+                let handle = messages.iter().find(|m| m["tool_call_id"]=="launch")
+                    .and_then(|row| row["content"].as_str())
+                    .and_then(|text| text.split_once("handle with the task tool: "))
+                    .map(|(_, handle)| handle);
+                match last["tool_call_id"].as_str() {
+                    Some("launch") if handle.is_some() => call("check-while-running", "task",
+                        json!({"op":"collect","handle":handle,"waitMs":0})),
+                    Some("check-while-running") if mode == "cancel" => call("terminal", "task",
+                        json!({"op":"cancel","handle":handle})),
+                    Some("check-while-running") => call("independent-clock", "capability",
+                        json!({"op":"call","target":"time","input":{"timezone":"UTC"}})),
+                    Some("independent-clock") => call("terminal", "task",
+                        json!({"op":"collect","handle":handle})),
+                    Some("launch" | "terminal") => json!({"role":"assistant","content":"Observed the command outcome."}),
+                    _ => {
+                        let args = match mode {
+                            "known" => json!({"kind":"long","command":"sleep 7; printf 'long-tail' >&2; exit 7"}),
+                            "observed" => json!({"command":"sleep 17; printf 'late-tail'; exit 7"}),
+                            "artifact" => json!({"kind":"long","command":"sleep 5; printf 'proof' > /work/long-receipt.txt"}),
+                            "staged" => json!({"kind":"long","command":"sleep 5; printf 'candidate' > /project/file.txt"}),
+                            "cancel" => json!({"kind":"long","command":"sleep 90; printf 'unexpected-tail'","timeoutMs":110000}),
+                            _ => json!({"command":"printf 'short-tail'"}),
+                        };
+                        call("launch", "bash", args)
+                    }
+                }
+            } else if let Some(verdict) = background_write {
+                let last = messages.last().unwrap();
+                if last["role"] == "user" {
+                    let verify = if verdict == "fail" { "exit 7" } else {
+                        "test \"$(cat /project/file.txt)\" = 'background fixture'"
+                    };
+                    let args = json!({"op":"start","capability":"command","input":{
+                        "command":"printf 'background fixture' > /project/file.txt","verify":verify}});
+                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"bg-start","type":"function",
+                        "function":{"name":"task","arguments":args.to_string()}}]})
+                } else if last["tool_call_id"] == "bg-start" {
+                    let output=last["content"].as_str().unwrap_or_default();
+                    let recorded=serde_json::from_str::<Value>(output).unwrap_or(Value::Null);
+                    if let Some(handle) = recorded["handle"].as_str() {
+                        let args=json!({"op":"collect","handle":handle});
+                        json!({"role":"assistant","tool_calls":[{"index":0,"id":"bg-collect","type":"function",
+                            "function":{"name":"task","arguments":args.to_string()}}]})
+                    } else {
+                        json!({"role":"assistant","content":"Background project write was denied."})
+                    }
+                } else {
+                    json!({"role":"assistant","content":"Background project command ended."})
+                }
+            } else if messages
                 .last()
                 .is_some_and(|m| m["tool_call_id"] == "bounded-write")
             {
@@ -1053,9 +1390,21 @@ async fn bounded_provider(
                 if interview {
                     rows.push(json!({"question":"基础？","options":options,"recommendedIndex":0}));
                 }
+                let concise = last_prompt == "clarification fixture"
+                    && body["tools"].as_array().is_some_and(|tools| {
+                        tools.iter().any(|tool| tool["function"]["name"] == "ask_user")
+                    });
+                let name = if concise {
+                    for row in &mut rows {
+                        row["options"] = json!(["A", "B"]);
+                    }
+                    "ask_user"
+                } else {
+                    "ask_user_question"
+                };
                 let questions = json!({"questions":rows});
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"clarify","type":"function","function":{
-                    "name":"ask_user_question","arguments":questions.to_string()}}]})
+                    "name":name,"arguments":questions.to_string()}}]})
             } else if let Some(delta) = memory_delta.or_else(|| context::delta(&body)) {
                 delta
             } else if fs_fixture || review {
@@ -1086,19 +1435,31 @@ async fn bounded_provider(
                     }
                     None => json!({"role":"assistant","content":"done"}),
                 }
-            } else if recovery && last_prompt.starts_with("Reconcile the open todo list") {
+            } else if recovery && (last_prompt.starts_with("Reconcile the open todo list")
+                || last_prompt.starts_with("Continue the first open plan step"))
+            {
                 if body["messages"].as_array().unwrap().iter().any(|message| {
                     message["tool_call_id"] == "file-1" && message["content"].as_str().is_some_and(|text| text.contains("ai.task_writeback_unavailable"))
                 }) {
                     json!({"role":"assistant","content":"项目写回需要本地 NTFS，验证未通过"})
                 } else {
-                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-done","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"completed"}]}).to_string()}}]})
+                    let (name, args) = if concise {
+                        ("plan", json!({"complete":1}))
+                    } else {
+                        ("write_todos", json!({"todos":[{"content":"核对 D17","status":"completed"}]}))
+                    };
+                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-done","type":"function","function":{"name":name,"arguments":args.to_string()}}]})
                 }
             } else if recovery && !has_tool_result {
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":"write_todos","arguments":json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}).to_string()}}]})
+                let (name, args) = if concise {
+                    ("plan", json!({"add":["核对 D17"]}))
+                } else {
+                    ("write_todos", json!({"todos":[{"content":"核对 D17","status":"in_progress"}]}))
+                };
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"plan-1","type":"function","function":{"name":name,"arguments":args.to_string()}}]})
             } else if verify {
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"verify-1","type":"function","function":{"name":"execute","arguments":json!({"command":format!("test \"$(cat {report_path})\" = 'offline fixture'")}).to_string()}}]})
-            } else if (tool
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":"verify-1","type":"function","function":{"name":if concise {"bash"} else {"execute"},"arguments":json!({"command":format!("test \"$(cat {report_path})\" = 'offline fixture'")}).to_string()}}]})
+            } else if (tool || recovery && after_plan
                 || external
                     && body["messages"]
                         .as_array()
@@ -1107,8 +1468,13 @@ async fn bounded_provider(
                         .is_some_and(|m| m["role"] == "user"))
                 && project_tool
             {
+                let (name, args) = if concise {
+                    ("write", json!({"path":report_path,"content":"offline fixture"}))
+                } else {
+                    ("write_file", json!({"file_path":report_path,"content":"offline fixture"}))
+                };
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
-                    "name":"write_file","arguments":json!({"file_path":report_path,"content":"offline fixture"}).to_string()}}]})
+                    "name":name,"arguments":args.to_string()}}]})
             } else if tool && last_prompt.contains("每天早上9点定时查询日期") {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"schedule-1","type":"function","function":{"name":"create_scheduled_task","arguments":json!({"prompt":"query date","rule":{"kind":"daily","time":"09:00"}}).to_string()}}]})
             } else if tool {
@@ -1118,7 +1484,12 @@ async fn bounded_provider(
             };
             let first = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
             let last = json!({"id":"mock","object":"chat.completion.chunk","created":1,"model":model,"choices":[{"index":0,"delta":{},"finish_reason":if delta.get("tool_calls").is_some() {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":100,"completion_tokens":10,"total_tokens":110}});
-            let response = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
+            let response = if last_prompt == "long persistent Chat fixture" {
+                let row = json!({"choices":[{"index":0,"delta":{"content":"中文".repeat(8192)},"finish_reason":null}]});
+                format!("{}data: {last}\n\ndata: [DONE]\n\n", format!("data: {row}\n\n").repeat(44))
+            } else {
+                format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n")
+            };
             let headers = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 response.len()
@@ -1129,6 +1500,121 @@ async fn bounded_provider(
         }
     });
     (base, requests, worker)
+}
+
+
+#[tokio::test]
+async fn persistent_chat_streams_and_reopens_a_body_beyond_two_mib() {
+    let (base, _, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, false, &model.id).await;
+    let task = chat.start_generation(
+        ai, None, request(&conv.id, "long persistent Chat fixture"), Channel::new(|_| Ok(())),
+    ).await.unwrap();
+    let message = terminal_message(&chat, &task).await;
+    assert_eq!(message.status, AiChatMessageStatus::Completed, "{:?}", message.agent_failure_code);
+    assert_eq!(message.content, "中文".repeat(8192 * 44));
+    assert!(message.content.len() > 2 * 1024 * 1024);
+    assert_eq!(chat.message(&message.id).await.unwrap().content, message.content);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires explicit live-model authorization and isolated provider environment"]
+async fn agent_limits_live_model_background_command() {
+    assert_eq!(std::env::var("TOOLBOX_AGENT_LIMITS_LIVE").as_deref(), Ok("1"));
+    let endpoint = std::env::var("OPENAI_BASE_URL").expect("isolated live endpoint");
+    let key = zeroize::Zeroizing::new(std::env::var("OPENAI_API_KEY").expect("isolated live credential"));
+    let model_name = std::env::var("MODEL").expect("isolated live model");
+    let (_directory, chat, ai, model, _) = project_model_fixture(
+        &endpoint, &key, &model_name, AiApiFormat::ChatCompletions, Arc::new(TestDataProtector), 65_536, 2048,
+    ).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let prompt = "验收后台只读命令。请务必用 task 的 start 操作，capability 为 command，"
+        .to_owned() + "input.command 原样填写：printf 'limits-host-start\\n'; sleep 16; printf 'limits-host-end\\n'。"
+        + "input.timeoutMs 填 25000，启动后用同一 handle 调用 task collect，第一次 waitMs 设为 0，"
+        + "若仍在运行就继续 collect 等待真实结果。最终报告退出码和 stdout 末行。只在隔离工作区运行这一条命令。";
+    let task = chat.start_generation(
+        ai, None, request(&conv.id, &prompt), Channel::new(|_| Ok(())),
+    ).await.unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(200), async {
+        loop {
+            let message = chat.message(&task.assistant_message_id).await.unwrap();
+            if message.status != AiChatMessageStatus::Streaming {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }).await.expect("live model and real task deadline");
+    let exit_code = message.agent_failure_code.clone();
+    let journal = AgentJournal::new(chat.pool().unwrap(), &conv.id, &task.task_id);
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT spec,payload FROM ai_agent_jobs WHERE task_id=? AND state IN ('completed','consumed') AND payload IS NOT NULL"
+    )
+    .bind(&task.task_id)
+    .fetch_all(chat.pool().unwrap())
+    .await.unwrap();
+    use sha2::{Digest, Sha256};
+    let shell = r"printf 'limits-host-start\n'; sleep 16; printf 'limits-host-end\n'";
+    let intent = format!("{:x}", Sha256::digest(shell.as_bytes()));
+    let payload = rows.iter().find(|(spec, payload)| {
+        let spec: Value = serde_json::from_str(spec).unwrap();
+        let payload: Value = serde_json::from_str(payload).unwrap();
+        spec["kind"] == "command" && spec["command"] == intent && payload["timeoutMs"] == 25000
+            && payload["exitCode"] == 0 && payload["stdout"].as_str().is_some_and(|stdout| stdout.ends_with("limits-host-end\n"))
+    });
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    assert_eq!(message.status, AiChatMessageStatus::Completed, "{exit_code:?}");
+    assert!(payload.is_some(), "missing actual WSL command receipt for task {}", journal.task);
+    assert!(message.content.contains("limits-host-end"));
+    println!("model={model_name}; task={}; command exit=0; stdout tail=limits-host-end", journal.task);
+}
+
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires explicit live-model authorization and a Windows D: fixture mount"]
+async fn agent_limits_live_model_drive_glob_continuation() {
+    assert_eq!(std::env::var("TOOLBOX_AGENT_LIMITS_LIVE").as_deref(), Ok("1"));
+    let endpoint = std::env::var("OPENAI_BASE_URL").expect("isolated live endpoint");
+    let key = zeroize::Zeroizing::new(std::env::var("OPENAI_API_KEY").expect("isolated live credential"));
+    let model_name = std::env::var("MODEL").expect("isolated live model");
+    let fixture = tempfile::tempdir_in("/mnt/d/DeveloperToolbox").unwrap();
+    for i in 0..170 {
+        std::fs::File::create(fixture.path().join(format!("acceptance-{i:03}.dat"))).unwrap();
+    }
+    let (_directory, chat, ai, model, _) = project_model_fixture(
+        &endpoint, &key, &model_name, AiApiFormat::ChatCompletions, Arc::new(TestDataProtector), 65_536, 2048,
+    ).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let prompt = format!(
+        concat!(
+            "在绝对目录 {} 用 search 工具按 pattern *.dat 搜索。只能用 search，不能用终端。",
+            "如果回执提供续页路径，请用相同 pattern 和回执中的续页 path 继续搜索，",
+            "直到没有续页。最后只汇报合计匹配了多少个文件。"
+        ),
+        fixture.path().display()
+    );
+    let task = chat.start_generation(
+        ai, None, request(&conv.id, &prompt), Channel::new(|_| Ok(())),
+    ).await.unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(150), async {
+        loop {
+            let message = chat.message(&task.assistant_message_id).await.unwrap();
+            if message.status != AiChatMessageStatus::Streaming {
+                break message;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }).await.expect("live model and actual Windows drive cursor");
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    assert_eq!(message.status, AiChatMessageStatus::Completed, "{:?}", message.agent_failure_code);
+    assert!(message.tool_calls.iter().any(|tool| tool.arguments.contains("/mnt/.glob-page/")));
+    assert!(message.content.contains("170"), "{:?}", message.content);
+    println!("model={model_name}; task={}; actual drive matches=170", task.task_id);
 }
 
 #[tokio::test]
@@ -1513,15 +1999,40 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the bundled TypeScript Agent runtime; local fixture only"]
 async fn project_agent_stages_and_verifies_native_writes() {
+    verify_project_agent_writes(None).await;
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a WSL test parent and bundled runtime; local mock provider only"]
+async fn wsl_project_agent_conversation() {
+    let parent = std::env::var_os("TOOLBOX_TEST_WSL_PARENT").expect("WSL test parent");
+    verify_project_agent_writes(Some(tempfile::tempdir_in(parent).unwrap())).await;
+}
+
+async fn verify_project_agent_writes(wsl: Option<tempfile::TempDir>) {
     let (base, requests, server) = mock_provider().await;
-    let (parent, chat, ai, model, _) = fixture(&base).await;
+    let (fixture_dir, chat, ai, model, _) = fixture(&base).await;
+    let parent = wsl.as_ref().unwrap_or(&fixture_dir);
+    let (existing_directory, parent_directory) = if wsl.is_some() {
+        let path = parent.path().join("Project");
+        std::fs::create_dir(&path).unwrap();
+        (
+            Some(chat.select_existing_project_directory(path).await.unwrap()),
+            String::new(),
+        )
+    } else {
+        (
+            None,
+            chat.select_project_parent(parent.path().to_owned())
+                .expect("parent"),
+        )
+    };
     let group = chat
         .create_group(CreateAiChatGroupRequest {
-            existing_directory: None,
+            existing_directory,
             create_directory: false,
-            parent_directory: chat
-                .select_project_parent(parent.path().to_owned())
-                .expect("parent"),
+            parent_directory,
             name: "Project".into(),
             existing_group_id: None,
         })
@@ -1589,19 +2100,38 @@ async fn project_agent_stages_and_verifies_native_writes() {
         .unwrap();
     let changes = written.change_summary.as_ref().unwrap();
     assert_eq!((changes.files, changes.added, changes.removed), (1, 1, 0));
-    assert!(
-        requests.lock()[0]["messages"]
-            .to_string()
-            .contains("offline fixture convention")
-    );
+    // Auxiliary model calls may precede the first tool-enabled conversation request.
+    {
+        let captured = requests.lock();
+        let (index, turn) = captured
+            .iter()
+            .enumerate()
+            .find(|(_, body)| {
+                body["tools"].as_array().is_some_and(|tools| {
+                    tools.iter().any(|t| t["function"]["name"] == "write_file")
+                }) && body["messages"].as_array().is_some_and(|messages| {
+                    messages
+                        .iter()
+                        .any(|m| m["role"] == "user" && m["content"] == "write report")
+                })
+            })
+            .expect("project write request");
+        assert!(
+            turn["messages"]
+                .to_string()
+                .contains("offline fixture convention"),
+            "project rules missing from request {index}"
+        );
+        eprintln!("first project write request index: {index}");
+    }
     assert_eq!(
         std::fs::read(directory.join("report.md")).expect("artifact"),
         b"offline fixture"
     );
     assert_eq!(
         std::fs::read_dir(directory).expect("project files").count(),
-        3,
-        "only marker, rules and output survive the turn"
+        if wsl.is_some() { 2 } else { 3 },
+        "only rules, output and any original project marker survive the turn"
     );
     let other = parent.path().join("other");
     std::fs::create_dir(&other).unwrap();
@@ -1716,11 +2246,14 @@ async fn ordinary_chat_questions_answer_and_resume_on_the_same_task() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires bundled Agent runtime and one real 60-second clarification deadline"]
+#[ignore = "requires bundled Agent runtime, isolated SQLite and local HTTP fixture"]
 async fn agent_questions_reconnect_and_timeout_resume_the_same_model_turn() {
     let (base, requests, server) = mock_provider().await;
     let (_dir, chat, ai, model, _) = fixture(&base).await;
     let conv = conversation(&chat, true, &model.id).await;
+    let mut settings = chat.agent_settings().await.unwrap();
+    settings.parameters.insert("QUESTION_TIMEOUT_S".into(), 5);
+    chat.save_agent_settings(&ai, settings).await.unwrap();
     let (send, mut recv) = tokio::sync::mpsc::channel(4);
     let channel = Channel::new(move |body| {
         if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
@@ -1740,11 +2273,15 @@ async fn agent_questions_reconnect_and_timeout_resume_the_same_model_turn() {
         )
         .await
         .unwrap();
-    let form = tokio::time::timeout(Duration::from_secs(20), recv.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let form = match tokio::time::timeout(Duration::from_secs(20), recv.recv()).await {
+        Ok(Some(form)) => form,
+        result => panic!(
+            "missing clarification panel ({result:?}): {:?}",
+            terminal_message(&chat, &task).await
+        ),
+    };
     let id = form["id"].as_str().unwrap();
+    assert!(form["expiresAtMs"].as_i64().unwrap() > chrono::Utc::now().timestamp_millis());
     let action = || AgentAction::AnswerQuestion {
         id: id.to_owned(),
         index: 0,
@@ -1787,7 +2324,7 @@ async fn agent_questions_reconnect_and_timeout_resume_the_same_model_turn() {
     assert_eq!(replay["expiresAtMs"], form["expiresAtMs"]);
     assert_eq!(replay["answers"][0]["custom"], "自定义范围");
     assert!(
-        tokio::time::timeout(Duration::from_secs(65), recv.recv())
+        tokio::time::timeout(Duration::from_secs(12), recv.recv())
             .await
             .unwrap()
             .unwrap()
@@ -1812,6 +2349,79 @@ async fn agent_questions_reconnect_and_timeout_resume_the_same_model_turn() {
     assert_eq!(output["answers"][0]["answer"], "自定义范围");
     assert_eq!(output["answers"][1]["source"], "timeout_recommendation");
     assert_eq!(output["answers"][1]["answer"], "B");
+}
+
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled Agent runtime and a crash-boundary SQLite fixture"]
+async fn agent_clarification_recovers_the_original_policy_in_a_fresh_host() {
+    fn panels() -> (Channel<AiChatStreamEvent>, tokio::sync::mpsc::Receiver<Value>) {
+        let (send, receive) = tokio::sync::mpsc::channel(8);
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+                let event: Value = serde_json::from_str(&raw).unwrap();
+                if event["payload"]["type"] == "questionPanel"
+                    && event["payload"]["batch"].is_object()
+                {
+                    let _ = send.try_send(event["payload"]["batch"].clone());
+                }
+            }
+            Ok(())
+        });
+        (channel, receive)
+    }
+    let (base, _, server) = mock_provider().await;
+    let (_root, chat, ai, model, _) = fixture(&base).await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (channel, mut receive) = panels();
+    let task = chat.start_generation(
+        ai, None, request(&conv.id, "clarification fixture"), channel,
+    ).await.unwrap();
+    let batch = tokio::time::timeout(Duration::from_secs(20), receive.recv()).await.unwrap().unwrap();
+    assert_eq!(batch["expiresAtMs"], 0);
+    chat.control_agent(ControlAgentRequest {
+        conversation_id: conv.id.clone(),
+        task_id: task.task_id.clone(),
+        action: AgentAction::AnswerQuestion {
+            id: batch["id"].as_str().unwrap().into(),
+            index: 0,
+            answer: super::super::agent_questions::AgentQuestionAnswer::Custom("保留选项".into()),
+        },
+    }).await.unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let database = fixture.path().join("clarification.sqlite");
+    sqlx::query("VACUUM INTO ?").bind(database.to_str().unwrap())
+        .execute(chat.pool().unwrap()).await.unwrap();
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+
+    let persistence = Persistence::for_test(&database, Arc::new(TestDataProtector)).await;
+    let fresh = AiChatService::new(&persistence, fixture.path(), TaskRegistry::default(), Arc::new(Semaphore::new(4)), None);
+    let ai = Arc::new(AiService::new(AiRepository::from_persistence(&persistence)).unwrap());
+    let mut edited = fresh.agent_settings().await.unwrap();
+    edited.parameters.insert("QUESTION_TIMEOUT_S".into(), 1);
+    fresh.save_agent_settings(&ai, edited).await.unwrap();
+    fresh.recover_interrupted().await.unwrap();
+    fresh.resume_agent_tasks(ai).await.unwrap();
+    let (channel, mut receive) = panels();
+    assert_eq!(fresh.subscribe(
+        SubscribeAiChatTaskRequest { conversation_id: conv.id.clone() }, channel,
+    ).await.unwrap().task_id, task.task_id);
+    let restored = tokio::time::timeout(Duration::from_secs(20), receive.recv()).await.unwrap().unwrap();
+    assert_eq!(restored["expiresAtMs"], 0);
+    assert_eq!(restored["answers"][0]["custom"], "保留选项");
+    fresh.control_agent(ControlAgentRequest {
+        conversation_id: conv.id.clone(),
+        task_id: task.task_id.clone(),
+        action: AgentAction::SkipQuestions { id: restored["id"].as_str().unwrap().into() },
+    }).await.unwrap();
+    let response = terminal_message(&fresh, &task).await;
+    assert_eq!(response.status, AiChatMessageStatus::Completed, "{:?}", response.agent_failure_code);
+    assert!(response.tool_calls.iter().any(|call| call.output.as_deref().is_some_and(|reply| reply.contains("保留选项"))));
+    fresh.shutdown();
+    fresh.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1913,7 +2523,7 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     let normal_message = terminal_message(&chat, &normal_task).await;
     assert_eq!(normal_message.content, "Reply from model-one");
     assert!(normal_message.tool_calls.is_empty());
-    let captured = requests.lock().clone();
+    let captured = execution_requests(&requests.lock(), 2);
     assert_eq!(captured.len(), 5);
     assert_eq!(captured[0]["temperature"], 0.2);
     assert_eq!(captured[2]["temperature"], 0.8);
@@ -1966,7 +2576,7 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     let message = terminal_message(&chat, &resumed).await;
     assert_eq!(message.conversation_id, agent.id);
     assert_eq!(message.tool_calls.len(), 1);
-    let resumed_request = requests.lock()[6].clone();
+    let resumed_request = execution_requests(&requests.lock(), 3)[6].clone();
     assert!(resumed_request.get("tools").is_some());
     assert!(
         resumed_request["messages"]
@@ -2301,32 +2911,20 @@ async fn agent_runtime_capacity_disconnect_and_release() {
         held.push(task);
     }
     let third = conversation(&chat, true, &model.id).await;
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let sink = Channel::new(move |body| {
-        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
-            let event: Value = serde_json::from_str(&raw).unwrap();
-            if event["payload"]["type"] == "failed" {
-                tx.try_send(event["payload"]["code"].clone()).unwrap();
-            }
-        }
-        Ok(())
-    });
-    let busy = chat
-        .start_generation(ai.clone(), None, request(&third.id, "busy"), sink)
+    let third_task = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&third.id, "third-while-two-paused"),
+            Channel::new(|_| Ok(())),
+        )
         .await
-        .unwrap();
+        .expect("third Agent task starts without a fixed cap");
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "ai.agent_busy"
+        terminal_message(&chat, &third_task).await.status,
+        AiChatMessageStatus::Completed
     );
-    assert_eq!(
-        terminal_message(&chat, &busy).await.status,
-        AiChatMessageStatus::Failed
-    );
-    assert!(requests.lock().is_empty());
+    assert_eq!(requests.lock().len(), 1);
     for task in held {
         chat.cancel_conversation(&task.conversation_id)
             .await
@@ -2772,6 +3370,12 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
         512,
     )
     .await;
+    if !cfg!(windows) {
+        // The Linux fixture intentionally leaves the todo open after the NTFS denial.
+        let mut settings = chat.agent_settings().await.unwrap();
+        settings.parameters.insert("TOOL_CORRECTIONS".into(), 1);
+        chat.save_agent_settings(&ai, settings).await.unwrap();
+    }
     let group = chat
         .create_group(CreateAiChatGroupRequest {
             existing_directory: None,
@@ -2859,12 +3463,6 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
         None,
     );
     let ai = Arc::new(AiService::new(AiRepository::from_persistence(&persistence)).unwrap());
-    if !cfg!(windows) {
-        // This fixture deliberately refuses required tool calls after the NTFS denial.
-        let mut settings = fresh.agent_settings().await.unwrap();
-        settings.parameters.insert("TOOL_CORRECTIONS".into(), 1);
-        fresh.save_agent_settings(&ai, settings).await.unwrap();
-    }
     fresh.recover_interrupted().await.unwrap();
     fresh.resume_agent_tasks(ai.clone()).await.unwrap();
     let message = terminal_message(&fresh, &task).await;
@@ -2910,28 +3508,21 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     .unwrap();
     assert_eq!(receipts, 2);
     {
-        let mut captured = execution_requests(&requests.lock(), 2);
-        captured.retain(|body| {
-            !body["messages"].as_array().unwrap().last().unwrap()["content"]
-                .as_str()
-                .is_some_and(|text| text.starts_with("Existing summary:"))
-        });
-        assert_eq!(captured.len(), 7);
-        if !cfg!(windows) {
-            for request in &captured[5..] {
-                assert_eq!(request["tool_choice"], "required");
-            }
-        }
-        let before = &captured[3]["messages"].as_array().unwrap()[1..];
-        let after = &captured[4]["messages"].as_array().unwrap()[1..];
-        assert_eq!(before.last().unwrap()["tool_call_id"], "verify-1");
-        assert_eq!(before, after);
-        assert!(
-            captured[5]["messages"].as_array().unwrap().last().unwrap()["content"]
-                .as_str()
-                .unwrap()
-                .starts_with("Reconcile the open todo list")
-        );
+        let wire = requests.lock();
+        let after_verify: Vec<_> = wire.iter().filter_map(|body| {
+            let messages = body["messages"].as_array()?;
+            (messages.last()?["tool_call_id"] == "verify-1").then_some(&messages[1..])
+        }).collect();
+        assert_eq!(after_verify.len(), 2, "only one original and one resumed step");
+        assert_eq!(after_verify[0], after_verify[1]);
+        let reconcile: Vec<_> = wire.iter().filter(|body| {
+            body["messages"].as_array().and_then(|messages| messages.last())
+                .and_then(|message| message["content"].as_str())
+                .is_some_and(|text| text.starts_with("Continue the first open plan step")
+                    || text.starts_with("Reconcile the open todo list"))
+        }).collect();
+        assert!(!reconcile.is_empty());
+        assert!(reconcile.iter().all(|body| body["tool_choice"] == "required"));
     }
     let mut regenerate = request(&conv.id, "");
     regenerate.regenerate_assistant_message_id = Some(task.assistant_message_id.clone());
@@ -2986,7 +3577,7 @@ async fn model_timeout_recovers_same_task_without_duplicate_tool() {
         .start_generation(
             ai,
             None,
-            request(&conv.id, "model timeout after clock"),
+            request(&conv.id, "model timeout after clock: what time"),
             Channel::new(|_| Ok(())),
         )
         .await
@@ -3017,8 +3608,14 @@ async fn model_timeout_recovers_same_task_without_duplicate_tool() {
             .count(),
         1
     );
-    let captured = requests.lock();
+    let captured = execution_requests(&requests.lock(), 0);
     assert_eq!(captured.len(), 3);
+    for wire in &captured {
+        assert_eq!(wire["model"], "model-one");
+        assert_eq!(wire["max_tokens"], 512);
+        assert_eq!(wire["temperature"], 0.2);
+        assert!(wire.get("max_completion_tokens").is_none());
+    }
     let before = &captured[1]["messages"].as_array().unwrap()[1..];
     let after = &captured[2]["messages"].as_array().unwrap()[1..];
     assert_eq!(before.last().unwrap()["tool_call_id"], "date-1");
@@ -3198,7 +3795,7 @@ async fn agent_quota_failure_keeps_the_reason_without_a_duplicate_model_call() {
         saved.agent_failure_code.as_deref(),
         Some("ai.insufficient_quota")
     );
-    assert_eq!(requests.lock().len(), 1);
+    assert_eq!(execution_requests(&requests.lock(), 0).len(), 1);
     let (_, retry) = chat
         .prepare_regeneration_message(&conv.id, &saved.id, AiChatGenerationKind::Chat)
         .await
@@ -3499,6 +4096,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
     );
     let options = RunOptions {
         scheduled: None,
+        runtime_parameters: None,
         model: model.id,
         group: None,
         directories: None,
@@ -3517,7 +4115,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
     let wrong = AgentJournal::new(chat.pool().unwrap(), "other", &store.task);
     assert!(
         wrong
-            .append_steering(&id, "update", 2000, || (4, 1))
+            .append_steering(&id, "update", || (4, 1))
             .await
             .is_err()
     );
@@ -3561,7 +4159,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
     chat.control_agent(steer()).await.unwrap();
     assert!(
         store
-            .append_steering(&id, "different", 2000, || (4, 1))
+            .append_steering(&id, "different", || (4, 1))
             .await
             .is_err()
     );
@@ -3615,20 +4213,50 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
             .reply,
         json!([[id, "update"]])
     );
+    let mut expected = Vec::new();
+    for index in 1..=34 {
+        let id = uuid::Uuid::new_v4().to_string();
+        let content = if index == 34 {
+            "补".repeat(24_000)
+        } else {
+            format!("update {index}")
+        };
+        chat.control_agent(ControlAgentRequest {
+            conversation_id: conv.id.clone(),
+            task_id: store.task.clone(),
+            action: AgentAction::Steer {
+                id: id.clone(),
+                content: content.clone(),
+            },
+        })
+        .await
+        .unwrap();
+        expected.push(json!([id, content]));
+    }
+    for (seen, range) in [(1, 0..32), (33, 32..34)] {
+        assert_eq!(
+            store
+                .storage(StorageRequest::Steering { seen, finish: true })
+                .await
+                .unwrap()
+                .reply,
+            json!(&expected[range])
+        );
+    }
     let late = uuid::Uuid::new_v4().to_string();
     let (close, send) = tokio::join!(
         store.storage(StorageRequest::Steering {
-            seen: 1,
+            seen: 35,
             finish: true
         }),
-        store.append_steering(&late, "late", 2000, || (4, 1))
+        store.append_steering(&late, "late", || (4, 1))
     );
     let received = close.unwrap().reply;
     if send.is_ok() {
         assert_eq!(received, json!([[late, "late"]]));
         store
             .storage(StorageRequest::Steering {
-                seen: 2,
+                seen: 36,
                 finish: true,
             })
             .await
@@ -3637,7 +4265,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
         assert_eq!(received, json!([]));
     }
     let err = store
-        .append_steering(&uuid::Uuid::new_v4().to_string(), "closed", 2000, || (4, 1))
+        .append_steering(&uuid::Uuid::new_v4().to_string(), "closed", || (4, 1))
         .await
         .unwrap_err();
     assert_eq!(err.code, "ai.agent_steering_closed");
@@ -3662,6 +4290,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     let journal = next();
     let options = RunOptions {
         scheduled: None,
+        runtime_parameters: None,
         steering_closed: false,
         command_permission: Default::default(),
         directories: None,
@@ -4028,7 +4657,9 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
         }
         eprintln!("Windows execute chat case: {prompt}");
         let (base, requests, server) = mock_provider().await;
-        let (_temp, chat, ai, model, _) = fixture(&base).await;
+        let (_temp, chat, mut ai, model, _) = fixture(&base).await;
+        // This fixture exercises the legacy execute schema and its approval flow.
+        Arc::get_mut(&mut ai).unwrap().test_legacy_tools = true;
         let conversation = conversation(&chat, true, &model.id).await;
         let (send, mut recv) = tokio::sync::mpsc::channel(2);
         let channel = Channel::new(move |body| {
@@ -4199,6 +4830,7 @@ async fn agent_selected_hosted_images_roundtrip() {
     ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
         id: model.id.clone(),
         provider_id: model.provider_id,
+        api_key_id: None,
         model_id: model.model_id,
         display_name: model.display_name,
         icon: None,
@@ -4300,7 +4932,7 @@ async fn saved_runtime_parameters_apply_on_next_start_and_do_not_change_the_acti
             Channel::new(|_| Ok(())),
         )
     };
-    let first = start("ask for the clock").await.unwrap();
+    let first = start("what time is it").await.unwrap();
     settings.parameters.clear();
     settings.parameters.insert("MAX_SUBAGENTS".into(), 3);
     chat.save_agent_settings(&ai, settings).await.unwrap();
@@ -4321,7 +4953,7 @@ async fn saved_runtime_parameters_apply_on_next_start_and_do_not_change_the_acti
         AiChatMessageStatus::Completed,
         "{completed:?}"
     );
-    let captured = requests.lock();
+    let captured = execution_requests(&requests.lock(), 0);
     assert_eq!(captured.len(), 2);
     let delegated = |body: &Value| {
         body["tools"]
@@ -4332,12 +4964,18 @@ async fn saved_runtime_parameters_apply_on_next_start_and_do_not_change_the_acti
     };
     assert!(!delegated(&captured[0]));
     assert!(delegated(&captured[1]));
-    assert!(
-        captured[1]["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("at most 3 subtask")
-    );
+    let pool = chat.pool().unwrap();
+    let saved_options = |task_id: String| async move {
+        let stored: String = sqlx::query_scalar("SELECT options FROM ai_agent_runs WHERE task_id=?")
+            .bind(task_id).fetch_one(pool).await.unwrap();
+        serde_json::from_str::<Value>(&stored).unwrap()
+    };
+    let first = saved_options(first.task_id).await;
+    let next = saved_options(next.task_id).await;
+    assert_eq!(first["runtime_parameters"]["MAX_SUBAGENTS"], 0);
+    assert_eq!(first["runtime_parameters"]["MAX_MODEL_CALLS"], 1);
+    assert_eq!(next["runtime_parameters"]["MAX_SUBAGENTS"], 3);
+    assert!(next["runtime_parameters"].get("MAX_MODEL_CALLS").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4380,6 +5018,7 @@ async fn agent_pdf_reaches_loopback() {
     ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
         id: model.id.clone(),
         provider_id: model.provider_id,
+        api_key_id: None,
         model_id: model.model_id,
         display_name: model.display_name,
         icon: None,
@@ -4430,4 +5069,363 @@ async fn agent_pdf_reaches_loopback() {
         file["file"]["file_data"],
         format!("data:application/pdf;base64,{data}")
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
+async fn failed_agent_followup_sends_progress_and_receipts() {
+    let (base, requests, server) = mock_provider().await;
+    let (_directory, chat, ai, model, _) = fixture(&base).await;
+    let agent = conversation(&chat, true, &model.id).await;
+    let user = chat
+        .insert_message(
+            &agent.id,
+            AiChatRole::User,
+            AiChatGenerationKind::Chat,
+            "original-goal",
+            "completed",
+        )
+        .await
+        .unwrap();
+    let reply = chat
+        .insert_message(
+            &agent.id,
+            AiChatRole::Assistant,
+            AiChatGenerationKind::Chat,
+            "partial-progress",
+            "failed",
+        )
+        .await
+        .unwrap();
+    let pool = chat.pool().unwrap();
+    let source = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO ai_agent_runs(task_id,thread_id,assistant_id,user_id,options) VALUES(?,?,?,?,'{}')")
+        .bind(&source).bind(&agent.id).bind(&reply.id).bind(&user.id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO ai_agent_evidence(task_id,call_id,content) VALUES(?,'checked','verified-receipt')")
+        .bind(&source).execute(pool).await.unwrap();
+    sqlx::query("UPDATE ai_chat_messages SET agent_task_id=?,todos_json=?,tool_calls_json=? WHERE id=?")
+        .bind(&source).bind(json!([{"content":"remaining-step","status":"pending"}]).to_string())
+        .bind(json!([{"id":"checked","name":"read_file","arguments":"{}","status":"completed","output":"old-preview"}]).to_string())
+        .bind(&reply.id).execute(pool).await.unwrap();
+    let boundary = chat
+        .request_history(&agent.id, Some(reply.sequence))
+        .await
+        .unwrap();
+    assert_eq!(boundary.len(), 1);
+    let task = chat
+        .start_generation(
+            ai,
+            None,
+            request(&agent.id, "继续"),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let result = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(result.status, AiChatMessageStatus::Completed);
+    let captured = requests.lock();
+    // Memory routing sees only the question. Inspect the first tool-enabled model request.
+    let main = captured
+        .iter()
+        .find(|body| {
+            body["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
+        })
+        .expect("Agent model request");
+    let messages = main["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["content"], "继续");
+    let history = json!(messages).to_string();
+    for marker in [
+        "original-goal",
+        "未完成的进度",
+        "partial-progress",
+        "remaining-step",
+        "verified-receipt",
+        &source,
+    ] {
+        assert!(history.contains(marker), "missing {marker}");
+    }
+    assert!(!history.contains("old-preview"));
+}
+
+#[tokio::test]
+async fn failed_agent_history_keeps_tool_only_turns_and_scopes_original_text() {
+    let (_dir, chat, _, model, _) = fixture("http://127.0.0.1:1").await;
+    let agent = conversation(&chat, true, &model.id).await;
+    let pool = chat.pool().unwrap();
+    let mut ids = Vec::new();
+    for (text, task) in [
+        ("ordinary-failure", None),
+        ("", Some("empty")),
+        ("", Some("tool-only")),
+        ("failed-progress", Some("partial")),
+    ] {
+        let reply = chat
+            .insert_message(
+                &agent.id,
+                AiChatRole::Assistant,
+                AiChatGenerationKind::Chat,
+                text,
+                "failed",
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE ai_chat_messages SET agent_task_id=? WHERE id=?")
+            .bind(task)
+            .bind(&reply.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        ids.push(reply.id);
+    }
+    sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=? WHERE id=?")
+        .bind(json!([{"id":"ok","name":"ls","arguments":"{}","status":"completed","output":"saved-path"}]).to_string())
+        .bind(&ids[2]).execute(pool).await.unwrap();
+    let history = chat
+        .history_range(&agent.id, -1, None, false)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(compression_source_text(&history[0]).contains("saved-path"));
+    assert!(compression_source_text(&history[1]).contains("failed-progress"));
+    let (u, a) = chat
+        .create_generation_messages(&request(&agent.id, "继续"), &[])
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO ai_agent_runs(task_id,thread_id,assistant_id,user_id,options) VALUES('current',?,?,?,'{}')")
+        .bind(&agent.id).bind(&a.id).bind(&u.id).execute(pool).await.unwrap();
+    sqlx::query(
+        "UPDATE ai_chat_messages SET agent_task_id='current',status='streaming' WHERE id=?",
+    )
+    .bind(&a.id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let journal = AgentJournal::new(pool, &agent.id, "current");
+    let hits = journal
+        .context_paths("/conversation/messages", "", "*", 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        journal.context_text(&hits[0]).await.unwrap(),
+        "failed-progress"
+    );
+}
+
+#[tokio::test]
+async fn conversation_search_pages_cross_file_boundaries_without_repeating_lines() {
+    let (_dir, chat, _, model, _) = fixture("http://127.0.0.1:1").await;
+    let agent = conversation(&chat, true, &model.id).await;
+    for label in ["older", "recent"] {
+        let text = (1..=11).map(|n| format!("M-search {label} {n}")).collect::<Vec<_>>().join("\n");
+        chat.insert_message(&agent.id, AiChatRole::User, AiChatGenerationKind::Chat, &text, "completed")
+            .await.unwrap();
+    }
+    let pool = chat.pool().unwrap();
+    let (user, assistant) = chat
+        .create_generation_messages(&request(&agent.id, "继续"), &[]).await.unwrap();
+    sqlx::query("INSERT INTO ai_agent_runs(task_id,thread_id,assistant_id,user_id,options)
+                 VALUES('current',?,?,?,'{}')")
+        .bind(&agent.id).bind(&assistant.id).bind(&user.id).execute(pool).await.unwrap();
+    sqlx::query("UPDATE ai_chat_messages SET agent_task_id='current',status='streaming' WHERE id=?")
+        .bind(&assistant.id).execute(pool).await.unwrap();
+    let journal = AgentJournal::new(pool, &agent.id, "current");
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let scope = crate::modules::ai::sandbox::Scope {
+        project: None,
+        store: &journal,
+        slots: Arc::new(Semaphore::new(1)),
+        cancellation: &cancel,
+    };
+    let mut sandbox = crate::modules::ai::sandbox::Sandbox::default();
+    let mut cursor = Value::Null;
+    let mut observed = Vec::new();
+    for page in 0..3 {
+        let result = sandbox.call(&scope, "grep", &format!("page-{page}"), json!({
+            "operation":"contextGrep","path":"/conversation/messages","pattern":"M-search","limit":8,"cursor":cursor
+        })).await.unwrap();
+        for hit in result["matches"].as_array().unwrap() {
+            observed.push(hit["text"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(result["truncated"], page < 2);
+        cursor = result["nextCursor"].clone();
+    }
+    let expected = ["recent", "older"].into_iter()
+        .flat_map(|label| (1..=11).map(move |n| format!("M-search {label} {n}"))).collect::<Vec<_>>();
+    assert_eq!(observed, expected);
+    let error = sandbox.call(&scope, "grep", "bad-cursor", json!({
+        "operation":"contextGrep","path":"/conversation/messages","pattern":"M-search","limit":8,
+        "cursor":{"path":"/conversation/messages/99999.txt","line":0}
+    })).await.unwrap_err();
+    assert_eq!(error.code, "ai.agent_tool_arguments_invalid");
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+#[ignore = "requires an isolated local model and sidecar; only the native Windows host may publish"]
+async fn background_project_edit_uses_existing_authorization_and_verified_writeback() {
+    for (verdict, permission, expected) in [
+        ("denied", AgentCommandPermission::AskApproval, "original fixture"),
+        ("fail", AgentCommandPermission::FullAccess, "original fixture"),
+        ("pass", AgentCommandPermission::FullAccess, if cfg!(windows) {"background fixture"} else {"original fixture"}),
+    ] {
+        let (base, _, server) = mock_provider().await;
+        let (root, chat, ai, model, _) = fixture(&base).await;
+        let project = root.path().join("background-project");
+        std::fs::create_dir(&project).unwrap();
+        let file = project.join("file.txt");
+        std::fs::write(&file, "original fixture").unwrap();
+        let group = chat.bind_scope(project).await.unwrap();
+        let conversation = chat.create_conversation(CreateAiChatConversationRequest {
+            title: Some("Background write fixture".into()), group_id: Some(group.id),
+            agent_mode: true, model_config_id: Some(model.id),
+        }).await.unwrap();
+        let mut input = request(&conversation.id, &format!("BACKGROUND_PROJECT_WRITE {verdict}"));
+        input.command_permission = permission;
+        let task = chat.start_generation(ai, None, input, Channel::new(|_| Ok(()))).await.unwrap();
+        let result = terminal_message(&chat, &task).await;
+        assert_eq!(result.status, AiChatMessageStatus::Completed, "{result:?}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
+        let start = result.tool_calls.iter().find(|call| call.id == "bg-start").unwrap();
+        if verdict == "denied" {
+            assert_eq!(start.status, AgentToolStatus::Failed);
+            assert!(start.output.as_deref().unwrap().contains("ai.agent_tool_not_allowed"));
+            assert_eq!(result.tool_calls.len(), 1);
+        } else {
+            let collect = result.tool_calls.iter().find(|call| call.id == "bg-collect").unwrap();
+            let output = collect.output.as_deref().unwrap();
+            assert!(!output.contains("privateCandidate"));
+            if !cfg!(windows) {
+                assert!(output.contains("ai.task_writeback_unavailable"), "{output}");
+            } else if verdict == "pass" {
+                assert!(output.contains("written_and_verified"), "{output}");
+            } else {
+                assert!(output.contains("ai.agent_background_edit_failed"), "{output}");
+            }
+        }
+        chat.shutdown();
+        chat.wait_for_shutdown().await;
+        server.abort();
+        let _ = server.await;
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+#[ignore = "uses real isolated WSL commands and a loopback provider"]
+async fn long_wsl_commands_yield_to_the_graph_and_collect_once() {
+    for (mode, tail) in [
+        ("short", "short-tail"), ("known", "long-tail"), ("observed", "late-tail"),
+        ("artifact", "long-receipt.txt"), ("staged", "Project changes are staged"), ("cancel", ""),
+    ] {
+        let (base, requests, server) = mock_provider().await;
+        let (root, chat, ai, model, _) = fixture(&base).await;
+        let original = root.path().join("long-command-project").join("file.txt");
+        let conv = if mode == "staged" {
+            let project = original.parent().unwrap();
+            std::fs::create_dir(project).unwrap();
+            std::fs::write(&original, "original").unwrap();
+            let group = chat.bind_scope(project.to_owned()).await.unwrap();
+            chat.create_conversation(CreateAiChatConversationRequest {
+                title: Some("Automatically staged candidate".into()),
+                group_id: Some(group.id), agent_mode: true, model_config_id: Some(model.id),
+            }).await.unwrap()
+        } else {
+            conversation(&chat, true, &model.id).await
+        };
+        let mut input = request(&conv.id, &format!("AUTO_BACKGROUND {mode}"));
+        if mode == "staged" {
+            input.command_permission = AgentCommandPermission::FullAccess;
+        }
+        let task = chat.start_generation(ai, None, input, Channel::new(|_| Ok(()))).await.unwrap();
+        let result = terminal_message(&chat, &task).await;
+        assert_eq!(result.status, AiChatMessageStatus::Completed, "{mode}: {result:?}");
+        let (jobs, commands): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM ai_agent_jobs WHERE task_id=?),
+                    (SELECT COUNT(*) FROM ai_agent_operations WHERE task_id=? AND name='sandbox.change')"
+        ).bind(&task.task_id).bind(&task.task_id).fetch_one(chat.pool().unwrap()).await.unwrap();
+        assert_eq!(commands, 1, "{mode}: a command must never start twice");
+        assert_eq!(jobs, if mode == "short" { 0 } else { 1 });
+        let initial = result.tool_calls.iter().find(|call| call.id == "launch").unwrap();
+        if mode == "short" {
+            assert!(initial.output.as_deref().unwrap().contains(tail));
+            assert!(!result.tool_calls.iter().any(|call| call.id == "check-while-running"));
+        } else {
+            assert!(initial.output.as_deref().unwrap().contains("running in the background"));
+            let check = result.tool_calls.iter().find(|call| call.id == "check-while-running").unwrap();
+            let page: Value = serde_json::from_str(check.output.as_deref().unwrap()).unwrap();
+            assert_eq!(page["state"], "accepted", "{mode}: model made a request while the WSL process was running");
+            if mode != "cancel" {
+                let clock = result.tool_calls.iter().find(|call| call.id == "independent-clock").unwrap();
+                assert_eq!(clock.status, AgentToolStatus::Completed);
+                assert!(clock.output.as_deref().unwrap().contains("UTC"));
+            }
+            let last = result.tool_calls.iter().find(|call| call.id == "terminal").unwrap();
+            let receipt: Value = serde_json::from_str(last.output.as_deref().unwrap()).unwrap();
+            if mode == "cancel" {
+                assert_eq!(receipt["state"], "cancelled");
+                assert!(receipt["payload"].is_null(), "{receipt}");
+            } else {
+                assert_eq!(receipt["state"], "consumed");
+                assert_eq!(receipt["payload"]["exitCode"], if matches!(mode, "artifact" | "staged") { 0 } else { 7 });
+                assert!(receipt["payload"].to_string().contains(tail), "{mode}: {receipt}");
+                if matches!(mode, "artifact" | "staged") {
+                    assert_eq!(initial.change_summary.as_ref().unwrap().files, 1);
+                    assert!(last.change_summary.is_none());
+                }
+                if mode == "staged" {
+                    assert_eq!(receipt["payload"]["receipt"]["status"], "staging");
+                    assert_eq!(std::fs::read_to_string(&original).unwrap(), "original");
+                }
+            }
+        }
+        assert!(!requests.lock().is_empty());
+        chat.shutdown();
+        chat.wait_for_shutdown().await;
+        server.abort();
+        let _ = server.await;
+    }
+}
+
+#[tokio::test]
+async fn promoted_command_recovery_reads_completed_receipts_without_reserving_another_operation() {
+    let (_dir, chat, _, model, _) = fixture("http://127.0.0.1:1").await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (user, assistant) = chat.create_generation_messages(&request(&conv.id, "fixture"), &[]).await.unwrap();
+    let task = uuid::Uuid::new_v4().to_string();
+    let store = AgentJournal::new(chat.pool().unwrap(), &conv.id, &task);
+    let options: RunOptions = serde_json::from_value(json!({
+        "model":model.id,"group":null,"trace_order":null,"plugins":[],"selections":[]
+    })).unwrap();
+    store.start(&user.id, &assistant.id, &options).await.unwrap();
+    let epoch = store.generation().await.unwrap();
+    let context = crate::modules::ai::background::Context {
+        store: &store, epoch, params: chat.agent_settings().await.unwrap().host_parameters().unwrap(),
+        user: "fixture", search: None, project: None, write_allowed: false,
+    };
+
+    let fixture = json!({"kind":"hostCommand","call":"finished","timeoutMs":50000});
+    let job = store.register_job("finished", &fixture, 1, epoch).await.unwrap();
+    let key = job["handle"].as_str().unwrap().to_owned();
+    let operation = crate::modules::ai::sandbox::mutation_key("finished");
+    store.begin_operation(&operation, "sandbox.change", &json!({"command":"fixture"})).await.unwrap();
+    store.finish_operation(&operation, &json!({"result":{"exitCode":7,"output":"kept"}}).to_string(), false).await.unwrap();
+
+    let restored = context.recover_host_command(&key, job).await.unwrap();
+    assert_eq!(restored["state"], "completed");
+    assert_eq!(restored["payload"], json!({"exitCode":7,"output":"kept"}));
+    let collected = context.action("collect", "", &key, None).await.unwrap();
+    assert_eq!(collected["state"], "consumed");
+
+    let fixture = json!({"kind":"hostCommand","call":"interrupted","timeoutMs":50000});
+    let job = store.register_job("interrupted", &fixture, 1, epoch).await.unwrap();
+    let key = job["handle"].as_str().unwrap().to_owned();
+    let restored = context.recover_host_command(&key, job).await.unwrap();
+    assert_eq!(restored["state"], "failed");
+    assert_eq!(restored["report"]["error"], "ai.agent_operation_uncertain");
+    assert_eq!(store.operation_count("sandbox.change").await.unwrap(), 1);
 }

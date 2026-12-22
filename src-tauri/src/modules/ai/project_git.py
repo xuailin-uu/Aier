@@ -41,9 +41,11 @@ ENV = {
 }
 
 
-def run(argv, root, deadline, env=ENV):
+def run(argv, root, deadline, env=ENV, page_offset=None):
     output = bytearray()
     truncated = False
+    position = 0
+    digest = hashlib.sha256() if page_offset is not None else None
     with subprocess.Popen(argv, cwd=root, env=env, start_new_session=True,
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child, selectors.DefaultSelector() as io:
@@ -60,7 +62,13 @@ def run(argv, root, deadline, env=ENV):
                         raise Rejected("cancelled")
                     chunk = os.read(child.stdout.fileno(), 8192)
                     if not chunk:
-                        return child.wait(timeout=max(0.01, remaining)), bytes(output), truncated
+                        result = child.wait(timeout=max(0.01, remaining)), bytes(output), truncated
+                        return result if digest is None else (*result, digest.hexdigest(), position)
+                    if digest is not None:
+                        digest.update(chunk)
+                        skip = max(0, page_offset - position)
+                        position += len(chunk)
+                        chunk = chunk[skip:]
                     available = LIMIT - len(output)
                     output.extend(chunk[:available])
                     truncated |= len(chunk) > available
@@ -194,16 +202,27 @@ def worktree(request, root, deadline):
     existing = metadata(root)
     git_env = dict(ENV, GIT_CEILING_DIRECTORIES=str(root.parent), GIT_LITERAL_PATHSPECS="1")
 
-    def git(*args, permit_failure=False, receive_bytes=False, env=git_env):
-        result, output, truncated = run([
+    def git(*args, permit_failure=False, receive_bytes=False, env=git_env, page_offset=None):
+        receipt = run([
             GIT, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "core.untrackedCache=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
             "-c", "commit.gpgSign=false", "-c", "core.attributesFile=/dev/null",
             "-c", "core.excludesFile=/dev/null", "-c", "core.quotePath=false",
             "-c", "core.pager=cat", *args,
-        ], root, deadline, env)
+        ], root, deadline, env, page_offset)
+        result, output, truncated = receipt[:3]
         if result and not permit_failure:
             raise Rejected("git_failed")
+        if page_offset is not None:
+            import codecs
+            version, total = receipt[3:]
+            if request.get("version", version) != version or page_offset > total:
+                raise Rejected("state_changed")
+            decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            text = decoder.decode(output, final=not truncated)
+            consumed = len(output) - len(decoder.getstate()[0])
+            return {"diff": text, "truncated": truncated, "version": version,
+                    "nextOffset": page_offset + consumed if truncated else None}
         if receive_bytes:
             if truncated:
                 raise Rejected("output_limit")
@@ -300,9 +319,8 @@ def worktree(request, root, deadline):
             "id_rsa", "id_ed25519", "*.pem", "*.key", "*.p12", "*.pfx",
         )]
         diff_env = dict(git_env, GIT_LITERAL_PATHSPECS="0")
-        _, output, truncated = git("--no-pager", *args, "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
-                                   "--", *paths, *excluded, env=diff_env)
-        return {"diff": output, "truncated": truncated}
+        return git("--no-pager", *args, "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
+                   "--", *paths, *excluded, env=diff_env, page_offset=request.get("offset", 0))
     if action == "remoteRead":
         target = remotes.get(request["remote"], {}).get("github")
         if not target or target.lower() != request["repository"].lower():

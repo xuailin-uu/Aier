@@ -26,14 +26,14 @@ const format = "chatCompletions";
 
 for (const format of ["responses", "chatCompletions", "anthropicMessages"]) {
   test(format + " measures the dispatched context and reports usage on the same snapshot", async t => {
-    const server = await provider((_, n) => sse(format, { text: n === 1 ? "READ" : "done" }));
+    const server = await provider(() => sse(format, { text: "done" }));
     t.after(() => server.close());
     const result = await runSidecar(config(server.url, { format, desktopMemory: true,
       messages: [{ role: "user", content: "Read this attachment.\nfile contents",
         contextParts: { system: 0, tools: 0, files: 12, chat: 14, memory: 0 } }],
     }), { frame(event, { write }) {
       if (event.type === "storage" && event.request.op === "memorySnapshot")
-        write({ storageResult: { id: event.id, value: "Use Chinese in project replies." } });
+        write({ storageResult: { id: event.id, value: { text: "Use Chinese in project replies.", revision: "1:true" } } });
     } });
     assert.equal(result.frames.at(-1).type, "done");
     const receipts = result.frames.filter(frame => frame.type === "contextUsage");
@@ -46,7 +46,8 @@ for (const format of ["responses", "chatCompletions", "anthropicMessages"]) {
     assert.ok(before.breakdown.system > 0 && before.breakdown.tools > 0 && before.breakdown.memory > 0);
     assert.equal(before.breakdown.files, 12);
     assert.equal(before.breakdown.chat, 14);
-    assert.ok(!JSON.stringify(server.requests[1].body).includes("desktopContextParts"));
+    assert.equal(server.requests.length, 1);
+    assert.ok(!JSON.stringify(server.requests[0].body).includes("desktopContextParts"));
     assert.ok(result.frames.indexOf(receipts[0]) < result.frames.findIndex(frame => frame.type === "delta"));
   });
 }
@@ -135,7 +136,7 @@ test("a provider context rejection retries with a smaller input and the exact cu
 });
 
 test("an unavailable memory projection does not prevent the model from using the current request", async t => {
-  const server = await provider((_, n) => sse(format, { text: n === 1 ? "READ" : "继续" }));
+  const server = await provider(() => sse(format, { text: "继续" }));
   t.after(() => server.close());
   const result = await runSidecar(config(server.url, { desktopMemory: true }), {
     frame(event, { write }) {
@@ -234,3 +235,61 @@ test("a summary accepts 105 seconds before the first event", { skip: process.env
   assert.equal(server.requests.length, 2);
   assert.ok(result.timings.terminal >= 105000);
 });
+
+test("a failed second summary segment keeps verified progress and the next graph step resumes it", async t => {
+  let mainCalls = 0;
+  const attempts = [];
+  const server = await provider(({body}) => {
+    if (!body.tools?.length) {
+      attempts.push(body.messages.at(-1).content);
+      return sse(format, { text: attempts.length === 2 ? "<summary>invalid</summary>" : summary });
+    }
+    mainCalls++;
+    return sse(format, mainCalls === 1 ?
+      {calls:[{name:"current_datetime",id:"clock",args:{timezone:"UTC"}}]} : {text:"done"});
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, {
+    contextLimit: 11000,
+    messages: [{role:"user", content:"SOURCE_HEAD"}, {role:"assistant", content:"log ".repeat(9200)}, {role:"user", content:latest}],
+  }));
+  assert.equal(result.text, "done");
+  assert.equal(mainCalls, 2);
+  assert.ok(attempts.length >= 3);
+  assert.match(attempts[0], /SOURCE_HEAD/);
+  assert.ok(attempts[2].includes(summary));
+  assert.ok(!attempts[2].includes("SOURCE_HEAD"));
+  assert.ok(result.frames.some(frame => frame.type === "contextCompressed"));
+  assert.equal(result.frames.filter(frame => frame.type === "tool" && frame.call.status === "completed").length, 1);
+});
+
+test("required directory rules are never silently omitted to fit the current model window", async t => {
+  const server = await provider(() => sse(format, { text: "unexpected" }));
+  t.after(() => server.close());
+  const result = await runSidecar(config(server.url, {
+    desktopMemory: true,
+    contextLimit: 8192,
+    project: { context: "Selected project.", tempDirectory: "/tmp", timezone: "UTC", writable: true },
+  }), { frame(event, { write }) {
+    if (event.type !== "storage") return;
+    const response = event.request.op === "directoryRules" ? "必要项目规则".repeat(2000)
+      : event.request.op === "memorySnapshot" ? { text: "", revision: "1" } : null;
+    write({ storageResult: { id: event.id, value: response } });
+  } });
+  assert.equal(result.frames.at(-1)?.code, "ai.agent_project_rules_exceed_context");
+  assert.equal(server.requests.length, 0);
+});
+
+for (const [contextFromModelProfile, contextLimit, expected] of [[true, 1_000_000, 128_000], [false, 32_000, 32_000]]) {
+  test("the dispatched Agent uses the configured or native SDK window " + expected, async t => {
+    const server = await provider(() => sse(format, { text: "ok" }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, {
+      model: "gpt-4o", contextFromModelProfile, contextLimit,
+    }));
+    assert.equal(result.text, "ok");
+    const context = result.frames.find(frame => frame.type === "contextUsage").context;
+    assert.equal(context.contextLimit, expected);
+    assert.equal(server.requests[0].body.max_tokens, 128);
+  });
+}

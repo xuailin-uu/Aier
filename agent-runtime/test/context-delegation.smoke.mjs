@@ -61,7 +61,12 @@ async function exercise(sample, delegated) {
       // A deterministic extractor only uses records actually sent by the compressor.
       assert.equal(phase, 2);
       assert.ok(!context.includes(nextPreference));
-      const records = last.content.split("New records:\n").at(-1).split("\n").map(line => JSON.parse(line).content).join("\n");
+      const [prior, batch] = last.content.split("\nNew records:\n");
+      // The compressor can split a large record between passes. Keep facts
+      // already received in the prior summary and parse complete new lines.
+      const records = [prior, ...batch.split("\n").flatMap(line => {
+        try { return [JSON.parse(line).content]; } catch { return []; }
+      })].join("\n");
       response = { text: ["<summary>", "任务概览：历史读数", "当前状态：已检查", "重要发现：" + report(records),
         "下一步：回读档案", "需要保留的上下文：" + field(records, "history"), "</summary>"].join("\n") };
     } else {
@@ -72,7 +77,7 @@ async function exercise(sample, delegated) {
       } else {
         const expected = phase === 1 ? currentPreference : nextPreference;
         assert.equal(context.split(expected).length - 1, 1, "Scoped memory appears exactly once per parent call");
-        assert.ok(context.includes(original), "Earlier parent summary remains reachable");
+        assert.ok(context.includes(original), `Earlier parent summary remains reachable in phase ${phase}: ${JSON.stringify(body.messages.slice(1).map(m => [m.role, JSON.stringify(m.content).slice(0, 180)]))}`);
         if (phase === 2) assert.ok(!context.includes(currentPreference));
       }
       if (phase === 2) {
@@ -108,7 +113,6 @@ async function exercise(sample, delegated) {
     return sse("chatCompletions", response);
   };
   const server = await provider(request => {
-    if (request.body.messages?.[0]?.content?.includes("Return only READ")) return sse("chatCompletions", { text: "READ" });
     try { return respond(request); } catch (error) {
       callbackError ??= error;
       return { status: 400, data: JSON.stringify({ error: { message: "fixture assertion" } }) };
@@ -133,7 +137,8 @@ async function exercise(sample, delegated) {
       let value = null;
       switch (r.op) {
         case "admit": value = ++counts[r.kind]; break;
-        case "memorySnapshot": value = phase === 1 ? currentPreference : nextPreference; break;
+        case "memorySnapshot": value = { text: phase === 1 ? currentPreference : nextPreference, revision: String(phase) }; break;
+        case "directoryRules": value = ""; break;
         case "putEvidence": {
           const output = tools.get(r.call);
           assert.ok(output?.includes(sample.blind) && Buffer.byteLength(output) > 4096);
@@ -158,12 +163,14 @@ async function exercise(sample, delegated) {
       }
       write({ storageResult: { id: event.id, value } });
     } });
-    if (callbackError) throw callbackError;
+    if (callbackError) {
+      throw new Error(`${callbackError.message}\n${JSON.stringify(result.frames.filter(f => f.type === "diagnostic" && f.outcome === "failed"))}`, { cause: callbackError });
+    }
     assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-3)));
     const calls = modelCalls.length - before;
-    // The mock advertises 12/3 usage per response, including one isolated routing call. Verify SDK accounting independently of BPE estimates.
-    assert.equal(result.frames.at(-1).input_tokens, (calls + 1) * 12);
-    assert.equal(result.frames.at(-1).output_tokens, (calls + 1) * 3);
+    // The preload makes no supplier request. Account for every captured response exactly once.
+    assert.equal(result.frames.at(-1).input_tokens, calls * 12);
+    assert.equal(result.frames.at(-1).output_tokens, calls * 3);
     return result;
   }
   try {

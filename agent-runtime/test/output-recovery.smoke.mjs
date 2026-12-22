@@ -21,6 +21,8 @@ for (const [protocol, name, parameters, expected] of [
   ["chatCompletions", "compatible", {}, {}],
   ["chatCompletions", "gpt-5", {}, {}],
   ["anthropicMessages", "claude-fixture", {}, { max_tokens: 4096 }],
+  ["anthropicMessages", "claude-opus-4-6", {}, { max_tokens: 16384 }],
+  ["anthropicMessages", "claude-3-7-sonnet", {}, { max_tokens: 8192 }],
   [format, model, { max_tokens: 1 }, { max_output_tokens: 1 }],
   [format, model, { max_completion_tokens: 8192 }, { max_output_tokens: 8192 }],
   ["chatCompletions", "compatible", { max_completion_tokens: 789 }, { max_completion_tokens: 789 }],
@@ -121,4 +123,13 @@ test("structured output is rebuilt from scratch rather than spliced", async t =>
   assert.equal(result.end.type, "done");
   assert.equal(result.diagnostics[0].output_policy.recovery, "retry_step");
   assert.doesNotMatch(JSON.stringify(result.requests[1].input), /partial/);
+});
+
+test("Messages uses the compatibility limit for a configured smaller context window", async t => {
+  const result = await run(t, {
+    format: "anthropicMessages", model: "claude-opus-4-6", contextLimit: 16000,
+  }, () => sse("anthropicMessages", { text: "ok" }));
+  assert.equal(result.end.type, "done");
+  assert.deepEqual(result.requests.map(limits), [{ max_tokens: 4096 }]);
+  assert.equal(result.diagnostics[0].output_policy.source, "protocol_default");
 });

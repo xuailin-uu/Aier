@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import openAiSummaryModels from "../../../agent-runtime/src/openai-summary-models.json";
 import {
   closestCenter,
   type CollisionDetection,
@@ -78,6 +79,7 @@ import {
   type AiIcon,
   type AiProvider,
   type AiProviderTestResult,
+  type RemoteAiModel,
   type ExtraBodyValueType,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
@@ -124,6 +126,7 @@ import {
   countModels, facetGroupValue, FacetFilterSection, FilterPill, formatContextWindow, ModelCapabilityList,
   ModelFilterPopover, normalizeFacetSelection, shortApiFormatLabel, useModelFilters,
 } from "./ModelFilters";
+import { runModelPoolTest } from "./model-pool-test";
 import { providerApiFormatLabel } from "./provider-form";
 import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
@@ -158,7 +161,9 @@ export function AiModelsPage() {
   const [testingModelIds, setTestingModelIds] = useState<Set<string>>(() => new Set());
   const [catalog, setCatalog] = useState<{
     provider: AiProvider;
-    models: { id: string }[];
+    apiKeyId?: string | null;
+    apiKeyLabel?: string | null;
+    models: RemoteAiModel[];
     truncated: boolean;
   } | null>(null);
   const [fetchingProviderIds, setFetchingProviderIds] = useState<Set<string>>(() => new Set());
@@ -181,8 +186,23 @@ export function AiModelsPage() {
     setSearchParams(next, { replace: true });
   };
 
+  const batch = useRef<AbortController | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [failures, setFailures] = useState(() => new Map<string, string>());
+  const [unavailableOnly, setUnavailableOnly] = useState(false);
+  useEffect(() => () => batch.current?.abort(), []);
+
+  const testableCount = countModels(models, model => categorySupportsModelTest(model.category));
+  const unavailableCount = countModels(models, model => failures.has(model.id));
   const filters = useModelFilters(models, providers, providerFilters, () => setCurrentPage(1), () => setProviderFilters([]));
-  const { search, changeSearch, categoryFilters, updateCategoryFilters, resetFilters, filteredModels, providersById } = filters;
+  const { search, changeSearch, categoryFilters, updateCategoryFilters, providersById } = filters;
+  const resetFilters = () => {
+    setUnavailableOnly(false);
+    filters.resetFilters();
+  };
+  const filteredModels = unavailableOnly
+    ? filters.filteredModels.filter(model => failures.has(model.id))
+    : filters.filteredModels;
   const modelPage = useMemo(() => pageItems(filteredModels, currentPage), [currentPage, filteredModels]);
 
   useEffect(() => {
@@ -209,6 +229,7 @@ export function AiModelsPage() {
 
   const saveModel = async (value: {
     providerId: string;
+    apiKeyId: string | null;
     modelId: string;
     displayName: string;
     icon: AiIcon | null;
@@ -223,6 +244,7 @@ export function AiModelsPage() {
     } else {
       await commandData(commands.updateAiModel({ id: editor.model.id, ...value }));
     }
+    if (editor.kind === "edit") recordResult(editor.model.id, null);
     setEditor(null);
     await invalidateModels();
     showSaveSuccessToast(creating ? "模型已创建。" : "模型配置已保存。");
@@ -248,6 +270,7 @@ export function AiModelsPage() {
         commands.updateAiModel({
           id: model.id,
           providerId: model.providerId,
+          apiKeyId: model.apiKeyId ?? null,
           modelId: model.modelId,
           displayName: model.displayName,
           icon: model.icon,
@@ -268,12 +291,19 @@ export function AiModelsPage() {
     });
   };
 
-  const fetchModels = async (provider: AiProvider) => {
+  const fetchModels = async (provider: AiProvider, apiKeyId?: string | null) => {
     if (fetchingProviderIds.has(provider.id)) return;
     setFetchingProviderIds((current) => new Set(current).add(provider.id));
     try {
-      const result = await commandData(commands.fetchAiProviderModels({ providerId: provider.id }));
-      setCatalog({ provider, models: result.models, truncated: result.truncated });
+      const result = await commandData(commands.fetchAiProviderModels({ providerId: provider.id, apiKeyId: apiKeyId ?? null }));
+      const selectedKey = apiKeyId ? (provider.apiKeys ?? []).find((entry) => entry.id === apiKeyId) : undefined;
+      setCatalog({
+        provider,
+        apiKeyId: apiKeyId ?? null,
+        apiKeyLabel: selectedKey?.label ?? null,
+        models: result.models,
+        truncated: result.truncated,
+      });
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -285,9 +315,9 @@ export function AiModelsPage() {
     }
   };
 
-  const addRemoteModel = async (providerId: string, modelId: string): Promise<AiModel> => {
+  const addRemoteModel = async (providerId: string, modelId: string, apiKeyId?: string | null): Promise<AiModel> => {
     const created = await commandData(
-      commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix)),
+      commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix, apiKeyId)),
     );
     await invalidateModels();
     return created;
@@ -298,13 +328,55 @@ export function AiModelsPage() {
     await invalidateModels();
   };
 
+  const recordResult = (id: string, failure: string | null) => {
+    setFailures(current => {
+      const next = new Map(current);
+      if (failure === null) next.delete(id);
+      else next.set(id, failure);
+      return next;
+    });
+  };
+
+  const testAll = async () => {
+    if (batch.current || testingModelIds.size || !testableCount) return;
+    const controller = new AbortController();
+    batch.current = controller;
+    setFailures(new Map());
+    setProgress(0);
+    try {
+      const result = await runModelPoolTest(models, async id => {
+        setTestingModelIds(current => new Set(current).add(id));
+        return commandData(commands.testAiModel({ modelId: id }));
+      }, controller.signal, (id, failure) => {
+        recordResult(id, failure);
+        setTestingModelIds(current => {
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+        setProgress(value => (value ?? 0) + 1);
+      });
+      if (!controller.signal.aborted) {
+        const skipped = result.skipped ? `，跳过 ${result.skipped} 个图像模型` : "";
+        const summary = `测试完成，可用 ${result.completed - result.failed}，不可用 ${result.failed}${skipped}`;
+        if (result.failed) toast.warning(summary);
+        else toast.success(summary);
+      }
+    } finally {
+      batch.current = null;
+      if (!controller.signal.aborted) setProgress(null);
+    }
+  };
+
   const testModel = async (model: AiModel) => {
-    if (testingModelIds.has(model.id)) return;
+    if (batch.current || testingModelIds.has(model.id)) return;
     setTestingModelIds((current) => new Set(current).add(model.id));
     try {
       const result = await commandData(commands.testAiModel({ modelId: model.id }));
+      recordResult(model.id, null);
       setTestResult(result);
     } catch (error) {
+      recordResult(model.id, errorMessage(error));
       toast.error(errorMessage(error));
     } finally {
       setTestingModelIds((current) => {
@@ -322,12 +394,21 @@ export function AiModelsPage() {
           <h2 id="models-heading">模型池</h2>
           <p>配置前台可选模型、场景默认项、能力及厂商扩展参数。</p>
         </div>
+        <Button
+          className="settings-action settings-action--quiet"
+          disabled={busy || progress !== null || testingModelIds.size > 0 || !testableCount}
+          title="测试整个模型池，图像模型暂不支持测试"
+          onClick={() => void testAll()}
+        >
+          {progress === null ? <Zap size={15} /> : <LoaderCircle className="is-spinning" size={15} />}
+          {progress === null ? "测试全部模型" : `测试中 ${progress}/${testableCount}`}
+        </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               className="el-button settings-action settings-action--primary"
               type="button"
-              disabled={providers.length === 0}
+              disabled={progress !== null || providers.length === 0}
               title={providers.length ? undefined : "请先添加模型供应商"}
             >
               <Plus size={15} aria-hidden="true" />
@@ -356,9 +437,13 @@ export function AiModelsPage() {
         <ToggleGroup
           aria-label="按模型分类筛选"
           className="model-filter-pills settings-facets"
-          type="multiple"
-          value={facetGroupValue(categoryFilters)}
-          onValueChange={updateCategoryFilters}
+          type="single"
+          value={unavailableOnly ? "unavailable" : [...categoryFilters][0] ?? "all"}
+          onValueChange={value => {
+            if (!value) return;
+            setUnavailableOnly(value === "unavailable");
+            updateCategoryFilters(value === "unavailable" ? [] : [value]);
+          }}
         >
           <FilterPill value="all" label="全部" count={models.length} />
           {categories.map((category) => {
@@ -371,6 +456,7 @@ export function AiModelsPage() {
               />
             );
           })}
+          <FilterPill value="unavailable" label="不可用" count={unavailableCount} />
         </ToggleGroup>
         <label className="search-field model-pool-search">
           <Search size={15} aria-hidden="true" />
@@ -381,7 +467,7 @@ export function AiModelsPage() {
             onChange={(event) => changeSearch(event.target.value)}
           />
         </label>
-        <ModelFilterPopover filters={filters}>
+        <ModelFilterPopover filters={{ ...filters, filteredModels, resetFilters, hasActiveFilters: filters.hasActiveFilters || unavailableOnly }}>
           <FacetFilterSection title="供应商">
             <ToggleGroup
               aria-label="按供应商筛选"
@@ -439,19 +525,24 @@ export function AiModelsPage() {
               items={modelPage.items.map((model) => model.id)}
               strategy={verticalListSortingStrategy}
             >
-              {modelPage.items.map((model) => (
+              {modelPage.items.map((model) => {
+                const provider = providersById.get(model.providerId);
+                return (
                 <SortableModelRow
                   key={model.id}
                   model={model}
-                  apiFormat={providersById.get(model.providerId)?.apiFormat}
-                  disabled={busy || testingModelIds.has(model.id)}
+                  apiFormat={provider?.apiFormat}
+                  showApiKeyLabel={(provider?.apiKeys?.length ?? 0) > 1}
+                  disabled={busy || progress !== null || testingModelIds.has(model.id)}
+                  failure={failures.get(model.id)}
                   testing={testingModelIds.has(model.id)}
                   onTest={() => void testModel(model)}
                   onMakeDefault={() => void makeDefault(model)}
                   onEdit={() => setEditor({ kind: "edit", model })}
                   onDelete={() => setDeleteModel(model)}
                 />
-              ))}
+                );
+              })}
             </SortableContext>
           </DragDropContext>
           <AiSettingsPagination
@@ -538,8 +629,10 @@ const verticalDragModifiers = [restrictToVerticalAxis];
 type ModelItemProps = {
   model: AiModel;
   apiFormat: AiApiFormat | undefined;
+  showApiKeyLabel?: boolean;
   disabled: boolean;
   testing: boolean;
+  failure: string | undefined;
   onTest: () => void;
   onMakeDefault: () => void;
   onEdit: () => void;
@@ -549,8 +642,10 @@ type ModelItemProps = {
 function SortableModelRow({
   model,
   apiFormat,
+  showApiKeyLabel = false,
   disabled,
   testing,
+  failure,
   onTest,
   onMakeDefault,
   onEdit,
@@ -586,6 +681,7 @@ function SortableModelRow({
           <span data-model-category={model.category} title={model.modelId + (apiFormat ? " · " + providerApiFormatLabel(apiFormat) : "")}>
             {[
               model.providerName,
+              showApiKeyLabel && model.apiKeyLabel && `Key: ${model.apiKeyLabel}`,
               categoryLabels[model.category],
               apiFormat && shortApiFormatLabel(apiFormat),
               model.config.contextWindow && formatContextWindow(model.config.contextWindow),
@@ -620,6 +716,7 @@ function SortableModelRow({
           </button>
         }
       >
+        {failure && !testing && <span className="settings-entry__status" title={failure}>不可用</span>}
         {testing ? (
           <LoaderCircle className="is-spinning" size={15} aria-label="正在测试" />
         ) : (
@@ -639,13 +736,17 @@ function providerFiltersFromSearchParams(searchParams: URLSearchParams): Set<str
   return new Set(values);
 }
 
-function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorState; providers: AiProvider[]; onClose: () => void; onSave: (value: { providerId: string; modelId: string; displayName: string; icon: AiIcon | null; category: AiModelCategory; isDefault: boolean; config: AiModelConfig }) => Promise<void> }) {
+function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorState; providers: AiProvider[]; onClose: () => void; onSave: (value: { providerId: string; apiKeyId: string | null; modelId: string; displayName: string; icon: AiIcon | null; category: AiModelCategory; isDefault: boolean; config: AiModelConfig }) => Promise<void> }) {
   const existing = editor.kind === "edit" ? editor.model : null;
   const initialConfig = existing?.config ?? createDefaultModelConfig();
   const initialProviderId = editor.kind === "edit" ? editor.model.providerId : editor.providerId;
+  const initialProvider = providers.find((provider) => provider.id === (initialProviderId || providers[0]?.id));
   const initialModelId = editor.kind === "edit" ? editor.model.modelId : editor.modelId;
   const initialContextWindow = contextWindowInput(initialConfig.contextWindow);
   const [providerId, setProviderId] = useState(initialProviderId || providers[0]?.id || "");
+  const [apiKeyId, setApiKeyId] = useState<string>(
+    existing?.apiKeyId ?? initialProvider?.apiKeys?.[0]?.id ?? "",
+  );
   const [modelId, setModelId] = useState(initialModelId);
   const [displayName, setDisplayName] = useState(existing?.displayName ?? initialModelId);
   const [icon, setIcon] = useState<AiIcon | null>(existing?.icon ?? null);
@@ -680,6 +781,9 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
 
   const selectedProvider = providers.find((provider) => provider.id === providerId);
   const selectedProtocol = selectedProvider?.apiFormat;
+  const appReasoningSummary = selectedProtocol === "responses"
+    && selectedProvider?.baseUrl.replace(/\/+$/, "") === "https://api.openai.com/v1"
+    && openAiSummaryModels.includes(modelId.trim());
 
   const setExtraBodyParameters = (update: (current: ExtraBodyParameterDraft[]) => ExtraBodyParameterDraft[]) => {
     setExtraBodyEditor((current) => ({ ...current, parameters: update(current.parameters) }));
@@ -741,7 +845,20 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
         embeddingDimensions: category === "embedding" ? parseDimensions(dimensions) : [],
       };
       setSubmitting(true);
-      await onSave({ providerId, modelId: modelId.trim(), displayName: displayName.trim(), icon, category, isDefault, config });
+      const effectiveApiKeyId =
+        selectedProvider && !selectedProvider.oauthService && (selectedProvider.apiKeys?.length ?? 0) > 0
+          ? apiKeyId || selectedProvider.apiKeys?.[0]?.id || null
+          : null;
+      await onSave({
+        providerId,
+        apiKeyId: effectiveApiKeyId,
+        modelId: modelId.trim(),
+        displayName: displayName.trim(),
+        icon,
+        category,
+        isDefault,
+        config,
+      });
     } catch (submitError) {
       toast.error(errorMessage(submitError));
     } finally {
@@ -769,13 +886,34 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
               <h3>基础信息</h3>
               <div className="settings-form-grid">
                 <div className="field-label"><span>供应商</span>
-                  <Select value={providerId} onValueChange={setProviderId}>
+                  <Select value={providerId} onValueChange={(nextProviderId) => {
+                    setProviderId(nextProviderId);
+                    const nextProvider = providers.find((provider) => provider.id === nextProviderId);
+                    setApiKeyId(nextProvider?.oauthService ? "" : (nextProvider?.apiKeys?.[0]?.id ?? ""));
+                  }}>
                     <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
+                {selectedProvider && !selectedProvider.oauthService && (selectedProvider.apiKeys?.length ?? 0) > 0 && (
+                  <div className="field-label"><span>绑定 API Key</span>
+                    <Select
+                      value={apiKeyId || selectedProvider.apiKeys?.[0]?.id || ""}
+                      onValueChange={setApiKeyId}
+                    >
+                      <SelectTrigger aria-label="绑定 API Key" className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {(selectedProvider.apiKeys ?? []).map((entry) => (
+                          <SelectItem key={entry.id} value={entry.id}>
+                            {entry.label}（{entry.modelCount} 个模型）
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="field-label"><span>模型分类</span>
                   <Select value={category} onValueChange={(value) => {
                     if (value === category) return;
@@ -853,10 +991,10 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                     <Tabs.Trigger value="extra">extra_body 参数</Tabs.Trigger>
                   </Tabs.List>
                   {isTextLike && <Tabs.Content value="standard" className="model-parameters__panel">
-                    <p>拖动滑杆或输入精确值。留空沿用默认值，同名 extra_body 参数优先。</p>
+                    <p>拖动滑杆或输入精确值。留空沿用默认值，同名 extra_body 参数优先。{selectedProtocol === "anthropicMessages" && "Agent 根据模型使用应用默认值，未识别模型或窗口较小时使用最多 4096 的兼容值。普通对话沿用兼容值。"}{appReasoningSummary && "推理摘要为应用默认自动请求，同名 extra_body 参数可覆盖。"}</p>
                     <div className="settings-form-grid settings-form-grid--numbers">
                       <ContextWindowField value={contextWindow} unit={contextWindowUnit} onChange={setContextWindow} onUnitChange={setContextWindowUnit} />
-                      <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min={1} max={1_000_000} step={1} initial={1} placeholder={selectedProtocol === "anthropicMessages" ? "应用默认（最多 4096）" : "供应商默认"} />
+                      <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min={1} max={1_000_000} step={1} initial={1} placeholder={selectedProtocol === "anthropicMessages" ? "应用默认" : "供应商默认"} />
                       <NumberField label="温度" value={temperature} onChange={setTemperature} min={0} max={2} initial={1} />
                       <NumberField label="top_p" value={topP} onChange={setTopP} min={0} max={1} initial={1} />
                       <NumberField label="频率惩罚" value={frequencyPenalty} onChange={setFrequencyPenalty} min={-2} max={2} initial={0} />
@@ -870,7 +1008,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                           ? "可添加 generationConfig 对象，嵌套 imageConfig、temperature 等参数。命令中的比例和分辨率选择“模型默认”时沿用这里的配置，手动选择时优先使用本次选择。"
                           : imageProtocol === "custom"
                             ? "仅自动发送 model、prompt 和参考图。按接口需要添加 size、response_format 等字段，数量由生图命令控制。"
-                            : "可配置 size、background 等字段。自定义参数优先，同名的质量和格式控件将隐藏。"} 可选数组会显示在生图命令旁。</p> : <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>}
+                            : "可配置 size、background 等字段。自定义参数优先，同名的质量和格式控件将隐藏。"} 可选数组会显示在生图命令旁。</p> : <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : selectedProtocol === "gemini" ? "Gemini GenerateContent" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>}
                       </div>
                       <div className="extra-body-parameters-heading__actions" ref={extraBodyActions}>
                         <Button
@@ -1050,7 +1188,7 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
               ? "Responses"
               : result.apiFormat === "anthropicMessages"
                 ? "Anthropic Messages"
-                : "Chat Completions",
+                : result.apiFormat === "gemini" ? "Gemini GenerateContent" : "Chat Completions",
             evidence: result.evidence === "reasoning" ? "推理增量" : "文本增量",
           }
     : null;

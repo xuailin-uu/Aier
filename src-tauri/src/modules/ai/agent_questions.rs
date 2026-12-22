@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::{agent::AgentEvent, chat::AgentCommandPermission};
 
 use crate::error::{AppErrorDto, AppResult};
+use crate::infrastructure::ai_agent_repository::AgentJournal;
 
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -67,7 +68,7 @@ pub struct AgentQuestionOption {
 pub struct AgentQuestion {
     question: String,
     options: Vec<AgentQuestionOption>,
-    recommended_index: usize,
+    recommended_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -92,14 +93,27 @@ pub struct AgentQuestionBatch {
     authorization_image: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClarificationProgress {
+    expires_at_ms: i64,
+    answers: Vec<Option<AgentQuestionAnswer>>,
+}
+
 pub(crate) struct QuestionSession {
     batch: Mutex<AgentQuestionBatch>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     complete: Notify,
+    writes: tokio::sync::Mutex<()>,
+    journal: Option<(AgentJournal, String)>,
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.encode_utf16().count() <= max
+}
+
+fn invalid_answer() -> AppErrorDto {
+    AppErrorDto::new("ai.agent_answer_invalid", "回答或选项无效")
 }
 
 pub(crate) fn stale() -> AppErrorDto {
@@ -108,13 +122,13 @@ pub(crate) fn stale() -> AppErrorDto {
 
 impl QuestionSession {
     pub fn new(id: String, questions: Vec<AgentQuestion>) -> AppResult<Self> {
-        Self::with_timeout(id, questions, WAIT)
+        Self::with_timeout(id, questions, Some(WAIT))
     }
 
     pub(super) fn with_timeout(
         id: String,
         questions: Vec<AgentQuestion>,
-        wait: Duration,
+        wait: Option<Duration>,
     ) -> AppResult<Self> {
         let mut titles = HashSet::new();
         if !(1..=4).contains(&questions.len())
@@ -123,11 +137,12 @@ impl QuestionSession {
                 valid_text(&q.question, 240)
                     && titles.insert(q.question.trim())
                     && (2..=3).contains(&q.options.len())
-                    && q.recommended_index < q.options.len()
+                    && q.recommended_index
+                        .is_none_or(|index| index < q.options.len())
                     && q.options.iter().all(|o| {
                         valid_text(&o.label, 64)
                             && labels.insert(o.label.trim())
-                            && valid_text(&o.description, 160)
+                            && (o.description.is_empty() || valid_text(&o.description, 160))
                     })
             })
         {
@@ -143,11 +158,62 @@ impl QuestionSession {
                 questions,
                 command_details: None,
                 authorization_image: None,
-                expires_at_ms: chrono::Utc::now().timestamp_millis() + wait.as_millis() as i64,
+                expires_at_ms: wait.map_or(0, |wait| {
+                    chrono::Utc::now().timestamp_millis() + wait.as_millis() as i64
+                }),
             }),
-            deadline: Instant::now() + wait,
+            deadline: wait.map(|wait| Instant::now() + wait),
             complete: Notify::new(),
+            writes: tokio::sync::Mutex::new(()),
+            journal: None,
         })
+    }
+
+    pub(super) async fn restore_clarification(
+        mut self,
+        journal: &AgentJournal,
+        call: &str,
+    ) -> AppResult<Self> {
+        let batch = self.batch.get_mut();
+        if let Some(saved) = journal.clarification_progress(call).await? {
+            let invalid = || AppErrorDto::new("ai.agent_checkpoint_invalid", "澄清进度无效");
+            let progress: ClarificationProgress =
+                serde_json::from_str(&saved).map_err(|_| invalid())?;
+            if progress.answers.len() != batch.questions.len() || progress.expires_at_ms < 0 {
+                return Err(invalid());
+            }
+            for (question, answer) in batch.questions.iter().zip(&progress.answers) {
+                if let Some(answer) = answer {
+                    Self::validate_answer(question, answer).map_err(|_| invalid())?;
+                }
+            }
+            batch.answers = progress.answers;
+            batch.expires_at_ms = progress.expires_at_ms;
+            self.deadline = (progress.expires_at_ms != 0).then(|| {
+                let remaining = progress
+                    .expires_at_ms
+                    .saturating_sub(chrono::Utc::now().timestamp_millis());
+                Instant::now() + Duration::from_millis(remaining.max(0) as u64)
+            });
+            if batch.answers.iter().all(Option::is_some) {
+                self.complete.notify_one();
+            }
+        } else {
+            let initial = ClarificationProgress {
+                expires_at_ms: batch.expires_at_ms,
+                answers: batch.answers.clone(),
+            };
+            journal
+                .save_clarification_progress(call, &Self::encode_progress(&initial)?)
+                .await?;
+        }
+        self.journal = Some((journal.clone(), call.to_owned()));
+        Ok(self)
+    }
+
+    fn encode_progress(progress: &ClarificationProgress) -> AppResult<String> {
+        serde_json::to_string(progress)
+            .map_err(|_| AppErrorDto::new("ai.agent_checkpoint_invalid", "无法编码澄清进度"))
     }
 
     pub(crate) fn mcp_connection(plugin: &str) -> AppResult<Self> {
@@ -166,7 +232,7 @@ impl QuestionSession {
                         description: "继续对话并保持当前 MCP 选择。".into(),
                     },
                 ],
-                recommended_index: 1,
+                recommended_index: Some(1),
             }],
         )
     }
@@ -229,10 +295,10 @@ impl QuestionSession {
                         description: "结束本次授权等待。".into(),
                     },
                 ],
-                recommended_index: 1,
+                recommended_index: Some(1),
             }],
         )?;
-        session.deadline = Instant::now() + wait;
+        session.deadline = Some(Instant::now() + wait);
         let batch = session.batch.get_mut();
         batch.expires_at_ms = chrono::Utc::now().timestamp_millis() + wait.as_millis() as i64;
         batch.authorization_image = Some(png_base64);
@@ -259,15 +325,23 @@ impl QuestionSession {
                         description: decline.into(),
                     },
                 ],
-                recommended_index: 1,
+                recommended_index: Some(1),
             }],
         )?;
         session.batch.get_mut().command_details = Some(details);
         Ok(session)
     }
 
+    async fn wait_for_answers(&self) {
+        if let Some(deadline) = self.deadline {
+            let _ = tokio::time::timeout_at(deadline, self.complete.notified()).await;
+        } else {
+            self.complete.notified().await;
+        }
+    }
+
     pub(crate) async fn connection_approved(&self) -> bool {
-        let _ = tokio::time::timeout_at(self.deadline, self.complete.notified()).await;
+        self.wait_for_answers().await;
         matches!(
             self.batch.lock().answers.as_slice(),
             [Some(AgentQuestionAnswer::Choice(0))]
@@ -276,42 +350,85 @@ impl QuestionSession {
 
     pub fn snapshot(&self) -> Option<AgentQuestionBatch> {
         let batch = self.batch.lock();
-        (Instant::now() < self.deadline && batch.answers.iter().any(Option::is_none))
-            .then(|| batch.clone())
+        (self
+            .deadline
+            .is_none_or(|deadline| Instant::now() < deadline)
+            && batch.answers.iter().any(Option::is_none))
+        .then(|| batch.clone())
     }
 
-    pub fn answer(&self, id: &str, entry: Option<(usize, AgentQuestionAnswer)>) -> AppResult<()> {
-        let mut batch = self.batch.lock();
+    fn validate_answer(question: &AgentQuestion, answer: &AgentQuestionAnswer) -> AppResult<()> {
+        match answer {
+            AgentQuestionAnswer::Choice(i) if *i >= question.options.len() => Err(invalid_answer()),
+            AgentQuestionAnswer::Custom(text) if !valid_text(text, 1000) => Err(invalid_answer()),
+            _ => Ok(()),
+        }
+    }
+
+    fn apply_answer(
+        &self,
+        batch: &AgentQuestionBatch,
+        id: &str,
+        entry: Option<(usize, AgentQuestionAnswer)>,
+    ) -> AppResult<ClarificationProgress> {
         if batch.id != id
-            || Instant::now() >= self.deadline
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
             || batch.answers.iter().all(Option::is_some)
         {
             return Err(stale());
         }
+        let mut answers = batch.answers.clone();
         if let Some((index, answer)) = entry {
-            let invalid = || AppErrorDto::new("ai.agent_answer_invalid", "回答或选项无效");
-            let q = batch.questions.get(index).ok_or_else(invalid)?;
-            match &answer {
-                AgentQuestionAnswer::Choice(i) if *i >= q.options.len() => return Err(invalid()),
-                AgentQuestionAnswer::Custom(text) if !valid_text(text, 1000) => {
-                    return Err(invalid());
-                }
-                _ => {}
-            }
-            batch.answers[index] = Some(answer);
+            let question = batch.questions.get(index).ok_or_else(invalid_answer)?;
+            Self::validate_answer(question, &answer)?;
+            answers[index] = Some(answer);
         } else {
-            for answer in &mut batch.answers {
+            for answer in &mut answers {
                 answer.get_or_insert(AgentQuestionAnswer::Skip);
             }
         }
+        Ok(ClarificationProgress {
+            expires_at_ms: batch.expires_at_ms,
+            answers,
+        })
+    }
+
+    fn publish_answer(&self, batch: &mut AgentQuestionBatch, progress: ClarificationProgress) {
+        batch.answers = progress.answers;
         if batch.answers.iter().all(Option::is_some) {
             self.complete.notify_one();
         }
+    }
+
+    pub fn answer(&self, id: &str, entry: Option<(usize, AgentQuestionAnswer)>) -> AppResult<()> {
+        let mut batch = self.batch.lock();
+        let progress = self.apply_answer(&batch, id, entry)?;
+        self.publish_answer(&mut batch, progress);
+        Ok(())
+    }
+
+    pub(crate) async fn respond(
+        &self,
+        id: &str,
+        entry: Option<(usize, AgentQuestionAnswer)>,
+    ) -> AppResult<()> {
+        let Some((journal, call)) = &self.journal else {
+            return self.answer(id, entry);
+        };
+        let _write = self.writes.lock().await;
+        let progress = self.apply_answer(&self.batch.lock(), id, entry)?;
+        journal
+            .save_clarification_progress(call, &Self::encode_progress(&progress)?)
+            .await?;
+        self.publish_answer(&mut self.batch.lock(), progress);
         Ok(())
     }
 
     pub async fn result(&self) -> Value {
-        let _ = tokio::time::timeout_at(self.deadline, self.complete.notified()).await;
+        self.wait_for_answers().await;
+        let _write = self.writes.lock().await;
         let batch = self.batch.lock();
         let answers = batch
             .questions
@@ -324,10 +441,13 @@ impl QuestionSession {
                     }
                     Some(AgentQuestionAnswer::Custom(text)) => ("custom", Some(text.trim())),
                     Some(AgentQuestionAnswer::Skip) => ("skipped", None),
-                    None => (
-                        "timeout_recommendation",
-                        Some(q.options[q.recommended_index].label.as_str()),
-                    ),
+                    None => match q.recommended_index {
+                        Some(index) => (
+                            "timeout_recommendation",
+                            Some(q.options[index].label.as_str()),
+                        ),
+                        None => ("timeout", None),
+                    },
                 };
                 json!({"question": q.question, "source": source, "answer": value})
             })
@@ -407,7 +527,7 @@ mod tests {
             assert_eq!(question.connection_approved().await, allowed);
         }
         let mut expired = QuestionSession::mcp_connection("fixture").unwrap();
-        expired.deadline = Instant::now();
+        expired.deadline = Some(Instant::now());
         assert!(!expired.connection_approved().await);
     }
 
@@ -435,7 +555,7 @@ mod tests {
                 Some((0, AgentQuestionAnswer::Custom(" 指定 ".into()))),
             )
             .unwrap();
-        session.deadline = Instant::now();
+        session.deadline = Some(Instant::now());
         assert!(
             session
                 .answer("batch", Some((1, AgentQuestionAnswer::Skip)))
@@ -446,6 +566,20 @@ mod tests {
         assert_eq!(result["answers"][1]["source"], "timeout_recommendation");
         assert_eq!(result["answers"][1]["answer"], "乙");
         assert!(session.snapshot().is_none());
+    }
+
+    #[tokio::test]
+    async fn timeout_without_a_recommendation_leaves_the_answer_empty() {
+        let questions = serde_json::from_value(json!([{
+            "question": "选哪项？",
+            "options": [{"label": "甲", "description": ""}, {"label": "乙", "description": ""}]
+        }]))
+        .unwrap();
+        let mut session = QuestionSession::new("batch".into(), questions).unwrap();
+        session.deadline = Some(Instant::now());
+        let result = session.result().await;
+        assert_eq!(result["answers"][0]["source"], "timeout");
+        assert!(result["answers"][0]["answer"].is_null());
     }
 
     #[tokio::test]

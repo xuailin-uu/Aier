@@ -17,8 +17,14 @@ export function steeringMiddleware(control: RunControl) {
 
   return createMiddleware({
     name: "DesktopSteering",
-    stateSchema: z.object({ desktopSteeringSeen: z.number().int().optional() }),
-    beforeModel: state => receive(state.desktopSteeringSeen ?? 0, false),
+    stateSchema: z.object({ desktopSteeringSeen: z.uint32().optional() }),
+    beforeModel: state => {
+      const last = state.messages.at(-1);
+      // An after-model jump already installed one page. Let the model apply it
+      // before admitting the next page, including after checkpoint recovery.
+      if (HumanMessage.isInstance(last) && last.id?.startsWith("steer:")) return;
+      return receive(state.desktopSteeringSeen ?? 0, false);
+    },
     afterModel: {
       canJumpTo: ["model"],
       async hook(state) {

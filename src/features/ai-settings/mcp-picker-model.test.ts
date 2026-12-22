@@ -25,18 +25,21 @@ describe("MCP selection", () => {
   it("allows multiple enabled services and deselection even when a selection is stale", () => {
     const first = plugin("first");
     const second = plugin("second");
-    expect(mcpSelectionBlockReason(second, [first.id], [first, second])).toBeNull();
-    expect(mcpSelectionBlockReason({ ...first, enabled: false }, [first.id], [first])).toBeNull();
-    expect(mcpSelectionBlockReason({ ...second, enabled: false }, [], [second])).toContain("已停用");
+    expect(mcpSelectionBlockReason(second, [first.id])).toBeNull();
+    expect(mcpSelectionBlockReason({ ...first, enabled: false }, [first.id])).toBeNull();
+    expect(mcpSelectionBlockReason({ ...second, enabled: false }, [])).toContain("已停用");
   });
 
-  it("allows a third service and enforces aggregate tool capacity instead of management concurrency", () => {
-    const first = plugin("first", { toolCount: 25 });
+  it("allows selections above the active connection capacity", () => {
+    const first = plugin("first", { toolCount: 180 });
     const second = plugin("second", { toolCount: 7 });
-    expect(mcpSelectionBlockReason(second, [first.id], [first, second])).toContain("31");
+    expect(mcpSelectionBlockReason({ ...second, toolCount: 6 }, [first.id])).toBeNull();
+    expect(mcpSelectionBlockReason(second, [first.id])).toBeNull();
+    const full = Array.from({ length: 186 }, (_, index) => "other-" + index);
+    expect(mcpSelectionBlockReason(second, full)).toBeNull();
     const enabled = [plugin("one"), plugin("two"), plugin("three")];
-    expect(mcpSelectionBlockReason(enabled[2]!, ["one", "two"], enabled)).toBeNull();
-    expect(mcpSelectionBlockReason(plugin("empty", { toolCount: 0 }), [], [])).toContain("尚未提供");
+    expect(mcpSelectionBlockReason(enabled[2]!, ["one", "two"])).toBeNull();
+    expect(mcpSelectionBlockReason(plugin("empty", { toolCount: 0 }), [])).toContain("尚未提供");
   });
 
   it("never displays disabled services, even when their names match the search", () => {

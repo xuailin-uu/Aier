@@ -138,7 +138,7 @@ impl Sandbox {
                     #[cfg(test)]
                     let _in_flight = probe::IN_FLIGHT.enter();
                     let downloaded = if let Some(key) = path.strip_prefix("/downloads/") {
-                        Some(scope.store.download_bytes(key, MAX_TASK_FILE_BYTES).await)
+                        Some(scope.store.download_bytes(key, usize::MAX).await)
                     } else {
                         None
                     };
@@ -154,7 +154,7 @@ impl Sandbox {
                                 } else if partial_view && mount != "work" {
                                     project
                                         .ok_or_else(invalid)?
-                                        .target_bytes(mount, name, MAX_TASK_FILE_BYTES as u64)?
+                                        .target_bytes(mount, name, u64::MAX)?
                                         .ok_or_else(|| {
                                             AppErrorDto::new(
                                                 "ai.project_file_not_found",

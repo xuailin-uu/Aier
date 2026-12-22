@@ -51,15 +51,15 @@ class JournalGuards(unittest.TestCase):
                 self.assertIsNone(self.db.execute(query, args).fetchone())
             self.assertEqual(self.db.execute("SELECT attempts FROM ai_agent_runs").fetchone(), (1 + maximum,))
 
-    def test_failed_charge_and_rollback_preserve_legacy_data(self):
+    def test_storage_accounting_rolls_back_without_losing_legacy_data(self):
         query = statement("UPDATE ai_agent_runs SET charged_bytes = charged_bytes + ?")
         for amount in (134217728, 0):
             self.db.execute("UPDATE ai_agent_runs SET charged_bytes=?", (amount,))
             self.db.commit()
             self.db.execute("INSERT INTO ai_agent_jobs(task_id,handle,parent_call,spec,state) VALUES ('t','h','p','{}','accepted')")
-            changed = self.db.execute(query, (512, "t", 512, 512)).rowcount
-            self.assertEqual(changed, 0 if amount else 1)
-            # Both an exhausted reservation and an interruption before commit must roll back.
+            changed = self.db.execute(query, (512, "t")).rowcount
+            self.assertEqual(changed, 1)
+            self.assertEqual(self.db.execute("SELECT used_bytes FROM ai_agent_storage_budget").fetchone(), (amount + 512,))
             self.db.rollback()
             self.assertIsNone(self.db.execute("SELECT * FROM ai_agent_jobs").fetchone())
             self.assertEqual(self.db.execute("SELECT used_bytes FROM ai_agent_storage_budget").fetchone(), (amount,))

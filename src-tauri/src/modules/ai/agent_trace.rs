@@ -367,6 +367,7 @@ impl Exporter {
         task: &str,
         thread: &str,
         question: &str,
+        regeneration: bool,
         slots: Arc<Semaphore>,
     ) -> Option<Arc<TaskTrace>> {
         let root = Uuid::parse_str(task).ok()?;
@@ -374,7 +375,8 @@ impl Exporter {
         let root_create = json!({
             "name": "Desktop Agent", "run_type": "chain", "start_time": Utc::now(),
             "inputs": {"question": question},
-            "extra": {"metadata": {"taskId": root, "thread_id": thread, "traceContent": "full"}}
+            "extra": {"metadata": {"taskId": root, "thread_id": thread, "traceContent": "full",
+                "regeneration": regeneration}}
         });
         self.attach(root, thread, dotted_order(root), Some(root_create), slots)
             .await
@@ -578,10 +580,13 @@ impl TaskTrace {
             tracing::warn!(target:"ai_agent::tracing",run_id=%id,"LangSmith queue unavailable");
         }
     }
-    pub fn user_message(&self, message: &super::chat::AiChatMessage) {
+    pub fn chat_messages(&self, user: &super::chat::AiChatMessage, assistant_id: &str) {
         if let Some(mut create) = self.state.lock().root_create.take() {
-            create["inputs"] =
-                json!({"question": message.content, "attachments": message.attachments});
+            create["inputs"] = json!({"question": user.content, "attachments": user.attachments});
+            let metadata = &mut create["extra"]["metadata"];
+            metadata["userMessageId"] = json!(user.id);
+            metadata["userMessageCreatedAt"] = json!(user.created_at);
+            metadata["assistantMessageId"] = json!(assistant_id);
             self.write(self.root, &self.order, true, create);
         }
     }
@@ -776,6 +781,75 @@ impl Drop for TaskTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_trace_keeps_task_start_separate_from_reused_user_message_time() {
+        use super::super::chat::{
+            AiChatGenerationKind, AiChatMessage, AiChatMessageStatus, AiChatRole, AiChatUsage,
+        };
+
+        let original_time = "2026-12-20T05:14:03Z";
+        let task_start = "2026-12-21T17:08:14Z";
+        let root = Uuid::new_v4();
+        let thread = Uuid::new_v4();
+        let (sender, mut receiver) = mpsc::channel(8);
+        let trace = TaskTrace {
+            root,
+            thread,
+            order: dotted_order(root),
+            sender,
+            byte_budget: Arc::new(Semaphore::new(32768)),
+            project: "fixture".into(),
+            kind: "fixture",
+            state: Mutex::new(State {
+                root_create: Some(json!({
+                    "start_time": task_start,
+                    "extra": {"metadata": {"regeneration": true}}
+                })),
+                ..State::default()
+            }),
+        };
+        let user = AiChatMessage {
+            id: Uuid::new_v4().to_string(),
+            conversation_id: thread.to_string(),
+            sequence: 0,
+            role: AiChatRole::User,
+            status: AiChatMessageStatus::Completed,
+            generation_kind: AiChatGenerationKind::Chat,
+            mcp_selected: false,
+            is_steering: false,
+            steering_positions: vec![],
+            agent_failure_code: None,
+            agent_failure_message: None,
+            todos: vec![],
+            reply_surfaces: vec![],
+            tool_calls: vec![],
+            context_compression: false,
+            content: "The original question".into(),
+            attachments: vec![],
+            web_search: None,
+            usage: AiChatUsage {
+                breakdown: None,
+                retained_context_tokens: None,
+                input_tokens: None,
+                output_tokens: None,
+                context_limit: None,
+                trimmed_turns: 0,
+            },
+            created_at: original_time.into(),
+            updated_at: original_time.into(),
+        };
+        let assistant_id = Uuid::new_v4().to_string();
+
+        trace.chat_messages(&user, &assistant_id);
+        let row: Value = serde_json::from_slice(&receiver.try_recv().unwrap().body).unwrap();
+        assert_eq!(row["start_time"], task_start);
+        let metadata = &row["extra"]["metadata"];
+        assert_eq!(metadata["regeneration"], true);
+        assert_eq!(metadata["userMessageId"], user.id);
+        assert_eq!(metadata["userMessageCreatedAt"], original_time);
+        assert_eq!(metadata["assistantMessageId"], assistant_id);
+    }
 
     #[test]
     fn replayed_tool_has_the_same_hosted_identity_and_start() {

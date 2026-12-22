@@ -292,6 +292,7 @@ describe("AI 模型配置", () => {
   it("远端模型一键添加为待配置的文本模型", () => {
     expect(createRemoteModelRequest("provider-1", "qwen-plus")).toEqual({
       providerId: "provider-1",
+      apiKeyId: null,
       modelId: "qwen-plus",
       displayName: "qwen-plus",
       icon: null,
@@ -299,6 +300,7 @@ describe("AI 模型配置", () => {
       isDefault: false,
       config: createDefaultModelConfig(),
     });
+    expect(createRemoteModelRequest("provider-1", "qwen-max", null, "key-2").apiKeyId).toBe("key-2");
   });
 
   it("只把同一供应商的现有模型标记为已添加", () => {

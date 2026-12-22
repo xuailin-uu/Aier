@@ -36,6 +36,23 @@ test("answers reach the next model step and a second clarification does not reop
   assert.ok(server.requests[1].body.messages.some(m => m.tool_call_id === "clarify-1" && m.content === output));
 });
 
+test("an interactive run can ask 49 distinct batches", async t => {
+  const batches = 49;
+  const server = await provider((_request, n) => sse("chatCompletions", n <= batches
+    ? { calls: [{ id: "batch-" + n, name: "ask_user_question", args: {
+      questions: [{ ...question, question: "选择范围 " + n + "？" }],
+    } }] }
+    : { text: "完成" }));
+  t.after(() => server.close());
+  const { frames, text } = await runSidecar(config(server.url), { frame(event, { write }) {
+    if (event.type === "questionRequest") {
+      write({ questionResult: { id: event.id, output: '{"answers":[{"answer":"单项目"}]}', isError: false } });
+    }
+  } });
+  assert.equal(frames.filter(f => f.type === "questionRequest").length, batches);
+  assert.equal(text, "完成");
+});
+
 for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
   test(format + " routes an explicit three-question interview through one native call", async t => {
     const questions = ["用途？", "基础？", "目标？"].map(title => ({ ...question, question:title }));

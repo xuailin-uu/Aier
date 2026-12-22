@@ -356,6 +356,7 @@ async fn writeback_fixture() -> (tempfile::TempDir, Arc<ProjectRun>, AgentJourna
             &assistant.id,
             &RunOptions {
                 scheduled: None,
+                runtime_parameters: None,
                 steering_closed: false,
                 command_permission: Default::default(),
                 directories: None,
@@ -975,9 +976,13 @@ async fn native_filesystem_tools_share_the_verified_project_copy() {
     let (base, requests, server) = mock_provider().await;
     let (dir, chat, ai, model, _) = fixture(&base).await;
     let mut config = model.config.clone();
+    // This fixture scripts eight calls by counting visible tool replies.
+    // Keep the transcript intact. Compaction has separate recovery tests.
+    config.context_window = Some(131_072);
     config.capabilities.supports_vision = true;
     ai.update_model(crate::modules::ai::domain::UpdateAiModelRequest {
         id: model.id.clone(),
+        api_key_id: None,
         provider_id: model.provider_id,
         model_id: model.model_id,
         display_name: model.display_name,
@@ -1285,4 +1290,263 @@ async fn t11_f5_truncated_zip_does_not_replace_verified_archive() {
     assert_eq!(err.code, "ai.agent_artifact_invalid");
     assert_eq!(std::fs::read(&path).unwrap(), old);
     sandbox.close().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires WSL test parent and task shell"]
+async fn partial_wsl_batch_recovers_only_conflicting_file() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (_dir, _project, store) = writeback_fixture().await;
+    let dir = tempfile::tempdir_in(std::env::var_os("TOOLBOX_TEST_WSL_PARENT").unwrap()).unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(".toolbox-project"), "test").unwrap();
+    std::fs::create_dir_all(root.join("agent-runtime/test")).unwrap();
+    for n in 0..110 {
+        std::fs::write(root.join(format!("f{n}")), "old").unwrap();
+    }
+    let project = Arc::new(ProjectRun::open(root, "test").unwrap());
+    let snapshot = project.sandbox_snapshot().unwrap();
+    assert!(snapshot.partial && !snapshot.layout.contains_key("/project/agent-runtime/test"));
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    let mut sandbox = Sandbox::default();
+    sandbox
+        .call(
+            &scope,
+            "project_edit",
+            "begin",
+            json!({"operation":"beginEdit"}),
+        )
+        .await
+        .unwrap();
+    let new = "agent-runtime/test/new.mjs";
+    for name in ["f1", new] {
+        let path = format!("/project/{name}");
+        sandbox.materialize(&scope, &path).await.unwrap();
+        sandbox
+            .call(
+                &scope,
+                "write_file",
+                name,
+                json!({"operation":"upload","path":path,"data":STANDARD.encode("candidate")}),
+            )
+            .await
+            .unwrap();
+    }
+    let verify = json!({"operation":"verifyEdit","command":"test -f agent-runtime/test/new.mjs"});
+    std::fs::write(root.join("f1"), "external").unwrap();
+    let err = sandbox
+        .call(&scope, "project_edit", "first", verify.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ai.task_writeback_conflict");
+    assert!(!root.join(new).exists());
+    assert_eq!(std::fs::read(root.join("f1")).unwrap(), b"external");
+    assert!(err.message.contains("/project/f1"), "{}", err.message);
+    let refresh = json!({"operation":"refreshEdit","path":"/project/f1"});
+    let first = sandbox
+        .call(&scope, "project_edit", "refresh1", refresh.clone())
+        .await
+        .unwrap();
+    let mut sandbox = Sandbox::default();
+    let blocked = sandbox
+        .call(&scope, "project_edit", "pending", verify.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.code, "ai.task_writeback_conflict");
+    let resolve =
+        |v: &serde_json::Value| json!({"operation":"refreshEdit","path":"/project/f1","version":v});
+    std::fs::write(root.join("f1"), "external2").unwrap();
+    assert_eq!(
+        sandbox
+            .call(&scope, "project_edit", "stale", resolve(&first["version"]))
+            .await
+            .unwrap_err()
+            .code,
+        "ai.task_writeback_conflict"
+    );
+    let second = sandbox
+        .call(&scope, "project_edit", "refresh2", refresh)
+        .await
+        .unwrap();
+    let read = sandbox
+        .call(
+            &scope,
+            "read_file",
+            "current",
+            json!({"operation":"download","path":second["current"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read["data"], STANDARD.encode("external2"));
+    sandbox.call(&scope,"edit_file","merge",json!({"operation":"upload","path":"/project/f1","data":STANDARD.encode("external2+candidate")})).await.unwrap();
+    sandbox
+        .call(
+            &scope,
+            "project_edit",
+            "resolve",
+            resolve(&second["version"]),
+        )
+        .await
+        .unwrap();
+    let mut recovered = Sandbox::default();
+    let result = recovered
+        .call(&scope, "project_edit", "publish", verify)
+        .await
+        .unwrap();
+    assert_eq!(result["receipt"]["status"], "written_and_verified");
+    assert_eq!(result["receipt"]["operations"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        std::fs::read(root.join("f1")).unwrap(),
+        b"external2+candidate"
+    );
+    assert_eq!(std::fs::read(root.join(new)).unwrap(), b"candidate");
+    let other = "agent-runtime/test/concurrent.mjs";
+    std::fs::write(root.join(other), "other").unwrap();
+    let err=recovered.call(&scope,"write_file","competing",json!({"operation":"upload","path":format!("/project/{other}"),"data":STANDARD.encode("mine")})).await.unwrap_err();
+    assert_eq!(err.code, "ai.task_writeback_conflict");
+    assert!(err.message.contains(other));
+    assert_eq!(std::fs::read(root.join(other)).unwrap(), b"other");
+    recovered.call(&scope,"write_file","direct",json!({"operation":"upload","path":"/project/agent-runtime/test/direct.mjs","data":STANDARD.encode("direct")})).await.unwrap();
+    assert_eq!(
+        std::fs::read(root.join("agent-runtime/test/direct.mjs")).unwrap(),
+        b"direct"
+    );
+    recovered.close().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires WSL test parent and task shell"]
+async fn partial_wsl_batch_seven_files_and_parent_races() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (_dir, _project, store) = writeback_fixture().await;
+    let dir = tempfile::tempdir_in(std::env::var_os("TOOLBOX_TEST_WSL_PARENT").unwrap()).unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(".toolbox-project"), "test").unwrap();
+    std::fs::create_dir_all(root.join("agent-runtime/test")).unwrap();
+    std::fs::create_dir_all(root.join("src-tauri/src/modules/ai")).unwrap();
+    for n in 0..110 {
+        std::fs::write(root.join(format!("f{n}")), "old").unwrap();
+    }
+    let project = Arc::new(ProjectRun::open(root, "test").unwrap());
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    let mut sandbox = Sandbox::default();
+    let begin = json!({"operation":"beginEdit"});
+    sandbox
+        .call(&scope, "project_edit", "begin", begin.clone())
+        .await
+        .unwrap();
+    let files = [
+        "f1",
+        "f2",
+        "f3",
+        "f4",
+        "f5",
+        "agent-runtime/test/new.mjs",
+        "src-tauri/src/modules/ai/new.rs",
+    ];
+    let upload = |name: &str| json!({"operation":"upload","path":format!("/project/{name}"),"data":STANDARD.encode("candidate")});
+    for name in files {
+        sandbox
+            .materialize(&scope, &format!("/project/{name}"))
+            .await
+            .unwrap();
+        sandbox
+            .call(&scope, "write_file", name, upload(name))
+            .await
+            .unwrap();
+    }
+    let verify = json!({"operation":"verifyEdit","command":"test -f agent-runtime/test/new.mjs && test -f src-tauri/src/modules/ai/new.rs"});
+    let result = sandbox
+        .call(&scope, "project_edit", "publish", verify.clone())
+        .await
+        .unwrap();
+    assert_eq!(result["receipt"]["operations"].as_array().unwrap().len(), 7);
+    for name in files {
+        assert_eq!(std::fs::read(root.join(name)).unwrap(), b"candidate");
+    }
+    sandbox
+        .call(&scope, "project_edit", "again", begin)
+        .await
+        .unwrap();
+    sandbox
+        .call(&scope, "write_file", "missing", upload("future/x"))
+        .await
+        .unwrap();
+    std::fs::create_dir(root.join("future")).unwrap();
+    let err = sandbox
+        .call(&scope, "project_edit", "race", verify)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ai.task_writeback_conflict");
+    assert!(err.message.contains("future"));
+    assert!(!root.join("future/x").exists());
+    sandbox.close().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn partial_ntfs_legacy_snapshot_probes_and_rechecks_unknown_parent() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (_dir, project, store) = writeback_fixture().await;
+    let root = project.directory();
+    std::fs::create_dir_all(root.join("agent-runtime/test")).unwrap();
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    assert!(store.sandbox_origin().await.unwrap().is_none());
+    let origin = json!({"files":{},"partial":true,"listing_truncated":true});
+    store
+        .finish_operation("sandbox-origin", &origin.to_string(), false)
+        .await
+        .unwrap();
+    let upload = |name: &str| json!({"operation":"upload","path":format!("/project/agent-runtime/test/{name}"),"data":STANDARD.encode("candidate")});
+    let mut sandbox = Sandbox::default();
+    let receipt = sandbox
+        .call(&scope, "write_file", "create", upload("first"))
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt["receipt"]["operations"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        std::fs::read(root.join("agent-runtime/test/first")).unwrap(),
+        b"candidate"
+    );
+    std::fs::rename(
+        root.join("agent-runtime/test"),
+        root.join("agent-runtime/original"),
+    )
+    .unwrap();
+    std::fs::create_dir(root.join("agent-runtime/test")).unwrap();
+    let mut restored = Sandbox::default();
+    let err = restored
+        .call(&scope, "write_file", "replace", upload("second"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "ai.task_writeback_conflict");
+    assert!(
+        err.message.contains("agent-runtime/test"),
+        "{}",
+        err.message
+    );
+    assert!(!root.join("agent-runtime/test/second").exists());
 }

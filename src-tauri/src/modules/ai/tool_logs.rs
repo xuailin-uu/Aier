@@ -4,7 +4,6 @@ use crate::infrastructure::ai_agent_repository::{AgentJournal, StorageRequest};
 use crate::modules::mcp_plugins::MAX_TOOL_RESULT_BYTES;
 use regex::Regex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
 #[derive(Default)]
@@ -31,7 +30,277 @@ impl Capture {
                 result[field] = json!(String::from_utf8_lossy(&bytes));
             }
         }
-        result["logTruncated"] = json!(self.cut);
+        let partial = self.cut || result["logTruncated"] == true;
+        result["logTruncated"] = json!(partial);
+    }
+}
+
+// Persist redacted log segments as they fill. A manifest is itself an ordinary,
+// task-owned evidence record, so older evidence and tool readers stay compatible.
+const SEGMENT_BYTES: usize = 1024 * 1024;
+const PREVIEW_BYTES: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct StoredCapture {
+    stdout: LogStream,
+    stderr: LogStream,
+}
+
+impl StoredCapture {
+    pub(super) async fn push(
+        &mut self,
+        store: &AgentJournal,
+        stream: &str,
+        bytes: &[u8],
+    ) -> AppResult<()> {
+        let log = match stream {
+            "stdout" => &mut self.stdout,
+            "stderr" => &mut self.stderr,
+            _ => return Err(AppErrorDto::new("ai.agent_protocol_error", "未知日志流")),
+        };
+        log.push(store, stream, bytes, |bytes| {
+            String::from_utf8_lossy(bytes).into_owned()
+        })
+        .await;
+        Ok(())
+    }
+
+    pub(super) async fn finish(
+        self,
+        store: &AgentJournal,
+        value: &mut Value,
+        complete: bool,
+    ) -> Vec<Value> {
+        let mut refs = Vec::new();
+        for (name, log) in [("stdout", self.stdout), ("stderr", self.stderr)] {
+            let (output, reference, partial) = log
+                .finish(store, name, complete, |bytes| {
+                    String::from_utf8_lossy(bytes).into_owned()
+                })
+                .await;
+            if !output.is_empty() {
+                value[name] = json!(output);
+            }
+            if let Some(reference) = reference {
+                refs.push(reference);
+            }
+            if partial {
+                value["logTruncated"] = json!(true);
+            }
+        }
+        refs
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LogStream {
+    id: Option<uuid::Uuid>,
+    raw: Vec<u8>,
+    segment: String,
+    parts: Vec<String>,
+    head: String,
+    tail: String,
+    key: bool,
+    location: Option<String>,
+    received: usize,
+    stored_bytes: usize,
+    partial: bool,
+    storage_error: Option<String>,
+}
+
+impl LogStream {
+    pub(super) async fn push(
+        &mut self,
+        store: &AgentJournal,
+        stream: &str,
+        bytes: &[u8],
+        decode: fn(&[u8]) -> String,
+    ) {
+        let keep = bytes
+            .len()
+            .min(MAX_TOOL_RESULT_BYTES.saturating_sub(self.received));
+        self.received = self.received.saturating_add(bytes.len());
+        if keep != bytes.len() {
+            self.partial = true;
+        }
+        // Once the source budget is exhausted, continue draining the pipe. Do not
+        // publish a line cut in the middle because its credential status is unknown.
+        for line in bytes[..keep].split_inclusive(|&byte| byte == b'\n') {
+            self.raw.extend_from_slice(line);
+            if line.ends_with(b"\n") {
+                self.finish_line(store, stream, decode).await;
+            }
+        }
+        if keep != bytes.len() {
+            self.raw = Vec::new();
+        }
+    }
+
+    async fn finish_line(
+        &mut self,
+        store: &AgentJournal,
+        stream: &str,
+        decode: fn(&[u8]) -> String,
+    ) {
+        let line = decode(&self.raw);
+        self.raw.clear();
+        self.raw.shrink_to(SEGMENT_BYTES);
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            self.key = true;
+        }
+        let safe = if self.key {
+            "[redacted]\n".into()
+        } else {
+            SECRET.replace_all(&line, "[redacted]")
+        };
+        if line.contains("-----END ") && line.contains("PRIVATE KEY-----") {
+            self.key = false;
+        }
+        let head_end = safe.floor_char_boundary(
+            PREVIEW_BYTES
+                .saturating_sub(self.head.len())
+                .min(safe.len()),
+        );
+        self.head.push_str(&safe[..head_end]);
+        if self.location.is_none() {
+            self.location = LOCATION.find(&safe).map(|value| value.as_str().to_owned());
+        }
+        if safe.len() > PREVIEW_BYTES {
+            self.tail.clear();
+            self.tail
+                .push_str(&safe[safe.ceil_char_boundary(safe.len() - PREVIEW_BYTES)..]);
+        } else {
+            self.tail.push_str(&safe);
+            if self.tail.len() > PREVIEW_BYTES {
+                let cut = self
+                    .tail
+                    .ceil_char_boundary(self.tail.len() - PREVIEW_BYTES);
+                self.tail.drain(..cut);
+            }
+        }
+        if self.storage_error.is_none() {
+            let room = MAX_TOOL_RESULT_BYTES.saturating_sub(self.stored_bytes + self.segment.len());
+            let accepted = safe.floor_char_boundary(room.min(safe.len()));
+            self.partial |= accepted != safe.len();
+            let mut remaining = &safe[..accepted];
+            while !remaining.is_empty() && self.storage_error.is_none() {
+                let available = SEGMENT_BYTES - self.segment.len();
+                if remaining.len() <= available {
+                    self.segment.push_str(remaining);
+                    break;
+                }
+                let boundary = remaining.floor_char_boundary(available);
+                self.segment.push_str(&remaining[..boundary]);
+                remaining = &remaining[boundary..];
+                self.write_segment(store, stream).await;
+            }
+        }
+    }
+
+    async fn write_segment(&mut self, store: &AgentJournal, stream: &str) {
+        if self.segment.is_empty() {
+            return;
+        }
+        let id = self.id.get_or_insert_with(uuid::Uuid::new_v4);
+        let call = format!("log-{stream}-{id}-{}", self.parts.len());
+        let content = std::mem::take(&mut self.segment);
+        let length = content.len();
+        match store
+            .storage(StorageRequest::PutEvidence {
+                call: call.clone(),
+                content,
+            })
+            .await
+        {
+            Ok(_) => {
+                self.parts.push(call);
+                self.stored_bytes += length;
+            }
+            Err(error) => self.storage_error = Some(error.code),
+        }
+    }
+
+    pub(super) async fn finish(
+        mut self,
+        store: &AgentJournal,
+        stream: &str,
+        complete: bool,
+        decode: fn(&[u8]) -> String,
+    ) -> (String, Option<Value>, bool) {
+        if self.received == 0 {
+            return (String::new(), None, false);
+        }
+        if !self.raw.is_empty() {
+            if complete && self.received <= MAX_TOOL_RESULT_BYTES {
+                self.finish_line(store, stream, decode).await;
+            } else {
+                self.partial = true;
+            }
+        }
+        if self.parts.is_empty()
+            && self.segment.len() <= 32 * 1024
+            && complete
+            && !self.partial
+            && self.storage_error.is_none()
+        {
+            return (self.segment, None, false);
+        }
+        self.write_segment(store, stream).await;
+        let mut complete = complete && !self.partial && self.storage_error.is_none();
+        let pointer = if self.parts.len() == 1 {
+            Some(self.parts.remove(0))
+        } else if let Some(id) = self.id.filter(|_| !self.parts.is_empty()) {
+            let call = format!("log-{stream}-{id}");
+            let manifest = json!({
+                "kind": "commandLogSegments",
+                "stream": stream,
+                "complete": complete,
+                "parts": self.parts,
+                "instructions": "Read the log segments in order using read_evidence and this source. Start each segment at offset 0.",
+            });
+            match store
+                .storage(StorageRequest::PutEvidence {
+                    call: call.clone(),
+                    content: manifest.to_string(),
+                })
+                .await
+            {
+                Ok(_) => Some(call),
+                Err(error) => {
+                    self.storage_error = Some(error.code);
+                    complete = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let reference = json!({
+            "stream": stream,
+            "complete": complete,
+            "collectedBytes": self.stored_bytes,
+            "receivedBytes": self.received,
+            "error": self.storage_error,
+            "reportedLocation": self.location,
+            "read_evidence": pointer.as_ref().map(|call| json!({"source":store.task,"call":call,"offset":0,"target":{"kind":"end"}})),
+        });
+        let mut reference = reference;
+        if pointer.is_none() && !self.parts.is_empty() {
+            reference["partEvidence"] = json!({
+                "source": store.task,
+                "calls": self.parts,
+            });
+        }
+        let preview = if self.head == self.tail {
+            self.head
+        } else {
+            format!("{}\n…\n{}", self.head, self.tail)
+        };
+        (
+            format!("{preview}\n[{reference}]"),
+            Some(reference),
+            !complete,
+        )
     }
 }
 
@@ -41,6 +310,7 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 static LOCATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?im)(?:file\s+"[^"\r\n]+", line \d+|(?:[a-z]:)?[^\s"<>]*\.[a-z0-9_]+(?::\d+(?::\d+)?|\(\d+,\d+\)))"#).expect("static source location")
 });
+#[cfg(test)]
 fn scrub(text: &str) -> String {
     let mut key = false;
     let mut safe = String::new();
@@ -58,46 +328,6 @@ fn scrub(text: &str) -> String {
         }
     }
     safe
-}
-pub(super) async fn archive(
-    store: &AgentJournal,
-    out: &mut String,
-    err: &mut String,
-    complete: bool,
-) -> Vec<Value> {
-    let mut references = Vec::new();
-    for (stream, log) in [("stdout", out), ("stderr", err)] {
-        if log.is_empty() {
-            continue;
-        }
-        *log = scrub(log);
-        if log.len() <= 32 * 1024 && complete {
-            continue;
-        }
-        let hash = format!("{:x}", Sha256::digest(log.as_bytes()));
-        let call = format!("log-{stream}-{hash}");
-        let info = match store
-            .storage(StorageRequest::PutEvidence {
-                call: call.clone(),
-                content: log.clone(),
-            })
-            .await
-        {
-            Ok(_) => {
-                json!({"source":store.task,"call":call,"offset":0,"target":{"kind":"end"},"complete":complete,"bytes":log.len(),"sha256":hash})
-            }
-            Err(e) => json!({"error":e.code,"complete":false,"bytes":log.len()}),
-        };
-        references.push(json!({"stream":stream,"read_evidence":info}));
-        let location = LOCATION.find(log).map(|m| m.as_str().to_string());
-        let diagnostic = log
-            .lines()
-            .find(|l| l.contains("Error") || l.contains("error") || l.contains("FAILED"))
-            .map(|l| l.chars().take(512).collect::<String>());
-        log.truncate(log.floor_char_boundary(log.len().min(4096)));
-        log.push_str(&format!("\n[{}]\n",json!({"stream":stream,"read_evidence":info,"reportedLocation":location,"diagnostic":diagnostic})));
-    }
-    references
 }
 #[cfg(test)]
 mod tests {

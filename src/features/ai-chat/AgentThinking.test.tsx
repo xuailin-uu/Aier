@@ -11,14 +11,33 @@ vi.mock("../../components/ai-elements", () => ({
   Shimmer: ({ children }: { children: ReactNode }) => <span data-shimmer="true">{children}</span>,
 }));
 
+import { appendReasoning, planningLabel, reasoningBoundary } from "./reasoning-stream";
 import { AgentTodoProgress } from "./AgentTodoProgress";
-import { AgentExecution } from "./AgentThinking";
+import { AgentExecution, isGptModel, ReasoningText } from "./AgentThinking";
 import { AgentFileChanges } from "./AgentDiffPopover";
 
 const call: AgentToolCall = {
   id: "call", name: "current_datetime", arguments: "{}", status: "completed",
   output: "result", textOffsetUtf16: 4, startedAtMs: null, durationMs: 10,
 };
+
+it("GPT 草稿替换思考状态，空草稿回退，完成后不显示草稿", () => {
+  expect(isGptModel("proxy/ChatGPT-5")).toBe(true);
+  expect(isGptModel("deepseek-v4")).toBe(false);
+  const view = (draft: string, completed = false) => renderToStaticMarkup(
+    <AgentExecution calls={[]} draft={draft} content={completed ? "完成" : ""} status={completed ? "completed" : "streaming"} />);
+  expect(view("规划步骤")).toContain("规划步骤");
+  expect(view("规划步骤")).not.toContain("正在思考");
+  expect(view(" ")).toContain("正在思考");
+  expect(view("规划步骤", true)).not.toContain("规划步骤");
+});
+
+it("推理正文初始折叠，不出现在可见回复中", () => {
+  const html = renderToStaticMarkup(<ReasoningText active={false} draft={false} text="推理详情" />);
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).toContain("思考过程");
+  expect(html).not.toContain("推理详情");
+});
 
 describe("Agent 文本展示顺序", () => {
   it("keeps the active indicator and streaming text below a steering input", () => {
@@ -372,4 +391,67 @@ it("输入面板采用本轮最新宿主快照，包括撤销至零的情况", (
   expect(empty).not.toContain("<button");
   expect(renderChanges([call])).toBe("");
   expect(renderChanges([{ ...call, changeSummary: { ...undone.changeSummary, imageCount: 2 } }])).toBe("");
+});
+
+it("思考入口在处理时长下方，非草稿思考中仅显示单行跑马灯且不重复显示正在思考", () => {
+  for (const display of ["compact", "detailed"] as const) {
+    const html = renderToStaticMarkup(<AgentExecution display={display} calls={[]} content=""
+      startedAt={Date.now() - 1000} reasoning={"第一行\n第二行推理详情"} status="streaming" />);
+    expect(html).toContain("已处理");
+    expect(html.indexOf("ai-chat-reasoning-marquee")).toBeGreaterThan(html.indexOf("已处理"));
+    expect(html).not.toContain(">正在思考<");
+    expect(html).not.toContain('data-shimmer="true"');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('data-marquee="true"');
+    expect(html).toContain("第一行 第二行推理详情");
+    expect(html).not.toContain("<pre>");
+  }
+  const gptDraft = renderToStaticMarkup(<ReasoningText active draft text="正在规划步骤" />);
+  expect(gptDraft).toContain("正在规划步骤");
+  expect(gptDraft).not.toContain("ai-chat-reasoning-marquee");
+  expect(gptDraft).not.toContain("data-marquee");
+});
+
+it("多段思考按工具与正文边界分开逐段展示，不堆积为一个折叠块", () => {
+  const first = appendReasoning(undefined, "第一段思考", false, { toolCount: 0, textOffsetUtf16: 0 });
+  const afterFirst = reasoningBoundary(first);
+  const second = appendReasoning(afterFirst, "第二段思考", false, { toolCount: 1, textOffsetUtf16: 0 });
+  expect(second.raw).toBe("第一段思考第二段思考");
+  expect(second.segments).toEqual([
+    { id: "r-0", raw: "第一段思考", toolCount: 0, textOffsetUtf16: 0 },
+    { id: "r-1", raw: "第二段思考", toolCount: 1, textOffsetUtf16: 0 },
+  ]);
+  const toolCall: AgentToolCall = { ...call, id: "tool-1", textOffsetUtf16: 0 };
+  const html = renderToStaticMarkup(
+    <AgentExecution
+      calls={[toolCall]}
+      content=""
+      status="streaming"
+      reasoning={second.raw}
+      reasoningSegments={second.segments}
+    />,
+  );
+  // First segment is historical (collapsed label), second segment is active (live marquee without "正在思考").
+  expect(html.match(/class="[^"]*ai-chat-reasoning__trigger"/g)).toHaveLength(2);
+  expect(html.indexOf("思考过程")).toBeLessThan(html.indexOf("查询日期时间"));
+  expect(html.indexOf("第二段思考")).toBeGreaterThan(html.indexOf("查询日期时间"));
+  expect(html).not.toContain("第一段思考");
+  expect(html).not.toContain(">正在思考<");
+});
+
+it("规划跨正文与工具保留，下一段替换，隐藏加粗符号并保留闪光", () => {
+  const first = appendReasoning(appendReasoning(undefined, "*", true), "*读文件**", true);
+  const held = reasoningBoundary(first);
+  const html = renderToStaticMarkup(<AgentExecution calls={[{ ...call, status: "running" }]}
+    draft={held?.raw} content="进度" status="streaming" />);
+  expect(html).toContain('data-shimmer="true">读文件');
+  expect(html).not.toContain("**");
+  expect(appendReasoning(held, "  ", true)).toBe(held);
+  const opening = appendReasoning(appendReasoning(held, "*", true), "*", true);
+  expect(planningLabel(opening.raw)).toBe("读文件");
+  expect(planningLabel(appendReasoning(opening, "下一步**", true).raw)).toBe("下一步");
+  expect(appendReasoning(held, "检查", true).raw).toBe("检查");
+  expect(planningLabel("**读文件**\n\n**检查**")).toBe("检查");
+  expect(planningLabel("**读文件****检查**")).toBe("检查");
+  expect(appendReasoning(reasoningBoundary(appendReasoning(undefined, "一", false)), "二", false).raw).toBe("一二");
 });

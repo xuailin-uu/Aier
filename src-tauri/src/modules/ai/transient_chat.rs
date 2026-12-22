@@ -85,6 +85,9 @@ pub enum AiTransientChatStreamPayload {
     Started {
         task: AiTransientChatTask,
     },
+    ReasoningDelta {
+        delta: String,
+    },
     TextDelta {
         delta: String,
         snapshot: bool,
@@ -404,6 +407,12 @@ impl AiTransientChatService {
                 extra_body_selections: &extra_body_selections,
                 allow_trimming: true,
                 question_task: None,
+                publish_reasoning: &|delta| {
+                    send_active(
+                        &active,
+                        AiTransientChatStreamPayload::ReasoningDelta { delta },
+                    )
+                },
             },
             &active.cancellation,
             move |trimmed| {

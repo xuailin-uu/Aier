@@ -12,21 +12,28 @@
 | --- | --- | --- |
 | Codex / ChatGPT | 开放登录 | 按 [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) 动态注册，校验 scope、签名、issuer、audience、nonce、过期时间与重授权身份。按 [推理文档](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) 获取可见模型并使用 Responses |
 | OpenRouter | 开放登录 | 浏览器 PKCE 换取用户 Key，读取 /api/v1/models/user，使用 Chat Completions。Key 失效需重新授权 |
-| Antigravity | 默认禁用 | [Google 官方 FAQ](https://antigravity.google/docs/faq/) 限制在第三方直接使用 Antigravity 订阅令牌，也禁止将官方运行时充当外部推理代理。未复用其客户端凭据 |
+| Gemini | API Key 或 Antigravity OAuth | API Key 沿用 Gemini 原生协议。OAuth 使用本机 Google 桌面客户端，支持浏览器登录和重新授权。 |
 | xAI | 开放登录 | 使用 Grok CLI 公开客户端进行浏览器设备授权，用户核对设备码后确认，读取 /v1/models，使用流式 Chat Completions |
 | Claude | 非必需，禁用登录 | 保留 PKCE 和 Messages 适配。须先取得符合 [Anthropic 使用规定](https://code.claude.com/docs/en/legal-and-compliance) 的许可并核实接口。可继续使用 API Key |
 
 ### 客户端归属
 
-参考版本中 [xAI](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/xai/types.go#L18-L19) 注明使用 Grok CLI 公开客户端 ID。[Claude](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/claude/anthropic_auth.go#L34) 和 [Antigravity](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/antigravity/constants.go#L8) 使用固定 ID，无法据此确认注册归属。本次仅使用 Grok CLI 公开客户端 ID。浏览器同意页面可能显示 Grok CLI。该 ID 不代表工具箱已获独立应用注册，也不授予账户权限。Claude 和 Antigravity 默认不启用。
+参考版本中 [xAI](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/xai/types.go#L18-L19) 注明使用 Grok CLI 公开客户端 ID。[Claude](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/claude/anthropic_auth.go#L34) 和 [Antigravity](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/antigravity/constants.go#L8) 使用固定 ID，无法据此确认注册归属。本次仅使用 Grok CLI 公开客户端 ID。浏览器同意页面可能显示 Grok CLI。该 ID 不代表工具箱已获独立应用注册，也不授予账户权限。Claude 默认不启用。已有 Antigravity 记录自带客户端 ID，构建时保留旧客户端 ID 与密钥的配对，仅用于匹配原客户端的刷新。
 
-### Antigravity 浏览器回调
+### 平台绑定与浏览器回调
 
-[CLIProxyAPI 桌面登录流程](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/sdk/auth/antigravity.go#L48-L93) 在打开浏览器前创建随机 state、PKCE S256 和 IPv4 回环监听。[回调处理](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/sdk/auth/antigravity.go#L179-L216) 收到 Google 跳转的 GET 请求后返回 code 或 error。[换取令牌](https://github.com/router-for-me/CLIProxyAPI/blob/b2b8f863e3a867de90e219f162b455b4d41f7bae/internal/auth/antigravity/auth.go#L1155-L1170) 是另一次请求，需要匹配的客户端配置、原 redirect_uri 和本次 verifier。
+新增时平台决定授权服务：OpenAI 对应 Codex，Claude 对应 Claude，Gemini 对应 Antigravity，Grok 对应 xAI，OpenRouter 对应 OpenRouter。无需再次选择服务；重新授权沿用原记录的服务。
 
-- 工具箱在 native_oauth.rs 按供应商选择 LoopbackRoute。Antigravity 使用 127.0.0.1:51121 监听，浏览器回调地址为 http://localhost:51121/oauth-callback，授权与交换共用该地址。端口被占用时明确报错，不启动代理或抢占端口。
+- Antigravity、Codex、Claude 和 OpenRouter 共用 `/callback` 校验。Grok 使用设备授权。Gemini 的 API Key 模式不启动浏览器回调。
 - mcp_plugins/oauth.rs 对单次会话只接受预期路径、Host 和唯一 state，code 与 error 必须恰有一个。无效请求不会消耗本次授权。合法回调后先释放监听，再处理结果。用户拒绝时不交换令牌。等待沿用五分钟超时，支持取消和退出清理。CLI 的手动粘贴回调选项不进入桌面 WebView。
-- 沿用《常见生产实践》外部账号授权和《技术参考》桌面接入位置的职责划分。回调属于 Rust 宿主，Agent SDK 不接触授权码和 verifier。隔离测试核对固定 URI，在系统分配的回环端口发送成功、拒绝、错误路径、伪造 Host、状态不符和重复字段请求。该测试不验证 Google 真实授权资格，默认构建不开放 Antigravity 登录。
+- 沿用《常见生产实践》外部账号授权和《技术参考》桌面接入位置的职责划分。回调属于 Rust 宿主，Agent SDK 不接触授权码和 verifier。隔离测试核对固定 URI，在系统分配的回环端口发送成功、拒绝、错误路径、伪造 Host、状态不符和重复字段请求。隔离测试不验证真实账号资格。是否可发起授权由平台映射和宿主上报的可用服务共同决定。
+
+### Antigravity 桌面授权
+
+- 依据 [Google 桌面 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app?hl=zh-cn#creatingcred)，Rust 在系统浏览器发起 S256 PKCE，回调使用 `http://127.0.0.1:<动态端口>/callback`。仅向固定 Google 令牌端点提交客户端密钥。请求 `cloud-platform` 和离线访问，需核对同意页上的 Google Cloud 管理权限。
+- 当前用户的 `%APPDATA%\com.toolsdesktop.app\antigravity-client-v1.dpapi` 是 Windows CurrentUser DPAPI 加密的 UTF-8 JSON，仅含 Google Desktop 导出的 `installed.client_id`、`installed.client_secret` 两个字段，存储时去掉外层 installed。客户端注册文件不随应用分发。重新授权使用当前注册，保存成功后替换原授权。
+- 《技术参考》第 1 节与《常见生产实践》第 1、2 节要求由受信宿主管理凭据。本地回调复用 Rust 监听器与加密存储，无需 LangSmith 托管回调或修改模型 SDK。隔离测试用模拟客户端核对授权 URL、错误 state、实际回环、PKCE 与换码表单。
+- 按《智能体异常处理》第 4 节，授权和项目访问分开验证。获取模型时由 loadCodeAssist 发现项目，不把 OAuth 注册项目当成 Antigravity 项目。403 保留诊断并停止，修正权限后可重新获取模型。
 
 ### xAI 授权与推理
 

@@ -16,7 +16,7 @@ const completion = z.object({
 
 export function googleBody(input: unknown, project:string | null, signatures:Map<string,string>) {
   const parsed=completion.safeParse(input);
-  if (!parsed.success || !project) throw new AgentFailure("ai.unsupported_parameter");
+  if (!parsed.success || project === "") throw new AgentFailure("ai.unsupported_parameter");
   const body=parsed.data;
   const system:unknown[]=[], contents:unknown[]=[];
   const calls=new Map<string,string>();
@@ -45,15 +45,25 @@ export function googleBody(input: unknown, project:string | null, signatures:Map
   }
   for(const id of signatures.keys()) if(!calls.has(id))signatures.delete(id);
   const generationConfig: Record<string,unknown>={};
+  const native = project === null;
+  const extras: Record<string,unknown>={};
   const fields:Record<string,string>={temperature:"temperature",top_p:"topP",top_k:"topK",max_tokens:"maxOutputTokens",max_completion_tokens:"maxOutputTokens",frequency_penalty:"frequencyPenalty",presence_penalty:"presencePenalty",seed:"seed",stop:"stopSequences"};
   for(const [key,value] of Object.entries(body)){
     if(["messages","model","stream","stream_options","tools","tool_choice"].includes(key))continue;
+    if(native && ["safetySettings","cachedContent"].includes(key)){extras[key]=value;continue;}
+    if(native && key==="generationConfig")continue;
     if(!Object.hasOwn(fields,key))throw new AgentFailure("ai.unsupported_parameter");
     generationConfig[fields[key]]=value;
   }
-  const functions=body.tools?.map(tool=>tool.function);
+  if(native && body.generationConfig!==undefined){
+    const config=z.record(z.string(),z.unknown()).safeParse(body.generationConfig);
+    if(!config.success)throw new AgentFailure("ai.unsupported_parameter");
+    Object.assign(generationConfig,config.data);
+  }
+  const functions=body.tools?.map(({function:fn})=> native
+    ? {name:fn.name,description:fn.description,parametersJsonSchema:fn.parameters} : fn);
   const mode=body.tool_choice && ({auto:"AUTO",required:"ANY",none:"NONE"} as const)[body.tool_choice];
-  return {requestId:randomUUID(),model:body.model,project,request:{contents,generationConfig,
+  return {requestId:randomUUID(),model:body.model,project,userAgent:native?undefined:"antigravity",request:{...extras,contents,generationConfig,
     systemInstruction:system.length?{parts:system}:undefined,
     tools:functions?.length?[{functionDeclarations:functions}]:undefined,
     toolConfig:mode?{functionCallingConfig:{mode}}:undefined}};
@@ -68,21 +78,23 @@ const envelope=z.object({response:z.object({
 })});
 
 // Keep the SDK's event stream contract, including tool IDs and a real provider finish event.
-export function googleStream(response:Response,model:string,signatures:Map<string,string>){
+export function googleStream(response:Response,model:string,signatures:Map<string,string>,native=false){
   if(!response.body || !response.headers.get("content-type")?.includes("text/event-stream"))throw new AgentFailure("ai.invalid_response");
   const id=randomUUID(), encoder=new TextEncoder();
   let pending="", index=0, finished=false;
   function event(raw:string,controller:TransformStreamDefaultController<Uint8Array>){
     const data=raw.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
     if(!data || data==="[DONE]")return;
-    const parsed=envelope.safeParse(JSON.parse(data));
+    const value=JSON.parse(data);
+    if(value.error)throw new AgentFailure("ai.provider_stream_failed");
+    const parsed=envelope.safeParse(native?{response:value}:value);
     if(!parsed.success)throw new AgentFailure("ai.provider_stream_failed");
     const {candidates,usageMetadata:usage}=parsed.data.response;
     const candidate=candidates?.[0];
-    const emit=(delta:unknown,finish_reason:string|null=null,counts?:unknown)=>controller.enqueue(encoder.encode("data: "+JSON.stringify({
-      id,model,object:"chat.completion.chunk",created:Math.floor(Date.now()/1000),choices:[{index:0,delta,finish_reason}],usage:counts})+"\n\n"));
+    const emit=(delta:Record<string,unknown>,finish_reason:string|null=null,counts?:unknown)=>controller.enqueue(encoder.encode("data: "+JSON.stringify({
+      id,model,object:"chat.completion.chunk",created:Math.floor(Date.now()/1000),choices:[{index:0,delta:{role:"assistant",...delta},finish_reason}],usage:counts})+"\n\n"));
     for(const part of candidate?.content?.parts ?? []){
-      if(part.text && !part.thought)emit({content:part.text});
+      if(part.text)emit(part.thought?{reasoning_content:part.text}:{content:part.text});
       if(part.functionCall){
         const callId=randomUUID();
         if(part.thoughtSignature)signatures.set(callId,part.thoughtSignature);
@@ -99,7 +111,6 @@ export function googleStream(response:Response,model:string,signatures:Map<strin
     transform(chunk,controller){
       const records=(pending+chunk).split(/\r?\n\r?\n/);
       pending=records.pop()??"";
-      if(pending.length>2*1024*1024)throw new AgentFailure("ai.response_too_large");
       for(const record of records)event(record,controller);
     },
     flush(controller){

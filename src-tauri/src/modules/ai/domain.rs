@@ -38,6 +38,7 @@ pub enum AiApiFormat {
     ChatCompletions,
     Responses,
     AnthropicMessages,
+    Gemini,
 }
 
 impl AiApiFormat {
@@ -45,6 +46,7 @@ impl AiApiFormat {
         match self {
             Self::ChatCompletions => "chatCompletions",
             Self::Responses => "responses",
+            Self::Gemini => "gemini",
             Self::AnthropicMessages => "anthropicMessages",
         }
     }
@@ -53,6 +55,7 @@ impl AiApiFormat {
         match value {
             "chatCompletions" => Some(Self::ChatCompletions),
             "responses" => Some(Self::Responses),
+            "gemini" => Some(Self::Gemini),
             "anthropicMessages" => Some(Self::AnthropicMessages),
             _ => None,
         }
@@ -590,6 +593,18 @@ pub struct AiIcon {
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct AiProviderApiKey {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub sort_order: u32,
+    pub model_count: u32,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct AiProvider {
     pub id: String,
     pub name: String,
@@ -599,6 +614,8 @@ pub struct AiProvider {
     pub oauth_service: Option<OAuthService>,
     pub model_prefix: Option<String>,
     pub has_api_key: bool,
+    #[serde(default)]
+    pub api_keys: Vec<AiProviderApiKey>,
     pub model_count: u32,
     pub has_testable_model: bool,
     pub created_at: String,
@@ -607,12 +624,33 @@ pub struct AiProvider {
 
 #[derive(Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct ProbeAiProviderRequest {
+    pub base_url: String,
+    pub api_format: AiApiFormat,
+    pub api_key: String,
+}
+
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAiProviderApiKeyEntry {
+    pub label: String,
+    pub api_key: String,
+}
+
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateAiProviderRequest {
+    #[serde(default)]
+    pub model_ids: Vec<String>,
     pub name: String,
     pub icon: Option<AiIcon>,
     pub base_url: String,
     pub api_format: AiApiFormat,
     pub api_key: String,
+    #[serde(default)]
+    pub primary_api_key_label: Option<String>,
+    #[serde(default)]
+    pub extra_api_keys: Vec<CreateAiProviderApiKeyEntry>,
 }
 
 #[derive(Clone, Deserialize, Type)]
@@ -640,6 +678,38 @@ pub struct UpdateAiProviderRequest {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProviderIdRequest {
+    pub provider_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchAiProviderModelsRequest {
+    pub provider_id: String,
+    #[serde(default)]
+    pub api_key_id: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateAiProviderApiKeyRequest {
+    pub provider_id: String,
+    pub label: String,
+    pub api_key: String,
+}
+
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAiProviderApiKeyRequest {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub api_key_change: ApiKeyChange,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAiProviderApiKeyRequest {
+    pub id: String,
     pub provider_id: String,
 }
 
@@ -674,6 +744,7 @@ pub struct DeleteAiProviderRequest {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteAiModel {
+    pub name: Option<String>,
     pub id: String,
 }
 
@@ -711,6 +782,10 @@ pub struct AiModel {
     pub provider_id: String,
     pub provider_name: String,
     pub provider_icon: Option<AiIcon>,
+    #[serde(default)]
+    pub api_key_id: Option<String>,
+    #[serde(default)]
+    pub api_key_label: Option<String>,
     pub model_id: String,
     pub display_name: String,
     pub icon: Option<AiIcon>,
@@ -727,6 +802,8 @@ pub struct AiModel {
 #[serde(rename_all = "camelCase")]
 pub struct CreateAiModelRequest {
     pub provider_id: String,
+    #[serde(default)]
+    pub api_key_id: Option<String>,
     pub model_id: String,
     pub display_name: String,
     pub icon: Option<AiIcon>,
@@ -740,6 +817,8 @@ pub struct CreateAiModelRequest {
 pub struct UpdateAiModelRequest {
     pub id: String,
     pub provider_id: String,
+    #[serde(default)]
+    pub api_key_id: Option<String>,
     pub model_id: String,
     pub display_name: String,
     pub icon: Option<AiIcon>,
@@ -811,10 +890,16 @@ pub fn normalize_provider_input(
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(field_error("ai.invalid_name", "供应商名称格式无效", "name"));
     }
-    if let Some(api_key) = api_key
-        && (api_key.trim().is_empty()
-            || api_key.len() > 16 * 1024
-            || api_key.contains(['\r', '\n']))
+    if let Some(api_key) = api_key {
+        validate_api_key_value(api_key)?;
+    }
+    Ok((name.to_string(), normalize_base_url(base_url)?))
+}
+
+pub fn validate_api_key_value(api_key: &str) -> AppResult<()> {
+    if api_key.trim().is_empty()
+        || api_key.len() > 16 * 1024
+        || api_key.contains(['\r', '\n'])
     {
         return Err(field_error(
             "ai.invalid_api_key",
@@ -822,7 +907,19 @@ pub fn normalize_provider_input(
             "apiKey",
         ));
     }
-    Ok((name.to_string(), normalize_base_url(base_url)?))
+    Ok(())
+}
+
+pub fn normalize_api_key_label(label: &str) -> AppResult<String> {
+    let label = label.trim();
+    if label.is_empty() || label.chars().count() > 80 || label.chars().any(char::is_control) {
+        return Err(field_error(
+            "ai.invalid_api_key_label",
+            "API Key 名称格式无效",
+            "label",
+        ));
+    }
+    Ok(label.to_string())
 }
 
 pub fn normalize_icon(icon: Option<AiIcon>) -> AppResult<Option<AiIcon>> {
@@ -1943,7 +2040,7 @@ pub fn build_text_request_body(
         options.use_model_semantic_defaults,
     );
     let mut body = match format {
-        AiApiFormat::ChatCompletions => json!({
+        AiApiFormat::ChatCompletions | AiApiFormat::Gemini => json!({
             "model": model_id,
             "messages": [{"role": "user", "content": prompt}],
             "stream": false
@@ -2019,7 +2116,9 @@ fn insert_generation_fields(
 ) {
     if let Some(value) = generation.max_tokens {
         let key = match format {
-            AiApiFormat::ChatCompletions | AiApiFormat::AnthropicMessages => "max_tokens",
+            AiApiFormat::ChatCompletions | AiApiFormat::Gemini | AiApiFormat::AnthropicMessages => {
+                "max_tokens"
+            }
             AiApiFormat::Responses => "max_output_tokens",
         };
         object.insert(key.into(), json!(value));

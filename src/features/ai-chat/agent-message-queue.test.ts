@@ -59,9 +59,15 @@ describe("Agent message queue", () => {
 
   it("rejects excess size and capacity without losing any admitted item", () => {
     const queue = new AgentMessageQueue();
-    expect(() => queue.add(message("中".repeat(22000)))).toThrow();
-    for (let i = 0; i < 32; i++) queue.add(message(String(i)));
+    const long = "中".repeat(24_000);
+    queue.add(message(long));
+    for (let i = 1; i < 128; i++) queue.add(message(String(i)));
     expect(() => queue.add(message("overflow"))).toThrow();
-    expect(queue.snapshot()).toHaveLength(32);
+    expect(queue.snapshot()).toHaveLength(128);
+    expect(queue.snapshot()[0]?.content).toBe(long);
+    expect(queue.snapshot()[32]?.content).toBe("32");
+    const replacement = queue.snapshot()[0]!;
+    queue.update(replacement.id, { content: "x".repeat(128 * 64 * 1024 + 1) });
+    expect(queue.snapshot()[0]?.content).toBe(long);
   });
 });

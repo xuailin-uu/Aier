@@ -1,4 +1,5 @@
 fn main() {
+    oauth_client_registration();
     const COMMANDS: &[&str] = &[
         "discover_api_collection_python",
         "get_api_collection_python",
@@ -113,7 +114,9 @@ fn main() {
         "cancel_mcp_plugin_operation",
         "read_credential_field",
         "get_ai_general_settings",
+        "probe_ai_agent_toolchain",
         "list_ai_memories",
+        "prepare_ai_chat_memory",
         "change_ai_memory",
         "update_ai_general_settings",
         "list_ai_providers",
@@ -123,8 +126,12 @@ fn main() {
         "create_ai_provider",
         "update_ai_provider",
         "reveal_ai_provider_api_key",
+        "create_ai_provider_api_key",
+        "update_ai_provider_api_key",
+        "delete_ai_provider_api_key",
         "preview_delete_ai_provider",
         "delete_ai_provider",
+        "probe_ai_provider",
         "fetch_ai_provider_models",
         "test_ai_model",
         "list_ai_models",
@@ -380,4 +387,60 @@ fn main() {
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS));
     tauri_build::try_build(attributes).expect("failed to build Tauri application metadata");
+}
+
+/// 读取仓库根 `.env`（已忽略提交）中用户自有的 OAuth 桌面客户端注册，构建期交给
+/// `option_env!` 读取；显式设置的构建环境变量优先，不覆盖调用方的选择。
+fn oauth_client_registration() {
+    println!("cargo:rerun-if-changed=../.env");
+    let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR") else {
+        return;
+    };
+    let Ok(contents) = std::fs::read_to_string(std::path::Path::new(&manifest).join("../.env"))
+    else {
+        return;
+    };
+    // Match legacy refreshes to their original client. New logins use DPAPI.
+    if std::env::var_os("TOOLS_ANTIGRAVITY_OAUTH_CLIENT_ID").is_none() {
+        for line in contents.lines() {
+            let line = line.trim();
+            if let Some((key, value)) = line.strip_prefix("export ").unwrap_or(line).split_once('=')
+            {
+                if key.trim() == "antigravityClientID" {
+                    println!(
+                        "cargo:rustc-env=TOOLS_ANTIGRAVITY_OAUTH_CLIENT_ID={}",
+                        unquoted(value.trim())
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    let target = "TOOLS_ANTIGRAVITY_OAUTH_CLIENT_SECRET";
+    if std::env::var_os(target).is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+    let value = contents.lines().find_map(|line| {
+        let line = line.trim();
+        let (key, value) = line
+            .strip_prefix("export ")
+            .unwrap_or(line)
+            .split_once('=')?;
+        (key.trim() == "antigravityClientSecret").then(|| unquoted(value.trim()).to_owned())
+    });
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        println!("cargo:rustc-env={target}={value}");
+    }
+}
+
+fn unquoted(value: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = value
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        {
+            return inner;
+        }
+    }
+    value
 }

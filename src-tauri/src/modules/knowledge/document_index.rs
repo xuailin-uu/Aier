@@ -598,7 +598,9 @@ pub async fn embed(
     if model.purpose != AiModelPurpose::Embedding {
         return Err(document_error("embedding_required", "所选模型不支持向量化"));
     }
-    let credentials = models.provider_credentials(&model.provider_id).await?;
+    let credentials = models
+        .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
+        .await?;
     let request = client
         .post(format!(
             "{}/embeddings",

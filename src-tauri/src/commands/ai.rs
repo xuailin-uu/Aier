@@ -4,10 +4,12 @@ use crate::app::AppState;
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
 use crate::modules::ai::domain::{
-    AiGeneralSettings, AiModel, AiModelIdRequest, AiProvider, AiProviderIdRequest,
-    AiProviderTestResult, CreateAiModelRequest, CreateAiProviderRequest, DeleteAiProviderPreview,
-    DeleteAiProviderRequest, FetchAiModelsResponse, ReorderAiModelsRequest,
-    RevealedAiProviderApiKey, UpdateAiGeneralSettingsRequest, UpdateAiModelRequest,
+    AiGeneralSettings, AiModel, AiModelIdRequest, AiProvider, AiProviderApiKey,
+    AiProviderIdRequest, AiProviderTestResult, CreateAiModelRequest,
+    CreateAiProviderApiKeyRequest, CreateAiProviderRequest, DeleteAiProviderApiKeyRequest,
+    DeleteAiProviderPreview, DeleteAiProviderRequest, FetchAiModelsResponse,
+    FetchAiProviderModelsRequest, ReorderAiModelsRequest, RevealedAiProviderApiKey,
+    UpdateAiGeneralSettingsRequest, UpdateAiModelRequest, UpdateAiProviderApiKeyRequest,
     UpdateAiProviderRequest,
 };
 
@@ -15,6 +17,13 @@ use crate::modules::ai::domain::{
 #[specta::specta]
 pub async fn get_ai_general_settings(state: State<'_, AppState>) -> AppResult<AiGeneralSettings> {
     state.ai.get_general_settings().await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn probe_ai_agent_toolchain()
+-> AppResult<crate::modules::ai::task_shell::AgentToolchainStatus> {
+    crate::modules::ai::task_shell::probe_toolchain().await
 }
 
 #[tauri::command]
@@ -61,6 +70,33 @@ pub async fn reveal_ai_provider_api_key(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn create_ai_provider_api_key(
+    state: State<'_, AppState>,
+    request: CreateAiProviderApiKeyRequest,
+) -> AppResult<AiProviderApiKey> {
+    state.ai.create_provider_api_key(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_ai_provider_api_key(
+    state: State<'_, AppState>,
+    request: UpdateAiProviderApiKeyRequest,
+) -> AppResult<AiProviderApiKey> {
+    state.ai.update_provider_api_key(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_ai_provider_api_key(
+    state: State<'_, AppState>,
+    request: DeleteAiProviderApiKeyRequest,
+) -> AppResult<EmptyResponse> {
+    state.ai.delete_provider_api_key(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn preview_delete_ai_provider(
     state: State<'_, AppState>,
     request: AiProviderIdRequest,
@@ -79,11 +115,20 @@ pub async fn delete_ai_provider(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn probe_ai_provider(
+    state: State<'_, AppState>,
+    request: crate::modules::ai::domain::ProbeAiProviderRequest,
+) -> AppResult<FetchAiModelsResponse> {
+    state.ai.probe_provider(request).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn fetch_ai_provider_models(
     state: State<'_, AppState>,
-    request: AiProviderIdRequest,
+    request: FetchAiProviderModelsRequest,
 ) -> AppResult<FetchAiModelsResponse> {
-    state.ai.fetch_provider_models(request).await
+    state.ai.fetch_provider_models_for_key(request).await
 }
 
 #[tauri::command]
@@ -171,10 +216,13 @@ pub async fn cancel_ai_provider_oauth<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
-pub fn available_ai_oauth_services() -> Vec<crate::modules::ai::domain::OAuthService> {
+pub async fn available_ai_oauth_services() -> Vec<crate::modules::ai::domain::OAuthService> {
     use crate::modules::ai::domain::OAuthService::*;
-    [Codex, Claude, Antigravity, Xai, OpenRouter]
-        .into_iter()
-        .filter(|s| *s == OpenRouter || s.registration().is_ok())
-        .collect()
+    let mut services = Vec::new();
+    for service in [Codex, Claude, Antigravity, Xai, OpenRouter] {
+        if service == OpenRouter || service.registration().await.is_ok() {
+            services.push(service);
+        }
+    }
+    services
 }
