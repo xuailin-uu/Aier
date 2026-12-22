@@ -1,6 +1,6 @@
 # Windows 桌面安装与更新实施计划表
 
-基线为本地 `develop` 的 `c25b2c3`，应用版本为 `0.1.0`。目标是在 Windows x64 上安装到用户选择的目录，从 GitHub 自动发现正式版并提示，经用户确认后原位覆盖安装。首启、升级、修复和重装使用同一套数据初始化与恢复规则。手动备份、恢复、跨设备导入导出和诊断属于本计划交付。下列验收项均待实施验证。
+实施起点为本地 `develop` 的 `c25b2c3`，应用版本为 `0.1.0`。目标是在 Windows x64 上安装到用户选择的目录，从 GitHub 自动发现正式版并提示，经用户确认后原位覆盖安装。首启、升级、修复和重装使用同一套数据初始化与恢复规则。手动备份、恢复、跨设备导入导出和诊断属于本计划交付。阶段状态见下表，已执行的验收与未覆盖情形见实施记录。
 
 ## 开发计划
 
@@ -11,9 +11,9 @@
 | W01 | 无 | 发行身份、目录边界、干净 Windows 构建与产物清单 | A01 | Windows Release 构建与隔离启动已实测 |
 | W02 | W01 | 首装选目录、覆盖安装、修复卸载、WebView2 和 WSL 依赖处理 | A02–A05 | 自选安装、同版修复、占用拦截和卸载已实测 |
 | W03 | W02 | 首启初始化、配置兜底、迁移门禁和独立诊断入口 | A06–A09 | 已实现首启及迁移保护，Windows 故障矩阵待补齐 |
-| W04 | W03 | 一致性备份、升级前快照、手动恢复、崩溃对账 | A10–A12 | 已实现升级前快照，手动恢复及自动备份管理待实施 |
+| W04 | W03 | 一致性备份、升级前快照、手动恢复、崩溃对账 | A10–A12 | 已实现升级前与手动触发的快照，恢复写回和周期备份待实施 |
 | W05 | W02 | GitHub Releases、安装包签名、Tauri updater 签名与发布校验 | A13 | 本地签名和更新清单已验证，GitHub 测试 Release 待发布 |
-| W06 | W02、W03、W04、W05 | 自动检查、提示、确认、下载、原位更新、首启回执 | A14–A17 | 自动检查与发行页提示已接入，一键下载安装待实施 |
+| W06 | W02、W03、W04、W05 | 自动检查、提示、确认、下载、原位更新、首启回执 | A14–A17 | 自动检查、稍后和跳过版本已接入，一键下载安装待实施 |
 | W07 | W03、W04 | 可移植数据包、按模块导出、预览及冲突处理 | A18–A20 | 待实施 |
 | W08 | W06、W07 | Windows 实包端到端验收、日志脱敏、收尾清理 | A21–A22 | 待实施 |
 
@@ -21,11 +21,11 @@
 
 | 当前事实 | 接入位置与待补齐内容 |
 | --- | --- |
-| 基础配置的 `bundle.active` 为 `false`。`pnpm tauri:build` 叠加 Agent 配置，实际启用 `nsis` 和 `windows/agent-wsl.nsh`。Windows 平台覆盖配置关闭 Tauri 的自动前置构建，前端和 Agent 由包脚本先构建。 | 沿用项目的 Windows 构建入口。发行脚本还需核验实际 NSIS 文件、安装目录、资源清单和更新附件。[基础配置](../src-tauri/tauri.conf.json) · [Agent 发行覆盖配置](../src-tauri/tauri.agent.conf.json) · [Windows 配置](../src-tauri/tauri.windows.conf.json) · [构建脚本](../scripts/windows/build-desktop.ps1) |
-| WSL 安装钩子当前在默认发行版以 root 检查 Bash、Python、Node 与 bubblewrap，缺项时走 apt，失败会中止程序安装。Windows Agent 使用主程序旁的内置 Node、运行包和 Skills CLI。MCP 市场 CLI 另从 PATH 解析 Node 和 pnpm。 | 将 WSL 状态接入功能级检测和显式修复。核对安装目录内 Agent 资源。MCP 市场需给出真实依赖状态，内置 Agent 可用不能充当 MCP 市场可用的证据。[WSL hook](../src-tauri/windows/agent-wsl.nsh) · [Agent 打包](../scripts/windows/prepare-agent.ps1) · [运行时定位](../src-tauri/src/modules/ai/agent.rs) · [市场 CLI](../src-tauri/src/infrastructure/mcp_market_cli.rs) |
-| Rust 在 `app_data_dir()` 创建并打开 `tools-desktop.sqlite3`。SQLx 0.9.0 使用 WAL、外键、5 秒忙等待、最多 4 个池连接，启动时执行嵌入迁移。基线最后一项为 `0051_ai_provider_api_keys.sql`。打开或迁移失败返回无连接池，后续聊天恢复仍会依赖主库。 | 复用数据库入口与迁移。把空库初始化、旧库升级和存储故障分成明确结果。先处理失败和恢复记录，再启动需要数据库的服务。[启动入口](../src-tauri/src/lib.rs) · [数据库](../src-tauri/src/infrastructure/database.rs) · [0051 迁移](../src-tauri/migrations/0051_ai_provider_api_keys.sql) |
-| 已有窗口关闭保护和有界资源回收。`AppState::shutdown()` 超时以日志报告。滚动日志受 target 白名单过滤，现有默认 target 的数据库失败事件不进入文件输出。 | 安装前等待可核验的关闭结果。扩展现有文件日志。让应用即使没有可用主库也能查看恢复点和导出诊断。[关闭保护](../src-tauri/src/app_lifecycle.rs) · [资源回收](../src-tauri/src/app.rs) · [日志](../src-tauri/src/infrastructure/logging.rs) |
-| 本地仓库未配置 Git 远端，未找到 updater 插件、更新清单或发布工作流。安装和应用内更新还没有这份计划对应的实包验收证据。 | 候选发布先使用隔离 GitHub Releases 和测试签名，正式构建再使用实际仓库和发布公钥。 |
+| `pnpm tauri:build` 叠加 Agent 和 Windows 发行配置。Windows 构建入口依次构建前端、Agent、Rust 与 NSIS，并生成安装包及资源摘要。 | 待完成缺 WebView2 的在线和离线安装验收与正式签名核对。[基础配置](../src-tauri/tauri.conf.json) · [Agent 发行覆盖配置](../src-tauri/tauri.agent.conf.json) · [Windows 配置](../src-tauri/tauri.windows.conf.json) · [构建脚本](../scripts/windows/build-desktop.ps1) |
+| 安装器保留内置 Agent Node、运行包和 Skills CLI，WSL 依赖改由应用检测。MCP 市场 CLI 另从 PATH 解析 Node 和 pnpm。 | 待验收无 WSL、依赖缺失、离线和显式修复。分别验证 Agent 与 MCP 市场。[WSL 配置](../src-tauri/windows/agent-wsl.nsh) · [Agent 打包](../scripts/windows/prepare-agent.ps1) · [运行时定位](../src-tauri/src/modules/ai/agent.rs) · [市场 CLI](../src-tauri/src/infrastructure/mcp_market_cli.rs) |
+| Rust 为用户档案加独占锁。主库用 SQLx WAL、外键、5 秒忙等待和最多 4 个池连接。旧库先校验迁移历史，存在待执行迁移时先备份。缺库或迁移失败时拦截依赖主库的服务。 | 待补齐 Windows 实包故障矩阵、普通配置和受保护配置的恢复验证。[启动入口](../src-tauri/src/lib.rs) · [数据库](../src-tauri/src/infrastructure/database.rs) |
+| 窗口关闭已有前端保护和有界资源回收，`AppState::shutdown()` 超时以日志报告。数据库与更新事件写入脱敏滚动日志，主库不可用时仍可打开恢复点目录。 | 应用内安装前还需可核验的关闭结果，以及独立的恢复执行和诊断导出入口。[关闭保护](../src-tauri/src/app_lifecycle.rs) · [资源回收](../src-tauri/src/app.rs) · [日志](../src-tauri/src/infrastructure/logging.rs) |
+| 已有 Tauri updater、带签名的更新清单生成脚本和本地验收记录。Git 远端尚未配置。 | 候选发布先使用隔离 GitHub Releases 和测试签名，正式构建再使用实际仓库和发布公钥。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) |
 
 ## W01 发行身份和构建
 
