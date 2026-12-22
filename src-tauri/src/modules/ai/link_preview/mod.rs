@@ -114,8 +114,8 @@ impl LinkPreviews {
         }
         let (_tracked, task) = {
             let mut active = self.active.lock();
-            // One hover in each chat pane. Never queue stale pointer positions.
-            if self.tracker.is_closed() || active.len() >= 2 || active.contains_key(&key) {
+            // Allow concurrent source icon and hover preview loads; blocking CPU work is bounded by `slots`.
+            if self.tracker.is_closed() || active.contains_key(&key) {
                 return Err(unavailable());
             }
             let task = tasks.register("main", "ai_link_preview");
@@ -155,7 +155,10 @@ impl LinkPreviews {
         let (page, bytes) = tokio::time::timeout(Duration::from_secs(6), transport::head(url))
             .await
             .ok()??;
-        let permit = slots.clone().try_acquire_owned().ok()?;
+        let permit = tokio::time::timeout(Duration::from_secs(6), slots.clone().acquire_owned())
+            .await
+            .ok()?
+            .ok()?;
         let token = self.tracker.token();
         let meta = tokio::task::spawn_blocking(move || {
             let _resources = (permit, token);

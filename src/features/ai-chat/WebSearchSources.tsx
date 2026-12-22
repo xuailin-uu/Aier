@@ -1,8 +1,8 @@
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { Globe2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
 import { AgentActivityIcon } from "./AgentActivityIcon";
@@ -55,6 +55,7 @@ function extractionLabel(result: AiChatWebSearchResult): string {
 }
 
 export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
+  usePrefetchSourceIcons(search.status === "completed" ? search.results.map(result => result.url) : []);
   if (search.status === "searching") {
     return (
       <div className="ai-chat-web-search-state" role="status">
@@ -82,6 +83,7 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
             <ReplyLink href={result.url} source={result} key={`${result.index}:${result.url}`}>
               <Source href={result.url}>
                 <span className="ai-chat-web-source__index">[{result.index}]</span>
+                <SourceIcon url={result.url} size={14} />
                 <span className="ai-chat-web-source__body">
                   <strong>{result.title}</strong>
                   <span className="ai-chat-web-source__meta">
@@ -120,15 +122,133 @@ export function messageSources(message: Pick<AiChatMessage, "webSearch" | "toolC
   return [...sources.values()];
 }
 
-function SourceIcon({ url }: { url: string }) {
+const SOURCE_ICON_CACHE_LIMIT = 200;
+const SOURCE_ICON_MISS_TTL_MS = 30_000;
+const sourceIconCache = new Map<string, { value: string | null; expiresAt: number }>();
+const inFlightSourceIcons = new Map<string, Promise<string | null>>();
+
+function normalizeSourceOrigin(url: string): string {
+  if (!URL.canParse(url)) return "";
+  const origin = new URL(url).origin;
+  return /^https?:/u.test(origin) ? origin : "";
+}
+
+function readCachedSourceIcon(origin: string): string | null | undefined {
+  const entry = sourceIconCache.get(origin);
+  if (!entry) return undefined;
+  if (entry.expiresAt < Date.now()) {
+    sourceIconCache.delete(origin);
+    return undefined;
+  }
+  return entry.value;
+}
+
+export function rememberSourceIcon(url: string, value: string | null) {
+  const origin = normalizeSourceOrigin(url);
+  if (!origin) return;
+  if (value === null && readCachedSourceIcon(origin)) return;
+  if (sourceIconCache.has(origin)) sourceIconCache.delete(origin);
+  sourceIconCache.set(origin, {
+    value,
+    expiresAt: value ? Number.POSITIVE_INFINITY : Date.now() + SOURCE_ICON_MISS_TTL_MS,
+  });
+  while (sourceIconCache.size > SOURCE_ICON_CACHE_LIMIT) {
+    const oldest = sourceIconCache.keys().next().value;
+    if (oldest === undefined) break;
+    sourceIconCache.delete(oldest);
+  }
+}
+
+async function loadPreviewIcon(targetUrl: string): Promise<string | null> {
+  const controller = new AbortController();
+  const preview = await readLinkPreview(targetUrl, controller.signal);
+  return preview.iconDataUrl ?? null;
+}
+
+// Fire all unique site icon requests concurrently and deduplicate by origin.
+export function fetchSourceIcon(origin: string, fallbackUrl?: string): Promise<string | null> {
+  if (!origin || !isTauri()) return Promise.resolve(null);
+  const cached = readCachedSourceIcon(origin);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const existing = inFlightSourceIcons.get(origin);
+  if (existing) return existing;
+
+  const candidates = [origin + "/"];
+  if (fallbackUrl && fallbackUrl !== origin + "/" && normalizeSourceOrigin(fallbackUrl) === origin) {
+    candidates.push(fallbackUrl);
+  }
+
+  const promise = (async () => {
+    for (const target of candidates) {
+      try {
+        const icon = await loadPreviewIcon(target);
+        if (icon) {
+          rememberSourceIcon(origin, icon);
+          return icon;
+        }
+      } catch {
+        // Fall back to the article URL when the site root fails or rejects preview.
+      }
+    }
+    rememberSourceIcon(origin, null);
+    return null;
+  })().finally(() => {
+    inFlightSourceIcons.delete(origin);
+  });
+
+  inFlightSourceIcons.set(origin, promise);
+  return promise;
+}
+
+export function usePrefetchSourceIcons(urls: readonly string[]) {
+  const queryClient = useQueryClient();
+  const originMap = new Map<string, string>();
+  for (const url of urls) {
+    const origin = normalizeSourceOrigin(url);
+    if (origin && !originMap.has(origin)) originMap.set(origin, url);
+  }
+  const originKey = [...originMap.keys()].sort().join("\n");
+
+  useEffect(() => {
+    if (!isTauri() || !originKey) return;
+    let active = true;
+    const tasks = originKey.split("\n").map(origin => {
+      const sampleUrl = originMap.get(origin);
+      const cached = readCachedSourceIcon(origin);
+      if (cached !== undefined) {
+        queryClient.setQueryData(["ai", "source-icon", origin], cached);
+        return Promise.resolve();
+      }
+      if (!active) return Promise.resolve();
+      return queryClient.prefetchQuery({
+        queryKey: ["ai", "source-icon", origin],
+        queryFn: () => fetchSourceIcon(origin, sampleUrl),
+        staleTime: Infinity,
+        gcTime: 30 * 60_000,
+      });
+    });
+    void Promise.allSettled(tasks);
+    return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [originKey, queryClient]);
+}
+
+export function SourceIcon({ url, size = 16 }: { url: string; size?: number }) {
   const [failed, setFailed] = useState(false);
-  const origin = URL.canParse(url) ? new URL(url).origin : "";
+  const origin = normalizeSourceOrigin(url);
   const { data } = useQuery({
     queryKey: ["ai", "source-icon", origin],
-    queryFn: async ({ signal }) => (await readLinkPreview(origin + "/", signal)).iconDataUrl ?? null,
-    enabled: isTauri() && /^https?:/u.test(origin), retry: false, staleTime: 60_000, gcTime: 60_000,
+    queryFn: () => fetchSourceIcon(origin, url),
+    initialData: () => readCachedSourceIcon(origin),
+    enabled: isTauri() && !!origin,
+    retry: false,
+    staleTime: 5 * 60_000,
+    gcTime: 30 * 60_000,
+    refetchOnWindowFocus: false,
   });
-  return data && !failed ? <img src={data} alt="" onError={() => setFailed(true)} /> : <Globe2 aria-hidden />;
+  return data && !failed
+    ? <img src={data} alt="" width={size} height={size} onError={() => setFailed(true)} />
+    : <Globe2 size={size} aria-hidden="true" />;
 }
 
 export function WebSearchCitationLinks({ message, actions }: { message: AiChatMessage; actions?: ReplyContextActions | undefined }) {

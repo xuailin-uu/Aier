@@ -176,7 +176,10 @@ pub(super) async fn attachment_image(
     })
     .await
     .ok()??;
-    let permit = slots.try_acquire_owned().ok()?;
+    let permit = tokio::time::timeout(Duration::from_secs(6), slots.acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
     let token = tracker.token();
     tokio::task::spawn_blocking(move || {
         let _resources = (permit, token);
@@ -220,7 +223,10 @@ pub(super) async fn image(
     })
     .await
     .ok()??;
-    let permit = slots.try_acquire_owned().ok()?;
+    let permit = tokio::time::timeout(Duration::from_secs(6), slots.acquire_owned())
+        .await
+        .ok()?
+        .ok()?;
     let token = tracker.token();
     tokio::task::spawn_blocking(move || {
         let _resources = (permit, token);

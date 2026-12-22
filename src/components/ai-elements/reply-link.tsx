@@ -42,12 +42,16 @@ function LinkDetails({ url, label, source, onOpen }: {
   const href = url.href.split("#", 1)[0]!;
   const preview = useQuery({
     queryKey: [...previewKey, href],
-    queryFn: ({ client, signal }) => {
+    queryFn: async ({ client, signal }) => {
       const cache = client.getQueryCache();
       const inactive = cache.findAll({ queryKey: previewKey, type: "inactive", fetchStatus: "idle" })
         .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt);
       for (const old of inactive.slice(4)) cache.remove(old);
-      return readLinkPreview(href, signal);
+      const data = await readLinkPreview(href, signal);
+      if (data.iconDataUrl) {
+        client.setQueryData(["ai", "source-icon", url.origin], data.iconDataUrl);
+      }
+      return data;
     },
     enabled: isTauri(),
     retry: false,

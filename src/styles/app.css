@@ -4569,6 +4569,11 @@ a:focus-visible {
 }
 .chat-artifacts > .search-field, .chat-artifacts .ui-toggle-group { flex: none; }
 .chat-artifacts .ui-toggle-group { gap: var(--space-1); overflow-x: auto; padding-bottom: var(--ui-scrollbar-content-gap); }
+.chat-artifacts .chat-artifacts__tabs { display: flex; align-items: center; padding-bottom: var(--space-1); border-bottom: 1px solid var(--border-subtle); }
+.chat-artifacts__avatar { display: block; flex: 0 0 auto; border-radius: var(--radius-full); }
+.chat-artifacts__thumbnail > img { border-radius: var(--radius-xs); object-fit: contain; }
+a.chat-artifacts__open { color: inherit; text-decoration: none; }
+a.chat-artifacts__open > svg { flex: 0 0 auto; color: var(--muted-foreground); }
 .chat-artifacts .ui-toggle-group__item {
   flex: none;
   min-height: var(--control-height-sm);

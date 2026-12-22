@@ -3189,7 +3189,7 @@ export function AiChatPage() {
                 <div className="ai-chat-main__header-actions">
                   {pathname === "/ai/chat" && workspaceView === "conversation" && (
                     <ChatArtifactsButton key={selected?.id} conversationId={selected?.id}
-                      pageSize={messagePageSize} latest={storedMessages.at(-1)} />
+                      pageSize={messagePageSize} latest={storedMessages.at(-1)} messages={storedMessages} />
                   )}
                   {!companionOpen && sidebarToggle}
                 </div>
