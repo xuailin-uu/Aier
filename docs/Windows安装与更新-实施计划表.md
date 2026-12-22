@@ -148,11 +148,15 @@ Star 值取自 GitHub 公共 API 的同一查询批次，查询时间为 2026-12
 | W01 · `b4ab602` | 使用 D 盘 Windows 源码副本、Node 24.18.0、pnpm 11.14.0 和固定锁文件。前端生产构建、Agent 打包、Windows Rust Release 及 NSIS 打包成功。对无开发工具 PATH 的内置 Agent 发送离线协议输入，验证得到诊断和终态。安装后的 Windows 原生程序在 D 盘隔离档案中完成建库和启动。 | 独立标准用户、正式签名和开发档案迁移仍须验证。 |
 | W02 · `ef5b09f`、`de149e4` | 5 个 NSIS 目录用例通过，包括中文和空格、盘符根目录、Windows 目录、UNC 及重解析点。Windows 实包在自选 D 盘目录安装成功，注册表、程序版本和 Agent 文件摘要读回一致。同版本修复保留原目录和非应用文件。应用运行时安装器以错误码 6 停止，未终止应用。卸载移除了程序及注册项，保留用户库和非应用文件。移除安装时以 root 修改 WSL，保留应用内工具链探测。 | 两个真实应用版本间的覆盖与回退、WebView2 缺失、WSL 授权修复及离线实包还未完整验收。 |
 | W03 · `6cb384d` | 3 个档案锁与缺库保护用例、1 个含 WAL 已提交数据的迁移快照用例和 1 个云文档原库丢失用例通过。WSL 桌面编译检查与 Windows Release 类型检查通过。启动故障可在进入业务服务前显示稳定诊断。 | Windows 当前源码实包的数据库损坏、占用、DPAPI、错误版本和中断恢复矩阵。 |
-| W04 · `d79cdec`、`be7d9c4` | 扩展迁移快照用例通过。一次回读验证旧数据库、聊天附件及本地受保护配置，使用同卷暂存与原子发布。主库不可用时可从诊断对话框打开本地恢复点目录，Windows Release 类型检查通过。 | 通用手动备份、保留策略、完整性管理、加密归档、恢复写入界面与跨目录恢复日志。 |
+| W04 · `d79cdec`、`be7d9c4`、`784ab62` | 托盘允许安排或取消下次启动的手动备份。数据库迁移完成、业务服务启动之前生成手动备份。迁移前和手动恢复点均记录数据库和随附文件的 SHA-256 清单。Windows Release 类型检查通过。WSL 回读了包含 WAL 提交数据、聊天附件与受保护配置的快照，验证重复请求去重、复用已发布恢复点及拒绝被修改的副本。主库不可用时可从诊断对话框打开恢复点目录。 | Windows 实包手动备份交互、按周期备份、保留策略、加密归档、写回恢复和中断恢复矩阵。 |
 | W05 · `e0bf62d` | Windows 上调用锁定 Tauri CLI 签署本地夹具。生成 `windows-x86_64` 的 `latest.json`，读回签名原文与目标地址。修改签名后的资产会被清单生成脚本拒绝。在线包和离线 WebView2 包的配置已分开。 | 正式 Authenticode、隔离 GitHub 实际 Release、真实签名更新包、缺 WebView2 的联网和断网安装。 |
-| W06 · `863074e` | 选用兼容 Tauri 2.11.5 的 updater 2.12.0，仅在已安装的正式发行配置启用 GitHub 版本检查。可从托盘发起检查，发现更新后打开对应发行页。Release 模式 Windows 类型检查和 WSL 发行页边界测试通过。 | 在发布仓库实测自动提示。应用内下载、安装前备份与关闭握手、覆盖并重启的完整实现仍待完成。 |
+| W06 · `863074e`、`cd8c00c` | 选用兼容 Tauri 2.11.5 的 updater 2.12.0。带 GitHub 发行仓库及公钥的已安装正式版支持后台和托盘手动检查。网络请求与提示合并，选择稍后可等到下一次检查，跳过的版本在重启后保持跳过，手动检查仍可查看。选择查看发行页时打开配置仓库的最新发行页。Windows Release 类型检查通过，WSL 已验证发行页边界和跳过版本持久化。 | GitHub 上的真实提示与断网、限流实测。应用内下载验签、安装前备份和关闭握手、覆盖并重启仍待开发。 |
 | W07、W08 | 保留原验收范围和用例。 | 可迁移导入导出与完整联调。 |
 
 Windows 构建一度因 PowerShell 5.1 加载了继承的模块搜索路径、以及 Release 配置下的 Rust 类型推断失败而中止。定位后修复并重跑成功。本轮执行了 Windows CMD 冻结锁文件安装、Release 构建和实际 NSIS 安装，WSL 执行了存储定向测试及桌面编译检查。同版本修复最初未读取到原目录的注册值，修正为从当前用户已验证的卸载登记读取后，A05 的修复和卸载子项重跑通过。验收结束后检查了隔离主程序和 WebView 进程，均已退出。Windows 构建日志与测试产物位于 `D:\DeveloperToolbox\windows-release-w01` 和 `D:\DeveloperToolbox\release`。专项性能检测未执行。
 
 Windows 实包验证使用隔离应用标识，编译产物覆盖 W01、W02 的程序和安装逻辑。W03 以后同时保留 Windows Release 类型检查与 WSL 定向测试证据，尚未用包含全部后续改动的两个版本做覆盖升级。已通过 5 个安装目录夹具用例、4 个 Windows 安装及卸载关键检查、独立 Agent 协议用例、5 个存储与迁移用例、1 个更新地址边界用例及 2 个本地签名清单检查。扩展快照复测合并计入迁移用例，未重复计数。此前的失败构建和安装记录保留在验证目录。
+
+补跑的 WSL `cargo test --locked --offline --features desktop --lib infrastructure::` 有 217 项通过、2 项忽略、0 项失败，包含手动备份复用、摘要校验和取消请求。WSL `cargo test --locked --offline --features desktop --lib release_updates::tests` 有 2 项通过，覆盖仓库地址约束和跳过版本持久化。Windows 通过 `cargo check --locked --offline --release` 检查这两批变更，日志为 `D:\DeveloperToolbox\windows-release-checked\manual-backup-check.log` 和 `D:\DeveloperToolbox\windows-release-checked\update-choice-check.log`。两批变更尚未重新打进 Windows 实包做界面验收。
+
+本地 `develop` 无 Git 远端。隔离 GitHub Release 的创建、正式附件投递和旧客户端在线验收待指定测试发行仓库和发布授权。A18–A20 的跨设备数据包及 A21 的整链验证仍未完成。
