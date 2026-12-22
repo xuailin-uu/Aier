@@ -1,5 +1,14 @@
 # Third-party notices
 
+## Windows installer
+
+The NSIS template in `src-tauri/windows/installer.nsi` is derived from the
+[Tauri CLI 2.11.4 installer template](https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.11.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+under the MIT license. It retains the Tauri packaging and WebView2 logic. The
+local changes require in-place upgrades, preserve application data during
+uninstall, and abort installation when the application is still open. The
+license is bundled in `licenses/tauri-installer-LICENSE.txt`.
+
 ## Kibo UI Tree
 
 The project file browser adapts [Kibo UI Tree](https://www.kibo-ui.com/components/tree) by Hayden Bleasel. The [registry source](https://www.kibo-ui.com/r/tree.json) was adapted for controlled expansion, single-row interaction, virtualization and local theme tokens.

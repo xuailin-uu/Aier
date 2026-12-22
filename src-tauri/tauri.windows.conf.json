@@ -2,5 +2,17 @@
   "build": {
     "beforeDevCommand": "",
     "beforeBuildCommand": ""
+  },
+  "bundle": {
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "windows/installer.nsi"
+      }
+    },
+    "resources": {
+      "windows/tauri-installer-LICENSE.txt": "licenses/tauri-installer-LICENSE.txt"
+    }
   }
 }
