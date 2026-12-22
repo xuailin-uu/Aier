@@ -46,9 +46,13 @@ function Assert-FixtureLocation {
       $record.DisplayVersion -cne $manifest.version) {
     throw 'The registered location or version differs from the release fixture.'
   }
+  # Tauri patches the embedded executable with its bundle type, then restores the portable file.
+  $exe = Get-Item -LiteralPath (Join-Path $installDirectory 'tools-desktop.exe')
+  if ($exe.VersionInfo.ProductVersion -cne $manifest.version) {
+    throw 'The installed executable reports a different product version.'
+  }
   foreach ($artifact in $manifest.artifacts) {
-    if ($artifact.path -cne 'tools-desktop.exe' -and
-        $artifact.path -cnotmatch '^tools-desktop-agent-ts/[a-zA-Z0-9./_-]+$') { continue }
+    if ($artifact.path -cnotmatch '^tools-desktop-agent-ts/[a-zA-Z0-9./_-]+$') { continue }
     if ($artifact.path.Split('/') -contains '..') { throw 'Invalid resource path in the manifest.' }
     $installed = Join-Path $installDirectory $artifact.path
     if ((Get-FileHash -LiteralPath $installed).Hash -ine $artifact.sha256) {
@@ -76,6 +80,7 @@ try {
     $start.CreateNoWindow = $true
     $start.WorkingDirectory = $caseRoot
     $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32"
+    $start.EnvironmentVariables['RUST_LOG'] = 'info'
     foreach ($key in @('TRACE_TO_LANGSMITH','LANGSMITH_CODEX_API_KEY','LANGSMITH_CODEX_ENDPOINT',
         'LANGSMITH_CODEX_PROJECT','LANGSMITH_CODEX_WORKSPACE_ID')) {
       $start.EnvironmentVariables.Remove($key)

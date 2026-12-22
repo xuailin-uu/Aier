@@ -29,9 +29,6 @@ ManifestDPIAwareness PerMonitorV2
 !include "FileAssociation.nsh"
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
-!include "StrFunc.nsh"
-${StrCase}
-${StrLoc}
 
 {{#if installer_hooks}}
 !include "{{installer_hooks}}"
@@ -184,7 +181,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
-Var ReinstallPageCheck
 ; The setup performs in-place installation. The dedicated uninstaller removes binaries.
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE ToolboxDirectoryPre
@@ -261,6 +257,12 @@ Function .onInit
   !endif
 
   !insertmacro SetContext
+
+  ; The silent installer never runs the directory page. Always resolve an
+  ; existing product before validating the destination.
+  Call ToolboxReadPreviousInstallPath
+  StrCmp $ToolboxPriorPath "" +2
+    StrCpy $INSTDIR "$ToolboxPriorPath"
 
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location

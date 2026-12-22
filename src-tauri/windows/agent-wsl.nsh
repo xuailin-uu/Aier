@@ -1,5 +1,8 @@
 ; WSL tools are checked by the Agent on demand. Installing the Windows app
 ; must not start a distribution as root or install its packages.
+Var ToolboxInstallError
+Var ToolboxPriorPath
+
 !macro NSIS_HOOK_PREINSTALL
   DetailPrint "DeveloperToolbox checks its WSL tools when an Agent operation needs them."
 !macroend
@@ -17,8 +20,20 @@ FunctionEnd
 !macroend
 
 !macro DefineToolboxInstallerSafety
-Var ToolboxInstallError
-Var ToolboxPriorPath
+Function ToolboxReadPreviousInstallPath
+  ; Tauri records this concrete location in the current user's uninstall record.
+  ReadRegStr $ToolboxPriorPath HKCU "${UNINSTKEY}" "InstallLocation"
+  StrCmp $ToolboxPriorPath "" previous_legacy
+  Push $R8
+  StrCpy $R8 "$ToolboxPriorPath" 1
+  StrCmp $R8 '$\"' 0 previous_ready
+  StrCpy $ToolboxPriorPath "$ToolboxPriorPath" -1 1
+previous_ready:
+  Pop $R8
+  Return
+previous_legacy:
+  ReadRegStr $ToolboxPriorPath HKCU "${MANUPRODUCTKEY}" ""
+FunctionEnd
 
 Function ToolboxValidateDirectory
   StrCpy $ToolboxInstallError ""
@@ -34,7 +49,7 @@ Function ToolboxValidateDirectory
   StrCmp $0 $1 invalid
   System::Call 'kernel32::GetDriveTypeW(w r1)i.r2'
   IntCmp $2 3 +2 invalid invalid
-  ReadRegStr $ToolboxPriorPath SHCTX "${MANUPRODUCTKEY}" ""
+  Call ToolboxReadPreviousInstallPath
   StrCmp $ToolboxPriorPath "" check_new
   System::Call 'kernel32::GetFullPathNameW(w "$ToolboxPriorPath",i ${NSIS_MAX_STRLEN},w .r2,p 0)i.r3'
   StrCmp $3 0 invalid
@@ -118,7 +133,7 @@ resource_done:
 FunctionEnd
 
 Function ToolboxDirectoryPre
-  ReadRegStr $ToolboxPriorPath SHCTX "${MANUPRODUCTKEY}" ""
+  Call ToolboxReadPreviousInstallPath
   StrCmp $ToolboxPriorPath "" +3
     StrCpy $INSTDIR "$ToolboxPriorPath"
     Abort
@@ -139,7 +154,7 @@ Function ToolboxCheckInstall
   SetErrorLevel 4
   Quit
 check_version:
-  ReadRegStr $0 SHCTX "${UNINSTKEY}" "DisplayVersion"
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "DisplayVersion"
   StrCmp $0 "" done
   nsis_tauri_utils::SemverCompare "${VERSION}" "$0"
   Pop $1
