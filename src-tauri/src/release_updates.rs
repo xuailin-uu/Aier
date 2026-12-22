@@ -1,8 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{io::Read, path::Path, sync::Arc, time::Duration};
 
+use futures::FutureExt;
 use parking_lot::Mutex;
 use tauri::{AppHandle, Runtime, Url};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use tauri_plugin_updater::UpdaterExt;
 use tokio_util::sync::CancellationToken;
 
@@ -29,10 +32,14 @@ impl ReleaseChecks {
         if worker.is_some() || self.cancellation.is_cancelled() {
             return;
         }
+        let skipped = crate::application_data_dir(&handle)
+            .ok()
+            .map(|root| root.join("skipped-release.v1.json"));
         let cancellation = self.cancellation.clone();
         *worker = Some(tauri::async_runtime::spawn(check_periodically(
             handle,
             page,
+            skipped,
             cancellation,
             Arc::clone(&self.manual_check),
         )));
@@ -116,13 +123,20 @@ fn github_release_page(settings: &serde_json::Value) -> Option<Url> {
 async fn check_periodically<R: Runtime>(
     handle: AppHandle<R>,
     page: Url,
+    skipped_path: Option<std::path::PathBuf>,
     cancellation: CancellationToken,
     manual_check: Arc<tokio::sync::Notify>,
 ) {
     let mut delay = Duration::from_secs(30);
-    let mut prompted_version = None;
+    let mut skipped_version = None;
+    if let Some(path) = skipped_path.clone() {
+        skipped_version = tokio::task::spawn_blocking(move || load_skipped_version(&path))
+            .await
+            .ok()
+            .flatten();
+    }
     loop {
-        let manual = tokio::select! {
+        let mut manual = tokio::select! {
             biased;
             _ = cancellation.cancelled() => break,
             _ = manual_check.notified() => true,
@@ -133,7 +147,7 @@ async fn check_periodically<R: Runtime>(
             .updater_builder()
             .timeout(Duration::from_secs(15))
             .version_comparator(|current, release| {
-                release.version.pre.is_empty() && release.version > current
+                release.version.pre.is_empty() && release.version.cmp_precedence(&current).is_gt()
             })
             .build()
         {
@@ -148,63 +162,145 @@ async fn check_periodically<R: Runtime>(
             _ = cancellation.cancelled() => break,
             result = updater.check() => result
         };
+        // A tray request made during the network check uses the same result.
+        manual |= manual_check.notified().now_or_never().is_some();
         let update = match result {
             Ok(Some(update)) => update,
             Ok(None) => {
                 if manual {
-                    handle
+                    let dialog = handle
                         .dialog()
                         .message("当前已是最新正式版。")
-                        .title("开发者工具箱更新")
-                        .show(|_| {});
+                        .title("开发者工具箱更新");
+                    let _ = show_single_dialog(dialog, &manual_check, &cancellation).await;
                 }
                 continue;
             }
             Err(_) => {
                 tracing::warn!(target: "app::update", code = "update.check_failed", "update check failed");
                 if manual {
-                    handle
+                    let dialog = handle
                         .dialog()
                         .message("暂时无法检查 GitHub 更新，请稍后重试。")
                         .title("开发者工具箱更新")
-                        .kind(MessageDialogKind::Warning)
-                        .show(|_| {});
+                        .kind(MessageDialogKind::Warning);
+                    let _ = show_single_dialog(dialog, &manual_check, &cancellation).await;
                 }
                 continue;
             }
         };
-        if !manual && prompted_version.as_ref() == Some(&update.version) {
+        let version = stable_version(&update.version.to_string());
+        if !manual && version.is_some() && skipped_version == version {
             continue;
         }
-        prompted_version = Some(update.version.clone());
         tracing::info!(target: "app::update", version = %update.version, "new release available");
         let message = format!(
             "发现正式版 {}，当前版本为 {}。可前往 GitHub 发行页查看更新说明和 Windows 安装包。",
             update.version, update.current_version
         );
-        let destination = page.to_string();
-        let cancelled = cancellation.clone();
-        handle
+        const OPEN: &str = "查看发行页";
+        const SKIP: &str = "跳过此版本";
+        let dialog = handle
             .dialog()
             .message(message)
             .title("开发者工具箱有可用更新")
             .kind(MessageDialogKind::Info)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "查看发行页".into(),
+            .buttons(MessageDialogButtons::YesNoCancelCustom(
+                OPEN.into(),
+                SKIP.into(),
                 "稍后".into(),
-            ))
-            .show(move |open| {
-                if open
-                    && !cancelled.is_cancelled()
-                    && crate::infrastructure::platform::windows::port_processes::open_url(
-                        &destination,
-                    )
-                    .is_err()
-                {
+            ));
+        match show_single_dialog(dialog, &manual_check, &cancellation).await {
+            Some(MessageDialogResult::Custom(button)) if button == OPEN => {
+                let destination = page.to_string();
+                let cancelled = cancellation.clone();
+                let opened = tokio::task::spawn_blocking(move || {
+                    if cancelled.is_cancelled() {
+                        return Ok(());
+                    }
+                    crate::infrastructure::platform::windows::port_processes::open_url(&destination)
+                })
+                .await;
+                if !matches!(opened, Ok(Ok(()))) {
                     tracing::warn!(target: "app::update", code = "update.release_page_failed", "could not open release page");
                 }
-            });
+            }
+            Some(MessageDialogResult::Custom(button)) if button == SKIP => {
+                skipped_version = version;
+                if let (Some(path), Some(version)) = (skipped_path.clone(), skipped_version.clone())
+                {
+                    let saved = tokio::task::spawn_blocking(move || {
+                        crate::infrastructure::cloud_document_files::atomic_json(&path, &version)
+                    })
+                    .await;
+                    if !matches!(saved, Ok(Ok(()))) {
+                        tracing::warn!(target: "app::update", code = "update.skip_not_saved", "could not save skipped release");
+                        let dialog = handle
+                            .dialog()
+                            .message("本次运行已跳过该版本，但无法保存更新偏好。")
+                            .title("开发者工具箱更新")
+                            .kind(MessageDialogKind::Warning);
+                        let _ = show_single_dialog(dialog, &manual_check, &cancellation).await;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+}
+
+async fn show_single_dialog<R: Runtime>(
+    dialog: MessageDialogBuilder<R>,
+    manual_check: &tokio::sync::Notify,
+    cancellation: &CancellationToken,
+) -> Option<MessageDialogResult> {
+    if cancellation.is_cancelled() {
+        return None;
+    }
+    let (sender, mut receiver) = tokio::sync::oneshot::channel();
+    dialog.show_with_result(move |result| {
+        let _ = sender.send(result);
+    });
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return None,
+            _ = manual_check.notified() => {},
+            result = &mut receiver => return result.ok(),
+        }
+    }
+}
+
+fn stable_version(version: &str) -> Option<String> {
+    let version = version.split('+').next()?;
+    let mut components = version.split('.');
+    let major = components.next()?.parse::<u64>().ok()?;
+    let minor = components.next()?.parse::<u64>().ok()?;
+    let patch = components.next()?.parse::<u64>().ok()?;
+    if components.next().is_some() {
+        return None;
+    }
+    Some(format!("{major}.{minor}.{patch}"))
+}
+
+fn load_skipped_version(path: &Path) -> Option<String> {
+    crate::infrastructure::cloud_document_files::ensure_safe_path(path).ok()?;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    // A quoted stable release has three u64 fields, two dots and two quotes.
+    const MAX_BYTES: usize = 3 * 20 + 2 + 2;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let version: String = serde_json::from_slice(&bytes).ok()?;
+    stable_version(&version).filter(|normalized| normalized == &version)
 }
 
 #[cfg(test)]
@@ -229,5 +325,18 @@ mod tests {
             assert!(github_release_page(&config(invalid)).is_none());
         }
         assert!(github_release_page(&json!({ "pubkey": "", "endpoints": [valid] })).is_none());
+    }
+
+    #[test]
+    fn skipped_version_round_trips_without_suppressing_a_new_release() {
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("skipped-release.v1.json");
+        assert!(load_skipped_version(&path).is_none());
+        let selected = stable_version("1.2.3+build.2026").unwrap();
+        crate::infrastructure::cloud_document_files::atomic_json(&path, &selected).unwrap();
+        assert_eq!(load_skipped_version(&path), stable_version("1.2.3+second"));
+        assert_ne!(load_skipped_version(&path), stable_version("1.2.4"));
+        std::fs::write(&path, b"\"1.2.3-rc.1\"").unwrap();
+        assert!(load_skipped_version(&path).is_none());
     }
 }
