@@ -132,6 +132,8 @@ function Harness() {
     React.createElement(ResizableHandle, {className:'ai-chat-workspace__divider'}),
     React.createElement(ResizablePanel, {defaultSize:'38%',minSize:'28.25rem'},
       React.createElement(AiChatCompanionPanel, {
+        replyDraft:{dirty:false,dialog:null,leave:cb=>cb()},
+        projectDraft:{dirty:false,dialog:null,leave:cb=>cb()},
         activeTabId:'project',visible,expanded:false,models:[],
         project:{id:'sample',projectDirectory:'D:/fixture'},
         tabs:[{kind:'projectTerminal',id:'project',title:'终端'}],
@@ -277,6 +279,20 @@ try {
   assert((await page.evaluate(() => window.inputs.join(""))).includes("\u001b[B"));
   check("small smooth-wheel deltas reach a full-screen alternate-buffer TUI");
   await page.evaluate(() => output("\u001b[?1049l"));
+
+  await page.evaluate(() => output("\u001b[?1049h\u001b[?1000h\u001b[?1006hCodex mouse screen\r\n"));
+  await page.evaluate(() => { window.inputs.length = 0; });
+  assert.equal((await state()).bufferType, "alternate");
+  await page.mouse.move(200, 100);
+  await page.mouse.wheel(0, -20);
+  await page.waitForTimeout(100);
+  assert((await page.evaluate(() => window.inputs.join(""))).includes("\u001b[<64;"));
+  await page.evaluate(() => { window.inputs.length = 0; });
+  await page.mouse.wheel(0, 20);
+  await page.waitForTimeout(100);
+  assert((await page.evaluate(() => window.inputs.join(""))).includes("\u001b[<65;"));
+  check("small smooth-wheel deltas reach mouse-tracking TUI apps");
+  await page.evaluate(() => output("\u001b[?1006l\u001b[?1000l\u001b[?1049l"));
 
   const history = page.getByRole("button", { name: "最近历史命令" });
   const commands = page.locator(".terminal-history-popover__list code");

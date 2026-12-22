@@ -11,7 +11,7 @@ packageExtensionsChecksum: sha256-cEFdIOtZwcJ7CUGQWjO9ODV8Iq+mYul5XLtSvL8pHEM=
 
 patchedDependencies:
   '@drawnix/drawnix@0.4.0-0': 507b50ba830538bc6e87c9fedd3ee2a57fb61c214339e2bb0f16be8760e269f0
-  '@xterm/xterm@6.1.0-beta.303': 8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1
+  '@xterm/xterm@6.1.0-beta.303': 9cec4a7a13d51eea40a14c35e0f299858cc290a5968e95b1545ae8e71e2bab26
 
 importers:
 
@@ -139,10 +139,10 @@ importers:
         version: 1.0.0(@wangeditor/editor@5.1.23)
       '@xterm/addon-webgl':
         specifier: 0.20.0-beta.299
-        version: 0.20.0-beta.299(@xterm/xterm@6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1))
+        version: 0.20.0-beta.299(@xterm/xterm@6.1.0-beta.303(patch_hash=9cec4a7a13d51eea40a14c35e0f299858cc290a5968e95b1545ae8e71e2bab26))
       '@xterm/xterm':
         specifier: 6.1.0-beta.303
-        version: 6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1)
+        version: 6.1.0-beta.303(patch_hash=9cec4a7a13d51eea40a14c35e0f299858cc290a5968e95b1545ae8e71e2bab26)
       antd:
         specifier: 6.6.1
         version: 6.6.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -10683,13 +10683,13 @@ snapshots:
     optionalDependencies:
       react: 19.2.8
 
-  '@xterm/addon-webgl@0.20.0-beta.299(@xterm/xterm@6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1))':
+  '@xterm/addon-webgl@0.20.0-beta.299(@xterm/xterm@6.1.0-beta.303(patch_hash=9cec4a7a13d51eea40a14c35e0f299858cc290a5968e95b1545ae8e71e2bab26))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1)
+      '@xterm/xterm': 6.1.0-beta.303(patch_hash=9cec4a7a13d51eea40a14c35e0f299858cc290a5968e95b1545ae8e71e2bab26)
 
   '@xterm/headless@6.1.0-beta.302': {}
 
-  '@xterm/xterm@6.1.0-beta.303(patch_hash=8cf95677720a5b9d1d7102669ffb17e946537ffc7889f0f84b72d292b1345ef1)': {}
+  '@xterm/xterm@6.1.0-beta.303(patch_hash=9cec4a7a13d51eea40a14c35e0f299858cc290a5968e95b1545ae8e71e2bab26)': {}
 
   abort-controller@3.0.0:
     dependencies:
