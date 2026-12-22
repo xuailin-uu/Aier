@@ -286,6 +286,42 @@ impl WebSearchService {
         self.search_with_settings(query, &settings).await
     }
 
+    // The Agent has its own per-request limits. Keep the user's search provider and credentials.
+    pub(crate) async fn search_for_agent(
+        &self,
+        query: &str,
+        results: u32,
+        seconds: u32,
+    ) -> AppResult<Vec<UnifiedWebSearchResult>> {
+        let query = validate_query(query)?;
+        let mut settings = self.repository.get_settings().await?;
+        settings.result_limit = u8::try_from(results)
+            .map_err(|_| AppErrorDto::new("ai.invalid_agent_settings", "调研搜索数量无效"))?;
+        settings.search_timeout_ms = seconds.saturating_mul(1000);
+        self.search_with_settings(query, &settings).await
+    }
+
+    pub(crate) async fn research_page(
+        &self,
+        query: &str,
+        results: u32,
+        seconds: u32,
+        start: Option<u32>,
+    ) -> AppResult<(Vec<UnifiedWebSearchResult>, Option<u32>)> {
+        let query = validate_query(query)?;
+        let settings = self.repository.get_settings().await?;
+        let provider = settings.default_provider.ok_or_else(|| {
+            AppErrorDto::new("web_search.default_provider_missing", "请先在设置中选择默认搜索引擎")
+        })?;
+        let credentials = self.repository.provider_credentials(provider, true).await?;
+        if start.is_some() && provider != WebSearchProviderKind::SerpApi {
+            return Err(AppErrorDto::new("web_search.cursor_unsupported", "当前搜索供应商不支持此续页位置"));
+        }
+        let result_limit = u8::try_from(results)
+            .map_err(|_| AppErrorDto::new("ai.invalid_agent_settings", "调研搜索数量无效"))?;
+        self.provider_page(&credentials, query, result_limit, Duration::from_secs(seconds.into()), start).await
+    }
+
     async fn search_with_settings(
         &self,
         query: &str,
@@ -737,6 +773,18 @@ impl WebSearchService {
         result_limit: u8,
         timeout: Duration,
     ) -> AppResult<Vec<UnifiedWebSearchResult>> {
+        let (results, _) = self.provider_page(credentials, query, result_limit, timeout, None).await?;
+        Ok(results.into_iter().take(usize::from(result_limit)).collect())
+    }
+
+    async fn provider_page(
+        &self,
+        credentials: &WebSearchProviderCredentials,
+        query: &str,
+        result_limit: u8,
+        timeout: Duration,
+        start: Option<u32>,
+    ) -> AppResult<(Vec<UnifiedWebSearchResult>, Option<u32>)> {
         let _permit = self
             .search_slots
             .clone()
@@ -765,6 +813,9 @@ impl WebSearchService {
                     .append_pair("q", query)
                     .append_pair("num", &usize::from(result_limit).max(10).to_string())
                     .append_pair("api_key", credentials.api_key.as_str());
+                if let Some(offset) = start {
+                    url.query_pairs_mut().append_pair("start", &offset.to_string());
+                }
                 self.client.get(url)
             }
             WebSearchProviderKind::Exa => self
@@ -791,7 +842,10 @@ impl WebSearchService {
             WebSearchProviderKind::SerpApi => parse_serpapi(&body),
             WebSearchProviderKind::Exa => parse_exa(&body),
         }?;
-        Ok(normalize_and_limit(parsed, usize::from(result_limit)))
+        let next = (credentials.provider == WebSearchProviderKind::SerpApi)
+            .then(|| serpapi_next_offset(&body, start.unwrap_or(0)))
+            .flatten();
+        Ok((normalize_and_limit(parsed, usize::MAX), next))
     }
 
     async fn complete_scraped_sources(
@@ -1203,6 +1257,13 @@ fn parse_tavily(body: &Value) -> AppResult<Vec<UnifiedWebSearchResult>> {
             )
         })
         .collect())
+}
+
+fn serpapi_next_offset(body: &Value, current: u32) -> Option<u32> {
+    let next = Url::parse(body.pointer("/serpapi_pagination/next")?.as_str()?).ok()?;
+    next.query_pairs()
+        .find(|(name, _)| name == "start")?
+        .1.parse::<u32>().ok().filter(|next| *next > current)
 }
 
 fn parse_serpapi(body: &Value) -> AppResult<Vec<UnifiedWebSearchResult>> {
@@ -1653,6 +1714,9 @@ mod tests {
     use crate::infrastructure::database::Persistence;
     use crate::infrastructure::protection::TestDataProtector;
 
+    #[path = "search_paths_benchmark.rs"]
+    mod search_paths_benchmark;
+
     const TAVILY_FIXTURE: &str = include_str!("../../../tests/fixtures/web-search/tavily.json");
     const SERPAPI_FIXTURE: &str = include_str!("../../../tests/fixtures/web-search/serpapi.json");
     const EXA_FIXTURE: &str = include_str!("../../../tests/fixtures/web-search/exa.json");
@@ -1831,6 +1895,28 @@ mod tests {
         assert_eq!(tavily[0].provider, WebSearchProviderKind::Tavily);
         assert_eq!(serpapi[0].provider, WebSearchProviderKind::SerpApi);
         assert_eq!(exa[0].provider, WebSearchProviderKind::Exa);
+    }
+
+    #[tokio::test]
+    async fn serpapi_research_page_sends_only_the_offset_to_the_configured_endpoint() {
+        let mut body: Value = serde_json::from_str(SERPAPI_FIXTURE).unwrap();
+        body["serpapi_pagination"] = json!({
+            "next": "https://serpapi.com/search.json?start=30&api_key=must-not-forward",
+        });
+        let (endpoint, captured) = serve_once("200 OK", body.to_string(), Duration::ZERO).await;
+        let (_dir, service) = service_with_endpoint(&endpoint).await;
+        let credentials = WebSearchProviderCredentials {
+            provider: WebSearchProviderKind::SerpApi,
+            api_key: Zeroizing::new("fixture-api-key".into()),
+        };
+        let (rows, next) = service.provider_page(&credentials, "fixture query", 4, Duration::from_secs(2), Some(20)).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(next, Some(30));
+        let request = captured.await.unwrap();
+        assert!(request.contains("start=20"));
+        assert!(request.contains("api_key=fixture-api-key"));
+        assert!(!request.contains("must-not-forward"));
+        assert_eq!(serpapi_next_offset(&body, 30), None);
     }
 
     #[tokio::test]
