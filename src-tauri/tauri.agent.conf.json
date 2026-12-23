@@ -1,5 +1,5 @@
 {
-  "mainBinaryName": "tools-desktop",
+  "mainBinaryName": "Aier",
   "bundle": {
     "useLocalToolsDir": true,
     "active": true,

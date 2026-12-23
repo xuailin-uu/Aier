@@ -2,7 +2,7 @@
 
 fn main() {
     if let Err(error) = tools_desktop_lib::run() {
-        eprintln!("failed to run developer toolbox: {error}");
+        eprintln!("failed to run Aier: {error}");
         std::process::exit(1);
     }
 }

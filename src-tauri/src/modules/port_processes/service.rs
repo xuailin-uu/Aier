@@ -1927,7 +1927,7 @@ fn probe_client(accept_invalid_certificates: bool) -> AppResult<reqwest::Client>
         .danger_accept_invalid_certs(accept_invalid_certificates)
         .connect_timeout(PROBE_TIMEOUT)
         .timeout(PROBE_TIMEOUT)
-        .user_agent("DeveloperToolbox/port-probe")
+        .user_agent("Aier/port-probe")
         .build()
         .map_err(|error| {
             tracing::error!(%error, "failed to build local service probe client");

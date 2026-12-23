@@ -237,7 +237,7 @@ pub(super) async fn visit(
             .replace("__SCREENSHOT__", &json!(path).to_string())
             .replace(
                 "__SPACE__",
-                &json!(format!("Developer Toolbox {}", uuid::Uuid::new_v4())).to_string(),
+                &json!(format!("Aier {}", uuid::Uuid::new_v4())).to_string(),
             )
             .replace("__URL__", &json!(url.as_str()).to_string());
         let mut command = Command::new(&exe);

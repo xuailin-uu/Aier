@@ -22,7 +22,18 @@ pub struct WebSearchRepository {
 
 pub struct WebSearchProviderCredentials {
     pub provider: WebSearchProviderKind,
-    pub api_key: Zeroizing<String>,
+    pub api_key: Option<Zeroizing<String>>,
+}
+
+impl WebSearchProviderCredentials {
+    pub fn required_api_key(&self) -> AppResult<&str> {
+        self.api_key
+            .as_ref()
+            .map(|key| key.as_str())
+            .ok_or_else(|| {
+                AppErrorDto::new("web_search.api_key_missing", "请先配置该供应商的 API Key")
+            })
+    }
 }
 
 pub struct FirecrawlCredentials {
@@ -49,7 +60,7 @@ impl WebSearchRepository {
         let provider_rows = sqlx::query(
             "SELECT provider, protected_api_key IS NOT NULL AS has_api_key, enabled, \
              test_status, last_tested_at, updated_at FROM web_search_providers \
-             ORDER BY CASE provider WHEN 'tavily' THEN 0 WHEN 'serpApi' THEN 1 ELSE 2 END",
+             ORDER BY CASE provider WHEN 'tavily' THEN 0 WHEN 'serpApi' THEN 1 WHEN 'exa' THEN 2 ELSE 3 END",
         )
         .fetch_all(self.pool()?)
         .await
@@ -103,6 +114,10 @@ impl WebSearchRepository {
         &self,
         request: &UpdateWebSearchProviderRequest,
     ) -> AppResult<WebSearchSettings> {
+        request.provider.validate_api_key(!matches!(
+            request.api_key_change,
+            WebSearchApiKeyChange::Unchanged
+        ))?;
         let pool = self.pool()?;
         let mut transaction = pool
             .begin()
@@ -127,10 +142,16 @@ impl WebSearchRepository {
                     )?;
                     let has_key = boolean_field(&row, "has_api_key")?;
                     let status = test_status(&row, "test_status")?;
-                    if !has_key || status != WebSearchTestStatus::Success {
+                    if (request.provider.requires_api_key() && !has_key)
+                        || status != WebSearchTestStatus::Success
+                    {
                         return Err(AppErrorDto::new(
                             "web_search.provider_not_verified",
-                            "请先保存 API Key 并通过测试，再启用该供应商",
+                            if request.provider.requires_api_key() {
+                                "请先保存 API Key 并通过测试，再启用该供应商"
+                            } else {
+                                "请先通过测试，再启用 DuckDuckGo"
+                            },
                         ));
                     }
                 }
@@ -247,7 +268,7 @@ impl WebSearchRepository {
             .fetch_one(&mut *transaction)
             .await
             .app_error("web_search.storage_read_failed", "无法检查默认搜索引擎")?;
-            if !boolean_field(&row, "has_api_key")?
+            if (provider.requires_api_key() && !boolean_field(&row, "has_api_key")?)
                 || !boolean_field(&row, "enabled")?
                 || test_status(&row, "test_status")? != WebSearchTestStatus::Success
             {
@@ -419,13 +440,16 @@ impl WebSearchRepository {
         let protected: Option<Vec<u8>> = row
             .try_get("protected_api_key")
             .app_error("web_search.invalid_stored_config", "联网搜索凭据无效")?;
-        let protected = protected.ok_or_else(|| {
-            AppErrorDto::new("web_search.api_key_missing", "请先配置该供应商的 API Key")
-        })?;
-        Ok(WebSearchProviderCredentials {
+        let credentials = WebSearchProviderCredentials {
             provider,
-            api_key: decrypt_key(&*self.protector, &protected)?,
-        })
+            api_key: protected
+                .map(|key| decrypt_key(&*self.protector, &key))
+                .transpose()?,
+        };
+        if provider.requires_api_key() {
+            credentials.required_api_key()?;
+        }
+        Ok(credentials)
     }
 
     pub async fn firecrawl_credentials(
@@ -610,7 +634,14 @@ mod tests {
     async fn migration_seeds_fixed_providers_and_defaults() {
         let (_directory, repository) = repository().await;
         let settings = repository.get_settings().await.expect("read settings");
-        assert_eq!(settings.providers.len(), 3);
+        assert_eq!(
+            settings
+                .providers
+                .iter()
+                .map(|item| item.provider)
+                .collect::<Vec<_>>(),
+            WebSearchProviderKind::ALL,
+        );
         assert_eq!(settings.result_limit, 10);
         assert_eq!(settings.search_timeout_ms, 10_000);
         assert_eq!(settings.firecrawl.concurrency, 5);

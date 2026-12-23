@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-developer-log-frontend-error"
+description = "Enables the developer_log_frontend_error command without any pre-configured scope."
+commands.allow = ["developer_log_frontend_error"]
+
+[[permission]]
+identifier = "deny-developer-log-frontend-error"
+description = "Denies the developer_log_frontend_error command without any pre-configured scope."
+commands.deny = ["developer_log_frontend_error"]

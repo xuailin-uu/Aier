@@ -381,7 +381,7 @@ async fn browser_exchange<F: std::future::Future<Output = AppResult<()>>>(
         ]);
         if id == "dynamic_agent_client" {
             url.query_pairs_mut()
-                .append_pair("agent_name_hint", "Developer Toolbox");
+                .append_pair("agent_name_hint", "Aier");
         }
     }
     if service == OAuthService::Antigravity {
@@ -403,7 +403,7 @@ async fn browser_exchange<F: std::future::Future<Output = AppResult<()>>>(
     let message = if denied {
         "Authorization declined. You can close this window."
     } else {
-        "Callback received. Return to Developer Toolbox to check authorization."
+        "Callback received. Return to Aier to check authorization."
     };
     let response = format!(
         "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{message}"

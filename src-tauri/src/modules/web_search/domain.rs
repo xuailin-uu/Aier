@@ -15,16 +15,33 @@ pub enum WebSearchProviderKind {
     Tavily,
     SerpApi,
     Exa,
+    DuckDuckGo,
 }
 
 impl WebSearchProviderKind {
-    pub const ALL: [Self; 3] = [Self::Tavily, Self::SerpApi, Self::Exa];
+    pub const ALL: [Self; 4] = [Self::Tavily, Self::SerpApi, Self::Exa, Self::DuckDuckGo];
+
+    pub fn requires_api_key(self) -> bool {
+        self != Self::DuckDuckGo
+    }
+
+    pub fn validate_api_key(self, supplied: bool) -> AppResult<()> {
+        if supplied && !self.requires_api_key() {
+            return Err(field_error(
+                "web_search.api_key_unsupported",
+                "DuckDuckGo 无需 API Key",
+                "apiKey",
+            ));
+        }
+        Ok(())
+    }
 
     pub fn as_storage_key(self) -> &'static str {
         match self {
             Self::Tavily => "tavily",
             Self::SerpApi => "serpApi",
             Self::Exa => "exa",
+            Self::DuckDuckGo => "duckDuckGo",
         }
     }
 
@@ -33,6 +50,7 @@ impl WebSearchProviderKind {
             "tavily" => Some(Self::Tavily),
             "serpApi" => Some(Self::SerpApi),
             "exa" => Some(Self::Exa),
+            "duckDuckGo" => Some(Self::DuckDuckGo),
             _ => None,
         }
     }
@@ -42,6 +60,7 @@ impl WebSearchProviderKind {
             Self::Tavily => "Tavily",
             Self::SerpApi => "SerpApi",
             Self::Exa => "Exa",
+            Self::DuckDuckGo => "DuckDuckGo",
         }
     }
 }
@@ -86,7 +105,9 @@ pub struct WebSearchProviderConfig {
 
 impl WebSearchProviderConfig {
     pub fn is_eligible(&self) -> bool {
-        self.has_api_key && self.enabled && self.test_status == WebSearchTestStatus::Success
+        (!self.provider.requires_api_key() || self.has_api_key)
+            && self.enabled
+            && self.test_status == WebSearchTestStatus::Success
     }
 }
 

@@ -16,9 +16,9 @@ function Read-InstallerFixture([string]$Path) {
   $manifest = Get-Content -LiteralPath $file.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
   if ($manifest.schemaVersion -ne 1 -or $manifest.validation -ne $true -or
       $manifest.identifier -cne 'com.toolsdesktop.app.validation' -or
-      $manifest.productName -cne 'DeveloperToolbox Validation' -or
+      $manifest.productName -cne 'Aier' -or
       $manifest.version -cnotmatch '^\d+\.\d+\.\d+$' -or
-      $manifest.installer -cnotin @('DeveloperToolbox-Setup.exe','DeveloperToolbox-Offline-Setup.exe')) {
+      $manifest.installer -cne "Aier-$($manifest.version)-Setup.exe") {
     throw 'Refusing to run a package that is not an isolated release fixture.'
   }
   $installer = Join-Path $file.DirectoryName $manifest.installer
@@ -28,6 +28,8 @@ function Read-InstallerFixture([string]$Path) {
   }
   $binary = Get-Item -LiteralPath $installer
   if ($binary.VersionInfo.ProductVersion -cne $manifest.version -or
+      $binary.VersionInfo.ProductName -cne $manifest.productName -or
+      $binary.VersionInfo.InternalName -cne $manifest.identifier -or
       ($binary.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
     throw 'The installer version or file type does not match its release manifest.'
   }
@@ -48,8 +50,9 @@ if ($upgrade -and [version]$upgrade.Manifest.version -le [version]$manifest.vers
 $profileDirectory = Join-Path $env:TOOLBOX_BUILD_ROOT 'release-validation\profile'
 $caseRoot = Join-Path $env:TOOLBOX_BUILD_ROOT ('release-validation\case-' + [Guid]::NewGuid().ToString('N'))
 $installDirectory = Join-Path $caseRoot '验证目录 空格'
-$installKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DeveloperToolbox Validation'
-if (Test-Path -LiteralPath $installKey) {
+$installKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.toolsdesktop.app.validation'
+$legacyInstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DeveloperToolbox Validation'
+if ((Test-Path -LiteralPath $installKey) -or (Test-Path -LiteralPath $legacyInstallKey)) {
   throw 'A previous validation installation still owns the fixture registry key.'
 }
 
@@ -69,7 +72,7 @@ function Assert-FixtureLocation($Expected = $manifest) {
     throw 'The registered location or version differs from the release fixture.'
   }
   # Tauri patches the embedded executable with its bundle type, then restores the portable file.
-  $exe = Get-Item -LiteralPath (Join-Path $installDirectory 'tools-desktop.exe')
+  $exe = Get-Item -LiteralPath (Join-Path $installDirectory 'Aier.exe')
   if ($exe.VersionInfo.ProductVersion -cne $Expected.version) {
     throw 'The installed executable reports a different product version.'
   }
@@ -97,7 +100,7 @@ try {
   Write-Host 'PASS same-version repair reused the original directory and preserved an unrelated file.'
 
   if ($Launch) {
-    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $installDirectory 'tools-desktop.exe'))
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $installDirectory 'Aier.exe'))
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.WorkingDirectory = $caseRoot

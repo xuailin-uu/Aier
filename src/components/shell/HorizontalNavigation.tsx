@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { Moon, Settings, Sun } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
@@ -14,8 +15,9 @@ import { navigationGroups, workspaceTabPath } from "../../lib/workspace-navigati
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { useUiStore } from "../../stores/ui-store";
 
-export function HorizontalNavigation({ onOpenSettings, resolvedTheme }: {
+export function HorizontalNavigation({ onOpenSettings, resolvedTheme, updateButton }: {
   onOpenSettings: () => void;
+  updateButton?: ReactNode;
   resolvedTheme: "light" | "dark";
 }) {
   const setTheme = useUiStore(state => state.setTheme);
@@ -96,6 +98,7 @@ export function HorizontalNavigation({ onOpenSettings, resolvedTheme }: {
 
       <div className="horizontal-navigation__drag-region" data-tauri-drag-region />
       <div className="horizontal-navigation__tools">
+        {updateButton}
         <button type="button" className="horizontal-navigation__item horizontal-navigation__tool"
           title={label} aria-label={label} onClick={() => setTheme(dark ? "light" : "dark")}>
           {dark ? <Sun size={16} /> : <Moon size={16} />}

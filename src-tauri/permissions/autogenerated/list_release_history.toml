@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-release-history"
+description = "Enables the list_release_history command without any pre-configured scope."
+commands.allow = ["list_release_history"]
+
+[[permission]]
+identifier = "deny-list-release-history"
+description = "Denies the list_release_history command without any pre-configured scope."
+commands.deny = ["list_release_history"]

@@ -40,6 +40,29 @@ const DIRECTORY_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_TEXT_PREVIEW_BYTES: u64 = 1024 * 1024;
 const MAX_BINARY_PREVIEW_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_FILE_MANAGER_PREVIEW_BYTES: u64 = 50 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct PreviewLimits {
+    text: u64,
+    text_file: Option<u64>,
+    binary: u64,
+    spreadsheet: u64,
+}
+
+const FILE_MANAGER_PREVIEW_LIMITS: PreviewLimits = PreviewLimits {
+    text: MAX_TEXT_PREVIEW_BYTES,
+    text_file: Some(MAX_FILE_MANAGER_PREVIEW_BYTES),
+    binary: MAX_FILE_MANAGER_PREVIEW_BYTES,
+    spreadsheet: MAX_FILE_MANAGER_PREVIEW_BYTES,
+};
+
+const SCOPED_PREVIEW_LIMITS: PreviewLimits = PreviewLimits {
+    text: MAX_TEXT_FILE_BYTES,
+    text_file: None,
+    binary: MAX_BINARY_PREVIEW_BYTES,
+    spreadsheet: 10 * 1024 * 1024,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ComputerDrive {
@@ -573,7 +596,7 @@ impl FileBrowserService {
             });
         }
         let file = fs::File::open(&path).app_error("file.preview_failed", "无法打开文件预览")?;
-        Self::decode_preview(file, extension, MAX_TEXT_PREVIEW_BYTES)
+        Self::decode_preview(file, extension, FILE_MANAGER_PREVIEW_LIMITS)
     }
 
     // A chat scope authorizes this handle only, never a path lookup or a writable entry reference.
@@ -583,19 +606,19 @@ impl FileBrowserService {
             .and_then(OsStr::to_str)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        Self::decode_preview(file, extension, MAX_TEXT_FILE_BYTES)
+        Self::decode_preview(file, extension, SCOPED_PREVIEW_LIMITS)
     }
 
     fn decode_preview(
         file: fs::File,
         extension: String,
-        text_limit: u64,
+        limits: PreviewLimits,
     ) -> AppResult<FilePreview> {
         let size = file
             .metadata()
             .app_error("file.metadata_failed", "无法读取文件属性")?
             .len();
-        Self::decode_reader(file, extension, text_limit, size)
+        Self::decode_reader(file, extension, limits, size)
     }
 
     pub(crate) fn preview_snapshot(name: &str, bytes: Vec<u8>) -> AppResult<FilePreview> {
@@ -635,7 +658,7 @@ impl FileBrowserService {
         Self::decode_reader(
             std::io::Cursor::new(bytes),
             extension,
-            MAX_TEXT_FILE_BYTES,
+            SCOPED_PREVIEW_LIMITS,
             size,
         )
     }
@@ -643,13 +666,20 @@ impl FileBrowserService {
     fn decode_reader(
         mut file: impl Read + Seek,
         extension: String,
-        text_limit: u64,
+        limits: PreviewLimits,
         size: u64,
     ) -> AppResult<FilePreview> {
         let (kind, mime_type) = preview_format(&extension);
         if kind == FilePreviewKind::OfficeText {
-            return office::preview(file, &extension, size);
+            return office::preview(file, &extension, size, limits.binary);
         }
+        if kind == FilePreviewKind::Text
+            && let Some(file_limit) = limits.text_file
+            && size > file_limit
+        {
+            return Err(preview_too_large(file_limit));
+        }
+        let text_limit = limits.text;
         if kind == FilePreviewKind::Text
             || (kind == FilePreviewKind::Unsupported && size <= text_limit)
         {
@@ -703,40 +733,32 @@ impl FileBrowserService {
             });
         }
         let limit = if kind == FilePreviewKind::Spreadsheet {
-            10 * 1024 * 1024
+            limits.spreadsheet
         } else {
-            MAX_BINARY_PREVIEW_BYTES
+            limits.binary
         };
         if size > limit {
-            return Err(AppErrorDto::new(
-                "file.preview_too_large",
-                if kind == FilePreviewKind::Spreadsheet {
-                    "表格预览支持不超过 10 MB 的文件"
-                } else {
-                    "图片、PDF 和音视频内嵌预览支持不超过 24 MB 的文件"
-                },
-            ));
+            return Err(preview_too_large(limit));
         }
         let mut bytes = Vec::new();
         file.take(limit + 1)
             .read_to_end(&mut bytes)
             .app_error("file.preview_failed", "无法读取文件预览")?;
         if bytes.len() as u64 > limit {
-            return Err(AppErrorDto::new(
-                "file.preview_too_large",
-                "文件大小已超出预览限制",
-            ));
+            return Err(preview_too_large(limit));
         }
         if kind == FilePreviewKind::Spreadsheet {
             office::validate_workbook(&bytes, &extension)?;
         }
         let mime_type = mime_type.unwrap_or("application/octet-stream");
-        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut data_url = format!("data:{mime_type};base64,");
+        data_url.reserve_exact(bytes.len().div_ceil(3) * 4);
+        base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut data_url);
         Ok(FilePreview {
             kind,
             mime_type: Some(mime_type.to_string()),
             text: None,
-            data_url: Some(format!("data:{mime_type};base64,{encoded}")),
+            data_url: Some(data_url),
             truncated: false,
         })
     }
@@ -1386,12 +1408,20 @@ fn computer_drive(drive_id: &str) -> AppResult<ComputerDrive> {
         .ok_or_else(|| AppErrorDto::new("file.drive_invalid", "所选盘符不存在或当前不可用"))
 }
 
+fn preview_too_large(limit: u64) -> AppErrorDto {
+    AppErrorDto::new(
+        "file.preview_too_large",
+        format!("预览支持不超过 {} MB 的文件", limit / (1024 * 1024)),
+    )
+}
+
 fn preview_format(extension: &str) -> (FilePreviewKind, Option<&'static str>) {
     match extension {
-        "txt" | "md" | "markdown" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "csv"
-        | "log" | "ini" | "conf" | "config" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css"
-        | "scss" | "sql" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp" | "cs" | "ps1"
-        | "bat" | "cmd" | "sh" | "env" | "gitignore" => {
+        "csv" => (FilePreviewKind::Text, Some("text/csv; charset=utf-8")),
+        "txt" | "md" | "markdown" | "json" | "jsonc" | "toml" | "yaml" | "yml" | "xml" | "log"
+        | "ini" | "conf" | "config" | "rs" | "ts" | "tsx" | "js" | "jsx" | "css" | "scss"
+        | "sql" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp" | "cs" | "ps1" | "bat"
+        | "cmd" | "sh" | "env" | "gitignore" => {
             (FilePreviewKind::Text, Some("text/plain; charset=utf-8"))
         }
         "html" | "htm" | "xhtml" => (FilePreviewKind::Text, Some("text/plain; charset=utf-8")),
@@ -2110,6 +2140,49 @@ mod tests {
         assert_eq!(
             preview_format("tsx"),
             (FilePreviewKind::Text, Some("text/plain; charset=utf-8")),
+        );
+    }
+
+    #[test]
+    fn file_manager_preview_reads_50_mb_and_rejects_larger_inline_files() {
+        use super::{
+            FILE_MANAGER_PREVIEW_LIMITS, MAX_FILE_MANAGER_PREVIEW_BYTES, MAX_TEXT_PREVIEW_BYTES,
+        };
+        use std::io::{Seek, Write};
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(MAX_FILE_MANAGER_PREVIEW_BYTES).unwrap();
+        let preview =
+            FileBrowserService::decode_preview(file, "png".into(), FILE_MANAGER_PREVIEW_LIMITS)
+                .unwrap();
+        assert_eq!(preview.kind, FilePreviewKind::Image);
+        let data_url = preview.data_url.unwrap();
+        let encoded = data_url.strip_prefix("data:image/png;base64,").unwrap();
+        assert_eq!(
+            encoded.len(),
+            (MAX_FILE_MANAGER_PREVIEW_BYTES as usize).div_ceil(3) * 4
+        );
+
+        let larger = tempfile::tempfile().unwrap();
+        larger.set_len(MAX_FILE_MANAGER_PREVIEW_BYTES + 1).unwrap();
+        let error =
+            FileBrowserService::decode_preview(larger, "pdf".into(), FILE_MANAGER_PREVIEW_LIMITS)
+                .unwrap_err();
+        assert_eq!(error.code, "file.preview_too_large");
+
+        let mut csv = tempfile::tempfile().unwrap();
+        csv.write_all(&b"label,value\nreport,001\n".repeat(60_000))
+            .unwrap();
+        csv.set_len(MAX_FILE_MANAGER_PREVIEW_BYTES).unwrap();
+        csv.rewind().unwrap();
+        let preview =
+            FileBrowserService::decode_preview(csv, "csv".into(), FILE_MANAGER_PREVIEW_LIMITS)
+                .unwrap();
+        assert!(preview.truncated);
+        assert_eq!(preview.text.unwrap().len() as u64, MAX_TEXT_PREVIEW_BYTES);
+        assert_eq!(
+            preview.mime_type.as_deref(),
+            Some("text/csv; charset=utf-8")
         );
     }
 

@@ -1,3 +1,4 @@
+import { Search } from "lucide-react";
 import type {
   AiIcon,
   TranslationProviderKind,
@@ -26,12 +27,14 @@ const icons = {
   baidu: { source: "lobe", value: "Baidu" },
   youdao: { source: "url", value: "/settings-icons/youdao.png" },
   aliyun: { source: "lobe", value: "AlibabaCloud" },
-} satisfies Record<Service, AiIcon>;
+} satisfies Record<Exclude<Service, "duckDuckGo">, AiIcon>;
 
 export function SettingsServiceIcon({ service, size = 24 }: { service: Service; size?: number }) {
   return (
     <span className="settings-service-icon" data-service={service} aria-hidden="true">
-      <AiEntityIcon icon={icons[service]} kind="provider" size={size} />
+      {service === "duckDuckGo"
+        ? <Search className="ai-entity-icon ai-entity-icon--fallback" size={size} />
+        : <AiEntityIcon icon={icons[service]} kind="provider" size={size} />}
     </span>
   );
 }

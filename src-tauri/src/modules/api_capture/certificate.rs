@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc};
 use zeroize::Zeroizing;
 
-pub const SUBJECT: &str = "Developer Toolbox Local Capture CA";
+pub const SUBJECT: &str = "Aier Local Capture CA";
 pub struct Authority {
     pub der: Vec<u8>,
     issuer: Issuer<'static, KeyPair>,

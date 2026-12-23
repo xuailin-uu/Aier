@@ -1,8 +1,8 @@
-import { workbookPreview } from "./workbook-preview";
+import { workbookPreview, type WorkbookPreviewSource } from "./workbook-preview";
 
-self.onmessage = (event: MessageEvent<string>) => {
+self.onmessage = (event: MessageEvent<WorkbookPreviewSource>) => {
   try {
-    self.postMessage(workbookPreview(event.data));
+    self.postMessage(workbookPreview(event.data.content, event.data.format));
   } catch {
     self.postMessage(null);
   }

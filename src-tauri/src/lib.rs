@@ -81,8 +81,10 @@ use commands::api_collections::{
     stop_api_collection_request, subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
-    hide_for_ai_schedules, record_frontend_performance, register_window_close_guard,
-    release_window_close_guard, request_application_close,
+    ReleaseUpdateChanged, check_release_update, get_release_update_status, hide_for_ai_schedules,
+    install_release_update, list_release_history, record_frontend_performance,
+    register_window_close_guard, release_window_close_guard, request_application_close,
+    skip_release_update,
 };
 use commands::appearance_package::{export_appearance, read_appearance};
 use commands::cloud_documents::{
@@ -93,6 +95,9 @@ use commands::cloud_documents::{
     test_cloud_sync_connection, upload_cloud_documents,
 };
 use commands::credential_field::read_credential_field;
+use commands::developer::{
+    developer_log_export, developer_log_frontend_error, developer_log_page, developer_log_set_enabled,
+};
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
     open_environment_settings, restore_environment_variable_change, save_environment_variable,
@@ -160,7 +165,7 @@ use commands::network::{
 };
 use commands::parser_engines::{
     get_parser_engine_settings, run_markitdown_sample_suite, save_markitdown_config,
-    save_mineru_config, test_markitdown, test_mineru_connection,
+    install_and_test_markitdown, save_mineru_config, test_markitdown, test_mineru_connection,
 };
 use commands::port_processes::{
     list_port_processes, open_local_service, open_process_location, port_process_changes,
@@ -221,7 +226,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
         )
         .events(collect_events![
             EverythingStatusChanged,
-            CloudDocumentsAutoSynced
+            CloudDocumentsAutoSynced,
+            ReleaseUpdateChanged
         ])
         .commands(collect_commands![
             list_capture_history,
@@ -286,6 +292,11 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_capture_certificate,
             trust_capture_certificate,
             register_window_close_guard::<CommandMetadataRuntime>,
+            get_release_update_status::<CommandMetadataRuntime>,
+            check_release_update::<CommandMetadataRuntime>,
+            list_release_history::<CommandMetadataRuntime>,
+            skip_release_update::<CommandMetadataRuntime>,
+            install_release_update::<CommandMetadataRuntime>,
             export_appearance::<CommandMetadataRuntime>,
             read_appearance::<CommandMetadataRuntime>,
             record_frontend_performance::<CommandMetadataRuntime>,
@@ -357,6 +368,10 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             uninstall_mcp_plugin::<CommandMetadataRuntime>,
             cancel_mcp_plugin_operation::<CommandMetadataRuntime>,
             read_credential_field::<CommandMetadataRuntime>,
+            developer_log_export::<CommandMetadataRuntime>,
+            developer_log_frontend_error::<CommandMetadataRuntime>,
+            developer_log_page::<CommandMetadataRuntime>,
+            developer_log_set_enabled::<CommandMetadataRuntime>,
             get_ai_general_settings,
             probe_ai_agent_toolchain,
             update_ai_general_settings,
@@ -625,6 +640,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             save_markitdown_config,
             save_mineru_config,
             test_markitdown,
+            install_and_test_markitdown::<CommandMetadataRuntime>,
             test_mineru_connection,
             run_markitdown_sample_suite,
             get_vector_database_settings,
@@ -704,7 +720,7 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
             "{}\n\n错误码 {}\n请求编号 {}",
             error.message, error.code, error.request_id
         ))
-        .title("开发者工具箱无法打开本地数据")
+        .title("Aier无法打开本地数据")
         .kind(MessageDialogKind::Error);
     #[cfg(windows)]
     {
@@ -807,9 +823,13 @@ pub fn run() -> tauri::Result<()> {
     } else {
         builder
     };
+    let invoke_handler = bindings.invoke_handler();
     let app = builder
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(bindings.invoke_handler())
+        .invoke_handler(move |invoke| {
+            infrastructure::developer_diagnostics::command_dispatched(invoke.message.command());
+            invoke_handler(invoke)
+        })
         .setup(move |app| {
             event_bindings.mount_events(app);
             #[cfg(windows)]
@@ -838,6 +858,8 @@ pub fn run() -> tauri::Result<()> {
                     return Ok(());
                 }
             };
+            infrastructure::developer_diagnostics::restore(&app_data);
+            infrastructure::developer_diagnostics::install_panic_hook();
             if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
                 app.manage(log_runtime);
             }

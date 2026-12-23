@@ -85,3 +85,147 @@ pub async fn hide_for_ai_schedules<R: Runtime>(
         })
     }
 }
+
+#[derive(Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNote {
+    pub version: String,
+    pub body: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseHistory {
+    pub releases: Vec<ReleaseNote>,
+    pub next_page: Option<u32>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseUpdateStatus {
+    pub current_version: String,
+    pub enabled: bool,
+    pub private_repository: bool,
+    pub available: Option<ReleaseNote>,
+}
+
+#[derive(Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseUpdateChanged {
+    pub open_panel: bool,
+}
+
+fn require_main<R: Runtime>(window: &WebviewWindow<R>) -> AppResult<()> {
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "app.owner_mismatch",
+            "仅主窗口可访问 Aier 更新",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(all(windows, feature = "desktop")))]
+fn updates_unavailable() -> crate::error::AppErrorDto {
+    crate::error::AppErrorDto::new("update.configuration", "当前版本未配置 Windows 更新源")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_release_update_status<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> AppResult<ReleaseUpdateStatus> {
+    require_main(&window)?;
+    #[cfg(all(windows, feature = "desktop"))]
+    return Ok(window
+        .state::<AppState>()
+        .release_checks
+        .status(window.app_handle()));
+    #[cfg(not(all(windows, feature = "desktop")))]
+    Ok(ReleaseUpdateStatus {
+        current_version: window.package_info().version.to_string(),
+        enabled: false,
+        private_repository: false,
+        available: None,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn check_release_update<R: Runtime>(
+    window: WebviewWindow<R>,
+) -> AppResult<ReleaseUpdateStatus> {
+    require_main(&window)?;
+    #[cfg(all(windows, feature = "desktop"))]
+    return window
+        .state::<AppState>()
+        .release_checks
+        .check_now(window.app_handle())
+        .await;
+    #[cfg(not(all(windows, feature = "desktop")))]
+    Err(updates_unavailable())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_release_history<R: Runtime>(
+    window: WebviewWindow<R>,
+    page: u32,
+) -> AppResult<ReleaseHistory> {
+    require_main(&window)?;
+    if page == 0 {
+        return Err(crate::error::AppErrorDto::new(
+            "update.invalid_page",
+            "更新日志页码无效",
+        ));
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    return window
+        .state::<AppState>()
+        .release_checks
+        .history(window.app_handle(), page)
+        .await;
+    #[cfg(not(all(windows, feature = "desktop")))]
+    Err(updates_unavailable())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn skip_release_update<R: Runtime>(
+    window: WebviewWindow<R>,
+    version: String,
+) -> AppResult<()> {
+    require_main(&window)?;
+    #[cfg(all(windows, feature = "desktop"))]
+    return window
+        .state::<AppState>()
+        .release_checks
+        .skip(window.app_handle(), &version)
+        .await;
+    #[cfg(not(all(windows, feature = "desktop")))]
+    {
+        let _ = version;
+        Err(updates_unavailable())
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn install_release_update<R: Runtime>(
+    window: WebviewWindow<R>,
+    version: String,
+) -> AppResult<()> {
+    require_main(&window)?;
+    #[cfg(all(windows, feature = "desktop"))]
+    return window
+        .state::<AppState>()
+        .release_checks
+        .install(window.app_handle(), &version)
+        .await;
+    #[cfg(not(all(windows, feature = "desktop")))]
+    {
+        let _ = version;
+        Err(updates_unavailable())
+    }
+}

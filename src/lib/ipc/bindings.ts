@@ -86,6 +86,11 @@ export const commands = {
 	getCaptureCertificate: () => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("get_capture_certificate")),
 	trustCaptureCertificate: (install: boolean, confirmed: boolean) => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("trust_capture_certificate", { install, confirmed })),
 	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
+	getReleaseUpdateStatus: () => typedError<ReleaseUpdateStatus, AppErrorDto>(__TAURI_INVOKE("get_release_update_status")),
+	checkReleaseUpdate: () => typedError<ReleaseUpdateStatus, AppErrorDto>(__TAURI_INVOKE("check_release_update")),
+	listReleaseHistory: (page: number) => typedError<ReleaseHistory, AppErrorDto>(__TAURI_INVOKE("list_release_history", { page })),
+	skipReleaseUpdate: (version: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("skip_release_update", { version })),
+	installReleaseUpdate: (version: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("install_release_update", { version })),
 	exportAppearance: (settings: PortableAppearance) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_appearance", { settings })),
 	readAppearance: () => typedError<{
 	theme: AppearanceTheme,
@@ -166,6 +171,10 @@ export const commands = {
 	uninstallMcpPlugin: (request: UninstallMcpPluginRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("uninstall_mcp_plugin", { request })),
 	cancelMcpPluginOperation: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_plugin_operation", { ownerId })),
 	readCredentialField: (field: CredentialField, preview: boolean) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_credential_field", { field, preview })),
+	developerLogExport: () => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("developer_log_export")),
+	developerLogFrontendError: (kind: FrontendDiagnosticKind, frames: FrontendDiagnosticFrame[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_frontend_error", { kind, frames })),
+	developerLogPage: (before: number | null) => typedError<DeveloperLogPage, AppErrorDto>(__TAURI_INVOKE("developer_log_page", { before })),
+	developerLogSetEnabled: (enabled: boolean) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_set_enabled", { enabled })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	probeAiAgentToolchain: () => typedError<AgentToolchainStatus, AppErrorDto>(__TAURI_INVOKE("probe_ai_agent_toolchain")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
@@ -551,6 +560,7 @@ export const commands = {
 	saveMarkitdownConfig: (request: SaveMarkItDownConfigRequest) => typedError<MarkItDownSettings, AppErrorDto>(__TAURI_INVOKE("save_markitdown_config", { request })),
 	saveMineruConfig: (request: SaveMinerUConfigRequest) => typedError<MinerUSettings, AppErrorDto>(__TAURI_INVOKE("save_mineru_config", { request })),
 	testMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_markitdown", { request })),
+	installAndTestMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("install_and_test_markitdown", { request })),
 	testMineruConnection: (request: TestMinerURequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_mineru_connection", { request })),
 	runMarkitdownSampleSuite: (request: RunMarkItDownSamplesRequest) => typedError<MarkItDownSampleSuiteResult, AppErrorDto>(__TAURI_INVOKE("run_markitdown_sample_suite", { request })),
 	getVectorDatabaseSettings: () => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("get_vector_database_settings")),
@@ -565,6 +575,7 @@ export const commands = {
 export const events = {
 	cloudDocumentsAutoSynced: makeEvent<CloudDocumentsAutoSynced>("cloud-documents-auto-synced"),
 	everythingStatusChanged: makeEvent<EverythingStatusChanged>("everything-status-changed"),
+	releaseUpdateChanged: makeEvent<ReleaseUpdateChanged>("release-update-changed"),
 };
 
 /* Constants */
@@ -2582,6 +2593,28 @@ export type DeleteSpeedTestSiteRequest = {
 	id: string,
 };
 
+export type DeveloperLogPage = {
+	enabled: boolean,
+	version: string,
+	os: string,
+	arch: string,
+	debug: boolean,
+	processId: number,
+	omitted: number,
+	nextBefore: number | null,
+	entries: DiagnosticEntry[],
+};
+
+export type DiagnosticEntry = {
+	id: number,
+	time: string,
+	level: string,
+	target: string,
+	location: string | null,
+	fields: { [key in string]: string },
+	stack: string[],
+};
+
 export type DirectoryEntry = DirectoryEntry_Serialize | DirectoryEntry_Deserialize;
 
 export type DirectoryEntry_Deserialize = {
@@ -2895,12 +2928,22 @@ export type FileDrive = {
 
 export type FileEntryAction = { action: "extract"; chooseDirectory: boolean } | { action: "archive"; format: FileArchiveFormat } | { action: "openTerminal"; shell: ShellKind } | { action: "deletePermanently"; confirmed: boolean; displayPath: string; isDirectory: boolean };
 
+export type FileIndexPhase = "queued" | "loadingSnapshot" | "replayingJournal" | "enumeratingMft" | "scanning" | "saving" | "ready" | "partial" | "failed";
+
 export type FileIndexStatus = {
 	building: boolean,
 	indexed: number,
 	skipped: number,
 	revision: number,
 	warning: string | null,
+	volumes: FileIndexVolumeProgress[],
+};
+
+export type FileIndexVolumeProgress = {
+	driveId: string,
+	phase: FileIndexPhase,
+	scannedDirectories: number,
+	estimatedDirectories: number | null,
 };
 
 export type FileItemDetails = {
@@ -3022,6 +3065,13 @@ export type FormatEntryForTerminalRequest = {
 export type FormattedTerminalPath = {
 	value: string,
 };
+
+export type FrontendDiagnosticFrame = {
+	line: number,
+	column: number,
+};
+
+export type FrontendDiagnosticKind = "error" | "unhandledRejection";
 
 export type GenerationDefaults = {
 	maxTokens: number | null,
@@ -4383,6 +4433,28 @@ export type RegenerateAiChatTranslationRequest = {
 	targetLanguage: string,
 };
 
+export type ReleaseHistory = {
+	releases: ReleaseNote[],
+	nextPage: number | null,
+};
+
+export type ReleaseNote = {
+	version: string,
+	body: string | null,
+	publishedAt: string | null,
+};
+
+export type ReleaseUpdateChanged = {
+	openPanel: boolean,
+};
+
+export type ReleaseUpdateStatus = {
+	currentVersion: string,
+	enabled: boolean,
+	privateRepository: boolean,
+	available: ReleaseNote | null,
+};
+
 export type RemoteAiModel = {
 	name: string | null,
 	id: string,
@@ -5416,7 +5488,7 @@ export type WebSearchProviderConfig = {
 	updatedAt: string,
 };
 
-export type WebSearchProviderKind = "tavily" | "serpApi" | "exa";
+export type WebSearchProviderKind = "tavily" | "serpApi" | "exa" | "duckDuckGo";
 
 export type WebSearchProviderTestResult = {
 	provider: WebSearchProviderKind,

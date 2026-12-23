@@ -729,7 +729,7 @@ async fn connect_session(
         .clone()
         .database(database);
     options = options
-        .application_name("DeveloperToolbox query")
+        .application_name("Aier query")
         .disable_statement_logging();
     let connect = async {
         let mut connection = PgConnection::connect_with(&options)

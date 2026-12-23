@@ -26,7 +26,7 @@ import "./cloud-sync-settings.css";
 const defaults = {
   serverUrl: "https://dav.jianguoyun.com/dav/",
   account: "",
-  remoteFolder: "DeveloperToolbox",
+  remoteFolder: "Aier",
   autoSyncEnabled: false,
   autoSyncIntervalMinutes: 30,
 };

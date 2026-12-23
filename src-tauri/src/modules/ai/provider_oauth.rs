@@ -288,7 +288,7 @@ async fn router_login<F: std::future::Future<Output = AppResult<()>>>(
     .map_err(|_| expired())?
     .map_err(|_| failure("授权回调连接失败"))?;
     drop(listener);
-    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\nReturn to Developer Toolbox to check authorization.").await;
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\nReturn to Aier to check authorization.").await;
     drop(stream);
     let url = reqwest::Url::parse(&callback).map_err(|_| failure("回调格式无效"))?;
     let code = url

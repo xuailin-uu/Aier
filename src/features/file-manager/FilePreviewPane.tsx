@@ -1,30 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-  SelectItem,
-} from "../../components/ui";
-import type { PreviewSheet } from "./workbook-preview";
+import { WorkbookPreview } from "./WorkbookPreview";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Clock3, CircleAlert, ExternalLink, FileQuestion, FolderOpen, HardDrive, LoaderCircle } from "lucide-react";
+import { Clock3, CircleAlert, ExternalLink, FileQuestion, FolderOpen, HardDrive, LoaderCircle, ZoomIn, ZoomOut } from "lucide-react";
 
 import type { DirectoryEntry, FilePreview, SaveTextFileResponse } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
 import { FileManagerIcon } from "./FileManagerIcon";
-import { FileContentPreview } from "../../components/editors";
+import { FileContentPreview, TextCodeEditor } from "../../components/editors";
 import { FileTextEditor } from "./FileTextEditor";
 import { fileCommandData, fileErrorMessage } from "./ipc";
 import { formatFileSize, formatModifiedAt } from "./model";
+
+const MAX_EDITABLE_TEXT_BYTES = 4 * 1024 * 1024;
+const MIN_IMAGE_ZOOM = 25;
+const MAX_IMAGE_ZOOM = 400;
+const IMAGE_ZOOM_STEP = 25;
+const FIT_IMAGE_ZOOM = 100;
+const ignore = () => undefined;
 
 export function FilePreviewPane({
   entry,
@@ -39,7 +33,7 @@ export function FilePreviewPane({
     enabled: Boolean(entry && !entry.isDirectory),
     retry: false,
     staleTime: 30_000,
-    // Binary previews may reach 24MB, so retain only the currently observed preview.
+    // Retain only the active preview, which can hold up to 50 MiB before encoding.
     gcTime: 0,
   });
 
@@ -61,14 +55,16 @@ export function FilePreviewPane({
           <div className="file-preview-placeholder">
             <FileQuestion size={24} aria-hidden="true" />
             <strong>选择文件以预览</strong>
-            <span>支持代码、Office 文档、图片、PDF、音频和视频。</span>
+            <span>支持代码、CSV、Office 文档、图片、PDF、音频和视频。</span>
           </div>
         </div>
       </section>
     );
   }
 
-  const editing = !previewQuery.isError && (previewQuery.data?.kind === "text" || previewQuery.data?.kind === "webpage");
+  const editing = !previewQuery.isError &&
+    (previewQuery.data?.kind === "text" || previewQuery.data?.kind === "webpage") &&
+    (entry.sizeBytes ?? 0) <= MAX_EDITABLE_TEXT_BYTES;
   const revealButton = (
     <button
       className="icon-button"
@@ -136,7 +132,7 @@ export function FilePreviewPane({
             </button>
           </div>
         ) : (
-          <PreviewBody revealButton={revealButton} preview={previewQuery.data} entry={entry} onEntrySaved={onEntrySaved} />
+          <PreviewBody editing={editing} reveal={reveal} revealButton={revealButton} preview={previewQuery.data} entry={entry} onEntrySaved={onEntrySaved} />
         )}
       </div>
     </section>
@@ -144,11 +140,15 @@ export function FilePreviewPane({
 }
 
 function PreviewBody({
+  editing,
+  reveal,
   revealButton,
   preview,
   entry,
   onEntrySaved,
 }: {
+  editing: boolean;
+  reveal: () => void;
   revealButton: ReactNode;
   preview: FilePreview;
   entry: DirectoryEntry;
@@ -156,8 +156,31 @@ function PreviewBody({
 }) {
   switch (preview.kind) {
     case "webpage":
-    case "text":
-      return <FileTextEditor key={entry.entryRef} entry={entry} onSaved={onEntrySaved} revealButton={revealButton} />;
+    case "text": {
+      const csv = preview.mimeType?.startsWith("text/csv") === true;
+      if (editing) {
+        return <FileTextEditor key={entry.entryRef} entry={entry} csv={csv} onSaved={onEntrySaved} revealButton={revealButton} />;
+      }
+      const text = preview.text ?? "";
+      const locateOriginal = (
+        <button className="button button--secondary" type="button" onClick={reveal}>定位原文件</button>
+      );
+      return csv ? (
+        <WorkbookPreview key={entry.entryRef} content={text} format="csv"
+          truncated={preview.truncated} truncatedAction={locateOriginal} />
+      ) : (
+        <section className="file-office-preview" key={entry.entryRef}>
+          <div className="file-office-caption">
+            <span role="status">只读预览{preview.truncated && " · 仅显示部分内容"}</span>
+            {preview.truncated && locateOriginal}
+          </div>
+          <div className="file-text-editor__codemirror">
+            <TextCodeEditor appearance="document" readOnly ariaLabel={entry.name} fileName={entry.name}
+              initialValue={text} value={text} onChange={ignore} onSave={ignore} />
+          </div>
+        </section>
+      );
+    }
     case "officeText":
       return (
         <article key={entry.entryRef} className="file-office-preview">
@@ -166,8 +189,9 @@ function PreviewBody({
         </article>
       );
     case "spreadsheet":
-      return <WorkbookPreview key={entry.entryRef} dataUrl={preview.dataUrl ?? ""} />;
+      return <WorkbookPreview key={entry.entryRef} content={preview.dataUrl?.split(",")[1] ?? ""} format="workbook" />;
     case "image":
+      return <ImagePreview key={entry.entryRef} name={entry.name} source={preview.dataUrl ?? ""} />;
     case "pdf":
     case "audio":
     case "video": {
@@ -194,84 +218,28 @@ function PreviewBody({
   }
 }
 
-function WorkbookPreview({ dataUrl }: { dataUrl: string }) {
-  const [sheets, setSheets] = useState<PreviewSheet[] | null>();
-  const [index, setIndex] = useState("0");
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    setSheets(undefined);
-    const worker = new Worker(new URL("./workbook.worker.ts", import.meta.url), { type: "module" });
-    const finish = (value: PreviewSheet[] | null) => {
-      window.clearTimeout(timer);
-      worker.terminate();
-      setSheets(value);
-    };
-    const timer = window.setTimeout(() => finish(null), 10000);
-    worker.onmessage = (event: MessageEvent<PreviewSheet[] | null>) => finish(event.data);
-    worker.onerror = () => finish(null);
-    worker.postMessage(dataUrl.slice(dataUrl.indexOf(",") + 1));
-    return () => {
-      window.clearTimeout(timer);
-      worker.terminate();
-    };
-  }, [dataUrl, attempt]);
-  const sheet = sheets?.[Number(index)];
-  if (sheets === undefined)
-    return (
-      <div className="file-preview-placeholder" role="status">
-        正在读取工作表…
-      </div>
-    );
-  if (!sheet || !sheets)
-    return (
-      <div className="file-preview-placeholder" role="alert">
-        无法读取工作表，请检查文件格式或加密状态
-        <button className="button button--secondary" onClick={() => setAttempt(attempt + 1)}>
-          重试预览
+function ImagePreview({ name, source }: { name: string; source: string }) {
+  const [zoom, setZoom] = useState(FIT_IMAGE_ZOOM);
+  const style = { "--file-image-zoom": zoom / FIT_IMAGE_ZOOM } as CSSProperties;
+  return (
+    <div className="file-image-preview" style={style}>
+      <div className="file-image-preview__controls" role="group" aria-label="图片缩放">
+        <button className="icon-button" type="button" title="缩小" aria-label="缩小"
+          disabled={zoom <= MIN_IMAGE_ZOOM} onClick={() => setZoom(value => Math.max(MIN_IMAGE_ZOOM, value - IMAGE_ZOOM_STEP))}>
+          <ZoomOut size={16} aria-hidden="true" />
+        </button>
+        <button className="button button--secondary file-image-preview__reset" type="button" title="适应窗口"
+          aria-label={`适应窗口，当前缩放 ${zoom}%`} onClick={() => setZoom(FIT_IMAGE_ZOOM)}>
+          {zoom}%
+        </button>
+        <button className="icon-button" type="button" title="放大" aria-label="放大"
+          disabled={zoom >= MAX_IMAGE_ZOOM} onClick={() => setZoom(value => Math.min(MAX_IMAGE_ZOOM, value + IMAGE_ZOOM_STEP))}>
+          <ZoomIn size={16} aria-hidden="true" />
         </button>
       </div>
-    );
-  return (
-    <section className="file-office-preview">
-      <div className="file-office-caption">
-        <Select value={index} onValueChange={setIndex}>
-          <SelectTrigger aria-label="切换工作表" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent className="file-manager-scroll-surface">
-            {sheets.map((item, i) => (
-              <SelectItem key={i} value={String(i)}>
-                {item.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {sheet.truncated && <span>仅显示部分内容</span>}
+      <div className="file-image-preview__viewport file-manager-scroll-surface">
+        <FileContentPreview kind="image" name={name} dataUrl={source} className="file-preview-image" />
       </div>
-      <div className="file-office-table" key={index}>
-        <Table aria-label={sheet.name}>
-          <TableHeader>
-            <TableRow>
-              <TableHead />
-              {sheet.columns.map((column) => (
-                <TableHead key={column}>{column}</TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {sheet.rows.map((row, r) => (
-              <TableRow key={r}>
-                <TableHead scope="row">{r + 1}</TableHead>
-                {row.map((cell, c) => (
-                  <TableCell key={c} title={cell}>
-                    {cell}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-    </section>
+    </div>
   );
 }

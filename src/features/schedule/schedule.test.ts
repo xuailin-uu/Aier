@@ -144,9 +144,10 @@ describe('模拟日程隔离', () => {
       setItem: (k: string, v: string) => data.set(k, v),
     });
   };
-  it('首次展示本周模拟数据，个人日程在另一个快照中', () => {
+  it('首次使用个人日程，启用模拟数据后展示本周示例', () => {
     memoryStorage();
-    expect(currentSource()).toBe('examples');
+    expect(currentSource()).toBe('personal');
+    selectSource('examples');
     const sample = readSchedule(currentSource());
     expect(sample.data.items.some((a) => a.task && a.pin)).toBe(true);
     expect(sample.data.items.some((a) => !a.task && a.body)).toBe(true);

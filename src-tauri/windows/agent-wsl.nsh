@@ -2,17 +2,28 @@
 ; must not start a distribution as root or install its packages.
 Var ToolboxInstallError
 Var ToolboxPriorPath
+Var ToolboxLegacyPath
+Var ToolboxLegacyHandle
 
 !macro NSIS_HOOK_PREINSTALL
-  DetailPrint "DeveloperToolbox checks its WSL tools when an Agent operation needs them."
+  DetailPrint "Aier checks its WSL tools when an Agent operation needs them."
 !macroend
 
 !macro DefineToolboxAssertStopped PREFIX
 Function ${PREFIX}ToolboxAssertStopped
   nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
   Pop $0
-  StrCmp $0 0 0 stopped
-  MessageBox MB_ICONSTOP "Exit DeveloperToolbox from its tray menu, then run setup again." /SD IDOK
+  StrCmp $0 0 busy
+  ${If} $ToolboxLegacyPath != ""
+  ${AndIf} $ToolboxLegacyHandle == ""
+    ; Hold exclusive access to this install's legacy image until its replacement is ready.
+    System::Call 'kernel32::CreateFileW(w "$ToolboxLegacyPath\tools-desktop.exe",i 0x40000000,i 0,p 0,i 3,i 0x80,p 0)p.r0'
+    StrCmp $0 -1 busy
+    StrCpy $ToolboxLegacyHandle $0
+  ${EndIf}
+  Goto stopped
+busy:
+  MessageBox MB_ICONSTOP "Exit Aier from its tray menu, then run setup again." /SD IDOK
   SetErrorLevel 6
   Quit
 stopped:
@@ -21,8 +32,17 @@ FunctionEnd
 
 !macro DefineToolboxInstallerSafety
 Function ToolboxReadPreviousInstallPath
-  ; Tauri records this concrete location in the current user's uninstall record.
+  ; Use the previous name only for a verified installation in this channel.
+  Push $0
+  StrCpy $ToolboxLegacyPath ""
   ReadRegStr $ToolboxPriorPath HKCU "${UNINSTKEY}" "InstallLocation"
+  ${If} $ToolboxPriorPath == ""
+    ReadRegStr $ToolboxPriorPath HKCU "${LEGACYUNINSTKEY}" "InstallLocation"
+    ReadRegStr $0 HKCU "${LEGACYUNINSTKEY}" "MainBinaryName"
+    ${If} $0 != "tools-desktop.exe"
+      StrCpy $ToolboxPriorPath ""
+    ${EndIf}
+  ${EndIf}
   StrCmp $ToolboxPriorPath "" previous_legacy
   Push $R8
   StrCpy $R8 "$ToolboxPriorPath" 1
@@ -30,9 +50,19 @@ Function ToolboxReadPreviousInstallPath
   StrCpy $ToolboxPriorPath "$ToolboxPriorPath" -1 1
 previous_ready:
   Pop $R8
+  ReadRegStr $0 HKCU "${UNINSTKEY}" "InstallLocation"
+  ${If} $0 == ""
+    IfFileExists "$ToolboxPriorPath\tools-desktop.exe" 0 legacy_missing
+    IfFileExists "$ToolboxPriorPath\uninstall.exe" 0 legacy_missing
+    StrCpy $ToolboxLegacyPath "$ToolboxPriorPath"
+  ${EndIf}
+  Pop $0
   Return
+legacy_missing:
+  StrCpy $ToolboxPriorPath ""
 previous_legacy:
   ReadRegStr $ToolboxPriorPath HKCU "${MANUPRODUCTKEY}" ""
+  Pop $0
 FunctionEnd
 
 Function ToolboxValidateDirectory
@@ -55,7 +85,7 @@ Function ToolboxValidateDirectory
   StrCmp $3 0 invalid
   IntCmp $3 ${NSIS_MAX_STRLEN} invalid 0 invalid
   StrCmp $0 $2 check_tree
-  StrCpy $ToolboxInstallError "Use the previous installation location to repair or update DeveloperToolbox."
+  StrCpy $ToolboxInstallError "Use the previous installation location to repair or update Aier."
   Return
 
 check_new:
@@ -155,14 +185,38 @@ Function ToolboxCheckInstall
   Quit
 check_version:
   ReadRegStr $0 HKCU "${UNINSTKEY}" "DisplayVersion"
+  ${If} $ToolboxLegacyPath != ""
+    ReadRegStr $0 HKCU "${LEGACYUNINSTKEY}" "DisplayVersion"
+  ${EndIf}
   StrCmp $0 "" done
   nsis_tauri_utils::SemverCompare "${VERSION}" "$0"
   Pop $1
   StrCmp $1 "-1" 0 done
-  MessageBox MB_ICONSTOP "A newer DeveloperToolbox version is already installed." /SD IDOK
+  MessageBox MB_ICONSTOP "A newer Aier version is already installed." /SD IDOK
   SetErrorLevel 5
   Quit
 done:
+FunctionEnd
+
+Function ToolboxCompleteBrandUpgrade
+  StrCmp $ToolboxLegacyPath "$INSTDIR" 0 upgrade_done
+  System::Call 'kernel32::CloseHandle(p $ToolboxLegacyHandle)'
+  StrCpy $ToolboxLegacyHandle ""
+  ClearErrors
+  Delete "$INSTDIR\tools-desktop.exe"
+  IfErrors upgrade_done
+  !insertmacro IsShortcutTarget "$SMPROGRAMS\${LEGACYPRODUCT}.lnk" "$INSTDIR\tools-desktop.exe"
+  Pop $0
+  ${If} $0 = 1
+    Delete "$SMPROGRAMS\${LEGACYPRODUCT}.lnk"
+  ${EndIf}
+  !insertmacro IsShortcutTarget "$DESKTOP\${LEGACYPRODUCT}.lnk" "$INSTDIR\tools-desktop.exe"
+  Pop $0
+  ${If} $0 = 1
+    Delete "$DESKTOP\${LEGACYPRODUCT}.lnk"
+  ${EndIf}
+  DeleteRegKey HKCU "${LEGACYUNINSTKEY}"
+upgrade_done:
 FunctionEnd
 
 !insertmacro DefineToolboxAssertStopped ""

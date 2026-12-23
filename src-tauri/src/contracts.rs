@@ -724,6 +724,29 @@ pub enum FileSearchEngine {
     Everything,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FileIndexPhase {
+    Queued,
+    LoadingSnapshot,
+    ReplayingJournal,
+    EnumeratingMft,
+    Scanning,
+    Saving,
+    Ready,
+    Partial,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIndexVolumeProgress {
+    pub drive_id: String,
+    pub phase: FileIndexPhase,
+    pub scanned_directories: u64,
+    pub estimated_directories: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIndexStatus {
@@ -732,6 +755,7 @@ pub struct FileIndexStatus {
     pub skipped: u64,
     pub revision: u64,
     pub warning: Option<String>,
+    pub volumes: Vec<FileIndexVolumeProgress>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

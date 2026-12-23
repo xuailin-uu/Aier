@@ -184,7 +184,7 @@ const marketLanguageIcons: Readonly<Record<string, IconifyIcon>> = {
 function requireDesktopRuntime() {
   if (!isTauri()) {
     throw new Error(
-      "当前只启动了前端预览，无法调用 MCP 市场后端。请关闭预览并双击桌面的 DeveloperToolbox-Dev.cmd 启动完整应用。",
+      "当前只启动了前端预览，无法调用 MCP 市场后端。请从桌面启动 Aier 后重试。",
     );
   }
 }

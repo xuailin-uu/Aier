@@ -22,14 +22,19 @@ $directory = $manifestFile.DirectoryName
 $manifest = Get-Content -LiteralPath $manifestFile.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
 $expectedIdentifier = if ($Validation) { 'com.toolsdesktop.app.validation' } else { 'com.toolsdesktop.app' }
 if ($manifest.schemaVersion -ne 1 -or $manifest.validation -ne [bool]$Validation -or
-    $manifest.headlessValidation -ne $false -or
+    $manifest.headlessValidation -ne $false -or $manifest.productName -cne 'Aier' -or
     $manifest.identifier -cne $expectedIdentifier -or $manifest.target -cne 'x86_64-pc-windows-msvc' -or
     $manifest.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
-    $manifest.installer -cne 'DeveloperToolbox-Setup.exe') {
+    $manifest.installer -cne "Aier-$($manifest.version)-Setup.exe") {
   throw 'The manifest does not describe a standard Windows x64 stable installer for this channel.'
 }
 
 $installer = $manifest.installer
+$setup = Get-Item -LiteralPath (Join-Path $directory $installer)
+if ($setup.VersionInfo.ProductName -cne 'Aier' -or $setup.VersionInfo.ProductVersion -cne $manifest.version -or
+    $setup.VersionInfo.InternalName -cne $expectedIdentifier) {
+  throw 'The installer executable does not match the product, version and update channel.'
+}
 $signatureAsset = "$installer.sig"
 $hashes = foreach ($name in @($installer, $signatureAsset)) {
   $entries = @($manifest.artifacts | Where-Object { $_.path -ceq $name })

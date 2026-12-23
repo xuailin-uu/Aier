@@ -37,7 +37,7 @@ impl StartupDiagnostic {
 
     pub(crate) fn file_name(&self) -> String {
         format!(
-            "DeveloperToolbox-Storage-{}.json",
+            "Aier-Storage-{}.json",
             self.timestamp_utc.format("%Y%m%d-%H%M%S")
         )
     }

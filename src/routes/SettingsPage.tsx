@@ -3,6 +3,7 @@ import {
   Bot,
   RefreshCw,
   Cpu,
+  Bug,
   Database,
   Globe2,
   Check,
@@ -105,6 +106,7 @@ const settingsNavigationGroups = [
     items: [
       { icon: Paintbrush, label: "外观", path: "/settings/appearance" },
       { icon: RefreshCw, label: "同步", path: "/settings/sync" },
+      { icon: Bug, label: "开发者模式", path: "/settings/developer" },
     ],
   },
   {

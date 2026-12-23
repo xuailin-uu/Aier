@@ -84,6 +84,7 @@ fn valid_route(route: &str) -> bool {
             | "/settings"
             | "/settings/appearance"
             | "/settings/sync"
+            | "/settings/developer"
             | "/settings/ai/general"
             | "/settings/ai/agent"
             | "/settings/ai/providers"

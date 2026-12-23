@@ -547,7 +547,7 @@ pub(crate) async fn materialize_recovery_copy(
                 "恢复点格式不受支持或文件校验失败",
             )
         })?;
-        let target = destination.join(format!("DeveloperToolbox-Recovery-{}", manifest.backup_id));
+        let target = destination.join(format!("Aier-Recovery-{}", manifest.backup_id));
         check_recovery_destination(&target)?;
         let staging = tempfile::Builder::new()
             .prefix(".toolbox-recovery-")

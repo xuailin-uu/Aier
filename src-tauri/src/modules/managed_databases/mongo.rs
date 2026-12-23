@@ -506,7 +506,7 @@ impl ManagedDatabaseService {
             options.direct_connection = Some(true);
             options.retry_reads = Some(false);
             options.retry_writes = Some(false);
-            options.app_name = Some("DeveloperToolbox".into());
+            options.app_name = Some("Aier".into());
             options.default_database = config.mongo_database.clone();
             if config.mongo_authentication(!secret.is_empty()) == MongoAuthentication::Password {
                 options.credential = Some(

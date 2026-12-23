@@ -24,7 +24,7 @@ impl Default for CloudSyncSettings {
         Self {
             server_url: "https://dav.jianguoyun.com/dav/".into(),
             account: String::new(),
-            remote_folder: "DeveloperToolbox".into(),
+            remote_folder: "Aier".into(),
             has_password: false,
             auto_sync_enabled: false,
             auto_sync_interval_minutes: default_auto_sync_interval_minutes(),

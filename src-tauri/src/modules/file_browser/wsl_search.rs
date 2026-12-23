@@ -47,7 +47,7 @@ pub(super) fn search(
         let mut command =
             crate::infrastructure::platform::windows::file_actions::wsl_find(&distribution);
         let term = request.query.trim();
-        if !request.regex && !term.contains(['[', ']', '*', '?', '\\', '\0']) {
+        if !term.is_empty() && !request.regex && !term.contains(['[', ']', '*', '?', '\\', '\0']) {
             command
                 .arg(if request.match_case {
                     "-name"
@@ -55,6 +55,16 @@ pub(super) fn search(
                     "-iname"
                 })
                 .arg(format!("*{term}*"));
+        }
+        if let Some(extensions) = filter {
+            command.args(["-type", "f", "("]);
+            for (index, extension) in extensions.split(';').enumerate() {
+                if index > 0 {
+                    command.arg("-o");
+                }
+                command.arg("-iname").arg(format!("*.{extension}"));
+            }
+            command.arg(")");
         }
         let mut child = command
             .args(["-printf", r"%y%p\0"])

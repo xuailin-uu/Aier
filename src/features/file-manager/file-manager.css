@@ -781,9 +781,43 @@
   background: var(--code-background);
 }
 
-.file-preview-image {
-  max-width: calc(100% - var(--space-6));
-  max-height: calc(100% - var(--space-6));
+.file-image-preview {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.file-image-preview__controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+
+.file-image-preview__reset {
+  min-width: var(--file-image-zoom-control-width);
+  height: var(--control-height-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.file-image-preview__viewport {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  container-type: size;
+}
+
+.file-image-preview .file-preview-image {
+  width: calc((100cqw - var(--space-6)) * var(--file-image-zoom));
+  height: calc((100cqh - var(--space-6)) * var(--file-image-zoom));
+  max-width: none;
+  max-height: none;
+  flex: none;
   margin: auto;
   object-fit: contain;
 }
@@ -1107,6 +1141,11 @@
   line-height: 1.7;
   font-size: var(--text-sm);
 }
+.file-text-editor__surface > .file-office-preview {
+  height: 100%;
+  background: var(--split-pane-content-background);
+}
+
 .file-office-preview .file-office-table { overflow: auto; }
 .file-office-table th, .file-office-table td {
   max-width: 20rem;

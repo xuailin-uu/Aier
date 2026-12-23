@@ -1,4 +1,5 @@
 import { sampleSchedule } from './examples';
+import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 import { colors, createSchedule, local, ymd, type Data } from './model';
 
@@ -122,11 +123,28 @@ export function currentSource(): Source {
   try {
     const saved = localStorage.getItem(sourceKey);
     if (saved === 'personal' || saved === 'examples') return saved;
-    return localStorage.getItem(key) === null ? 'examples' : 'personal';
+    return localStorage.getItem(key) === null && localStorage.getItem(previewKey) !== null
+      ? 'examples'
+      : 'personal';
   } catch {
     return 'personal';
   }
 }
+const sourceChanged = 'schedule-source-changed';
 export function selectSource(source: Source) {
   localStorage.setItem(sourceKey, source);
+  globalThis.window?.dispatchEvent(new Event(sourceChanged));
+}
+
+function subscribeSource(onChange: () => void) {
+  window.addEventListener(sourceChanged, onChange);
+  window.addEventListener('storage', onChange);
+  return () => {
+    window.removeEventListener(sourceChanged, onChange);
+    window.removeEventListener('storage', onChange);
+  };
+}
+
+export function useScheduleSource() {
+  return useSyncExternalStore(subscribeSource, currentSource);
 }

@@ -1100,6 +1100,9 @@
   flex: none;
 }
 .planner-scope .sample-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   font-size: 12px;
   color: var(--sub);
   white-space: nowrap;

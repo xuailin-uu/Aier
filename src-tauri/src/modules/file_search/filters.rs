@@ -6,9 +6,10 @@ pub(crate) fn validate_search_request(
     request: &FileSearchRequest,
     available_drive_ids: &[String],
 ) -> AppResult<()> {
-    if request.query.trim().is_empty() {
+    if request.query.trim().is_empty() && request.file_type.is_none() {
         return Err(
-            AppErrorDto::new("everything.query_invalid", "请输入至少 1 个字符").with_field("query"),
+            AppErrorDto::new("everything.query_invalid", "请输入文件名或选择文件类型")
+                .with_field("query"),
         );
     }
     if request.query.encode_utf16().count() > MAX_QUERY_UTF16_UNITS || request.query.contains('\0')

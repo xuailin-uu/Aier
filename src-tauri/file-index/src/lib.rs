@@ -150,6 +150,9 @@ impl Index {
     pub fn missed(&self) -> usize {
         self.missed.len()
     }
+    pub fn directory_count(&self) -> usize {
+        self.folders.len()
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }

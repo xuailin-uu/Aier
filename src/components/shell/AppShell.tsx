@@ -13,6 +13,7 @@ import { beginUiNavigation } from "../../lib/ui-performance";
 import { unhandledFileDropGuards } from "../../lib/native-drag";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { workspaceTabPath } from "../../lib/workspace-navigation";
+import { ReleaseUpdateControl, useReleaseUpdates } from "../../features/release-updates";
 import { useWindowTitlebar } from "./use-window-titlebar";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
@@ -86,6 +87,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const titlebar = useWindowTitlebar(horizontalNavigation && protection.closeReady);
   const showTitlebar = horizontalNavigation || titlebar.integrated;
   const resolvedTheme = useApplyTheme();
+  const updates = useReleaseUpdates();
 
   const bodyClassName = isSettingsRoute
     ? "app-body app-body--settings"
@@ -98,7 +100,9 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
         {showTitlebar && (
           <header className="app-titlebar" data-tauri-drag-region={titlebar.integrated || undefined}>
             {horizontalNavigation ? (
-              <PrimaryNavigation layout="horizontal" resolvedTheme={resolvedTheme} onOpenSettings={() => { void marketPreauthentication.start(); }} />
+              <PrimaryNavigation layout="horizontal" resolvedTheme={resolvedTheme}
+                updateButton={updates.desktop && <ReleaseUpdateControl {...updates} className="horizontal-navigation__item horizontal-navigation__tool" />}
+                onOpenSettings={() => { void marketPreauthentication.start(); }} />
             ) : (
               <div className="app-titlebar__drag-region" data-tauri-drag-region />
             )}
@@ -138,11 +142,13 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
             )}
           </header>
         )}
+        {updates.panel}
         <div className={bodyClassName}>
           {!isSettingsRoute && navigationLayout === "vertical" && (
             <PrimaryNavigation
               layout={navigationLayout}
               resolvedTheme={resolvedTheme}
+              updateButton={updates.desktop && <ReleaseUpdateControl {...updates} className="icon-button" />}
               onOpenSettings={() => { void marketPreauthentication.start(); }}
             />
           )}

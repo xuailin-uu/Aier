@@ -28,7 +28,7 @@ export function CaptureSettings({ active = true }: { active?: boolean }) {
     <Tabs.Content value="https" className="capture-settings__panel">
       <div className="capture-settings__row"><span>证书状态</span><strong className="capture-certificate-status" data-installed={certificate.data?.installed}>{!isTauri() ? "仅 Windows 可用" : certificate.isPending ? "检查中…" : certificate.error ? "检查失败" : certificate.data?.installed ? "已安装" : "未安装"}</strong><button type="button" className="icon-button" title="刷新证书状态" aria-label="刷新证书状态" disabled={!isTauri() || certificate.isFetching || pending} onClick={() => void certificate.refetch()}><RefreshCw size={16} /></button></div>
       {certificate.error && <p role="alert" className="capture-settings__error">{captureError(certificate.error)}</p>}
-      <div className="capture-settings__row"><span>证书名称</span><span className="capture-settings__value">{certificate.data?.subject ?? "Developer Toolbox Local Capture CA"}</span></div>
+      <div className="capture-settings__row"><span>证书名称</span><span className="capture-settings__value">{certificate.data?.subject ?? "Aier Local Capture CA"}</span></div>
       <div className="capture-settings__row"><span>信任范围</span><span className="capture-settings__value">当前用户</span></div>
       {certificate.data?.fingerprint && <div className="capture-settings__row"><span>SHA-256</span><code>{certificate.data.fingerprint}</code><CopyButton className="icon-button capture-icon-copy" title="复制证书指纹" text={certificate.data.fingerprint} idleLabel="复制证书指纹" /></div>}
       <div className="capture-settings__actions">

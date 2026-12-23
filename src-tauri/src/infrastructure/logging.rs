@@ -9,7 +9,7 @@ const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 #[cfg(any(feature = "desktop", test))]
 const RETAINED_LOG_FILES: usize = 5;
 
-fn should_write_to_file(target: &str) -> bool {
+pub(super) fn should_write_to_file(target: &str) -> bool {
     matches!(
         target,
         "web_search::performance"
@@ -180,6 +180,7 @@ impl Write for SizeRotatingLogWriter {
 
 #[cfg(any(feature = "desktop", test))]
 mod console;
+use super::developer_diagnostics as developer;
 
 #[cfg(any(feature = "desktop", test))]
 pub struct LogRuntime {
@@ -236,14 +237,19 @@ pub fn initialize(log_directory: &Path) -> Option<LogRuntime> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     if let Err(error) = tracing_subscriber::registry()
-        .with(filter)
         .with(SafeDiagnosticLayer)
+        .with(developer::DiagnosticLayer.with_filter(
+            tracing_subscriber::filter::dynamic_filter_fn(|metadata, _| {
+                developer::collects(metadata)
+            }),
+        ))
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
                 .with_writer(writer)
                 .with_ansi(false)
-                .compact(),
+                .compact()
+                .with_filter(filter),
         )
         .try_init()
     {

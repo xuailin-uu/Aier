@@ -4,4 +4,4 @@ pub mod service;
 
 pub use service::ParserEngineService;
 
-pub(crate) use service::resolve_process_executable;
+pub(crate) use service::{resolve_markitdown_executable, resolve_process_executable};
