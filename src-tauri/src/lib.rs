@@ -704,28 +704,33 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
         .title("开发者工具箱无法打开本地数据")
         .kind(MessageDialogKind::Error);
     #[cfg(windows)]
-    if let Some(recovery) = application_data_dir(app)
-        .ok()
-        .map(|root| root.join("database-recovery"))
-        .filter(|path| {
-            infrastructure::cloud_document_files::ensure_safe_path(path).is_ok() && path.is_dir()
-        })
     {
-        use tauri_plugin_dialog::MessageDialogButtons;
+        use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
+        const OPEN: &str = "打开恢复点目录";
+        const EXPORT: &str = "导出存储诊断";
+        let recovery = application_data_dir(app).ok().map(|root| root.join("database-recovery")).filter(|path| {
+            infrastructure::cloud_document_files::ensure_safe_path(path).is_ok() && path.is_dir()
+        });
+        let diagnostic = infrastructure::storage_startup_diagnostics::StartupDiagnostic::new(
+            error, app.package_info().version.to_string(), recovery.is_some(),
+        );
+        let buttons = if recovery.is_some() {
+            MessageDialogButtons::YesNoCancelCustom(OPEN.into(), EXPORT.into(), "退出".into())
+        } else {
+            MessageDialogButtons::OkCancelCustom(EXPORT.into(), "退出".into())
+        };
         dialog
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "打开恢复点目录".into(),
-                "退出".into(),
-            ))
-            .show(move |open| {
-                if open
+            .buttons(buttons)
+            .show_with_result(move |choice| {
+                if matches!(&choice, MessageDialogResult::Custom(action) if action == EXPORT) {
+                    export_storage_startup_diagnostic(&handle, diagnostic);
+                    return;
+                }
+                if matches!(choice, MessageDialogResult::Custom(action) if action == OPEN)
+                    && let Some(recovery) = recovery
                     && infrastructure::cloud_document_files::ensure_safe_path(&recovery).is_ok()
                     && recovery.is_dir()
-                    && infrastructure::platform::windows::file_shell::open_reply_file(
-                        &recovery, false,
-                    )
-                    .is_err()
-                {
+                    && infrastructure::platform::windows::file_shell::open_reply_file(&recovery, false).is_err() {
                     tracing::warn!(
                         target: "app::storage",
                         code = "storage.recovery_directory_open",
@@ -734,9 +739,34 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
                 }
                 handle.exit(1);
             });
-        return;
     }
+    #[cfg(not(windows))]
     dialog.show(move |_| handle.exit(1));
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn export_storage_startup_diagnostic<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    diagnostic: infrastructure::storage_startup_diagnostics::StartupDiagnostic,
+) {
+    use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogKind};
+
+    let handle = app.clone();
+    app.dialog().file().set_title("保存存储诊断")
+        .set_file_name(diagnostic.file_name())
+        .add_filter("存储诊断", &["json"])
+        .save_file(move |destination| {
+            let Some(FilePath::Path(destination)) = destination else { handle.exit(1); return; };
+            tauri::async_runtime::spawn(async move {
+                let (message, kind) = match tokio::task::spawn_blocking(move || diagnostic.save(&destination)).await {
+                    Ok(Ok(())) => ("存储诊断已保存。".into(), MessageDialogKind::Info),
+                    Ok(Err(error)) => (format!("{}\n\n错误码 {}", error.message, error.code), MessageDialogKind::Warning),
+                    Err(_) => ("存储诊断写入失败。".into(), MessageDialogKind::Warning),
+                };
+                let exit = handle.clone();
+                handle.dialog().message(message).title("存储诊断").kind(kind).show(move |_| exit.exit(1));
+            });
+        });
 }
 
 #[cfg(feature = "desktop")]
