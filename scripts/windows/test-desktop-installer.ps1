@@ -1,57 +1,75 @@
 param(
   [Parameter(Mandatory)]
   [string]$ManifestPath,
+  [string]$UpgradeManifestPath,
   [switch]$Launch
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'build-environment.ps1')
 
-$manifestFile = Get-Item -LiteralPath $ManifestPath
 $releaseRoot = Join-Path $env:TOOLBOX_BUILD_ROOT 'release'
-if (-not $manifestFile.FullName.StartsWith("$releaseRoot\", [StringComparison]::OrdinalIgnoreCase)) {
-  throw 'The installer fixture must come from the Windows release output.'
+function Read-InstallerFixture([string]$Path) {
+  $file = Get-Item -LiteralPath $Path
+  if (-not $file.FullName.StartsWith("$releaseRoot\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The installer fixture must come from the Windows release output.'
+  }
+  $manifest = Get-Content -LiteralPath $file.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
+  if ($manifest.schemaVersion -ne 1 -or $manifest.validation -ne $true -or
+      $manifest.identifier -cne 'com.toolsdesktop.app.validation' -or
+      $manifest.productName -cne 'DeveloperToolbox Validation' -or
+      $manifest.version -cnotmatch '^\d+\.\d+\.\d+$' -or
+      $manifest.installer -cnotin @('DeveloperToolbox-Setup.exe','DeveloperToolbox-Offline-Setup.exe')) {
+    throw 'Refusing to run a package that is not an isolated release fixture.'
+  }
+  $installer = Join-Path $file.DirectoryName $manifest.installer
+  $records = @($manifest.artifacts | Where-Object { $_.path -ceq $manifest.installer })
+  if ($records.Count -ne 1 -or (Get-FileHash -LiteralPath $installer).Hash -ine $records[0].sha256) {
+    throw 'The installer is missing or no longer matches its release manifest.'
+  }
+  $binary = Get-Item -LiteralPath $installer
+  if ($binary.VersionInfo.ProductVersion -cne $manifest.version -or
+      ($binary.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw 'The installer version or file type does not match its release manifest.'
+  }
+  [pscustomobject]@{ Manifest = $manifest; Installer = $installer }
 }
-$manifest = Get-Content -LiteralPath $manifestFile.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
-if ($manifest.schemaVersion -ne 1 -or $manifest.validation -ne $true -or
-    $manifest.identifier -cne 'com.toolsdesktop.app.validation' -or
-    $manifest.productName -cne 'DeveloperToolbox Validation' -or
-    $manifest.installer -cnotin @('DeveloperToolbox-Setup.exe','DeveloperToolbox-Offline-Setup.exe')) {
-  throw 'Refusing to run a package that is not an isolated release fixture.'
+
+$fixture = Read-InstallerFixture $ManifestPath
+$manifest = $fixture.Manifest
+$installer = $fixture.Installer
+$upgrade = if ($UpgradeManifestPath) { Read-InstallerFixture $UpgradeManifestPath }
+if ($upgrade -and [version]$upgrade.Manifest.version -le [version]$manifest.version) {
+  throw 'The upgrade fixture must have a newer version than the initial installer.'
 }
 $profileDirectory = Join-Path $env:TOOLBOX_BUILD_ROOT 'release-validation\profile'
 $caseRoot = Join-Path $env:TOOLBOX_BUILD_ROOT ('release-validation\case-' + [Guid]::NewGuid().ToString('N'))
 $installDirectory = Join-Path $caseRoot '验证目录 空格'
 $installKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DeveloperToolbox Validation'
-$installer = Join-Path $manifestFile.DirectoryName $manifest.installer
-$installerRecord = $manifest.artifacts | Where-Object { $_.path -ceq $manifest.installer }
-if (@($installerRecord).Count -ne 1 -or (Get-FileHash -LiteralPath $installer).Hash -ine $installerRecord.sha256) {
-  throw 'The installer is missing or no longer matches its release manifest.'
-}
 if (Test-Path -LiteralPath $installKey) {
   throw 'A previous validation installation still owns the fixture registry key.'
 }
 
-function Invoke-FixtureInstaller([string[]]$InstallerArguments, [switch]$UseOtherPath) {
+function Invoke-FixtureInstaller([string[]]$InstallerArguments, [switch]$UseOtherPath, [string]$PackagePath = $installer) {
   $arguments = if ($UseOtherPath) { $InstallerArguments }
                else { $InstallerArguments + "/D=$installDirectory" }
-  $process = Start-Process -FilePath $installer -WorkingDirectory $caseRoot -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+  $process = Start-Process -FilePath $PackagePath -WorkingDirectory $caseRoot -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
   if ($process.ExitCode -ne 0) {
     throw "Installer exited with code $($process.ExitCode)."
   }
 }
 
-function Assert-FixtureLocation {
+function Assert-FixtureLocation($Expected = $manifest) {
   $record = Get-ItemProperty -LiteralPath $installKey
   if ($record.InstallLocation.Trim('"') -cne $installDirectory -or
-      $record.DisplayVersion -cne $manifest.version) {
+      $record.DisplayVersion -cne $Expected.version) {
     throw 'The registered location or version differs from the release fixture.'
   }
   # Tauri patches the embedded executable with its bundle type, then restores the portable file.
   $exe = Get-Item -LiteralPath (Join-Path $installDirectory 'tools-desktop.exe')
-  if ($exe.VersionInfo.ProductVersion -cne $manifest.version) {
+  if ($exe.VersionInfo.ProductVersion -cne $Expected.version) {
     throw 'The installed executable reports a different product version.'
   }
-  foreach ($artifact in $manifest.artifacts) {
+  foreach ($artifact in $Expected.artifacts) {
     if ($artifact.path -cnotmatch '^tools-desktop-agent-ts/[a-zA-Z0-9./_-]+$') { continue }
     if ($artifact.path.Split('/') -contains '..') { throw 'Invalid resource path in the manifest.' }
     $installed = Join-Path $installDirectory $artifact.path
@@ -120,6 +138,24 @@ try {
       if (-not $active.HasExited) { $active.Kill(); $active.WaitForExit() }
       $active.Dispose()
     }
+  }
+  if ($upgrade) {
+    $profileFilesBefore = @{}
+    foreach ($name in @('tools-desktop.sqlite3', 'tools-desktop.sqlite3-wal', 'storage-initialized-v1')) {
+      $file = Join-Path $profileDirectory $name
+      if (Test-Path -LiteralPath $file -PathType Leaf) {
+        $profileFilesBefore[$file] = (Get-FileHash -LiteralPath $file).Hash
+      }
+    }
+    Invoke-FixtureInstaller -InstallerArguments @('/S','/NS','/UPDATE') -UseOtherPath -PackagePath $upgrade.Installer
+    Assert-FixtureLocation -Expected $upgrade.Manifest
+    if (-not [IO.File]::Exists($sentinel)) { throw 'Cross-version update removed an unrelated file.' }
+    foreach ($file in $profileFilesBefore.Keys) {
+      if ((Get-FileHash -LiteralPath $file).Hash -cne $profileFilesBefore[$file]) {
+        throw 'Cross-version update changed application data before application startup.'
+      }
+    }
+    Write-Host "PASS installed $($upgrade.Manifest.version) over $($manifest.version) without changing the installation location or profile files."
   }
 } finally {
   $uninstaller = Join-Path $installDirectory 'uninstall.exe'
