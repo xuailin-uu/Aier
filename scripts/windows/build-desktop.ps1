@@ -3,6 +3,7 @@ param(
   [switch]$OfflineDependencies,
   [switch]$OfflineInstaller,
   [switch]$Validation,
+  [switch]$HeadlessValidation,
   [string]$UpdateRepository,
   [switch]$PrivateUpdates,
   [switch]$ValidationUpdateBaseline,
@@ -46,6 +47,9 @@ function Copy-ReleaseFile([string]$source, [string]$relativePath) {
 
 Push-Location $projectRoot
 try {
+  if ($HeadlessValidation -and (-not $Validation -or $UpdateRepository)) {
+    throw 'Headless validation requires -Validation and cannot use a GitHub update channel.'
+  }
   if ([bool]$UpdateRepository -ne [bool]$UpdaterPublicKeyFile) {
     throw 'An update release requires both the GitHub repository and its updater public key.'
   }
@@ -132,10 +136,16 @@ try {
     $identifier = "$identifier.validation"
     $releaseOverrides.productName = $productName
     $releaseOverrides.identifier = $identifier
-    $releaseOverrides.app = @{ windows = @(@{
-        label = 'main'; title = $productName; visible = $false; dragDropEnabled = $false
-        dataDirectory = 'D:\DeveloperToolbox\release-validation\webview'
-    }) }
+    $mainWindow = @{}
+    foreach ($property in $base.app.windows[0].PSObject.Properties) {
+      $mainWindow[$property.Name] = $property.Value
+    }
+    $mainWindow.title = $productName
+    $mainWindow.visible = -not [bool]$HeadlessValidation
+    if ($HeadlessValidation) {
+      $mainWindow.dataDirectory = 'D:\DeveloperToolbox\release-validation\webview'
+    }
+    $releaseOverrides.app = @{ windows = @($mainWindow) }
   }
   if ($OfflineInstaller) {
     $releaseOverrides.bundle = @{ windows = @{ webviewInstallMode = @{ type = 'offlineInstaller'; silent = $true } } }
@@ -152,6 +162,10 @@ try {
     if ($PrivateUpdates) {
       $releaseOverrides.plugins.aierRelease = @{ private = $true }
     }
+  }
+  if ($HeadlessValidation) {
+    if (-not $releaseOverrides.plugins) { $releaseOverrides.plugins = @{} }
+    $releaseOverrides.plugins.aierValidation = @{ headless = $true }
   }
   if ($releaseOverrides.Count -gt 0) {
     $configPath = Join-Path $stage 'release-overrides.json'
@@ -202,6 +216,7 @@ try {
       schemaVersion = 1
       sourceRevision = $SourceRevision
       validation = [bool]$Validation
+      headlessValidation = [bool]$HeadlessValidation
       validationUpdateBaseline = [bool]$ValidationUpdateBaseline
       identifier = $identifier
       productName = $productName

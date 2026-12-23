@@ -29,6 +29,18 @@ pub(crate) struct DesktopProfile {
     _lease: File,
 }
 
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(crate) fn headless_validation_root(config: &tauri::Config) -> Option<PathBuf> {
+    let headless = config
+        .plugins
+        .0
+        .get("aierValidation")
+        .and_then(|options| options.get("headless"))
+        .and_then(serde_json::Value::as_bool);
+    (config.identifier == "com.toolsdesktop.app.validation" && headless == Some(true))
+        .then(|| PathBuf::from(r"D:\DeveloperToolbox\release-validation\profile"))
+}
+
 impl DesktopProfile {
     #[cfg(any(all(windows, feature = "desktop"), test))]
     pub(crate) fn root(&self) -> &Path {
@@ -185,6 +197,27 @@ fn unsafe_path() -> AppErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_headless_validation_uses_the_local_fixture_directory() {
+        let mut config: tauri::Config = serde_json::from_value(serde_json::json!({
+            "identifier": "com.toolsdesktop.app.validation"
+        }))
+        .unwrap();
+        assert!(headless_validation_root(&config).is_none());
+        config.plugins.0.insert(
+            "aierValidation".into(),
+            serde_json::json!({"headless": true}),
+        );
+        assert_eq!(
+            headless_validation_root(&config),
+            Some(PathBuf::from(
+                r"D:\DeveloperToolbox\release-validation\profile"
+            ))
+        );
+        config.identifier = "com.toolsdesktop.app".into();
+        assert!(headless_validation_root(&config).is_none());
+    }
 
     #[test]
     fn profile_has_one_writer_until_lease_drops() {

@@ -32,7 +32,7 @@ use crate::{
     infrastructure::{
         cloud_document_files::{atomic_json, ensure_safe_path},
         database::Persistence,
-        desktop_profile::DesktopProfile,
+        desktop_profile::{DesktopProfile, headless_validation_root},
         platform::windows::{
             creation_time, file_manager::known_folder, installer_product_name,
             installer_product_version,
@@ -314,10 +314,8 @@ fn run_job(
 }
 
 fn configured_profile(config: &tauri::Config) -> AppResult<PathBuf> {
-    if config.identifier == "com.toolsdesktop.app.validation" {
-        return Ok(PathBuf::from(
-            r"D:\DeveloperToolbox\release-validation\profile",
-        ));
+    if let Some(root) = headless_validation_root(config) {
+        return Ok(root);
     }
     known_folder(&FOLDERID_RoamingAppData)
         .map(|path| path.join(&config.identifier))

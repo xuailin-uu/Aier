@@ -22,6 +22,7 @@ $directory = $manifestFile.DirectoryName
 $manifest = Get-Content -LiteralPath $manifestFile.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
 $expectedIdentifier = if ($Validation) { 'com.toolsdesktop.app.validation' } else { 'com.toolsdesktop.app' }
 if ($manifest.schemaVersion -ne 1 -or $manifest.validation -ne [bool]$Validation -or
+    $manifest.headlessValidation -ne $false -or
     $manifest.identifier -cne $expectedIdentifier -or $manifest.target -cne 'x86_64-pc-windows-msvc' -or
     $manifest.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
     $manifest.installer -cne 'DeveloperToolbox-Setup.exe') {

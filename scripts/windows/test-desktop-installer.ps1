@@ -37,6 +37,10 @@ function Read-InstallerFixture([string]$Path) {
 $fixture = Read-InstallerFixture $ManifestPath
 $manifest = $fixture.Manifest
 $installer = $fixture.Installer
+# Validation builds that predate this field always used the local hidden profile.
+if ($Launch -and $manifest.headlessValidation -eq $false) {
+  throw 'Use a local -Validation -HeadlessValidation build for the hidden startup check.'
+}
 $upgrade = if ($UpgradeManifestPath) { Read-InstallerFixture $UpgradeManifestPath }
 if ($upgrade -and [version]$upgrade.Manifest.version -le [version]$manifest.version) {
   throw 'The upgrade fixture must have a newer version than the initial installer.'

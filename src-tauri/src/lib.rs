@@ -676,10 +676,8 @@ pub(crate) fn application_data_dir<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> tauri::Result<std::path::PathBuf> {
     #[cfg(windows)]
-    if app.config().identifier == "com.toolsdesktop.app.validation" {
-        return Ok(std::path::PathBuf::from(
-            r"D:\DeveloperToolbox\release-validation\profile",
-        ));
+    if let Some(root) = infrastructure::desktop_profile::headless_validation_root(app.config()) {
+        return Ok(root);
     }
     app.path().app_data_dir()
 }
@@ -713,13 +711,17 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
         use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
         const OPEN: &str = "打开恢复点目录";
         const EXPORT: &str = "导出存储诊断";
+        const RETRY: &str = "重试启动";
+        let busy = error.code == "storage.profile_busy";
         let recovery = application_data_dir(app).ok().map(|root| root.join("database-recovery")).filter(|path| {
             infrastructure::cloud_document_files::ensure_safe_path(path).is_ok() && path.is_dir()
         });
         let diagnostic = infrastructure::storage_startup_diagnostics::StartupDiagnostic::new(
             error, app.package_info().version.to_string(), recovery.is_some(),
         );
-        let buttons = if recovery.is_some() {
+        let buttons = if busy {
+            MessageDialogButtons::YesNoCancelCustom(RETRY.into(), EXPORT.into(), "退出".into())
+        } else if recovery.is_some() {
             MessageDialogButtons::YesNoCancelCustom(OPEN.into(), EXPORT.into(), "退出".into())
         } else {
             MessageDialogButtons::OkCancelCustom(EXPORT.into(), "退出".into())
@@ -727,6 +729,10 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
         dialog
             .buttons(buttons)
             .show_with_result(move |choice| {
+                if busy && matches!(&choice, MessageDialogResult::Custom(action) if action == RETRY) {
+                    handle.request_restart();
+                    return;
+                }
                 if matches!(&choice, MessageDialogResult::Custom(action) if action == EXPORT) {
                     export_storage_startup_diagnostic(&handle, diagnostic);
                     return;
