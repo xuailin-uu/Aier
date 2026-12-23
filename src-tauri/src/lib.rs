@@ -663,6 +663,8 @@ fn install_tokio_runtime() -> std::io::Result<tokio::runtime::Runtime> {
 mod release_updates;
 #[cfg(all(windows, feature = "desktop"))]
 mod recovery_copies;
+#[cfg(all(windows, feature = "desktop"))]
+mod prompt_transfers;
 
 #[cfg(feature = "desktop")]
 pub(crate) fn application_data_dir<R: tauri::Runtime>(

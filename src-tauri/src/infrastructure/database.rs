@@ -83,6 +83,11 @@ fn backup_path_error() -> AppErrorDto {
 }
 
 impl Persistence {
+    #[cfg(any(all(windows, feature = "desktop"), test))]
+    pub(crate) async fn create_prompt_import_backup(&self, database: &Path, id: uuid::Uuid) -> AppResult<()> {
+        pre_migration::before_prompt_import(self.pool()?, database, id).await
+    }
+
     #[cfg(feature = "desktop")]
     pub(crate) async fn create_manual_backup(&self, database: &Path, id: uuid::Uuid) -> AppResult<()> {
         pre_migration::manual_backup(self.pool()?, database, id).await

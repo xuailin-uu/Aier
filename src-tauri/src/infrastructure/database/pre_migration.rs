@@ -36,6 +36,7 @@ const PROFILE_ENTRIES: &[&str] = &[
 enum Purpose {
     PreMigration,
     Manual,
+    BeforePromptImport,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,6 +143,37 @@ pub(super) async fn manual_backup(pool: &SqlitePool, database: &Path, id: Uuid) 
     })
 }
 
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(super) async fn before_prompt_import(
+    pool: &SqlitePool,
+    database: &Path,
+    id: Uuid,
+) -> AppResult<()> {
+    let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(pool)
+        .await
+        .map_err(|_| prompt_import_backup_error())?;
+    publish_snapshot(
+        pool,
+        database,
+        id,
+        Purpose::BeforePromptImport,
+        version,
+        version,
+    )
+    .await
+    .map_err(|_| prompt_import_backup_error())
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+fn prompt_import_backup_error() -> AppErrorDto {
+    AppErrorDto::new(
+        "storage.prompt_import_backup_failed",
+        "无法验证导入前数据库备份，已停止导入",
+    )
+    .retryable()
+}
+
 async fn publish_snapshot(
     pool: &SqlitePool,
     database: &Path,
@@ -156,6 +188,7 @@ async fn publish_snapshot(
     let target = match purpose {
         Purpose::PreMigration => backup_root.join(format!("pre-migration-{from}-{to}-{backup_id}")),
         Purpose::Manual => backup_root.join(format!("manual-{backup_id}")),
+        Purpose::BeforePromptImport => backup_root.join(format!("pre-prompt-import-{backup_id}")),
     };
     ensure_safe_path(&target).map_err(|_| backup_path_error())?;
 
@@ -205,7 +238,13 @@ async fn publish_snapshot(
             .map_err(|_| backup_path_error())?
             .sync_all()
             .map_err(|_| backup_path_error())?;
-        let entries = copy_profile_data(&profile, &staging.path().join("profile"))?;
+        let staged_profile = staging.path().join("profile");
+        let entries = if purpose == Purpose::BeforePromptImport {
+            fs::create_dir(staged_profile).map_err(|_| backup_path_error())?;
+            Vec::new()
+        } else {
+            copy_profile_data(&profile, &staged_profile)?
+        };
         let (profile_entries, files) = inventory(staging.path())?;
         if entries != profile_entries {
             return Err(backup_path_error());

@@ -169,7 +169,32 @@ pub fn hide_in_tray<R: Runtime>(
             true,
             None::<&str>,
         )?;
-        let menu = Menu::with_items(app, &[&show, &backup, &cancel_backup, &recover, &quit])?;
+        let export_prompts = MenuItem::with_id(
+            app,
+            "app-export-prompts",
+            "导出提示词数据包",
+            true,
+            None::<&str>,
+        )?;
+        let import_prompts = MenuItem::with_id(
+            app,
+            "app-import-prompts",
+            "导入提示词数据包",
+            true,
+            None::<&str>,
+        )?;
+        let menu = Menu::with_items(
+            app,
+            &[
+                &show,
+                &backup,
+                &cancel_backup,
+                &recover,
+                &export_prompts,
+                &import_prompts,
+                &quit,
+            ],
+        )?;
         if app.state::<AppState>().release_checks.is_enabled() {
             let check =
                 MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
@@ -206,6 +231,14 @@ pub fn hide_in_tray<R: Runtime>(
             "app-schedule-backup" => change_backup_request(app, true),
             "app-cancel-backup" => change_backup_request(app, false),
             "app-recovery-copy" => app.state::<AppState>().recovery_copies.start(app),
+            "app-export-prompts" => app
+                .state::<AppState>()
+                .prompt_transfers
+                .start(app, crate::prompt_transfers::Direction::Export),
+            "app-import-prompts" => app
+                .state::<AppState>()
+                .prompt_transfers
+                .start(app, crate::prompt_transfers::Direction::Import),
             "schedules-exit" => {
                 if app.state::<AppState>().window_close_guard.sleeping()
                     && app.get_webview_window("main").is_none()

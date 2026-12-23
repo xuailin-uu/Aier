@@ -21,6 +21,11 @@ impl PromptService {
         Self { repository }
     }
 
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn portable_repository(&self) -> &PromptRepository {
+        &self.repository
+    }
+
     pub async fn list_library(&self) -> AppResult<PromptLibrary> {
         self.repository.list_library().await
     }

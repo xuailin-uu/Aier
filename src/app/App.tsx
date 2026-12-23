@@ -1,5 +1,8 @@
 import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import { AppShell } from "../components/shell";
 import { Toaster } from "../components/ui/Sonner";
@@ -30,6 +33,22 @@ function renderWorkspaceRoute(path: string) {
 }
 
 export function App() {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    const listener = listen("prompt-library-imported", () => {
+      void import("../features/prompts/prompt-preload").then(({ promptLibraryQueryKey }) => {
+        if (!disposed) return queryClient.invalidateQueries({ queryKey: promptLibraryQueryKey });
+      }).catch(() => undefined);
+    });
+    void listener.catch(() => undefined);
+    return () => {
+      disposed = true;
+      void listener.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [queryClient]);
+
   useEffect(() => {
     const preventWebContextMenu = (event: MouseEvent) => {
       event.preventDefault();

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use chrono::Utc;
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::infrastructure::database::Persistence;
@@ -9,6 +9,9 @@ use crate::modules::prompts::domain::{
     MAX_PROMPT_CATEGORIES, MAX_PROMPT_TAGS, MAX_PROMPTS, PromptCategory, PromptEntry,
     PromptLibrary, PromptTag, ValidatedPromptInput,
 };
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(crate) mod portable;
 
 #[derive(Clone)]
 pub struct PromptRepository {
@@ -29,8 +32,22 @@ impl PromptRepository {
     }
 
     pub async fn list_library(&self) -> AppResult<PromptLibrary> {
-        let categories = self.list_categories().await?;
-        let tags = self.list_tags().await?;
+        let mut transaction = self
+            .pool()?
+            .begin()
+            .await
+            .app_error("prompt.storage_read_failed", "无法读取提示词库")?;
+        let library = Self::list_library_on(&mut transaction).await?;
+        transaction
+            .commit()
+            .await
+            .app_error("prompt.storage_read_failed", "无法完成提示词库读取")?;
+        Ok(library)
+    }
+
+    async fn list_library_on(connection: &mut SqliteConnection) -> AppResult<PromptLibrary> {
+        let categories = Self::list_categories(connection).await?;
+        let tags = Self::list_tags(connection).await?;
         let rows = sqlx::query(
             "SELECT p.id, p.title, p.content, p.created_at, p.updated_at, \
              c.id AS category_id, c.name AS category_name, \
@@ -38,7 +55,7 @@ impl PromptRepository {
              FROM prompts p LEFT JOIN prompt_categories c ON c.id = p.category_id \
              ORDER BY p.sort_order ASC, p.id ASC LIMIT 1000",
         )
-        .fetch_all(self.pool()?)
+        .fetch_all(&mut *connection)
         .await
         .app_error("prompt.storage_read_failed", "无法读取提示词")?;
         let tag_rows = sqlx::query(
@@ -46,7 +63,7 @@ impl PromptRepository {
              FROM prompt_tag_links l JOIN prompt_tags t ON t.id = l.tag_id \
              ORDER BY t.name COLLATE NOCASE ASC",
         )
-        .fetch_all(self.pool()?)
+        .fetch_all(connection)
         .await
         .app_error("prompt.storage_read_failed", "无法读取提示词标签")?;
         let mut tags_by_prompt: BTreeMap<String, Vec<PromptTag>> = BTreeMap::new();
@@ -321,23 +338,23 @@ impl PromptRepository {
         Ok(())
     }
 
-    async fn list_categories(&self) -> AppResult<Vec<PromptCategory>> {
+    async fn list_categories(connection: &mut SqliteConnection) -> AppResult<Vec<PromptCategory>> {
         let rows = sqlx::query(
             "SELECT id, name, created_at, updated_at FROM prompt_categories \
              ORDER BY name COLLATE NOCASE ASC",
         )
-        .fetch_all(self.pool()?)
+        .fetch_all(connection)
         .await
         .app_error("prompt.storage_read_failed", "无法读取提示词分类")?;
         rows.iter().map(category_from_row).collect()
     }
 
-    async fn list_tags(&self) -> AppResult<Vec<PromptTag>> {
+    async fn list_tags(connection: &mut SqliteConnection) -> AppResult<Vec<PromptTag>> {
         let rows = sqlx::query(
             "SELECT id, name, created_at, updated_at FROM prompt_tags \
              ORDER BY name COLLATE NOCASE ASC",
         )
-        .fetch_all(self.pool()?)
+        .fetch_all(connection)
         .await
         .app_error("prompt.storage_read_failed", "无法读取提示词标签")?;
         rows.iter().map(tag_from_row).collect()
