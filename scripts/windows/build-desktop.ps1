@@ -4,6 +4,7 @@ param(
   [switch]$OfflineInstaller,
   [switch]$Validation,
   [string]$UpdateRepository,
+  [switch]$PrivateUpdates,
   [string]$UpdaterPublicKeyFile,
   [string]$ReleaseNotesPath
 )
@@ -46,6 +47,9 @@ Push-Location $projectRoot
 try {
   if ([bool]$UpdateRepository -ne [bool]$UpdaterPublicKeyFile) {
     throw 'An update release requires both the GitHub repository and its updater public key.'
+  }
+  if ($PrivateUpdates -and -not $UpdateRepository) {
+    throw 'Private GitHub updates require a repository and its updater public key.'
   }
   if ($UpdateRepository) {
     if ($OfflineInstaller -or -not $env:TAURI_SIGNING_PRIVATE_KEY -or
@@ -140,6 +144,9 @@ try {
         endpoints = @("https://github.com/$UpdateRepository/releases/latest/download/latest.json")
         windows = @{ installMode = 'passive' }
       }
+    }
+    if ($PrivateUpdates) {
+      $releaseOverrides.plugins.aierRelease = @{ private = $true }
     }
   }
   if ($releaseOverrides.Count -gt 0) {

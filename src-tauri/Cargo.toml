@@ -123,6 +123,7 @@ windows = { version = "=0.62.2", features = [
   "Win32_Networking_WinSock",
   "Win32_Networking_WinInet",
   "Win32_Security",
+  "Win32_Security_Credentials",
   "Win32_Security_Cryptography",
   "Win32_Security_Cryptography_Catalog",
   "Win32_Security_Cryptography_Sip",

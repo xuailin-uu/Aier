@@ -174,6 +174,16 @@ pub fn hide_in_tray<R: Runtime>(
             let check =
                 MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
             menu.insert(&check, 1)?;
+            if crate::release_updates::uses_private_repository(app.config()) {
+                let credentials = MenuItem::with_id(
+                    app,
+                    "app-update-access",
+                    "配置 GitHub 更新凭据",
+                    true,
+                    None::<&str>,
+                )?;
+                menu.insert(&credentials, 2)?;
+            }
         }
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
             .tooltip("开发者工具箱 · 后台运行")
@@ -189,6 +199,10 @@ pub fn hide_in_tray<R: Runtime>(
             "app-check-updates" => {
                 app.state::<AppState>().release_checks.check_now();
             }
+            "app-update-access" => app
+                .state::<AppState>()
+                .release_checks
+                .configure_private_access(app),
             "app-schedule-backup" => change_backup_request(app, true),
             "app-cancel-backup" => change_backup_request(app, false),
             "app-recovery-copy" => app.state::<AppState>().recovery_copies.start(app),

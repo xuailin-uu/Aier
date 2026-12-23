@@ -9,6 +9,9 @@ use tauri_plugin_dialog::{
 use tauri_plugin_updater::UpdaterExt;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(windows, test))]
+mod private_github;
+
 #[derive(Default)]
 pub(crate) struct ReleaseChecks {
     cancellation: CancellationToken,
@@ -55,6 +58,29 @@ impl ReleaseChecks {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn configure_private_access<R: Runtime>(&self, app: &AppHandle<R>) {
+        if !uses_private_repository(app.config()) {
+            return;
+        }
+        let Some(page) = configured_page(app.config()) else {
+            return;
+        };
+        let Some((owner, repo)) = private_github::repository(&page) else {
+            return;
+        };
+        match private_github::credential::prompt(&format!("{owner}/{repo}")) {
+            Ok(true) => self.check_now(),
+            Ok(false) => {}
+            Err(code) => app
+                .dialog()
+                .message(check_error_message(code))
+                .title("GitHub 更新权限")
+                .kind(MessageDialogKind::Warning)
+                .show(|_| {}),
+        }
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
     }
@@ -65,6 +91,16 @@ impl ReleaseChecks {
             let _ = worker.await;
         }
     }
+}
+
+pub(crate) fn uses_private_repository(config: &tauri::Config) -> bool {
+    config
+        .plugins
+        .0
+        .get("aierRelease")
+        .and_then(|release| release.get("private"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
 }
 
 pub(crate) fn configured_page(config: &tauri::Config) -> Option<Url> {
@@ -143,28 +179,14 @@ async fn check_periodically<R: Runtime>(
             _ = tokio::time::sleep(delay) => false,
         };
         delay = Duration::from_secs(12 * 60 * 60);
-        let updater = match handle
-            .updater_builder()
-            .timeout(Duration::from_secs(15))
-            .version_comparator(|current, release| {
-                release.version.pre.is_empty() && release.version.cmp_precedence(&current).is_gt()
-            })
-            .build()
-        {
-            Ok(updater) => updater,
-            Err(_) => {
-                tracing::warn!(target: "app::update", code = "update.configuration", "update checker unavailable");
-                return;
-            }
-        };
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => break,
-            result = updater.check() => result
+            result = check_candidate(&handle, &page) => result
         };
         // A tray request made during the network check uses the same result.
         manual |= manual_check.notified().now_or_never().is_some();
-        let update = match result {
+        let (candidate, current) = match result {
             Ok(Some(update)) => update,
             Ok(None) => {
                 if manual {
@@ -176,12 +198,12 @@ async fn check_periodically<R: Runtime>(
                 }
                 continue;
             }
-            Err(_) => {
-                tracing::warn!(target: "app::update", code = "update.check_failed", "update check failed");
+            Err(code) => {
+                tracing::warn!(target: "app::update", code, "update check failed");
                 if manual {
                     let dialog = handle
                         .dialog()
-                        .message("暂时无法检查 GitHub 更新，请稍后重试。")
+                        .message(check_error_message(code))
                         .title("开发者工具箱更新")
                         .kind(MessageDialogKind::Warning);
                     let _ = show_single_dialog(dialog, &manual_check, &cancellation).await;
@@ -189,14 +211,14 @@ async fn check_periodically<R: Runtime>(
                 continue;
             }
         };
-        let version = stable_version(&update.version.to_string());
+        let version = stable_version(&candidate);
         if !manual && version.is_some() && skipped_version == version {
             continue;
         }
-        tracing::info!(target: "app::update", version = %update.version, "new release available");
+        tracing::info!(target: "app::update", version = %candidate, "new release available");
         let message = format!(
             "发现正式版 {}，当前版本为 {}。可前往 GitHub 发行页查看更新说明和 Windows 安装包。",
-            update.version, update.current_version
+            candidate, current
         );
         const OPEN: &str = "查看发行页";
         const SKIP: &str = "跳过此版本";
@@ -246,6 +268,50 @@ async fn check_periodically<R: Runtime>(
             }
             _ => {}
         }
+    }
+}
+
+async fn check_candidate<R: Runtime>(
+    app: &AppHandle<R>,
+    _page: &Url,
+) -> Result<Option<(String, String)>, &'static str> {
+    if uses_private_repository(app.config()) {
+        #[cfg(windows)]
+        {
+            let version = &app.package_info().version;
+            let current = (version.major, version.minor, version.patch);
+            return private_github::check(_page, current)
+                .await
+                .map(|candidate| candidate.map(|candidate| (candidate, version.to_string())));
+        }
+        #[cfg(not(windows))]
+        return Err("update.configuration");
+    }
+    let updater = app
+        .updater_builder()
+        .timeout(Duration::from_secs(15))
+        .version_comparator(|current, release| {
+            release.version.pre.is_empty() && release.version.cmp_precedence(&current).is_gt()
+        })
+        .build()
+        .map_err(|_| "update.configuration")?;
+    updater
+        .check()
+        .await
+        .map(|update| update.map(|data| (data.version, data.current_version.to_string())))
+        .map_err(|_| "update.check_failed")
+}
+
+fn check_error_message(code: &str) -> &'static str {
+    match code {
+        "update.github_credentials_missing" | "update.github_access_denied" => {
+            "无法读取私有发行仓库。请从托盘配置或更新 GitHub 更新凭据。"
+        }
+        "update.github_credentials_invalid" => "请输入细粒度 GitHub Token。",
+        "update.github_credentials_failed" => "无法访问 Windows 中保存的 GitHub 更新凭据。",
+        "update.github_rate_limited" => "GitHub 暂时限制了更新请求，请稍后重试。",
+        "update.github_assets_incomplete" => "GitHub 上的最新发行版缺少完整的 Windows 更新附件。",
+        _ => "暂时无法检查 GitHub 更新，请稍后重试。",
     }
 }
 
