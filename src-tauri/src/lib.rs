@@ -666,7 +666,7 @@ mod recovery_copies;
 #[cfg(all(windows, feature = "desktop"))]
 mod recovery_restore;
 #[cfg(all(windows, feature = "desktop"))]
-mod prompt_transfers;
+mod portable_transfers;
 
 #[cfg(feature = "desktop")]
 pub(crate) fn application_data_dir<R: tauri::Runtime>(

@@ -39,7 +39,14 @@ enum Purpose {
     PreMigration,
     Manual,
     BeforePromptImport,
+    BeforeConnectionImport,
     BeforeUpdate,
+}
+
+impl Purpose {
+    fn is_database_only(self) -> bool {
+        matches!(self, Self::BeforePromptImport | Self::BeforeConnectionImport)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -152,20 +159,27 @@ pub(super) async fn before_prompt_import(
     database: &Path,
     id: Uuid,
 ) -> AppResult<()> {
+    before_import(pool, database, id, Purpose::BeforePromptImport).await
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(super) async fn before_connection_import(
+    pool: &SqlitePool,
+    database: &Path,
+    id: Uuid,
+) -> AppResult<()> {
+    before_import(pool, database, id, Purpose::BeforeConnectionImport).await
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+async fn before_import(pool: &SqlitePool, database: &Path, id: Uuid, purpose: Purpose) -> AppResult<()> {
     let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
         .fetch_one(pool)
         .await
-        .map_err(|_| prompt_import_backup_error())?;
-    publish_snapshot(
-        pool,
-        database,
-        id,
-        Purpose::BeforePromptImport,
-        version,
-        version,
-    )
-    .await
-    .map_err(|_| prompt_import_backup_error())
+        .map_err(|_| import_backup_error(purpose))?;
+    publish_snapshot(pool, database, id, purpose, version, version)
+        .await
+        .map_err(|_| import_backup_error(purpose))
 }
 
 #[cfg(any(all(windows, feature = "desktop"), test))]
@@ -199,9 +213,13 @@ pub(super) fn verify_before_update(root: &Path, id: Uuid) -> AppResult<()> {
 }
 
 #[cfg(any(all(windows, feature = "desktop"), test))]
-fn prompt_import_backup_error() -> AppErrorDto {
+fn import_backup_error(purpose: Purpose) -> AppErrorDto {
     AppErrorDto::new(
-        "storage.prompt_import_backup_failed",
+        if purpose == Purpose::BeforePromptImport {
+            "storage.prompt_import_backup_failed"
+        } else {
+            "storage.connection_import_backup_failed"
+        },
         "无法验证导入前数据库备份，已停止导入",
     )
     .retryable()
@@ -222,6 +240,7 @@ async fn publish_snapshot(
         Purpose::PreMigration => backup_root.join(format!("pre-migration-{from}-{to}-{backup_id}")),
         Purpose::Manual => backup_root.join(format!("manual-{backup_id}")),
         Purpose::BeforePromptImport => backup_root.join(format!("pre-prompt-import-{backup_id}")),
+        Purpose::BeforeConnectionImport => backup_root.join(format!("pre-connection-import-{backup_id}")),
         Purpose::BeforeUpdate => backup_root.join(format!("pre-update-{backup_id}")),
     };
     ensure_safe_path(&target).map_err(|_| backup_path_error())?;
@@ -273,7 +292,7 @@ async fn publish_snapshot(
             .sync_all()
             .map_err(|_| backup_path_error())?;
         let staged_profile = staging.path().join("profile");
-        let entries = if purpose == Purpose::BeforePromptImport {
+        let entries = if purpose.is_database_only() {
             fs::create_dir(staged_profile).map_err(|_| backup_path_error())?;
             Vec::new()
         } else {

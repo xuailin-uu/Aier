@@ -12,7 +12,7 @@ use sqlx::{
 use uuid::Uuid;
 
 use super::{
-    DATABASE, FileDigest, PROFILE_ENTRIES, Purpose, ROOT, collect_digests, copy_profile_entry, inventory,
+    DATABASE, FileDigest, PROFILE_ENTRIES, ROOT, collect_digests, copy_profile_entry, inventory,
     read_verified_manifest, validate_snapshot,
 };
 use crate::{
@@ -105,7 +105,7 @@ pub(crate) async fn prepare(
                 "恢复点格式或文件摘要无法验证",
             )
         })?;
-        if source_manifest.purpose == Purpose::BeforePromptImport {
+        if source_manifest.purpose.is_database_only() {
             return Err(restore_error(
                 "storage.restore_snapshot_scope",
                 "导入前保护点只包括数据库，无法恢复完整档案",

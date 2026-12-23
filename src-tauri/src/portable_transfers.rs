@@ -12,13 +12,15 @@ use crate::{
     app::AppState,
     error::{AppErrorDto, AppResult},
     infrastructure::{
-        cloud_document_files::ensure_safe_path, prompt_repository::portable::PortableLibrary,
+        cloud_document_files::ensure_safe_path,
+        managed_database_repository::{ManagedDatabaseRepository, portable::ConnectionLibrary},
+        prompt_repository::portable::PortableLibrary,
     },
     tasks::TaskState,
 };
 
 #[derive(Default)]
-pub(crate) struct PromptTransfers {
+pub(crate) struct PortableTransfers {
     worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
@@ -28,8 +30,35 @@ pub(crate) enum Direction {
     Import,
 }
 
-impl PromptTransfers {
-    pub(crate) fn start<R: Runtime>(&self, app: &AppHandle<R>, direction: Direction) {
+#[derive(Clone, Copy)]
+pub(crate) enum Dataset {
+    Prompts,
+    DatabaseConnections,
+}
+
+impl Dataset {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Prompts => "提示词数据包",
+            Self::DatabaseConnections => "数据库连接数据包",
+        }
+    }
+
+    fn file_name(self) -> &'static str {
+        match self {
+            Self::Prompts => "DeveloperToolbox-Prompts.json",
+            Self::DatabaseConnections => "DeveloperToolbox-DatabaseConnections.json",
+        }
+    }
+}
+
+impl PortableTransfers {
+    pub(crate) fn start<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        dataset: Dataset,
+        direction: Direction,
+    ) {
         let mut worker = self.worker.lock();
         if worker
             .as_ref()
@@ -39,11 +68,11 @@ impl PromptTransfers {
         }
         let state = app.state::<AppState>();
         let registry = state.tasks.clone();
-        let task = registry.register("main", "prompt_transfer");
+        let task = registry.register("main", "portable_transfer");
         let handle = app.clone();
         *worker = Some(tauri::async_runtime::spawn(async move {
             registry.set_state(&task.id, TaskState::Running);
-            let result = transfer(&handle, direction, &task.cancellation, &task.id).await;
+            let result = transfer(&handle, dataset, direction, &task.cancellation, &task.id).await;
             registry.set_state(
                 &task.id,
                 match &result {
@@ -59,19 +88,19 @@ impl PromptTransfers {
             }
             match result {
                 Ok(Some(message)) => {
-                    tracing::info!(target: "app::storage", operation_id = %task.id, "prompt transfer complete");
+                    tracing::info!(target: "app::storage", operation_id = %task.id, dataset = dataset.title(), "portable transfer complete");
                     handle
                         .dialog()
                         .message(message)
-                        .title("提示词数据包")
+                        .title(dataset.title())
                         .show(|_| {});
                 }
                 Err(error) => {
-                    tracing::warn!(target: "app::storage", operation_id = %task.id, code = %error.code, "prompt transfer failed");
+                    tracing::warn!(target: "app::storage", operation_id = %task.id, dataset = dataset.title(), code = %error.code, "portable transfer failed");
                     handle
                         .dialog()
                         .message(format!("{}\n\n错误码 {}", error.message, error.code))
-                        .title("提示词传输未完成")
+                        .title(dataset.title())
                         .kind(MessageDialogKind::Warning)
                         .show(|_| {});
                 }
@@ -90,14 +119,18 @@ impl PromptTransfers {
 
 async fn transfer<R: Runtime>(
     app: &AppHandle<R>,
+    dataset: Dataset,
     direction: Direction,
     cancel: &CancellationToken,
     id: &str,
 ) -> AppResult<Option<String>> {
-    let Some(path) = choose_file(app, direction, cancel).await else {
+    let Some(path) = choose_file(app, dataset, direction, cancel).await else {
         return Ok(None);
     };
     let profile = crate::application_data_dir(app).map_err(|_| transfer_failed())?;
+    if matches!(dataset, Dataset::DatabaseConnections) {
+        return transfer_database_connections(app, direction, path, profile, cancel, id).await;
+    }
     let state = app.state::<AppState>();
     let repository = state.prompts.portable_repository();
     let permit = tokio::select! {
@@ -124,12 +157,14 @@ async fn transfer<R: Runtime>(
         }
         Direction::Import => {
             let source = Arc::new(
-                tokio::task::spawn_blocking(move || PortableLibrary::read(&path))
-                    .await
-                    .map_err(|_| transfer_failed())??,
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    PortableLibrary::read(&path)
+                })
+                .await
+                .map_err(|_| transfer_failed())??,
             );
             let preview = repository.preview_portable(source.clone()).await?;
-            drop(permit);
             if preview.new_prompts + preview.new_categories + preview.new_tags == 0 {
                 return Ok(Some(format!(
                     "此数据包没有新增内容。已识别 {} 条重复提示词。",
@@ -144,7 +179,7 @@ async fn transfer<R: Runtime>(
                 preview.duplicate_prompts,
                 preview.title_conflicts,
             );
-            if !approve(app, message, cancel).await {
+            if !approve(app, dataset, message, cancel).await {
                 return Ok(None);
             }
             let _permit = tokio::select! {
@@ -170,6 +205,99 @@ async fn transfer<R: Runtime>(
     }
 }
 
+async fn transfer_database_connections<R: Runtime>(
+    app: &AppHandle<R>,
+    direction: Direction,
+    path: PathBuf,
+    profile: PathBuf,
+    cancel: &CancellationToken,
+    id: &str,
+) -> AppResult<Option<String>> {
+    let state = app.state::<AppState>();
+    let repository =
+        ManagedDatabaseRepository::new(&state.persistence, state.blocking_slots.clone());
+    match direction {
+        Direction::Export => {
+            let source = repository.portable_library().await?;
+            let (count, excluded) = source.counts();
+            let permit = tokio::select! {
+                _ = cancel.cancelled() => return Ok(None),
+                ready = state.blocking_slots.clone().acquire_owned() => ready.map_err(|_| transfer_failed())?,
+            };
+            let flag = cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                validate_export_path(&path, &profile)?;
+                if flag.is_cancelled() {
+                    return Err(transfer_failed());
+                }
+                source.write(&path)
+            })
+            .await
+            .map_err(|_| transfer_failed())??;
+            Ok(Some(format!(
+                "已导出 {count} 项远程连接配置。跳过 {excluded} 项本机 SQLite 或依赖本机 SSH 资产的配置。包中不含已保存的连接和 SSH 凭据。"
+            )))
+        }
+        Direction::Import => {
+            let permit = tokio::select! {
+                _ = cancel.cancelled() => return Ok(None),
+                ready = state.blocking_slots.clone().acquire_owned() => ready.map_err(|_| transfer_failed())?,
+            };
+            let source = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                ConnectionLibrary::read(&path)
+            })
+            .await
+            .map_err(|_| transfer_failed())??;
+            let preview = repository.preview_connections(&source).await?;
+            let summary = format!(
+                "可新增 {} 项远程连接，跳过 {} 项重复、{} 项同名冲突及 {} 项源端不可移植配置。",
+                preview.added, preview.duplicate, preview.conflict, preview.excluded,
+            );
+            if preview.added == 0 {
+                return Ok(Some(summary));
+            }
+            if !approve(
+                app,
+                Dataset::DatabaseConnections,
+                format!(
+                    "{summary}\n\n继续后会先备份数据库。导入的连接默认断开，使用前请重新配置凭据。"
+                ),
+                cancel,
+            )
+            .await
+            {
+                return Ok(None);
+            }
+            let _permit = tokio::select! {
+                _ = cancel.cancelled() => return Ok(None),
+                ready = state.blocking_slots.clone().acquire_owned() => ready.map_err(|_| transfer_failed())?,
+            };
+            state
+                .persistence
+                .create_connection_import_backup(
+                    &profile.join("tools-desktop.sqlite3"),
+                    uuid::Uuid::parse_str(id).map_err(|_| transfer_failed())?,
+                )
+                .await?;
+            repository
+                .apply_connections(&source, &preview, cancel)
+                .await?;
+            if app
+                .emit_to("main", "database-connections-imported", ())
+                .is_err()
+            {
+                tracing::warn!(target: "app::storage", operation_id = id, "could not publish database connection refresh notification");
+            }
+            Ok(Some(format!(
+                "已导入 {} 项数据库连接，可在数据库工具中重新配置凭据。",
+                preview.added
+            )))
+        }
+    }
+}
+
 fn validate_export_path(path: &Path, profile: &Path) -> AppResult<()> {
     ensure_safe_path(path).map_err(|_| transfer_failed())?;
     let parent = path.parent().ok_or_else(transfer_failed)?;
@@ -177,7 +305,7 @@ fn validate_export_path(path: &Path, profile: &Path) -> AppResult<()> {
     let profile = std::fs::canonicalize(profile).map_err(|_| transfer_failed())?;
     if parent.starts_with(profile) {
         return Err(AppErrorDto::new(
-            "prompt.export_location_invalid",
+            "storage.export_location_invalid",
             "请选择应用数据目录以外的保存位置",
         ));
     }
@@ -186,6 +314,7 @@ fn validate_export_path(path: &Path, profile: &Path) -> AppResult<()> {
 
 async fn choose_file<R: Runtime>(
     app: &AppHandle<R>,
+    dataset: Dataset,
     direction: Direction,
     cancel: &CancellationToken,
 ) -> Option<PathBuf> {
@@ -193,16 +322,15 @@ async fn choose_file<R: Runtime>(
     let callback = move |path| {
         let _ = send.send(path);
     };
-    let dialog = app
-        .dialog()
-        .file()
-        .add_filter("工具箱提示词数据包", &["json"]);
+    let dialog = app.dialog().file().add_filter(dataset.title(), &["json"]);
     match direction {
         Direction::Export => dialog
-            .set_title("导出提示词正文、分类与标签")
-            .set_file_name("DeveloperToolbox-Prompts.json")
+            .set_title(format!("导出{}", dataset.title()))
+            .set_file_name(dataset.file_name())
             .save_file(callback),
-        Direction::Import => dialog.set_title("选择提示词数据包").pick_file(callback),
+        Direction::Import => dialog
+            .set_title(format!("选择{}", dataset.title()))
+            .pick_file(callback),
     }
     tokio::select! {
         _ = cancel.cancelled() => None,
@@ -212,13 +340,14 @@ async fn choose_file<R: Runtime>(
 
 async fn approve<R: Runtime>(
     app: &AppHandle<R>,
+    dataset: Dataset,
     message: String,
     cancel: &CancellationToken,
 ) -> bool {
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(message)
-        .title("预览提示词导入")
+        .title(format!("预览{}导入", dataset.title()))
         .buttons(MessageDialogButtons::OkCancelCustom(
             "备份并导入".into(),
             "取消".into(),
@@ -234,5 +363,5 @@ async fn approve<R: Runtime>(
 }
 
 fn transfer_failed() -> AppErrorDto {
-    AppErrorDto::new("prompt.transfer_failed", "提示词数据包操作未能完成")
+    AppErrorDto::new("storage.transfer_failed", "数据包操作未能完成")
 }

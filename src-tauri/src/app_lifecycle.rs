@@ -346,6 +346,20 @@ pub fn hide_in_tray<R: Runtime>(
             true,
             None::<&str>,
         )?;
+        let export_connections = MenuItem::with_id(
+            app,
+            "app-export-database-connections",
+            "导出数据库连接数据包",
+            true,
+            None::<&str>,
+        )?;
+        let import_connections = MenuItem::with_id(
+            app,
+            "app-import-database-connections",
+            "导入数据库连接数据包",
+            true,
+            None::<&str>,
+        )?;
         let menu = Menu::with_items(
             app,
             &[
@@ -357,6 +371,8 @@ pub fn hide_in_tray<R: Runtime>(
                 &cancel_restore,
                 &export_prompts,
                 &import_prompts,
+                &export_connections,
+                &import_connections,
                 &quit,
             ],
         )?;
@@ -420,12 +436,20 @@ pub fn hide_in_tray<R: Runtime>(
             "app-restore-review" => crate::recovery_restore::finish_review(app),
             "app-export-prompts" => app
                 .state::<AppState>()
-                .prompt_transfers
-                .start(app, crate::prompt_transfers::Direction::Export),
+                .portable_transfers
+                .start(app, crate::portable_transfers::Dataset::Prompts, crate::portable_transfers::Direction::Export),
             "app-import-prompts" => app
                 .state::<AppState>()
-                .prompt_transfers
-                .start(app, crate::prompt_transfers::Direction::Import),
+                .portable_transfers
+                .start(app, crate::portable_transfers::Dataset::Prompts, crate::portable_transfers::Direction::Import),
+            "app-export-database-connections" => app
+                .state::<AppState>()
+                .portable_transfers
+                .start(app, crate::portable_transfers::Dataset::DatabaseConnections, crate::portable_transfers::Direction::Export),
+            "app-import-database-connections" => app
+                .state::<AppState>()
+                .portable_transfers
+                .start(app, crate::portable_transfers::Dataset::DatabaseConnections, crate::portable_transfers::Direction::Import),
             "schedules-exit" => {
                 if app.state::<AppState>().window_close_guard.sleeping()
                     && app.get_webview_window("main").is_none()

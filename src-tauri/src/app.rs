@@ -98,7 +98,7 @@ pub struct AppState {
     #[cfg(all(windows, feature = "desktop"))]
     pub(crate) restore_tasks: Arc<crate::recovery_restore::RestoreTasks>,
     #[cfg(all(windows, feature = "desktop"))]
-    pub(crate) prompt_transfers: crate::prompt_transfers::PromptTransfers,
+    pub(crate) portable_transfers: crate::portable_transfers::PortableTransfers,
     shutdown_started: AtomicBool,
     frontend_ready: AtomicBool,
 }
@@ -271,7 +271,7 @@ impl AppState {
             #[cfg(all(windows, feature = "desktop"))]
             restore_tasks: Arc::default(),
             #[cfg(all(windows, feature = "desktop"))]
-            prompt_transfers: crate::prompt_transfers::PromptTransfers::default(),
+            portable_transfers: crate::portable_transfers::PortableTransfers::default(),
             shutdown_started: AtomicBool::new(false),
             frontend_ready: AtomicBool::new(false),
         })
@@ -331,7 +331,7 @@ impl AppState {
                 #[cfg(all(windows, feature = "desktop"))]
                 self.restore_tasks.wait_for_shutdown().await;
                 #[cfg(all(windows, feature = "desktop"))]
-                self.prompt_transfers.wait_for_shutdown().await;
+                self.portable_transfers.wait_for_shutdown().await;
                 self.link_previews.wait_for_shutdown().await;
                 self.collection_http.wait_for_shutdown().await;
                 self.collection_python.wait_for_shutdown().await;

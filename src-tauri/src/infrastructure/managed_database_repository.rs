@@ -10,6 +10,9 @@ use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::{database::Persistence, protection::DataProtector};
 use crate::modules::managed_databases::domain::*;
 
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(crate) mod portable;
+
 #[derive(Clone)]
 pub struct ManagedDatabaseRepository {
     pool: Option<SqlitePool>,

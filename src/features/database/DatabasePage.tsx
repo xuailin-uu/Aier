@@ -3,8 +3,10 @@ import { ConnectionOverview } from "./ConnectionOverview";
 import { useDatabaseNotice } from "./use-database-notice";
 import { LoaderCircle } from "lucide-react";
 import { filterConnectionDatabases } from "./database-filter";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
@@ -37,6 +39,16 @@ export function DatabasePage() {
   const inSplit = useWorkspaceTabsStore((state) => state.split?.path === "/database");
   const visible = !location.pathname.startsWith("/settings") && (active || inSplit);
   const query = useQuery({ queryKey: ["database-connections"], queryFn: () => databaseData(commands.listDatabaseConnections()), refetchInterval: visible ? 2000 : false, enabled: visible, retry: false });
+  useEffect(() => {
+    if (!isTauri()) return;
+    const subscription = listen("database-connections-imported", () => {
+      void client.invalidateQueries({ queryKey: ["database-connections"] });
+    });
+    void subscription.catch(() => undefined);
+    return () => {
+      void subscription.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [client]);
   useDatabaseNotice(query.error ? databaseError(query.error) : "");
   const [overviewActive, setOverviewActive] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
