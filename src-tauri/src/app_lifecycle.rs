@@ -162,7 +162,14 @@ pub fn hide_in_tray<R: Runtime>(
             true,
             None::<&str>,
         )?;
-        let menu = Menu::with_items(app, &[&show, &backup, &cancel_backup, &quit])?;
+        let recover = MenuItem::with_id(
+            app,
+            "app-recovery-copy",
+            "从备份创建恢复副本",
+            true,
+            None::<&str>,
+        )?;
+        let menu = Menu::with_items(app, &[&show, &backup, &cancel_backup, &recover, &quit])?;
         if app.state::<AppState>().release_checks.is_enabled() {
             let check =
                 MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
@@ -184,6 +191,7 @@ pub fn hide_in_tray<R: Runtime>(
             }
             "app-schedule-backup" => change_backup_request(app, true),
             "app-cancel-backup" => change_backup_request(app, false),
+            "app-recovery-copy" => app.state::<AppState>().recovery_copies.start(app),
             "schedules-exit" => {
                 if app.state::<AppState>().window_close_guard.sleeping()
                     && app.get_webview_window("main").is_none()

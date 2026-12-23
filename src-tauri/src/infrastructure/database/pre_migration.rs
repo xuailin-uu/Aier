@@ -17,6 +17,19 @@ const ROOT: &str = "database-recovery";
 const DATABASE: &str = "tools-desktop.sqlite3";
 const MANIFEST: &str = "manifest.json";
 const PROFILE_DEPTH: usize = 8;
+// App-owned data. An externally selected library remains a reference.
+const PROFILE_ENTRIES: &[&str] = &[
+    "ai-chat-attachments",
+    "ai-agent-settings.json",
+    "ai-memory",
+    "api-environments.dpapi",
+    "capture-history.dpapi",
+    "cloud-library.json",
+    "cloud-sync.json",
+    "network",
+    "port-processes",
+    "terminal-assets",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -232,22 +245,9 @@ async fn publish_snapshot(
 }
 
 fn copy_profile_data(profile: &Path, destination: &Path) -> AppResult<Vec<&'static str>> {
-    // These files are app-owned. Externally selected libraries and paths remain references.
-    const ENTRIES: &[&str] = &[
-        "ai-chat-attachments",
-        "ai-agent-settings.json",
-        "ai-memory",
-        "api-environments.dpapi",
-        "capture-history.dpapi",
-        "cloud-library.json",
-        "cloud-sync.json",
-        "network",
-        "port-processes",
-        "terminal-assets",
-    ];
     std::fs::create_dir(destination).map_err(|_| backup_path_error())?;
     let mut included = Vec::new();
-    for &entry in ENTRIES {
+    for &entry in PROFILE_ENTRIES {
         let source = profile.join(entry);
         match std::fs::symlink_metadata(&source) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -365,6 +365,14 @@ fn collect_digests(
 }
 
 fn verify_published_snapshot(root: &Path, id: Uuid, purpose: Purpose) -> AppResult<()> {
+    let manifest = read_verified_manifest(root)?;
+    if manifest.backup_id != id || manifest.purpose != purpose {
+        return Err(backup_path_error());
+    }
+    Ok(())
+}
+
+fn read_verified_manifest(root: &Path) -> AppResult<Manifest> {
     let manifest_file = root.join(MANIFEST);
     ensure_safe_path(&manifest_file).map_err(|_| backup_path_error())?;
     if !fs::metadata(&manifest_file)
@@ -384,15 +392,145 @@ fn verify_published_snapshot(root: &Path, id: Uuid, purpose: Purpose) -> AppResu
     {
         return Err(backup_path_error());
     }
+    let bounded = file.take((inventory_size + overhead + 1) as u64);
     let manifest: Manifest =
-        serde_json::from_reader(io::BufReader::new(file)).map_err(|_| backup_path_error())?;
+        serde_json::from_reader(io::BufReader::new(bounded)).map_err(|_| backup_path_error())?;
     if manifest.schema_version != 2
-        || manifest.backup_id != id
-        || manifest.purpose != purpose
         || manifest.profile_entries != profile_entries
         || manifest.files != files
+        || profile_entries
+            .iter()
+            .any(|entry| !PROFILE_ENTRIES.contains(&entry.as_str()))
     {
         return Err(backup_path_error());
+    }
+    Ok(manifest)
+}
+
+/// Materialize a verified snapshot in a separate directory. A recovery copy has
+/// no authority to replace a live profile, start jobs, or access referenced paths.
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(crate) async fn materialize_recovery_copy(
+    profile: PathBuf,
+    source: PathBuf,
+    destination: PathBuf,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> AppResult<PathBuf> {
+    let started = std::time::Instant::now();
+    let prepare_token = cancellation.clone();
+    let (staging, target, manifest) = tokio::task::spawn_blocking(move || {
+        check_recovery_cancelled(&prepare_token)?;
+        let stage_error = || {
+            AppErrorDto::new(
+                "storage.recovery_copy_failed",
+                "无法创建恢复副本，请检查选定目录及可用空间",
+            )
+        };
+        for path in [&profile, &source, &destination] {
+            ensure_safe_path(path).map_err(|_| stage_error())?;
+        }
+        let profile_identity = fs::canonicalize(&profile).map_err(|_| stage_error())?;
+        let source_identity = fs::canonicalize(&source).map_err(|_| stage_error())?;
+        let destination_identity = fs::canonicalize(&destination).map_err(|_| stage_error())?;
+        if !destination_identity.is_dir() || destination_identity.starts_with(&profile_identity) {
+            return Err(AppErrorDto::new(
+                "storage.recovery_destination_invalid",
+                "请选择本机应用数据目录以外的文件夹",
+            ));
+        }
+        if source_identity.parent() != Some(profile_identity.join(ROOT).as_path())
+            || source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_none_or(|name| name.starts_with('.'))
+        {
+            return Err(AppErrorDto::new(
+                "storage.recovery_source_invalid",
+                "请选择本机已发布的恢复点文件夹",
+            ));
+        }
+        let manifest = read_verified_manifest(&source).map_err(|_| {
+            AppErrorDto::new(
+                "storage.recovery_snapshot_invalid",
+                "恢复点格式不受支持或文件校验失败",
+            )
+        })?;
+        let target = destination.join(format!("DeveloperToolbox-Recovery-{}", manifest.backup_id));
+        check_recovery_destination(&target)?;
+        let staging = tempfile::Builder::new()
+            .prefix(".toolbox-recovery-")
+            .tempdir_in(destination)
+            .map_err(|_| stage_error())?;
+        let stage = staging.path();
+        let staged_profile = stage.join("profile");
+        fs::create_dir(&staged_profile).map_err(|_| stage_error())?;
+        copy_profile_entry(&source.join(DATABASE), &stage.join(DATABASE), 0)
+            .map_err(|_| stage_error())?;
+        for entry in &manifest.profile_entries {
+            check_recovery_cancelled(&prepare_token)?;
+            copy_profile_entry(
+                &source.join("profile").join(entry),
+                &staged_profile.join(entry),
+                0,
+            )
+            .map_err(|_| stage_error())?;
+        }
+        let (profile_entries, files) = inventory(stage).map_err(|_| stage_error())?;
+        if profile_entries != manifest.profile_entries || files != manifest.files {
+            return Err(AppErrorDto::new(
+                "storage.recovery_copy_mismatch",
+                "恢复副本与来源清单不一致",
+            ));
+        }
+        atomic_json(&stage.join(MANIFEST), &manifest).map_err(|_| stage_error())?;
+        Ok::<_, AppErrorDto>((staging, target, manifest))
+    })
+    .await
+    .map_err(|_| AppErrorDto::new("storage.recovery_worker_failed", "恢复副本任务未能完成"))??;
+
+    check_recovery_cancelled(&cancellation)?;
+    validate_snapshot(&staging.path().join(DATABASE))
+        .await
+        .map_err(|_| {
+            AppErrorDto::new(
+                "storage.recovery_database_invalid",
+                "恢复点数据库未通过完整性或引用校验",
+            )
+        })?;
+    tokio::task::spawn_blocking(move || {
+        check_recovery_cancelled(&cancellation)?;
+        check_recovery_destination(&target)?;
+        fs::rename(staging.path(), &target)
+            .map_err(|_| AppErrorDto::new("storage.recovery_copy_failed", "无法发布恢复副本"))?;
+        tracing::info!(target: "app::storage", backup_id = %manifest.backup_id,
+            duration_ms = started.elapsed().as_millis() as u64, "verified recovery copy published");
+        Ok(target)
+    })
+    .await
+    .map_err(|_| AppErrorDto::new("storage.recovery_worker_failed", "恢复副本任务未能完成"))?
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+fn check_recovery_destination(path: &Path) -> AppResult<()> {
+    ensure_safe_path(path).map_err(|_| {
+        AppErrorDto::new("storage.recovery_destination_invalid", "恢复副本的路径无效")
+    })?;
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err(AppErrorDto::new(
+            "storage.recovery_destination_exists",
+            "选定文件夹下已有同名恢复副本，请选择其他位置",
+        )),
+    }
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+fn check_recovery_cancelled(cancellation: &tokio_util::sync::CancellationToken) -> AppResult<()> {
+    if cancellation.is_cancelled() {
+        return Err(AppErrorDto::new(
+            "storage.recovery_cancelled",
+            "已取消恢复副本任务",
+        ));
     }
     Ok(())
 }
@@ -487,11 +625,39 @@ mod tests {
             b"protected configuration"
         );
 
+        let destination = tempfile::tempdir().unwrap();
+        let copy = materialize_recovery_copy(
+            root.path().to_owned(),
+            backup.clone(),
+            destination.path().to_owned(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fs::read(copy.join("profile/ai-chat-attachments/reference.txt")).unwrap(),
+            b"attached content"
+        );
+        assert_eq!(
+            fs::read(copy.join("profile/ai-agent-settings.json")).unwrap(),
+            b"protected configuration"
+        );
+        let duplicate = materialize_recovery_copy(
+            root.path().to_owned(),
+            backup.clone(),
+            destination.path().to_owned(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(duplicate.code, "storage.recovery_destination_exists");
+        assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
+
         let restored = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
                 SqliteConnectOptions::new()
-                    .filename(backup.join("tools-desktop.sqlite3"))
+                    .filename(copy.join("tools-desktop.sqlite3"))
                     .read_only(true),
             )
             .await
@@ -507,6 +673,19 @@ mod tests {
         assert_eq!(value, "before-upgrade");
         assert_eq!(version, 1);
         restored.close().await;
+        let changed = backup.join("profile/ai-chat-attachments/reference.txt");
+        fs::write(changed, b"modified fixture").unwrap();
+        let other_destination = tempfile::tempdir().unwrap();
+        let rejected = materialize_recovery_copy(
+            root.path().to_owned(),
+            backup,
+            other_destination.path().to_owned(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rejected.code, "storage.recovery_snapshot_invalid");
+        assert_eq!(fs::read_dir(other_destination.path()).unwrap().count(), 0);
         pool.close().await;
     }
 

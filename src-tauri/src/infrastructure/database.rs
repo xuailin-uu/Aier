@@ -16,6 +16,9 @@ use crate::modules::file_browser::FileRecoveryRecord;
 
 mod pre_migration;
 
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use pre_migration::materialize_recovery_copy;
+
 const MAX_BLOCK_BYTES: usize = 128 * 1024;
 const MAX_PANE_BLOCKS: i64 = 100;
 const MAX_GLOBAL_BYTES: i64 = 50 * 1024 * 1024;
