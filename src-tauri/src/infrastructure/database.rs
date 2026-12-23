@@ -16,6 +16,8 @@ use crate::modules::file_browser::FileRecoveryRecord;
 
 mod pre_migration;
 
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use pre_migration::archive_restore;
 
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) use pre_migration::materialize_recovery_copy;

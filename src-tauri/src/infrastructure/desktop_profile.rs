@@ -30,6 +30,11 @@ pub(crate) struct DesktopProfile {
 }
 
 impl DesktopProfile {
+    #[cfg(any(all(windows, feature = "desktop"), test))]
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub(crate) fn open(root: &Path) -> AppResult<Self> {
         super::cloud_document_files::ensure_safe_path(root).map_err(|_| unsafe_path())?;
         fs::create_dir_all(root).map_err(profile_io)?;

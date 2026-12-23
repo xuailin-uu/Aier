@@ -664,6 +664,8 @@ mod release_updates;
 #[cfg(all(windows, feature = "desktop"))]
 mod recovery_copies;
 #[cfg(all(windows, feature = "desktop"))]
+mod recovery_restore;
+#[cfg(all(windows, feature = "desktop"))]
 mod prompt_transfers;
 
 #[cfg(feature = "desktop")]
@@ -728,14 +730,9 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
                 }
                 if matches!(choice, MessageDialogResult::Custom(action) if action == OPEN)
                     && let Some(recovery) = recovery
-                    && infrastructure::cloud_document_files::ensure_safe_path(&recovery).is_ok()
-                    && recovery.is_dir()
-                    && infrastructure::platform::windows::file_shell::open_reply_file(&recovery, false).is_err() {
-                    tracing::warn!(
-                        target: "app::storage",
-                        code = "storage.recovery_directory_open",
-                        "could not open database recovery directory"
-                    );
+                {
+                    recovery_restore::show_startup_recovery(&handle, recovery);
+                    return;
                 }
                 handle.exit(1);
             });
@@ -806,6 +803,12 @@ pub fn run() -> tauri::Result<()> {
         .invoke_handler(bindings.invoke_handler())
         .setup(move |app| {
             event_bindings.mount_events(app);
+            #[cfg(windows)]
+            let restore_tasks = {
+                let tasks = std::sync::Arc::new(recovery_restore::RestoreTasks::default());
+                app.manage(tasks.clone());
+                tasks
+            };
             let app_data = match application_data_dir(app.handle()) {
                 Ok(path) => path,
                 Err(_) => {
@@ -832,6 +835,18 @@ pub fn run() -> tauri::Result<()> {
             tracing::info!(target: "app::performance", stage = "bindings", duration_ms = bindings_duration.as_millis() as u64, "native startup stage");
             native_stage("before_persistence", process_started);
             let persistence_started = std::time::Instant::now();
+            #[cfg(windows)]
+            let restoration = match infrastructure::database::archive_restore::apply_pending(&profile)
+                .and_then(|id| infrastructure::database::archive_restore::review_needed(&app_data).map(|review| (id, review)))
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    report_storage_startup_failure(app.handle(), &error);
+                    return Ok(());
+                }
+            };
+            #[cfg(not(windows))]
+            let restoration = (None::<uuid::Uuid>, false);
             let persistence = tauri::async_runtime::block_on(async {
                 let (database, create) = profile.database()?;
                 let persistence = Persistence::initialize(&database, create).await?;
@@ -864,10 +879,13 @@ pub fn run() -> tauri::Result<()> {
             app.manage(profile);
             native_stage("persistence", persistence_started);
             let state_started = std::time::Instant::now();
-            let state = AppState::new(persistence, &app_data)?;
+            let mut state = AppState::new(persistence, &app_data)?;
+            state.restoration_review = restoration.1;
+            #[cfg(windows)]
+            { state.restore_tasks = restore_tasks; }
             native_stage("services", state_started);
             let proxy_started = std::time::Instant::now();
-            if let Err(e) = tauri::async_runtime::block_on(state.api_capture.recover_proxy()) {
+            if !state.restoration_review && let Err(e) = tauri::async_runtime::block_on(state.api_capture.recover_proxy()) {
                 tracing::error!(code = %e.code, "Capture system proxy recovery failed");
             }
             native_stage("proxy_recovery", proxy_started);
@@ -880,14 +898,22 @@ pub fn run() -> tauri::Result<()> {
                 .knowledge_documents
                 .set_app_handle(app.handle().clone());
             let recovery_started = std::time::Instant::now();
-            tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
+            if !state.restoration_review {
+                tauri::async_runtime::block_on(state.ai_chat.recover_interrupted())?;
+            }
             native_stage("chat_recovery", recovery_started);
             state
                 .terminal_connections
                 .set_dialog_app(app.handle().clone());
             state.mcp_plugins.set_app_handle(app.handle().clone());
-            tauri::async_runtime::block_on(state.ai_chat.resume_agent_tasks(state.ai.clone()))?;
+            if !state.restoration_review {
+                tauri::async_runtime::block_on(state.ai_chat.resume_agent_tasks(state.ai.clone()))?;
+            }
             app.manage(state);
+            #[cfg(windows)]
+            if let Some(id) = restoration.0 {
+                recovery_restore::report_completed(app.handle(), id);
+            }
             native_stage("setup_complete", process_started);
             Ok(())
         })
@@ -904,15 +930,17 @@ pub fn run() -> tauri::Result<()> {
             state
                 .port_processes
                 .start_initial_snapshot(state.tasks.clone());
-            state.managed_databases.start_auto_connect("main".into());
-            state.cloud_documents.start_auto_sync();
-            let app = handle.clone();
-            state
-                .ai_chat
-                .start_scheduler(state.ai.clone(), state.web_search.clone(), move || {
-                    use tauri::Emitter;
-                    let _ = app.emit_to("main", "ai-schedules-changed", ());
-                });
+            if !state.restoration_review {
+                state.managed_databases.start_auto_connect("main".into());
+                state.cloud_documents.start_auto_sync();
+                let app = handle.clone();
+                state
+                    .ai_chat
+                    .start_scheduler(state.ai.clone(), state.web_search.clone(), move || {
+                        use tauri::Emitter;
+                        let _ = app.emit_to("main", "ai-schedules-changed", ());
+                    });
+            }
         }
         #[cfg(windows)]
         {

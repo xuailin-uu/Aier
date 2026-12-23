@@ -17,6 +17,8 @@ const ROOT: &str = "database-recovery";
 const DATABASE: &str = "tools-desktop.sqlite3";
 const MANIFEST: &str = "manifest.json";
 const PROFILE_DEPTH: usize = 8;
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(crate) mod archive_restore;
 // App-owned data. An externally selected library remains a reference.
 const PROFILE_ENTRIES: &[&str] = &[
     "ai-chat-attachments",
@@ -188,8 +190,12 @@ pub(super) fn update_backup_error() -> AppErrorDto {
 
 #[cfg(all(windows, feature = "desktop"))]
 pub(super) fn verify_before_update(root: &Path, id: Uuid) -> AppResult<()> {
-    verify_published_snapshot(&root.join(ROOT).join(format!("pre-update-{id}")), id, Purpose::BeforeUpdate)
-        .map_err(|_| update_backup_error())
+    verify_published_snapshot(
+        &root.join(ROOT).join(format!("pre-update-{id}")),
+        id,
+        Purpose::BeforeUpdate,
+    )
+    .map_err(|_| update_backup_error())
 }
 
 #[cfg(any(all(windows, feature = "desktop"), test))]

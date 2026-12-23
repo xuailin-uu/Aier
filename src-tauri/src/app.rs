@@ -90,9 +90,13 @@ pub struct AppState {
     pub window_close_guard: crate::app_lifecycle::WindowCloseGuard,
     pub ui_performance: crate::modules::ui_performance::UiPerformanceService,
     #[cfg(feature = "desktop")]
+    pub(crate) restoration_review: bool,
+    #[cfg(feature = "desktop")]
     pub(crate) release_checks: crate::release_updates::ReleaseChecks,
     #[cfg(all(windows, feature = "desktop"))]
     pub(crate) recovery_copies: crate::recovery_copies::RecoveryCopies,
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) restore_tasks: Arc<crate::recovery_restore::RestoreTasks>,
     #[cfg(all(windows, feature = "desktop"))]
     pub(crate) prompt_transfers: crate::prompt_transfers::PromptTransfers,
     shutdown_started: AtomicBool,
@@ -259,9 +263,13 @@ impl AppState {
             window_close_guard: crate::app_lifecycle::WindowCloseGuard::default(),
             ui_performance: crate::modules::ui_performance::UiPerformanceService::default(),
             #[cfg(feature = "desktop")]
+            restoration_review: false,
+            #[cfg(feature = "desktop")]
             release_checks: crate::release_updates::ReleaseChecks::default(),
             #[cfg(all(windows, feature = "desktop"))]
             recovery_copies: crate::recovery_copies::RecoveryCopies::default(),
+            #[cfg(all(windows, feature = "desktop"))]
+            restore_tasks: Arc::default(),
             #[cfg(all(windows, feature = "desktop"))]
             prompt_transfers: crate::prompt_transfers::PromptTransfers::default(),
             shutdown_started: AtomicBool::new(false),
@@ -320,6 +328,8 @@ impl AppState {
                 self.release_checks.wait_for_shutdown().await;
                 #[cfg(all(windows, feature = "desktop"))]
                 self.recovery_copies.wait_for_shutdown().await;
+                #[cfg(all(windows, feature = "desktop"))]
+                self.restore_tasks.wait_for_shutdown().await;
                 #[cfg(all(windows, feature = "desktop"))]
                 self.prompt_transfers.wait_for_shutdown().await;
                 self.link_previews.wait_for_shutdown().await;

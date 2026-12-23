@@ -318,6 +318,20 @@ pub fn hide_in_tray<R: Runtime>(
             true,
             None::<&str>,
         )?;
+        let restore_profile = MenuItem::with_id(
+            app,
+            "app-restore-profile",
+            "从备份恢复本地档案",
+            true,
+            None::<&str>,
+        )?;
+        let cancel_restore = MenuItem::with_id(
+            app,
+            "app-cancel-restore",
+            "取消待执行的档案恢复",
+            true,
+            None::<&str>,
+        )?;
         let export_prompts = MenuItem::with_id(
             app,
             "app-export-prompts",
@@ -339,11 +353,23 @@ pub fn hide_in_tray<R: Runtime>(
                 &backup,
                 &cancel_backup,
                 &recover,
+                &restore_profile,
+                &cancel_restore,
                 &export_prompts,
                 &import_prompts,
                 &quit,
             ],
         )?;
+        if app.state::<AppState>().restoration_review {
+            let review = MenuItem::with_id(
+                app,
+                "app-restore-review",
+                "已核对档案，重新启用后台任务",
+                true,
+                None::<&str>,
+            )?;
+            menu.insert(&review, 1)?;
+        }
         if app.state::<AppState>().release_checks.is_enabled() {
             let check =
                 MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
@@ -389,6 +415,9 @@ pub fn hide_in_tray<R: Runtime>(
             "app-schedule-backup" => change_backup_request(app, true),
             "app-cancel-backup" => change_backup_request(app, false),
             "app-recovery-copy" => app.state::<AppState>().recovery_copies.start(app),
+            "app-restore-profile" => app.state::<AppState>().restore_tasks.start(app),
+            "app-cancel-restore" => crate::recovery_restore::cancel_pending(app),
+            "app-restore-review" => crate::recovery_restore::finish_review(app),
             "app-export-prompts" => app
                 .state::<AppState>()
                 .prompt_transfers
