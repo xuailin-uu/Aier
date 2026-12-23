@@ -723,6 +723,7 @@ background
 - Select、DropdownMenu、ContextMenu 等 Portal 浮层统一使用 `--z-popover`，必须高于 `--z-dialog` 与 `--z-dialog-overlay`；禁止让弹窗内的供应商、模型分类或参数类型菜单落到遮罩层下方。
 
 - MarkItDown 的「安装并检查」沿用解析引擎编辑区和现有测试回执。使用命令名时优先采用工具箱目录中的安装，完整路径继续指向用户选定的可执行文件。
+- DuckDuckGo 复用联网搜索的连接测试、启用和默认供应商控件。连接配置没有 API Key 输入项。
 
 ### 7.12 提示词库
 

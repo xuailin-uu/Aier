@@ -5427,7 +5427,7 @@ export type WebSearchProviderConfig = {
 	updatedAt: string,
 };
 
-export type WebSearchProviderKind = "tavily" | "serpApi" | "exa";
+export type WebSearchProviderKind = "tavily" | "serpApi" | "exa" | "duckDuckGo";
 
 export type WebSearchProviderTestResult = {
 	provider: WebSearchProviderKind,

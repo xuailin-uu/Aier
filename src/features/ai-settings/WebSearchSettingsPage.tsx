@@ -38,6 +38,7 @@ import {
   eligibleDefaultProviders,
   parseBoundedInteger,
   providerLabel,
+  providerRequiresApiKey,
   webSearchProviderMetadata,
 } from "./web-search-form";
 
@@ -400,7 +401,9 @@ export function WebSearchSettingsPage() {
             {webSearchProviderMetadata.map((metadata) => {
               const provider = settings.providers.find((item) => item.provider === metadata.provider);
               if (!provider) return null;
-              const canEnable = provider.hasApiKey && provider.testStatus === "success";
+              const requiresApiKey = providerRequiresApiKey(provider.provider);
+              const canTest = !requiresApiKey || provider.hasApiKey;
+              const canEnable = canTest && provider.testStatus === "success";
               const preview = providerPreview?.provider === provider.provider ? providerPreview : null;
               const switchLabelId = `web-search-${provider.provider}-switch-label`;
 
@@ -417,21 +420,21 @@ export function WebSearchSettingsPage() {
                       {
                         label: "测试调用",
                         icon: SearchCheck,
-                        disabled: !provider.hasApiKey,
+                        disabled: !canTest,
                         run: () => void testProvider(provider),
                       },
-                      {
+                      ...(requiresApiKey ? [{
                         label: "清除密钥",
                         icon: Trash2,
                         disabled: !provider.hasApiKey,
                         destructive: true,
                         run: () => setClearing(provider.provider),
-                      },
+                      }] : []),
                     ]}
                   >
                     <div className="web-search-switch-row">
                       <span id={switchLabelId}>
-                        {provider.hasApiKey ? testStatusLabel(provider.testStatus) : "未配置"}
+                        {canTest ? testStatusLabel(provider.testStatus) : "未配置"}
                       </span>
                       <Switch
                         aria-label={metadata.label + " 启用"}
@@ -448,7 +451,9 @@ export function WebSearchSettingsPage() {
                       title={metadata.label}
                       busy={!!busyAction}
                       onClose={closeEditor}
-                      description="测试使用已保存的密钥，会消耗一次搜索额度。"
+                      description={requiresApiKey
+                        ? "测试使用已保存的密钥，会消耗一次搜索额度。"
+                        : "使用 DuckDuckGo 的 HTML 网页搜索。测试通过后可启用并设为默认。"}
                     >
                       <div className="web-search-status-row">
                         <span className={`web-search-status web-search-status--${provider.testStatus}`}>
@@ -456,16 +461,18 @@ export function WebSearchSettingsPage() {
                         </span>
                         <span>{testedAtLabel(provider.lastTestedAt)}</span>
                       </div>
-                      <div className="web-search-field web-search-key-field">
-                        <span>API Key</span>
-                        <SecretField
-                          label="API Key"
-                          saved={provider.hasApiKey ? { type: "search", provider: provider.provider } : undefined}
-                          placeholder={"输入 " + metadata.label + " API Key"}
-                          ref={keyInput}
-                        />
-                        <small>保存后测试成功才能启用。</small>
-                      </div>
+                      {requiresApiKey && (
+                        <div className="web-search-field web-search-key-field">
+                          <span>API Key</span>
+                          <SecretField
+                            label="API Key"
+                            saved={provider.hasApiKey ? { type: "search", provider: provider.provider } : undefined}
+                            placeholder={"输入 " + metadata.label + " API Key"}
+                            ref={keyInput}
+                          />
+                          <small>保存后测试成功才能启用。</small>
+                        </div>
+                      )}
                       {preview && (
                         <div className="web-search-preview" role="status">
                           <strong>统一结果预览</strong>
@@ -475,22 +482,24 @@ export function WebSearchSettingsPage() {
                       )}
                       <div className="dialog-actions web-search-card__actions">
                         <div>
-                          <Button
-                            className="settings-action settings-action--primary"
-                            disabled={busyAction !== null}
-                            onClick={() => void saveProvider(provider)}
-                          >
-                            {busyAction === `update-${provider.provider}` ? (
-                              <LoaderCircle className="is-spinning" size={15} />
-                            ) : (
-                              <Save size={15} aria-hidden="true" />
-                            )}
-                            保存
-                          </Button>
+                          {requiresApiKey && (
+                            <Button
+                              className="settings-action settings-action--primary"
+                              disabled={busyAction !== null}
+                              onClick={() => void saveProvider(provider)}
+                            >
+                              {busyAction === `update-${provider.provider}` ? (
+                                <LoaderCircle className="is-spinning" size={15} />
+                              ) : (
+                                <Save size={15} aria-hidden="true" />
+                              )}
+                              保存
+                            </Button>
+                          )}
                           <Button
                             className="settings-action settings-action--quiet"
-                            disabled={busyAction !== null || !provider.hasApiKey}
-                            title="会消耗一次供应商搜索额度"
+                            disabled={busyAction !== null || !canTest}
+                            {...(requiresApiKey ? { title: "会消耗一次供应商搜索额度" } : {})}
                             onClick={() => void testProvider(provider)}
                           >
                             {busyAction === `test-${provider.provider}` ? (

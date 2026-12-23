@@ -22,10 +22,13 @@ describe("联网搜索设置表单", () => {
       eligibleProvider,
       { ...eligibleProvider, provider: "serpApi", enabled: false },
       { ...eligibleProvider, provider: "exa", testStatus: "failed" },
+      { ...eligibleProvider, provider: "duckDuckGo", hasApiKey: false },
+      { ...eligibleProvider, provider: "duckDuckGo", hasApiKey: false, testStatus: "untested" },
     ];
 
     expect(eligibleDefaultProviders(providers).map(({ provider }) => provider)).toEqual([
       "tavily",
+      "duckDuckGo",
     ]);
   });
 

@@ -21,9 +21,12 @@ use crate::modules::web_search::domain::{
     WebSourceParseStatus,
 };
 
+mod duckduckgo;
+
 const TAVILY_ENDPOINT: &str = "https://api.tavily.com/search";
 const SERPAPI_ENDPOINT: &str = "https://serpapi.com/search.json";
 const EXA_ENDPOINT: &str = "https://api.exa.ai/search";
+const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 const FIRECRAWL_ENDPOINT: &str = "https://api.firecrawl.dev/v2/scrape";
 const PROVIDER_TEST_QUERY: &str = "OpenAI official website";
 const FIRECRAWL_TEST_URL: &str = "https://example.com";
@@ -102,6 +105,7 @@ struct WebSearchEndpoints {
     tavily: String,
     serpapi: String,
     exa: String,
+    duckduckgo: String,
     firecrawl: String,
 }
 
@@ -111,6 +115,7 @@ impl Default for WebSearchEndpoints {
             tavily: TAVILY_ENDPOINT.into(),
             serpapi: SERPAPI_ENDPOINT.into(),
             exa: EXA_ENDPOINT.into(),
+            duckduckgo: DUCKDUCKGO_ENDPOINT.into(),
             firecrawl: FIRECRAWL_ENDPOINT.into(),
         }
     }
@@ -158,8 +163,8 @@ impl WebSearchService {
                 .repository
                 .provider_credentials(provider, false)
                 .await?
-                .api_key
-                .to_string()),
+                .required_api_key()?
+                .to_owned()),
             None => self
                 .repository
                 .firecrawl_credentials(false)
@@ -790,20 +795,41 @@ impl WebSearchService {
             .clone()
             .try_acquire_owned()
             .map_err(search_capacity_error)?;
-        let request = match credentials.provider {
-            WebSearchProviderKind::Tavily => self
-                .client
-                .post(&self.endpoints.tavily)
-                .bearer_auth(credentials.api_key.as_str())
-                .json(&json!({
-                    "query": query,
-                    "search_depth": "basic",
-                    "max_results": result_limit,
-                    "include_answer": false,
-                    "include_raw_content": false,
-                    "include_images": false,
-                    "include_usage": false
-                })),
+        type ParseResults = fn(&Value) -> AppResult<Vec<UnifiedWebSearchResult>>;
+        let (request, parse): (_, ParseResults) = match credentials.provider {
+            WebSearchProviderKind::DuckDuckGo => {
+                let request = self
+                    .client
+                    .post(&self.endpoints.duckduckgo)
+                    .form(&[("q", query)]);
+                let body = request_bytes_with(
+                    request,
+                    timeout,
+                    MAX_SEARCH_RESPONSE_BYTES,
+                    credentials.provider.label(),
+                    self.cancellation.clone(),
+                )
+                .await?;
+                return Ok((
+                    normalize_and_limit(duckduckgo::parse(&body)?, usize::MAX),
+                    None,
+                ));
+            }
+            WebSearchProviderKind::Tavily => (
+                self.client
+                    .post(&self.endpoints.tavily)
+                    .bearer_auth(credentials.required_api_key()?)
+                    .json(&json!({
+                        "query": query,
+                        "search_depth": "basic",
+                        "max_results": result_limit,
+                        "include_answer": false,
+                        "include_raw_content": false,
+                        "include_images": false,
+                        "include_usage": false
+                    })),
+                parse_tavily,
+            ),
             WebSearchProviderKind::SerpApi => {
                 let mut url = Url::parse(&self.endpoints.serpapi).map_err(|_| {
                     AppErrorDto::new("web_search.invalid_endpoint", "SerpApi 接口地址配置无效")
@@ -812,22 +838,25 @@ impl WebSearchService {
                     .append_pair("engine", "google")
                     .append_pair("q", query)
                     .append_pair("num", &usize::from(result_limit).max(10).to_string())
-                    .append_pair("api_key", credentials.api_key.as_str());
+                    .append_pair("api_key", credentials.required_api_key()?);
                 if let Some(offset) = start {
-                    url.query_pairs_mut().append_pair("start", &offset.to_string());
+                    url.query_pairs_mut()
+                        .append_pair("start", &offset.to_string());
                 }
-                self.client.get(url)
+                (self.client.get(url), parse_serpapi)
             }
-            WebSearchProviderKind::Exa => self
-                .client
-                .post(&self.endpoints.exa)
-                .header("x-api-key", credentials.api_key.as_str())
-                .json(&json!({
-                    "query": query,
-                    "type": "auto",
-                    "numResults": result_limit,
-                    "contents": { "highlights": true }
-                })),
+            WebSearchProviderKind::Exa => (
+                self.client
+                    .post(&self.endpoints.exa)
+                    .header("x-api-key", credentials.required_api_key()?)
+                    .json(&json!({
+                        "query": query,
+                        "type": "auto",
+                        "numResults": result_limit,
+                        "contents": { "highlights": true }
+                    })),
+                parse_exa,
+            ),
         };
         let body = self
             .request_json(
@@ -837,11 +866,7 @@ impl WebSearchService {
                 credentials.provider.label(),
             )
             .await?;
-        let parsed = match credentials.provider {
-            WebSearchProviderKind::Tavily => parse_tavily(&body),
-            WebSearchProviderKind::SerpApi => parse_serpapi(&body),
-            WebSearchProviderKind::Exa => parse_exa(&body),
-        }?;
+        let parsed = parse(&body)?;
         let next = (credentials.provider == WebSearchProviderKind::SerpApi)
             .then(|| serpapi_next_offset(&body, start.unwrap_or(0)))
             .flatten();
@@ -1188,6 +1213,19 @@ async fn request_json_with(
     provider_label: &'static str,
     cancellation: CancellationToken,
 ) -> AppResult<Value> {
+    let raw = request_bytes_with(request, timeout, max_bytes, provider_label, cancellation).await?;
+    serde_json::from_slice(&raw).map_err(|_| {
+        AppErrorDto::new("web_search.invalid_response", "联网搜索服务返回了无效 JSON")
+    })
+}
+
+async fn request_bytes_with(
+    request: RequestBuilder,
+    timeout: Duration,
+    max_bytes: usize,
+    provider_label: &'static str,
+    cancellation: CancellationToken,
+) -> AppResult<Vec<u8>> {
     let operation = async move {
         let mut response = request.send().await.map_err(|error| {
             if error.is_timeout() {
@@ -1197,6 +1235,11 @@ async fn request_json_with(
             }
         })?;
         let status = response.status();
+        if provider_label == WebSearchProviderKind::DuckDuckGo.label()
+            && matches!(status, StatusCode::ACCEPTED | StatusCode::FORBIDDEN)
+        {
+            return Err(duckduckgo::access_blocked());
+        }
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
@@ -1221,9 +1264,7 @@ async fn request_json_with(
         if !status.is_success() {
             return Err(provider_status_error(status, provider_label));
         }
-        serde_json::from_slice(&raw).map_err(|_| {
-            AppErrorDto::new("web_search.invalid_response", "联网搜索服务返回了无效 JSON")
-        })
+        Ok(raw)
     };
 
     tokio::select! {
@@ -1713,6 +1754,7 @@ mod tests {
 
     use crate::infrastructure::database::Persistence;
     use crate::infrastructure::protection::TestDataProtector;
+    use crate::modules::web_search::domain::WebSearchApiKeyChange;
 
     #[path = "search_paths_benchmark.rs"]
     mod search_paths_benchmark;
@@ -1736,6 +1778,7 @@ mod tests {
             tavily: endpoint.into(),
             serpapi: endpoint.into(),
             exa: endpoint.into(),
+            duckduckgo: endpoint.into(),
             firecrawl: endpoint.into(),
         };
         (directory, service)
@@ -1907,7 +1950,7 @@ mod tests {
         let (_dir, service) = service_with_endpoint(&endpoint).await;
         let credentials = WebSearchProviderCredentials {
             provider: WebSearchProviderKind::SerpApi,
-            api_key: Zeroizing::new("fixture-api-key".into()),
+            api_key: Some(Zeroizing::new("fixture-api-key".into())),
         };
         let (rows, next) = service.provider_page(&credentials, "fixture query", 4, Duration::from_secs(2), Some(20)).await.unwrap();
         assert_eq!(rows.len(), 1);
@@ -1940,7 +1983,7 @@ mod tests {
             let (_directory, service) = service_with_endpoint(&endpoint).await;
             let credentials = WebSearchProviderCredentials {
                 provider,
-                api_key: Zeroizing::new("test-secret".into()),
+                api_key: Some(Zeroizing::new("test-secret".into())),
             };
             let results = service
                 .search_provider(&credentials, "fixture query", 2, Duration::from_secs(1))
@@ -1979,6 +2022,7 @@ mod tests {
                     );
                     assert!(!lower.contains("authorization:"));
                 }
+                WebSearchProviderKind::DuckDuckGo => unreachable!("tested separately"),
                 WebSearchProviderKind::Exa => {
                     assert!(request.starts_with("POST /api HTTP/1.1"));
                     assert!(lower.contains(&expected_header.to_ascii_lowercase()));
@@ -1986,6 +2030,146 @@ mod tests {
                     assert!(request.contains("\"highlights\":true"));
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn duckduckgo_connects_and_searches_without_a_key() {
+        const FIXTURE: &str = r#"
+          <div class="result web-result result--ad">
+            <a class="result__a" href="https://ads.example.org/">Advertisement</a>
+          </div>
+          <div class="web-result result">
+            <div class="result__body">
+              <h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fdocs%3Fa%3D1%26b%3D2&amp;rut=fixture">
+                Example <b>&amp; docs</b>
+              </a></h2>
+              <a class="result__snippet">A <b>matched</b> description.</a>
+            </div>
+          </div>
+          <div class="web-result">
+            <a class="result__a" href="https://example.net/">Direct result</a>
+          </div>"#;
+        let (endpoint, request) = serve_once("200 OK", FIXTURE, Duration::ZERO).await;
+        let (_directory, mut service) = service_with_endpoint(&endpoint).await;
+        let provider = WebSearchProviderKind::DuckDuckGo;
+        let update = |enabled, api_key_change| UpdateWebSearchProviderRequest {
+            provider,
+            enabled,
+            api_key_change,
+        };
+        let error = service
+            .update_provider(update(true, WebSearchApiKeyChange::Unchanged))
+            .await
+            .expect_err("unverified provider cannot be enabled");
+        assert_eq!(error.code, "web_search.provider_not_verified");
+        let error = service
+            .update_provider(update(
+                false,
+                WebSearchApiKeyChange::Replace {
+                    value: "must-not-send".into(),
+                },
+            ))
+            .await
+            .expect_err("keyless provider cannot store a credential");
+        assert_eq!(error.code, "web_search.api_key_unsupported");
+        let result = service
+            .test_provider(TestWebSearchProviderRequest {
+                provider,
+            })
+            .await
+            .expect("validate the first organic result");
+        assert_eq!(result.sample.title, "Example & docs");
+        assert_eq!(result.sample.url, "https://example.org/docs?a=1&b=2");
+        assert_eq!(result.sample.snippet, "A matched description.");
+        let request = request
+            .await
+            .expect("capture the test call")
+            .to_ascii_lowercase();
+        assert!(request.starts_with("post /api http/1.1"));
+        assert!(request.ends_with("q=openai+official+website"));
+        assert!(!request.contains("authorization:"));
+        assert!(!request.contains("api_key"));
+
+        let settings = service
+            .update_provider(update(true, WebSearchApiKeyChange::Unchanged))
+            .await
+            .expect("enable tested provider");
+        let connection = settings
+            .providers
+            .iter()
+            .find(|it| it.provider == provider)
+            .unwrap();
+        assert!(connection.is_eligible());
+        assert!(!connection.has_api_key);
+        service
+            .update_preferences(UpdateWebSearchPreferencesRequest {
+                default_provider: Some(provider),
+                result_limit: 2,
+                search_timeout_ms: 3_000,
+            })
+            .await
+            .expect("set default");
+
+        let (endpoint, captured) = serve_once("200 OK", FIXTURE, Duration::ZERO).await;
+        service.endpoints.duckduckgo = endpoint;
+        let result = service
+            .search_with_sources("猫 & dogs")
+            .await
+            .expect("search");
+        assert_eq!(result.results.len(), 2);
+        assert_eq!(result.results[1].url, "https://example.net/");
+        assert_eq!(result.sources[0].content, "A matched description.");
+        let request = captured.await.expect("capture query").to_ascii_lowercase();
+        assert!(request.ends_with("q=%e7%8c%ab+%26+dogs"));
+        assert!(!request.contains("authorization:"));
+        assert!(!request.contains("api_key"));
+    }
+
+    #[tokio::test]
+    async fn duckduckgo_distinguishes_blocked_unrecognized_and_empty_pages() {
+        for (status, body, code) in [
+            (
+                "200 OK",
+                r#"<form id="challenge-form"></form>"#,
+                Some("web_search.provider_access_blocked"),
+            ),
+            (
+                "202 Accepted",
+                "",
+                Some("web_search.provider_access_blocked"),
+            ),
+            (
+                "403 Forbidden",
+                "",
+                Some("web_search.provider_access_blocked"),
+            ),
+            (
+                "200 OK",
+                "<html>Unknown page</html>",
+                Some("web_search.invalid_response"),
+            ),
+            (
+                "200 OK",
+                r#"<div class="result web-result result--no-result">No results.</div>"#,
+                None,
+            ),
+        ] {
+            let (endpoint, request) = serve_once(status, body, Duration::ZERO).await;
+            let (_directory, service) = service_with_endpoint(&endpoint).await;
+            let credentials = WebSearchProviderCredentials {
+                provider: WebSearchProviderKind::DuckDuckGo,
+                api_key: None,
+            };
+            let result = service
+                .search_provider(&credentials, "fixture", 1, Duration::from_secs(2))
+                .await;
+            if let Some(code) = code {
+                assert_eq!(result.expect_err("provider failure").code, code);
+            } else {
+                assert!(result.expect("valid page without matches").is_empty());
+            }
+            request.await.expect("server completed");
         }
     }
 

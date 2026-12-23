@@ -24,14 +24,24 @@ export const webSearchProviderMetadata: ReadonlyArray<{
     label: "Exa",
     description: "语义搜索并使用 highlights 生成摘要。",
   },
+  {
+    provider: "duckDuckGo",
+    label: "DuckDuckGo",
+    description: "通过 DuckDuckGo HTML 搜索网页，无需 API Key。",
+  },
 ];
 
 export function providerLabel(provider: WebSearchProviderKind): string {
   return webSearchProviderMetadata.find((item) => item.provider === provider)?.label ?? provider;
 }
 
+export function providerRequiresApiKey(provider: WebSearchProviderKind): boolean {
+  return provider !== "duckDuckGo";
+}
+
 export function isProviderEligible(provider: WebSearchProviderConfig): boolean {
-  return provider.hasApiKey && provider.enabled && provider.testStatus === "success";
+  return (!providerRequiresApiKey(provider.provider) || provider.hasApiKey) &&
+    provider.enabled && provider.testStatus === "success";
 }
 
 export function eligibleDefaultProviders(

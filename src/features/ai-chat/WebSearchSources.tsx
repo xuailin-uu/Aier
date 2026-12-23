@@ -25,6 +25,7 @@ const providerLabels: Record<WebSearchProviderKind, string> = {
   tavily: "Tavily",
   serpApi: "SerpApi",
   exa: "Exa",
+  duckDuckGo: "DuckDuckGo",
 };
 
 function sourceHost(url: string): string {
