@@ -22,17 +22,19 @@ import { commands } from "../../lib/ipc/bindings";
 import { fileCommandData, fileErrorMessage } from "./ipc";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
 import { FileManagerIcon } from "./FileManagerIcon";
+import { WorkbookPreview } from "./WorkbookPreview";
 import { formatFileSize, formatModifiedAt } from "./model";
 
 type EditorStatus = "saved" | "dirty" | "saving" | "error";
 
 type FileTextEditorProps = {
   entry: DirectoryEntry;
+  csv: boolean;
   revealButton: ReactNode;
   onSaved: (entryRef: string, response: SaveTextFileResponse) => void;
 };
 
-export function FileTextEditor({ entry, onSaved, revealButton }: FileTextEditorProps) {
+export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEditorProps) {
   const editorRef = useRef<TextCodeEditorHandle>(null);
   const contentRef = useRef("");
   const savedContentRef = useRef("");
@@ -42,7 +44,8 @@ export function FileTextEditor({ entry, onSaved, revealButton }: FileTextEditorP
   const saveTaskRef = useRef<Promise<void> | null>(null);
   const [discardGeneration, setDiscardGeneration] = useState(0);
   const [status, setStatus] = useState<EditorStatus>("saved");
-  const [preview, setPreview] = useState(() => supportsMarkup(entry.name));
+  const canPreview = csv || supportsMarkup(entry.name);
+  const [preview, setPreview] = useState(canPreview);
   const [searchOpen, setSearchOpen] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
@@ -146,7 +149,7 @@ export function FileTextEditor({ entry, onSaved, revealButton }: FileTextEditorP
           </Glimpse>
         </div>
         <div className="file-text-editor__actions">
-          {supportsMarkup(entry.name) && <MarkupToggle preview={preview} toggle={() => setPreview(!preview)} />}
+          {canPreview && <MarkupToggle preview={preview} toggle={() => setPreview(!preview)} />}
           <button className="icon-button" type="button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={preview || !editorReady || !historyState.canUndo} onClick={() => editorRef.current?.undo()}><Undo2 size={16} /></button>
           <button className="icon-button" type="button" title="重做（Ctrl+Y）" aria-label="重做" disabled={preview || !editorReady || !historyState.canRedo} onClick={() => editorRef.current?.redo()}><Redo2 size={16} /></button>
           <button
@@ -191,8 +194,9 @@ export function FileTextEditor({ entry, onSaved, revealButton }: FileTextEditorP
             />
           </div>
         )}
-        {textQuery.data && preview && <FileMarkupPreview name={entry.name}
-          content={revisionRef.current ? contentRef.current : textQuery.data.content} />}
+        {textQuery.data && preview && (csv
+          ? <WorkbookPreview format="csv" content={revisionRef.current ? contentRef.current : textQuery.data.content} />
+          : <FileMarkupPreview name={entry.name} content={revisionRef.current ? contentRef.current : textQuery.data.content} />)}
         {textQuery.isPending && (
           <div className="file-preview-placeholder" role="status">
             <LoaderCircle className="is-spinning" size={24} />

@@ -1,4 +1,5 @@
 use super::*;
+use crate::contracts::{FileIndexPhase, FileIndexVolumeProgress};
 use std::{collections::BTreeSet, path::PathBuf, sync::atomic::Ordering, thread, time::Duration};
 use toolbox_file_index::{Cursor, Journal, Walk, Watch, volume};
 
@@ -18,9 +19,18 @@ impl FileSearchService {
         if let Some(worker) = handle.as_ref()
             && !worker.is_finished()
         {
-            if rebuild && !self.shared.state.lock().building {
-                self.shared.rebuild.store(true, Ordering::Release);
-                worker.thread().unpark();
+            if rebuild {
+                let mut status = self.shared.state.lock();
+                if !status.building {
+                    self.shared.rebuild.store(true, Ordering::Release);
+                    status.building = true;
+                    status.warning = None;
+                    status.volumes.iter_mut().for_each(|volume| {
+                        volume.phase = FileIndexPhase::Queued;
+                        volume.scanned_directories = 0;
+                    });
+                    worker.thread().unpark();
+                }
             }
             return Ok(());
         }
@@ -97,13 +107,17 @@ struct Disk {
     dirty: bool,
     save_at: Instant,
     retry: Option<Instant>,
-    initial: bool,
-    load: bool,
-    failed: bool,
+    phase: FileIndexPhase,
+    use_snapshot: bool,
+    save_failed: bool,
+    estimate: Option<u64>,
+    scanned: u64,
+    scan_time: Duration,
+    build_started: Instant,
 }
 impl Disk {
     fn enqueue(&mut self, path: PathBuf) {
-        if self.failed || self.pending.contains(&path) {
+        if self.phase == FileIndexPhase::Failed || self.pending.contains(&path) {
             return;
         }
         let charge = 128 + path.as_os_str().len();
@@ -134,14 +148,16 @@ impl Disk {
             if !walk.step(&mut target.write(), stop)? {
                 self.walk = None;
             }
+            if self.phase == FileIndexPhase::Scanning {
+                self.scanned += 1;
+            }
             self.dirty = true;
         }
         Ok(())
     }
 
     fn fail(&mut self, message: &'static str) {
-        self.failed = true;
-        self.initial = false;
+        self.phase = FileIndexPhase::Failed;
         self.retry = None;
         self.staging = None;
         self.watch = None;
@@ -150,6 +166,45 @@ impl Disk {
         self.bytes = 0;
         self.warning = Some(message);
     }
+
+    fn building(&self) -> bool {
+        !matches!(
+            self.phase,
+            FileIndexPhase::Ready | FileIndexPhase::Partial | FileIndexPhase::Failed
+        )
+    }
+
+    fn warning(&self) -> Option<&'static str> {
+        self.warning
+            .or(self.save_failed.then_some("索引快照未保存，请检查存储空间"))
+    }
+
+    fn trace_phase(&self, phase: &'static str, elapsed: Duration, outcome: &'static str) {
+        tracing::info!(
+            target: "file_browser::performance",
+            drive = %self.id,
+            phase,
+            elapsed_ms = elapsed.as_secs_f64() * 1000.,
+            outcome,
+            "file_index_phase"
+        );
+    }
+
+    fn trace_build(&self) {
+        let index = self.index.read();
+        tracing::info!(
+            target: "file_browser::performance",
+            drive = %self.id,
+            outcome = ?self.phase,
+            directories_scanned = self.scanned,
+            indexed = index.len(),
+            skipped = index.missed(),
+            scan_ms = self.scan_time.as_secs_f64() * 1000.,
+            elapsed_ms = self.build_started.elapsed().as_secs_f64() * 1000.,
+            "file_index_build"
+        );
+    }
+
     fn watch(&mut self, cache: &Path) {
         let Some(watch) = &mut self.watch else { return };
         match watch.poll(cache) {
@@ -219,6 +274,7 @@ impl Owner {
                     self.budget,
                 )))
             });
+            let estimate = directory_estimate(&index.read());
             let watch = Watch::new(&root).ok();
             let warning = watch.is_none().then_some("目录监听不可用，等待后台复核");
             let retry = warning.map(|_| Instant::now() + Duration::from_secs(300));
@@ -242,73 +298,175 @@ impl Owner {
                 dirty: false,
                 save_at: Instant::now(),
                 retry,
-                initial: true,
-                load: true,
-                failed: false,
+                phase: FileIndexPhase::Queued,
+                use_snapshot: !force,
+                save_failed: false,
+                estimate,
+                scanned: 0,
+                scan_time: Duration::ZERO,
+                build_started: Instant::now(),
             };
             disk.enqueue(root);
             self.disks.push(disk);
         }
+        self.publish_status();
+    }
+
+    fn set_phase(&mut self, phase: FileIndexPhase) {
+        self.disks[self.next].phase = phase;
+        self.publish_status();
+    }
+
+    fn prepare(&mut self, stop: &dyn Fn() -> bool) {
+        let root = self.disks[self.next].root.clone();
+        let budget = self.budget;
+        let excluded = self.cache.clone();
+        let fresh = || Index::new(root.clone(), excluded.clone(), budget);
+        let journal = Journal::open(&root);
+        if let Err(error) = &journal {
+            tracing::info!(
+                target: "file_browser::performance",
+                drive = %self.disks[self.next].id,
+                os_code = error.raw_os_error(),
+                "file_index_journal_unavailable"
+            );
+        }
+        let journal = journal.ok();
+        let before = journal
+            .as_ref()
+            .and_then(|journal| journal.cursor().ok())
+            .map(|cursor| (cursor.id, cursor.next));
+        let cold = self.disks[self.next].index.read().directory_count() == 0;
+        if self.disks[self.next].use_snapshot && cold {
+            self.set_phase(FileIndexPhase::LoadingSnapshot);
+            let start = Instant::now();
+            let disk = &self.disks[self.next];
+            let loaded = fresh().load(&disk.path, &disk.identity, stop);
+            disk.trace_phase(
+                "load_snapshot",
+                start.elapsed(),
+                if loaded.is_ok() { "ok" } else { "fallback" },
+            );
+            if let Ok(mut cache) = loaded {
+                if let (Some(journal), Some((id, next))) = (&journal, cache.checkpoint) {
+                    self.set_phase(FileIndexPhase::ReplayingJournal);
+                    let start = Instant::now();
+                    let changes = journal.replay(Cursor { id, next }, stop);
+                    let disk = &mut self.disks[self.next];
+                    disk.trace_phase(
+                        "replay_journal",
+                        start.elapsed(),
+                        if changes.is_ok() { "ok" } else { "fallback" },
+                    );
+                    if let Ok(changes) = changes {
+                        disk.pending.clear();
+                        disk.bytes = 0;
+                        for dir in changes {
+                            if !dir.starts_with(&excluded) {
+                                disk.enqueue(dir);
+                            }
+                        }
+                        cache.checkpoint = before;
+                        disk.dirty = true;
+                        *disk.index.write() = cache;
+                        self.set_phase(FileIndexPhase::Scanning);
+                        return;
+                    }
+                }
+                let disk = &mut self.disks[self.next];
+                disk.estimate = directory_estimate(&cache);
+                *disk.index.write() = cache;
+            }
+        }
+        if self.disks[self.next].index.read().directory_count() == 0
+            && let Some(journal) = journal
+            && !stop()
+        {
+            self.set_phase(FileIndexPhase::EnumeratingMft);
+            let start = Instant::now();
+            let result = journal.enumerate(fresh(), stop);
+            let disk = &mut self.disks[self.next];
+            disk.trace_phase(
+                "enumerate_mft",
+                start.elapsed(),
+                if result.is_ok() { "ok" } else { "fallback" },
+            );
+            if let Ok(mut table) = result {
+                // A single name per MFT record cannot represent all hard links.
+                table.checkpoint = None;
+                disk.estimate = disk.estimate.or_else(|| directory_estimate(&table));
+                *disk.index.write() = table;
+            }
+        }
+        let disk = &mut self.disks[self.next];
+        if disk.index.read().directory_count() != 0 {
+            let mut staging = fresh();
+            staging.checkpoint = before;
+            disk.staging = Some(Arc::new(RwLock::new(staging)));
+        } else {
+            disk.index.write().checkpoint = before;
+        }
+        self.set_phase(FileIndexPhase::Scanning);
+    }
+
+    fn finish(&mut self, stop: &dyn Fn() -> bool) {
+        let disk = &mut self.disks[self.next];
+        let building = disk.building();
+        if let Some(index) = disk.staging.take() {
+            disk.index = index;
+            self.shared
+                .volumes
+                .write()
+                .insert(disk.id.clone(), (disk.serial, disk.index.clone()));
+        }
+        if disk.dirty && Instant::now() >= disk.save_at {
+            if building {
+                self.set_phase(FileIndexPhase::Saving);
+            }
+            let disk = &mut self.disks[self.next];
+            if disk.watch.is_none() {
+                disk.index.write().checkpoint = None;
+            }
+            let start = Instant::now();
+            let result = disk.index.read().save(&disk.path, &disk.identity, stop);
+            disk.save_failed = result.is_err();
+            if !disk.save_failed {
+                disk.dirty = false;
+            }
+            disk.save_at = Instant::now() + CHECKPOINT;
+            disk.trace_phase(
+                "save_snapshot",
+                start.elapsed(),
+                if disk.save_failed { "failed" } else { "ok" },
+            );
+        }
+        let disk = &mut self.disks[self.next];
+        if !stop() {
+            disk.phase = if disk.warning().is_some() || disk.index.read().missed() > 0 {
+                FileIndexPhase::Partial
+            } else {
+                FileIndexPhase::Ready
+            };
+            if building {
+                disk.trace_build();
+            }
+        }
     }
 
     fn step(&mut self) -> bool {
-        let stop = || self.shared.stop.is_cancelled();
+        let cancellation = self.shared.stop.clone();
+        let stop = || cancellation.is_cancelled();
         for disk in &mut self.disks {
             disk.watch(&self.cache);
         }
         if !self.disks.is_empty() {
             // Time-slice drives so a large C: cannot starve the other volumes.
             self.next = (self.next + 1) % self.disks.len();
-            let disk = &mut self.disks[self.next];
-            if disk.load {
-                disk.load = false;
-                let root = disk.root.clone();
-                let fresh = || Index::new(root.clone(), self.cache.clone(), self.budget);
-                let journal = Journal::open(&root).ok();
-                let before = journal
-                    .as_ref()
-                    .and_then(|j| j.cursor().ok())
-                    .map(|c| (c.id, c.next));
-                let mut resumed = false;
-                let cold = disk.index.read().is_empty();
-                if cold && let Ok(mut cache) = fresh().load(&disk.path, &disk.identity, &stop) {
-                    // Watching starts before loading. A saved cursor is trusted
-                    // only when the same journal still covers the entire gap.
-                    if let (Some(j), Some((id, next))) = (&journal, cache.checkpoint)
-                        && let Ok(changes) = j.replay(Cursor { id, next }, &stop)
-                    {
-                        disk.pending.clear();
-                        disk.bytes = 0;
-                        for dir in changes {
-                            if !dir.starts_with(&self.cache) {
-                                disk.enqueue(dir);
-                            }
-                        }
-                        cache.checkpoint = before;
-                        disk.dirty = true;
-                        resumed = true;
-                    }
-                    *disk.index.write() = cache;
-                }
-                if !resumed {
-                    let mut next = fresh();
-                    next.checkpoint = before;
-                    if cold
-                        && let Some(j) = journal
-                        && let Ok(mut table) = j.enumerate(fresh(), &stop)
-                    {
-                        // MFT enumeration reports a single name per record. Show
-                        // it early, then reconcile the directory view for hard links.
-                        table.checkpoint = None;
-                        *disk.index.write() = table;
-                    }
-                    if !disk.index.read().is_empty() {
-                        disk.staging = Some(Arc::new(RwLock::new(next)));
-                    } else {
-                        disk.index.write().checkpoint = before;
-                    }
-                }
+            if self.disks[self.next].phase == FileIndexPhase::Queued {
+                self.prepare(&stop);
             }
+            let disk = &mut self.disks[self.next];
+            let scanning = disk.phase == FileIndexPhase::Scanning;
             let tick = Instant::now();
             while !stop() && tick.elapsed() < Duration::from_millis(35) && disk.busy() {
                 match disk.refresh_next(&stop) {
@@ -320,49 +478,57 @@ impl Owner {
                     Err(_) => break,
                 }
             }
-            disk.watch(&self.cache);
-            if !stop() && !disk.busy() && !disk.failed {
-                if let Some(index) = disk.staging.take() {
-                    disk.index = index;
-                    self.shared
-                        .volumes
-                        .write()
-                        .insert(disk.id.clone(), (disk.serial, disk.index.clone()));
-                }
-                disk.initial = false;
-                if disk.dirty && Instant::now() >= disk.save_at {
-                    if disk.watch.is_none() {
-                        disk.index.write().checkpoint = None;
-                    }
-                    let result = disk.index.read().save(&disk.path, &disk.identity, &stop);
-                    if result.is_ok() {
-                        disk.dirty = false;
-                    } else {
-                        disk.warning = Some("索引快照未保存，请检查存储空间");
-                    }
-                    disk.save_at = Instant::now() + CHECKPOINT;
+            if scanning {
+                disk.scan_time += tick.elapsed();
+                if disk.phase == FileIndexPhase::Failed {
+                    disk.trace_build();
                 }
             }
+            disk.watch(&self.cache);
+            if !stop() && !disk.busy() && disk.phase != FileIndexPhase::Failed {
+                self.finish(&stop);
+            }
         }
+        self.publish_status();
+        self.disks.iter().any(|d| d.busy() || d.building())
+    }
+
+    fn publish_status(&self) {
         let mut status = FileIndexStatus::default();
         for disk in &self.disks {
             let index = disk.index.read();
             status.indexed += index.len() as u64;
             status.skipped += index.missed() as u64;
-            status.building |= disk.initial;
-            if let Some(warning) = disk.warning {
-                status.warning = Some(format!("{}: {warning}", disk.id));
+            status.building |= disk.building();
+            status.volumes.push(FileIndexVolumeProgress {
+                drive_id: disk.id.clone(),
+                phase: disk.phase,
+                scanned_directories: disk.scanned,
+                estimated_directories: disk.estimate,
+            });
+            if let Some(warning) = disk.warning() {
+                let text = status.warning.get_or_insert_with(String::new);
+                if !text.is_empty() {
+                    text.push_str("；");
+                }
+                text.push_str(&format!("{}: {warning}", disk.id));
             }
         }
         if self.disks.is_empty() {
             status.warning = Some("未找到可访问的本机磁盘".into());
         }
         let mut state = self.shared.state.lock();
+        if self.shared.rebuild.load(Ordering::Acquire) {
+            return;
+        }
         status.revision = state.revision
             + u64::from(state.building != status.building || state.warning != status.warning);
         *state = status;
-        self.disks.iter().any(|d| d.busy() || d.load)
     }
+}
+
+fn directory_estimate(index: &Index) -> Option<u64> {
+    (index.directory_count() != 0 && index.missed() == 0).then_some(index.directory_count() as u64)
 }
 
 #[cfg(test)]
@@ -402,18 +568,42 @@ fn staged_rebuild_watch_and_detach() {
         }
     };
     owner.reconcile(drives(), false);
+    assert!(shared.state.lock().building);
+    assert_eq!(shared.state.lock().volumes[0].phase, FileIndexPhase::Queued);
     settle(&mut owner, 1);
     assert!(owner.disks[0].path.is_file());
+    assert_eq!(shared.state.lock().volumes[0].phase, FileIndexPhase::Ready);
+    assert_eq!(shared.state.lock().volumes[0].scanned_directories, 1);
     std::fs::write(root.join("two.md"), "second").unwrap();
     settle(&mut owner, 2);
     owner.reconcile(drives(), true);
     assert_eq!(shared.volumes.read()["D"].1.read().len(), 2);
+    assert_eq!(
+        shared.state.lock().volumes[0].estimated_directories,
+        Some(1)
+    );
     settle(&mut owner, 2);
     owner.reconcile(vec![], false);
     assert!(shared.volumes.read().is_empty());
     owner.reconcile(drives(), false);
     settle(&mut owner, 2);
     assert!(!shared.state.lock().building);
+
+    owner.reconcile(drives(), true);
+    let blocked = dir.path().join("blocked.idx");
+    std::fs::create_dir(&blocked).unwrap();
+    owner.disks[0].path = blocked;
+    settle(&mut owner, 2);
+    let status = shared.state.lock();
+    assert!(!status.building);
+    assert_eq!(status.volumes[0].phase, FileIndexPhase::Partial);
+    assert!(
+        status
+            .warning
+            .as_deref()
+            .unwrap()
+            .contains("索引快照未保存")
+    );
 }
 
 #[cfg(test)]
@@ -450,7 +640,7 @@ fn wide_rebuild_keeps_siblings_out_of_queue_and_drains_changes_before_publish() 
         false,
     );
     let disk = &mut owner.disks[0];
-    disk.load = false;
+    disk.phase = FileIndexPhase::Scanning;
     disk.staging = Some(Arc::new(RwLock::new(Index::new(
         root.clone(),
         cache.clone(),
@@ -480,7 +670,7 @@ fn wide_rebuild_keeps_siblings_out_of_queue_and_drains_changes_before_publish() 
         assert!(!path.exists());
     }
     assert_eq!(owner.disks[0].bytes, 0);
-    assert!(!owner.disks[0].failed);
+    assert!(owner.disks[0].phase != FileIndexPhase::Failed);
     assert!(!shared.state.lock().building);
     let restored = Index::new(root, cache, INDEX_BYTES)
         .load(&path, &identity, &|| false)
@@ -501,7 +691,7 @@ fn wide_rebuild_keeps_siblings_out_of_queue_and_drains_changes_before_publish() 
     disk.walk = Some(Walk::new(disk.root.clone()));
     disk.bytes = QUEUE_BYTES;
     disk.enqueue(disk.root.clone());
-    assert!(disk.walk.is_some() && !disk.failed);
+    assert!(disk.walk.is_some() && disk.phase != FileIndexPhase::Failed);
     assert!(disk.watch.is_none() && disk.retry.is_some());
     assert!(disk.warning.is_some());
     assert!(disk.pending.is_empty());

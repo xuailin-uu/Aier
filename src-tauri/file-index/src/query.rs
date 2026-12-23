@@ -30,7 +30,7 @@ impl Query {
         extensions: Option<&str>,
     ) -> Result<Self, &'static str> {
         let text = text.trim();
-        if text.is_empty() || text.contains('\0') {
+        if (text.is_empty() && extensions.is_none()) || text.contains('\0') {
             return Err("搜索词无效");
         }
         let mut q = Self {
@@ -91,7 +91,11 @@ impl Query {
             if quoted {
                 return Err("搜索词引号未闭合");
             }
-            if q.words.is_empty() && q.directory.is_none() && q.extensions.is_empty() {
+            if q.words.is_empty()
+                && q.directory.is_none()
+                && q.extensions.is_empty()
+                && extensions.is_none()
+            {
                 return Err("请输入搜索词");
             }
         }
@@ -188,5 +192,31 @@ impl Query {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_files_by_extension_without_a_name_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("folder.csv")).unwrap();
+        for name in ["report.CSV", "readme.txt"] {
+            fs::write(root.join(name), b"fixture").unwrap();
+        }
+        let mut index = Index::new(root.into(), root.join(".cache"), 1024 * 1024);
+        let mut walk = Walk::new(root.into());
+        while walk.step(&mut index, &|| false).unwrap() {}
+        let mut page = Page::default();
+        Query::parse("", false, false, Some("csv"))
+            .unwrap()
+            .append(&index, 0, 10, &mut page, &|| false)
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.hits[0].path, root.join("report.CSV"));
+        assert!(Query::parse("", false, false, None).is_err());
     }
 }

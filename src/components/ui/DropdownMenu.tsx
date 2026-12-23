@@ -94,20 +94,29 @@ export function DropdownMenuRadioGroup(
 export function DropdownMenuRadioItem({
   className,
   children,
+  indicator = "dot",
   ...props
-}: ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
+}: ComponentProps<typeof DropdownMenuPrimitive.RadioItem> & {
+  indicator?: "dot" | "check";
+}) {
+  const check = indicator === "check";
   return (
     <DropdownMenuPrimitive.RadioItem
       className={cn(
-        "relative flex cursor-default select-none items-center gap-2 rounded-sm py-1.5 pr-2 pl-8 text-sm outline-hidden hover:bg-menu-item-hover-background hover:text-menu-item-hover-foreground focus:bg-menu-item-hover-background focus:text-menu-item-hover-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)]",
+        "relative flex cursor-default select-none items-center gap-2 rounded-sm py-1.5 text-sm outline-hidden hover:bg-menu-item-hover-background hover:text-menu-item-hover-foreground focus:bg-menu-item-hover-background focus:text-menu-item-hover-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-[var(--control-disabled-opacity)]",
+        check ? "pr-8 pl-2" : "pr-2 pl-8",
         className,
       )}
       data-slot="dropdown-menu-radio-item"
       {...props}
     >
-      <span className="pointer-events-none absolute left-2 flex size-3.5 items-center justify-center" aria-hidden="true">
+      <span
+        data-slot="menu-item-indicator"
+        className={cn("pointer-events-none absolute flex size-3.5 items-center justify-center", check ? "right-2" : "left-2")}
+        aria-hidden="true"
+      >
         <DropdownMenuPrimitive.ItemIndicator>
-          <Circle className="size-2 fill-current" />
+          {check ? <Check className="size-4" /> : <Circle className="size-2 fill-current" />}
         </DropdownMenuPrimitive.ItemIndicator>
       </span>
       {children}

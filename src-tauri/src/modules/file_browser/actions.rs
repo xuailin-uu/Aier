@@ -362,7 +362,7 @@ fn find(
 ) -> AppResult<FileSearchResponse> {
     let started = Instant::now();
     let term = request.query.trim();
-    if term.is_empty()
+    if (term.is_empty() && request.file_type.is_none())
         || term.len() > 1024
         || !(1..=256).contains(&request.limit)
         || request.offset >= 10240
@@ -468,6 +468,38 @@ mod tests {
             assert_eq!(extract(&path, None, &scope, &op).unwrap_err().code, code);
             assert_eq!(fs::read(&output).unwrap(), b"keep");
         }
+    }
+
+    #[test]
+    fn folder_search_accepts_a_file_type_without_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fs::write(root.join("数据.CSV"), b"test").unwrap();
+        fs::write(root.join("image.png"), b"test").unwrap();
+        fs::create_dir(root.join("folder.csv")).unwrap();
+        let scope = DirectoryScopeState {
+            session_id: "file-manager:test".into(),
+            root: root.clone(),
+            recovery_base: root.clone(),
+            provider: FileProviderKind::Windows,
+            cancellation: CancellationToken::new(),
+        };
+        let op = Operation {
+            cancel: CancellationToken::new(),
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        let request = FileSearchRequest {
+            query: String::new(),
+            drive_ids: vec![],
+            regex: false,
+            match_case: false,
+            file_type: Some(FileSearchType::Document),
+            limit: 10,
+            offset: 0,
+        };
+        let results = find(&root, &scope, &op, &CancellationToken::new(), request).unwrap();
+        assert_eq!(results.total_count, 1);
+        assert_eq!(results.items[0].name, "数据.CSV");
     }
 
     #[test]

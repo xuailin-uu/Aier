@@ -21,6 +21,21 @@ describe("workbook preview", () => {
       ["42", "0"],
     ]);
   });
+  it("previews CSV as literal cells with escaped delimiters and embedded newlines", () => {
+    const [sheet] = workbookPreview('<script>,编号,描述\r\n=1+1,001,"逗号,引号""\r\n下一行"', "csv");
+    expect(sheet?.rows).toEqual([
+      ["<script>", "编号", "描述"],
+      ["=1+1", "001", '逗号,引号"\r\n下一行'],
+    ]);
+    expect(sheet?.truncated).toBe(false);
+  });
+
+  it("marks CSV previews that exceed the shared table display budget", () => {
+    const [sheet] = workbookPreview("001,记录\n".repeat(101), "csv");
+    expect(sheet?.rows).toHaveLength(100);
+    expect(sheet?.truncated).toBe(true);
+  });
+
   it("bounds rows and cells without expanding a sparse sheet", () => {
     const book = utils.book_new();
     utils.book_append_sheet(book, utils.aoa_to_sheet(Array.from({ length: 110 }, () => ["a".repeat(600)])), "large");

@@ -2895,12 +2895,22 @@ export type FileDrive = {
 
 export type FileEntryAction = { action: "extract"; chooseDirectory: boolean } | { action: "archive"; format: FileArchiveFormat } | { action: "openTerminal"; shell: ShellKind } | { action: "deletePermanently"; confirmed: boolean; displayPath: string; isDirectory: boolean };
 
+export type FileIndexPhase = "queued" | "loadingSnapshot" | "replayingJournal" | "enumeratingMft" | "scanning" | "saving" | "ready" | "partial" | "failed";
+
 export type FileIndexStatus = {
 	building: boolean,
 	indexed: number,
 	skipped: number,
 	revision: number,
 	warning: string | null,
+	volumes: FileIndexVolumeProgress[],
+};
+
+export type FileIndexVolumeProgress = {
+	driveId: string,
+	phase: FileIndexPhase,
+	scannedDirectories: number,
+	estimatedDirectories: number | null,
 };
 
 export type FileItemDetails = {

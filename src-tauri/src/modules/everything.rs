@@ -602,12 +602,16 @@ fn scoped_query(query: &str, drive_ids: &[String]) -> String {
         .map(|id| format!("{}:", id.to_ascii_uppercase()))
         .collect::<Vec<_>>()
         .join("|");
+    if query.trim().is_empty() {
+        return format!("<{drives}>");
+    }
     format!("<{drives}> {}", query.trim())
 }
 
 fn with_file_type_filter(query: String, file_type: Option<&FileSearchType>) -> String {
     match file_type {
         None => query,
+        Some(kind) if query.is_empty() => format!("ext:{}", file_extensions(kind)),
         Some(kind) => format!("{query} ext:{}", file_extensions(kind)),
     }
 }
@@ -756,6 +760,16 @@ mod tests {
             "report ext:doc;docx;odt;pdf;rtf;txt;md;xls;xlsx;ods;csv;ppt;pptx;odp"
         );
         assert_eq!(with_file_type_filter("report".to_string(), None), "report");
+        let mut type_only = search_request("");
+        type_only.file_type = Some(FileSearchType::Executable);
+        assert!(validate_search_request(&type_only, &["C".to_string()]).is_ok());
+        assert_eq!(
+            with_file_type_filter(
+                scoped_query("", &["C".to_string()]),
+                type_only.file_type.as_ref()
+            ),
+            "<C:> ext:exe;msi;com;scr;appx;msix"
+        );
     }
 
     #[test]

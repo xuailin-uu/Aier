@@ -52,6 +52,7 @@ import type {
   FileSearchResult,
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
+import { describeFileIndex } from "./file-index-progress";
 import { everythingStatusQueryKey, observeEverythingStatus } from "./everything-status";
 import { DeleteEntryDialog, TextEntryDialog } from "./FileManagerDialogs";
 import { FileViewControls } from "./FileViewControls";
@@ -155,6 +156,8 @@ export function FileManagerPage() {
   const [searchRegex, setSearchRegex] = useState(false);
   const [searchMatchCase, setSearchMatchCase] = useState(false);
   const [searchFileType, setSearchFileType] = useState<FileSearchType | null>(null);
+  const searchLabel = searchDraft.trim() || FILE_TYPE_OPTIONS.find(({ value }) => value === searchFileType)?.label;
+  const searchActive = searchOpen && Boolean(searchLabel);
   const [searchResponse, setSearchResponse] = useState<FileSearchResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -185,6 +188,12 @@ export function FileManagerPage() {
     enabled: local,
     refetchInterval: (query) => query.state.data?.building ? 1200 : 10000,
     retry: false,
+  });
+  const rebuildIndex = useMutation({
+    mutationFn: () => fileCommandData(commands.getFileIndexStatus(true)),
+    onMutate: () => queryClient.cancelQueries({ queryKey: ["native-file-index"] }),
+    onSuccess: (status) => queryClient.setQueryData(["native-file-index"], status),
+    onError: (error) => toast.error(fileErrorMessage(error)),
   });
   const everythingQuery = useQuery({
     enabled: !local,
@@ -261,6 +270,7 @@ export function FileManagerPage() {
     setSearchOpen(false);
     setSearchFolder(null);
     setSearchDraft("");
+    setSearchFileType(null);
     setSearchLoading(false);
     setSearchResponse(null);
     setSearchError(null);
@@ -338,26 +348,28 @@ export function FileManagerPage() {
   const canSearch = !!searchFolder || wslSearch || local || everythingReady;
   const index = indexQuery.data;
   const localRevision = local && !searchFolder && !wslSearch ? index?.revision : undefined;
+  const indexProgress = index ? describeFileIndex(index) : undefined;
   const localLabel = indexQuery.error ? fileErrorMessage(indexQuery.error)
-    : !index ? "正在加载本地索引…"
-    : `本地索引 · ${index.building ? "构建中 · " : ""}${index.indexed.toLocaleString()} 项${index.skipped ? ` · ${index.skipped} 个目录未完整读取` : ""}`;
+    : indexProgress?.label ?? "正在加载本地索引…";
   const searchIndexLabel = everythingReady
     ? `Everything${everythingStatus?.version ? ` ${everythingStatus.version}` : ""} 服务已就绪`
     : (everythingStatus?.message ?? "正在检测 Everything…");
   const statusBarPortals = statusBarTargets ? (
     <>
       {createPortal(
-        <div className="file-everything-status" data-ready={(local ? index && !index.building && !index.warning : everythingReady) ? "true" : undefined}>
+        <div className="file-everything-status" data-ready={(local ? indexProgress?.ready : everythingReady) ? "true" : undefined}>
           {local ? (
             <>
               {index?.building ? <LoaderCircle className="is-spinning" size={13} aria-hidden="true" /> :
-                index?.warning || indexQuery.error ? <CircleAlert size={13} aria-hidden="true" /> :
-                <span className="file-everything-status__dot" aria-hidden="true" />}
-              <span role="status">{localLabel}</span>
+                indexQuery.error || (indexProgress && !indexProgress.ready) ? <CircleAlert size={13} aria-hidden="true" /> :
+                indexProgress?.ready ? <span className="file-everything-status__dot" aria-hidden="true" /> :
+                <LoaderCircle className="is-spinning" size={13} aria-hidden="true" />}
+              <span role="status" title={[localLabel, indexProgress?.detail, index?.warning].filter(Boolean).join("\n")}>
+                {localLabel}
+              </span>
               {index?.warning && <small title={index.warning}>{index.warning}</small>}
-              <button type="button" className="button button--secondary file-status-action" disabled={index?.building}
-                onClick={() => void fileCommandData(commands.getFileIndexStatus(true))
-                  .then(() => indexQuery.refetch()).catch((error) => toast.error(fileErrorMessage(error)))}>
+              <button type="button" className="button button--secondary file-status-action"
+                disabled={index?.building || rebuildIndex.isPending} onClick={() => rebuildIndex.mutate()}>
                 重建索引
               </button>
             </>
@@ -611,8 +623,8 @@ export function FileManagerPage() {
         setSearchError(everythingStatus?.message ?? "Everything 尚未就绪");
         return;
       }
-      if (query.length < 1) {
-        setSearchError("请输入至少 1 个字符");
+      if (!query && !searchFileType) {
+        setSearchError("请输入文件名或选择文件类型");
         return;
       }
       setSearchLoading(true);
@@ -679,7 +691,7 @@ export function FileManagerPage() {
     setSearchResponse(null);
     setSearchLoading(false);
     setSearchError(null);
-    if (!searchDraft.trim()) return;
+    if (!searchActive) return;
     if (!canSearch) {
       setSearchError("Everything 尚未就绪，可选择 WSL 发行版或在文件夹内搜索");
       return;
@@ -696,7 +708,7 @@ export function FileManagerPage() {
       void commands.searchFiles(engine, folderRequest.current, null).catch(() => undefined);
       folderRequest.current = null;
     };
-  }, [canSearch, engine, localRevision, searchDraft, submitSearch, wslSearch]);
+  }, [canSearch, engine, localRevision, searchActive, submitSearch, wslSearch]);
 
   const chooseSearchResult = (result: FileSearchResult) =>
     void openLocation(result.driveId, result.isDirectory ? result.displayPath : result.parentPath);
@@ -723,7 +735,7 @@ export function FileManagerPage() {
         beginSearch();
         return;
       }
-      if (searchDraft.trim() || !target.closest(".file-entry-pane")) return;
+      if (searchActive || !target.closest(".file-entry-pane")) return;
       if (event.ctrlKey && event.key.toLowerCase() === "v" && activeDirectoryRef) {
         event.preventDefault();
         paste(target.closest<HTMLElement>(".file-entry-pane")?.dataset.directoryRef || activeDirectoryRef);
@@ -757,7 +769,7 @@ export function FileManagerPage() {
     activeDirectoryRef,
     pasteInto,
     protect,
-    searchDraft,
+    searchActive,
     selectedEntry,
     selection,
     drives,
@@ -992,9 +1004,9 @@ export function FileManagerPage() {
                             if (nextFileType) setSearchRegex(false);
                           }}
                         >
-                          <DropdownMenuRadioItem value="all">全部类型</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="all" indicator="check">全部类型</DropdownMenuRadioItem>
                           {FILE_TYPE_OPTIONS.map((option) => (
-                            <DropdownMenuRadioItem key={option.value} value={option.value}>
+                            <DropdownMenuRadioItem key={option.value} value={option.value} indicator="check">
                               {option.label}
                             </DropdownMenuRadioItem>
                           ))}
@@ -1006,7 +1018,7 @@ export function FileManagerPage() {
                     className="button button--primary file-search-submit"
                     type="submit"
                     form="file-manager-search-form"
-                    disabled={!canSearch || !searchDraft.trim() || searchLoading}
+                    disabled={!canSearch || !searchActive || searchLoading}
                   >
                     搜索
                   </button>
@@ -1133,13 +1145,13 @@ export function FileManagerPage() {
                   </button>
                 </div>
               )}
-              {searchDraft.trim() && (
+              {searchActive && (
                 <section className="file-entry-pane file-entry-pane--search" aria-label="当前目录文件检索结果">
                   <header className="file-entry-pane__header">
                     <div>
                       <strong>搜索结果</strong>
-                      <span title={searchFolder?.displayPath ?? searchDraft.trim()}>
-                        {searchFolder?.name ?? "文件检索"} · {searchDraft.trim()}
+                      <span title={searchFolder?.displayPath ?? searchLabel}>
+                        {searchFolder?.name ?? "文件检索"} · {searchLabel}
                       </span>
                     </div>
                   </header>
@@ -1162,6 +1174,7 @@ export function FileManagerPage() {
                     }
                     onClear={() => {
                       setSearchDraft("");
+                      setSearchFileType(null);
                       setSearchError(null);
                       setSearchResponse(null);
                       searchInputRef.current?.focus();
@@ -1175,7 +1188,7 @@ export function FileManagerPage() {
                 </section>
               )}
               {/* Search must leave the editor mounted until its unsaved guard approves navigation. */}
-              <div className="fm-view" hidden={!!searchDraft.trim()}>
+              <div className="fm-view" hidden={searchActive}>
                 {section === "recycle" ? (
                   <RecycleBin />
                 ) : section === "directory" ? (

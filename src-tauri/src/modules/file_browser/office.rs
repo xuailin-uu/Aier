@@ -46,9 +46,10 @@ pub(super) fn preview(
     file: impl Read + std::io::Seek,
     ext: &str,
     size: u64,
+    file_limit: u64,
 ) -> AppResult<FilePreview> {
-    if size > MAX_BINARY_PREVIEW_BYTES {
-        return Err(too_large());
+    if size > file_limit {
+        return Err(preview_too_large(file_limit));
     }
     let mut zip = ZipArchive::new(file).map_err(|_| invalid())?;
     if zip.len() > 4096 {
@@ -211,6 +212,7 @@ mod tests {
                 fs::File::open(&path).unwrap(),
                 ext,
                 fs::metadata(&path).unwrap().len(),
+                MAX_BINARY_PREVIEW_BYTES,
             )
             .unwrap();
             assert_eq!(
@@ -225,7 +227,8 @@ mod tests {
                 preview(
                     fs::File::open(&path).unwrap(),
                     ext,
-                    MAX_BINARY_PREVIEW_BYTES + 1
+                    MAX_BINARY_PREVIEW_BYTES + 1,
+                    MAX_BINARY_PREVIEW_BYTES,
                 )
                 .is_err()
             );

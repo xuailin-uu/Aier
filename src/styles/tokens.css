@@ -48,6 +48,7 @@
   --link-preview-header-height: 3.375rem;
   --link-preview-cover-height: 15rem;
   --file-preview-meta-gap: var(--space-1);
+  --file-image-zoom-control-width: calc(var(--control-height-sm) * 2);
   --file-breadcrumb-inset: 3px;
   --file-selection-fill: color-mix(in srgb, var(--primary) 12%, transparent);
   --file-selection-border: var(--primary);
