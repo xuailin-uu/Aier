@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skip-release-update"
+description = "Enables the skip_release_update command without any pre-configured scope."
+commands.allow = ["skip_release_update"]
+
+[[permission]]
+identifier = "deny-skip-release-update"
+description = "Denies the skip_release_update command without any pre-configured scope."
+commands.deny = ["skip_release_update"]

@@ -67,7 +67,7 @@ async fn authorize_session<F: std::future::Future<Output = AppResult<()>>>(
             oauth_error("discovery_failed", "无法读取 MCP 授权信息")
         })?;
     let mut request = AuthorizationRequest::new(&redirect_uri)
-        .with_client_name("Developer Toolbox")
+        .with_client_name("Aier")
         .with_application_type("native");
     if let Some(header) = challenge {
         request = request.with_challenge(header);
@@ -149,12 +149,12 @@ async fn authorize_session<F: std::future::Future<Output = AppResult<()>>>(
     let (status, body) = if authorization.is_ok() {
         (
             "HTTP/1.1 200 OK",
-            "<!doctype html><meta charset=\"utf-8\"><title>授权完成</title><p>授权已完成，可以关闭此窗口并返回 Developer Toolbox。</p>",
+            "<!doctype html><meta charset=\"utf-8\"><title>授权完成</title><p>授权已完成，可以关闭此窗口并返回 Aier。</p>",
         )
     } else {
         (
             "HTTP/1.1 400 Bad Request",
-            "<!doctype html><meta charset=\"utf-8\"><title>授权失败</title><p>授权未完成，请关闭此窗口并返回 Developer Toolbox 重试。</p>",
+            "<!doctype html><meta charset=\"utf-8\"><title>授权失败</title><p>授权未完成，请关闭此窗口并返回 Aier 重试。</p>",
         )
     };
     let response = format!(

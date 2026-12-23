@@ -55,7 +55,7 @@ pub fn trust(der: &[u8], install: Option<bool>) -> AppResult<bool> {
             if install == Some(false) {
                 // Delete consumes the context, including its failure path.
                 CertDeleteCertificateFromStore(found).map_err(|_| failure())?;
-                tracing::info!("removed current-user Developer Toolbox capture certificate");
+                tracing::info!("removed current-user Aier capture certificate");
                 return Ok(false);
             }
             let _found = Context(found);
@@ -69,7 +69,7 @@ pub fn trust(der: &[u8], install: Option<bool>) -> AppResult<bool> {
                 None,
             )
             .map_err(|_| failure())?;
-            tracing::info!("installed current-user Developer Toolbox capture certificate");
+            tracing::info!("installed current-user Aier capture certificate");
             return Ok(true);
         }
         Ok(exists)

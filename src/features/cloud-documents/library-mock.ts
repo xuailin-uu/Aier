@@ -15,7 +15,7 @@ export function createLibraryMock() {
   let selectedUpload: UploadFixtureEntry[] | null = null;
   const exports: CloudDocument[] = [];
   let cancelExport = false;
-  let syncSettings: CloudSyncSettings = { serverUrl: "https://dav.jianguoyun.com/dav/", account: "", remoteFolder: "DeveloperToolbox", hasPassword: false, autoSyncEnabled: false, autoSyncIntervalMinutes: 30 };
+  let syncSettings: CloudSyncSettings = { serverUrl: "https://dav.jianguoyun.com/dav/", account: "", remoteFolder: "Aier", hasPassword: false, autoSyncEnabled: false, autoSyncIntervalMinutes: 30 };
   let syncCalls = 0;
   const failure = (message: string) => ({ code: "cloud_document.fixture_error", message, requestId: "fixture", retryable: false, field: null });
   const get = (id: string) => { const value = documents.get(id); if (!value) throw failure("文档不存在"); return value; };

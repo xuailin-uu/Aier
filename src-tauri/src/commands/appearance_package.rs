@@ -72,7 +72,7 @@ async fn session<R: Runtime>(
         let callback = move |selected| { let _ = send.send(selected); };
         let dialog = app.dialog().file().add_filter("外观设置数据包", &["json"]);
         if settings.is_some() {
-            dialog.set_title("导出外观设置").set_file_name("DeveloperToolbox-Appearance.json").save_file(callback);
+            dialog.set_title("导出外观设置").set_file_name("Aier-Appearance.json").save_file(callback);
         } else {
             dialog.set_title("选择外观设置数据包").pick_file(callback);
         }

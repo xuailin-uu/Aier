@@ -98,7 +98,7 @@ try {
       $version -cne $frontend.version -or $version -cne $agent.version -or $version -cne $cargoVersion) {
     throw 'Tauri, Cargo, frontend and Agent package versions must match.'
   }
-  if ($base.identifier -cne 'com.toolsdesktop.app' -or $packaging.mainBinaryName -cne 'tools-desktop' -or
+  if ($base.identifier -cne 'com.toolsdesktop.app' -or $base.productName -cne 'Aier' -or $packaging.mainBinaryName -cne 'Aier' -or
       -not $packaging.bundle.active -or @($packaging.bundle.targets).Count -ne 1 -or
       $packaging.bundle.targets[0] -cne 'nsis') {
     throw 'Unexpected Windows release identity or bundle target.'
@@ -132,9 +132,7 @@ try {
   $identifier = $base.identifier
   $releaseOverrides = @{}
   if ($Validation) {
-    $productName = 'DeveloperToolbox Validation'
     $identifier = "$identifier.validation"
-    $releaseOverrides.productName = $productName
     $releaseOverrides.identifier = $identifier
     $mainWindow = @{}
     foreach ($property in $base.app.windows[0].PSObject.Properties) {
@@ -174,7 +172,7 @@ try {
     $configArgument = "--config `"$configPath`""
   }
 
-  $releaseLock = [Threading.Mutex]::new($false, 'Local\DeveloperToolboxReleaseBuild')
+  $releaseLock = [Threading.Mutex]::new($false, 'Local\AierReleaseBuild')
   $ownsReleaseLock = $false
   try {
     try { $ownsReleaseLock = $releaseLock.WaitOne(0) }
@@ -197,7 +195,7 @@ try {
     if ($setup.Length -eq 0 -or $setup.LastWriteTimeUtc -lt $started) {
       throw 'The build returned no fresh NSIS installer for this product and version.'
     }
-    $installerName = if ($OfflineInstaller) { 'DeveloperToolbox-Offline-Setup.exe' } else { 'DeveloperToolbox-Setup.exe' }
+    $installerName = "Aier-$version-Setup.exe"
     $artifacts = @(
       Copy-ReleaseFile (Join-Path $buildOutput $binaryName) $binaryName
       Copy-ReleaseFile $setup.FullName $installerName

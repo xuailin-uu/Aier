@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "开发者工具箱",
+  "productName": "Aier",
   "version": "0.1.0",
   "identifier": "com.toolsdesktop.app",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "开发者工具箱",
+        "title": "Aier",
         "width": 1280,
         "height": 640,
         "minWidth": 960,

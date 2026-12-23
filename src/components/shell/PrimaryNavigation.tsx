@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
@@ -47,9 +47,10 @@ type PrimaryNavigationProps = {
   layout: NavigationLayout;
   resolvedTheme: "light" | "dark";
   onOpenSettings: () => void;
+  updateButton?: ReactNode;
 };
 
-export function PrimaryNavigation({ layout, onOpenSettings, resolvedTheme }: PrimaryNavigationProps) {
+export function PrimaryNavigation({ layout, onOpenSettings, resolvedTheme, updateButton }: PrimaryNavigationProps) {
   return layout === "horizontal" ? (
     <Suspense
       fallback={
@@ -58,14 +59,14 @@ export function PrimaryNavigation({ layout, onOpenSettings, resolvedTheme }: Pri
         </div>
       }
     >
-      <HorizontalNavigation resolvedTheme={resolvedTheme} onOpenSettings={onOpenSettings} />
+      <HorizontalNavigation resolvedTheme={resolvedTheme} onOpenSettings={onOpenSettings} updateButton={updateButton} />
     </Suspense>
   ) : (
-    <VerticalNavigation onOpenSettings={onOpenSettings} />
+    <VerticalNavigation onOpenSettings={onOpenSettings} updateButton={updateButton} />
   );
 }
 
-function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) {
+function VerticalNavigation({ onOpenSettings, updateButton }: { onOpenSettings: () => void; updateButton?: ReactNode }) {
   const location = useLocation();
   const queryClient = useQueryClient();
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
@@ -195,6 +196,7 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
 
         <SidebarFooter>
           <SidebarMenu>
+            {sidebarCollapsed && updateButton && <SidebarMenuItem>{updateButton}</SidebarMenuItem>}
             <SidebarMenuItem className="home-sidebar__settings-item">
               <SidebarMenuButton
                 asChild
@@ -230,6 +232,7 @@ function VerticalNavigation({ onOpenSettings }: { onOpenSettings: () => void }) 
                         <Palette size={16} aria-hidden="true" />
                         <span>主题样式</span>
                       </span>
+                      {updateButton}
                       <ThemeSwitcher />
                     </div>
                     <DropdownMenuSeparator />

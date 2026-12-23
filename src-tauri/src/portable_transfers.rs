@@ -46,8 +46,8 @@ impl Dataset {
 
     fn file_name(self) -> &'static str {
         match self {
-            Self::Prompts => "DeveloperToolbox-Prompts.json",
-            Self::DatabaseConnections => "DeveloperToolbox-DatabaseConnections.json",
+            Self::Prompts => "Aier-Prompts.json",
+            Self::DatabaseConnections => "Aier-DatabaseConnections.json",
         }
     }
 }

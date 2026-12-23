@@ -34,14 +34,13 @@ use crate::{
         database::Persistence,
         desktop_profile::{DesktopProfile, headless_validation_root},
         platform::windows::{
-            creation_time, file_manager::known_folder, installer_product_name,
+            creation_time, file_manager::known_folder, installer_bundle_id, installer_product_name,
             installer_product_version,
         },
     },
 };
 
-const HELPER: &str = "DeveloperToolbox-UpdateHandoff.exe";
-const PACKAGE: &str = "DeveloperToolbox-Setup.exe";
+const HELPER: &str = "Aier-UpdateHandoff.exe";
 const JOBS: &str = "update-jobs";
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 const EXIT_TIMEOUT_MS: u32 = 30_000;
@@ -53,6 +52,7 @@ pub(crate) struct VerifiedInstaller {
     pub path: PathBuf,
     pub version: String,
     pub signature: String,
+    pub _stage: tempfile::TempDir,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -70,6 +70,7 @@ pub(crate) async fn launch(
     profile: PathBuf,
     installer: VerifiedInstaller,
     product: String,
+    registry: String,
     previous_version: String,
     public_key: String,
 ) -> AppResult<()> {
@@ -80,7 +81,14 @@ pub(crate) async fn launch(
     // through the snapshot and release it only when this process exits.
     Persistence::create_stopped_update_backup(&database, id).await?;
     let (dir, job) = tokio::task::spawn_blocking(move || {
-        prepare(&profile, installer, &product, previous_version, &public_key)
+        prepare(
+            &profile,
+            installer,
+            &product,
+            &registry,
+            previous_version,
+            &public_key,
+        )
     })
     .await
     .map_err(|_| handoff_error("update.handoff_prepare"))??;
@@ -138,6 +146,7 @@ fn prepare(
     profile: &Path,
     installer: VerifiedInstaller,
     product: &str,
+    registry: &str,
     previous_version: String,
     public_key: &str,
 ) -> AppResult<(PathBuf, Job)> {
@@ -148,8 +157,10 @@ fn prepare(
     let current = local_path(
         &std::env::current_exe().map_err(|_| handoff_error("update.installation_unknown"))?,
     );
-    require_current_installation(product, &current)?;
-    if !higher(&installer.version, &previous_version) {
+    require_current_installation(registry, &current)?;
+    if super::stable_version(&installer.version).as_deref() != Some(installer.version.as_str())
+        || !higher(&installer.version, &previous_version)
+    {
         return Err(handoff_error("update.installer_version_invalid"));
     }
     fs::create_dir_all(profile.join(JOBS)).map_err(|_| handoff_error("update.handoff_prepare"))?;
@@ -157,11 +168,12 @@ fn prepare(
         .prefix(".preparing-update-")
         .tempdir_in(profile.join(JOBS))
         .map_err(|_| handoff_error("update.handoff_prepare"))?;
-    let staged = stage.path().join(PACKAGE);
+    let staged = stage.path().join(super::setup_name(&installer.version));
     copy_new(&installer.path, &staged)?;
     verify_package(
         &staged,
         product,
+        registry,
         public_key,
         &installer.signature,
         &installer.version,
@@ -215,6 +227,8 @@ pub(crate) fn run(config: &tauri::Config, version: &str) -> i32 {
     };
     if !safe_same_path(&job_dir.join(HELPER), &self_path)
         || job.previous_version != version
+        || super::stable_version(&job.target_version).as_deref()
+            != Some(job.target_version.as_str())
         || !higher(&job.target_version, &job.previous_version)
     {
         return 1;
@@ -226,6 +240,7 @@ pub(crate) fn run(config: &tauri::Config, version: &str) -> i32 {
         &job_dir,
         &job,
         field,
+        install_registry_name(config),
         public_key,
         &mut acknowledged,
     ) {
@@ -243,12 +258,13 @@ fn run_job(
     job_dir: &Path,
     job: &Job,
     product: &str,
+    registry: &str,
     public_key: &str,
     acknowledged: &mut bool,
 ) -> AppResult<()> {
-    let installed = registered_executable(product)?;
+    let installed = registered_executable(registry)?;
     let parent = parent_handle(job, &installed)?;
-    let package = job_dir.join(PACKAGE);
+    let package = job_dir.join(super::setup_name(&job.target_version));
     ensure_safe_path(&package)?;
     // Deny write and delete access to the staged image from verification through CreateProcess.
     let locked_package = OpenOptions::new()
@@ -259,6 +275,7 @@ fn run_job(
     verify_package(
         &package,
         product,
+        registry,
         public_key,
         &job.signature,
         &job.target_version,
@@ -275,7 +292,7 @@ fn run_job(
     }
     let lease = DesktopProfile::open(profile)?;
     Persistence::verify_update_backup(profile, job.id)?;
-    require_current_installation(product, &installed)?;
+    require_current_installation(registry, &installed)?;
     record(job_dir, job, "installer_starting", None)?;
     let mut installer = process::Command::new(&package)
         .args(["/P", "/UPDATE", "/NS"])
@@ -296,7 +313,7 @@ fn run_job(
     if !status.success() {
         return Err(handoff_error("update.installer_failed"));
     }
-    require_current_installation(product, &installed)?;
+    require_current_installation(registry, &installed)?;
     if installer_product_version(&installed).as_deref() != Some(job.target_version.as_str()) {
         return Err(handoff_error("update.installed_version_mismatch"));
     }
@@ -322,6 +339,14 @@ fn configured_profile(config: &tauri::Config) -> AppResult<PathBuf> {
         .ok_or_else(|| handoff_error("storage.profile_path"))
 }
 
+pub(crate) fn install_registry_name(config: &tauri::Config) -> &str {
+    if config.identifier == "com.toolsdesktop.app.validation" {
+        &config.identifier
+    } else {
+        config.product_name.as_deref().unwrap_or("Aier")
+    }
+}
+
 fn registered_executable(product: &str) -> AppResult<PathBuf> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let registry_path = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{product}");
@@ -331,7 +356,7 @@ fn registered_executable(product: &str) -> AppResult<PathBuf> {
     let directory: String = key
         .get_value("InstallLocation")
         .map_err(|_| handoff_error("update.installation_unknown"))?;
-    let installed = PathBuf::from(directory.trim_matches('"')).join("tools-desktop.exe");
+    let installed = PathBuf::from(directory.trim_matches('"')).join("Aier.exe");
     ensure_safe_path(&installed)?;
     if !installed.is_file() {
         return Err(handoff_error("update.installation_unknown"));
@@ -422,6 +447,7 @@ fn parent_handle(job: &Job, installed: &Path) -> AppResult<OwnedProcess> {
 fn verify_package(
     path: &Path,
     product: &str,
+    registry: &str,
     key: &str,
     signature: &str,
     version: &str,
@@ -434,7 +460,22 @@ fn verify_package(
         &CancellationToken::new(),
     )
     .map_err(handoff_error)?;
-    if installer_product_name(path).as_deref() != Some(product) {
+    let identifier = if registry == "com.toolsdesktop.app.validation" {
+        registry
+    } else {
+        "com.toolsdesktop.app"
+    };
+    verify_package_identity(path, product, identifier)
+}
+
+pub(super) fn verify_package_identity(
+    path: &Path,
+    product: &str,
+    identifier: &str,
+) -> AppResult<()> {
+    if installer_product_name(path).as_deref() != Some(product)
+        || installer_bundle_id(path).as_deref() != Some(identifier)
+    {
         return Err(handoff_error("update.installer_product_invalid"));
     }
     Ok(())
@@ -472,10 +513,13 @@ fn higher(target: &str, current: &str) -> bool {
 }
 
 pub(crate) fn handoff_error(code: &str) -> AppErrorDto {
-    AppErrorDto::new(
-        code,
-        "自动安装未能完成。已保留本地数据和更新安装包，可重新打开工具箱查看。",
-    )
+    let message = match code {
+        "update.installer_product_invalid" => "安装包的应用名称或更新通道与当前安装不一致。",
+        "update.installer_unavailable" => "无法读取已验证的安装包，请重新检查更新。",
+        "update.close_request_failed" => "无法请求 Aier 安全退出，请重试。",
+        _ => "自动安装未能完成。已保留本地数据，可重新打开 Aier 查看。",
+    };
+    AppErrorDto::new(code, message)
 }
 
 pub(crate) fn report_cli_failure() {
@@ -483,8 +527,8 @@ pub(crate) fn report_cli_failure() {
     unsafe {
         MessageBoxW(
             None,
-            w!("自动更新未完成。请保留安装包和恢复点，再从开始菜单打开开发者工具箱。"),
-            w!("开发者工具箱更新"),
+            w!("自动更新未完成。请保留安装包和恢复点，再从开始菜单打开Aier。"),
+            w!("Aier更新"),
             MB_OK | MB_ICONERROR,
         );
     }

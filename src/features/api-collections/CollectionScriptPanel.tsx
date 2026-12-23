@@ -11,7 +11,7 @@ const CodeEditor = lazy(async () => ({ default: (await import("./CollectionVaria
 export const collectionPythonTemplate = `def before_request(request):
     # 请求前执行；顺序为集合、各级文件夹、当前接口。
     # 添加参数：request["parameters"].append({"key": "source", "value": "toolbox"})
-    # 添加请求头：request["headers"].append({"name": "X-Client", "value": "DeveloperToolbox"})
+    # 添加请求头：request["headers"].append({"name": "X-Client", "value": "Aier"})
     return request
 `;
 type Props = { definition: CollectionDefinition; owner: string | undefined; onChange: (code: string, enabled: boolean) => void; onSave: () => void; canChange: (definition: CollectionDefinition) => boolean };

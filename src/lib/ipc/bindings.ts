@@ -86,6 +86,11 @@ export const commands = {
 	getCaptureCertificate: () => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("get_capture_certificate")),
 	trustCaptureCertificate: (install: boolean, confirmed: boolean) => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("trust_capture_certificate", { install, confirmed })),
 	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
+	getReleaseUpdateStatus: () => typedError<ReleaseUpdateStatus, AppErrorDto>(__TAURI_INVOKE("get_release_update_status")),
+	checkReleaseUpdate: () => typedError<ReleaseUpdateStatus, AppErrorDto>(__TAURI_INVOKE("check_release_update")),
+	listReleaseHistory: (page: number) => typedError<ReleaseHistory, AppErrorDto>(__TAURI_INVOKE("list_release_history", { page })),
+	skipReleaseUpdate: (version: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("skip_release_update", { version })),
+	installReleaseUpdate: (version: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("install_release_update", { version })),
 	exportAppearance: (settings: PortableAppearance) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_appearance", { settings })),
 	readAppearance: () => typedError<{
 	theme: AppearanceTheme,
@@ -570,6 +575,7 @@ export const commands = {
 export const events = {
 	cloudDocumentsAutoSynced: makeEvent<CloudDocumentsAutoSynced>("cloud-documents-auto-synced"),
 	everythingStatusChanged: makeEvent<EverythingStatusChanged>("everything-status-changed"),
+	releaseUpdateChanged: makeEvent<ReleaseUpdateChanged>("release-update-changed"),
 };
 
 /* Constants */
@@ -4425,6 +4431,28 @@ export type RegenerateAiChatTranslationRequest = {
 	assistantMessageId: string,
 	provider: TranslationProviderKind,
 	targetLanguage: string,
+};
+
+export type ReleaseHistory = {
+	releases: ReleaseNote[],
+	nextPage: number | null,
+};
+
+export type ReleaseNote = {
+	version: string,
+	body: string | null,
+	publishedAt: string | null,
+};
+
+export type ReleaseUpdateChanged = {
+	openPanel: boolean,
+};
+
+export type ReleaseUpdateStatus = {
+	currentVersion: string,
+	enabled: boolean,
+	privateRepository: boolean,
+	available: ReleaseNote | null,
 };
 
 export type RemoteAiModel = {

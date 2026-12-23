@@ -1,0 +1,130 @@
+.release-update-trigger[data-update-available] > svg {
+  color: var(--release-update-available);
+}
+
+.release-update-dialog {
+  width: min(var(--release-update-dialog-width), calc(100vw - var(--space-8)));
+  padding: var(--space-6);
+}
+
+.release-update-dialog .release-update-title {
+  font-size: var(--text-xl);
+}
+
+.release-update-dialog .release-update-description {
+  margin: var(--space-1) 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.release-update-tabs {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.release-update-tabs .button[data-state="active"] {
+  color: var(--foreground);
+  background: var(--split-pane-item-selected);
+}
+
+.release-update-pane {
+  min-height: var(--control-height);
+  max-height: min(var(--release-update-notes-height), 48vh);
+  padding: var(--space-4);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-scrollbar-thumb) transparent;
+}
+
+.release-update-pane:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@supports selector(::-webkit-scrollbar) {
+  .release-update-pane {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .release-update-pane::-webkit-scrollbar {
+    width: var(--ui-scrollbar-size);
+    height: var(--ui-scrollbar-size);
+  }
+  .release-update-pane::-webkit-scrollbar-track,
+  .release-update-pane::-webkit-scrollbar-corner {
+    background: var(--popover);
+  }
+  .release-update-pane::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  .release-update-pane::-webkit-scrollbar-thumb {
+    border: var(--ui-scrollbar-content-gap) solid transparent;
+    border-radius: var(--radius-full);
+    background: var(--ui-scrollbar-thumb);
+    background-clip: padding-box;
+  }
+  .release-update-pane::-webkit-scrollbar-thumb:hover {
+    background-color: var(--ui-scrollbar-thumb-hover);
+  }
+  .release-update-pane::-webkit-scrollbar-thumb:active {
+    background-color: var(--ui-scrollbar-thumb-active);
+  }
+}
+
+.release-update-pane :where(p, ul, ol, pre) {
+  margin: var(--space-2) 0;
+}
+
+.release-update-pane :where(ul, ol) {
+  padding-inline-start: var(--space-6);
+}
+
+.release-update-pane ul {
+  list-style-type: disc;
+}
+
+.release-update-pane ol {
+  list-style-type: decimal;
+}
+
+.release-update-pane :where(h2, h3, h4) {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.release-update-history-entry + .release-update-history-entry {
+  border-top: 1px solid var(--border);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+}
+
+.release-update-history-entry header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.release-update-history-entry time,
+.release-update-muted,
+.release-update-source {
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.release-update-source {
+  align-self: center;
+  margin-inline-end: auto;
+}
+
+.release-update-error {
+  color: var(--destructive);
+}

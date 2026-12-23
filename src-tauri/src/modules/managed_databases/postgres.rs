@@ -46,7 +46,7 @@ pub(super) async fn connect_database(
         .as_ref()
         .clone()
         .database(database)
-        .application_name("DeveloperToolbox metadata")
+        .application_name("Aier metadata")
         .statement_cache_capacity(0)
         .disable_statement_logging();
     tokio::select! {
@@ -273,7 +273,7 @@ impl ManagedDatabaseService {
             .database(config.postgres_database.as_deref().unwrap_or("postgres"))
             .ssl_mode(ssl_mode(config.tls_mode))
             .statement_cache_capacity(0)
-            .application_name("DeveloperToolbox")
+            .application_name("Aier")
             .disable_statement_logging();
         if let Some(certificate) = &config.tls_ca_certificate {
             options = options.ssl_root_cert_from_pem(certificate.as_bytes().to_vec());

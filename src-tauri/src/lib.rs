@@ -81,8 +81,10 @@ use commands::api_collections::{
     stop_api_collection_request, subscribe_api_collection_requests,
 };
 use commands::app_lifecycle::{
-    hide_for_ai_schedules, record_frontend_performance, register_window_close_guard,
-    release_window_close_guard, request_application_close,
+    ReleaseUpdateChanged, check_release_update, get_release_update_status, hide_for_ai_schedules,
+    install_release_update, list_release_history, record_frontend_performance,
+    register_window_close_guard, release_window_close_guard, request_application_close,
+    skip_release_update,
 };
 use commands::appearance_package::{export_appearance, read_appearance};
 use commands::cloud_documents::{
@@ -224,7 +226,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
         )
         .events(collect_events![
             EverythingStatusChanged,
-            CloudDocumentsAutoSynced
+            CloudDocumentsAutoSynced,
+            ReleaseUpdateChanged
         ])
         .commands(collect_commands![
             list_capture_history,
@@ -289,6 +292,11 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_capture_certificate,
             trust_capture_certificate,
             register_window_close_guard::<CommandMetadataRuntime>,
+            get_release_update_status::<CommandMetadataRuntime>,
+            check_release_update::<CommandMetadataRuntime>,
+            list_release_history::<CommandMetadataRuntime>,
+            skip_release_update::<CommandMetadataRuntime>,
+            install_release_update::<CommandMetadataRuntime>,
             export_appearance::<CommandMetadataRuntime>,
             read_appearance::<CommandMetadataRuntime>,
             record_frontend_performance::<CommandMetadataRuntime>,
@@ -712,7 +720,7 @@ fn report_storage_startup_failure<R: tauri::Runtime>(
             "{}\n\n错误码 {}\n请求编号 {}",
             error.message, error.code, error.request_id
         ))
-        .title("开发者工具箱无法打开本地数据")
+        .title("Aier无法打开本地数据")
         .kind(MessageDialogKind::Error);
     #[cfg(windows)]
     {

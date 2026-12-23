@@ -5,6 +5,9 @@
   --titlebar-navigation-width-font-size: calc(var(--text-base) + 1px);
   --titlebar-icon-size: var(--space-4);
   --titlebar-icon-stroke-width: 1.5;
+  --release-update-available: var(--success);
+  --release-update-dialog-width: 45rem;
+  --release-update-notes-height: 22rem;
   --titlebar-tool-width: var(--space-6);
   --titlebar-navigation-padding: var(--space-2);
   --titlebar-navigation-gap: 6px;

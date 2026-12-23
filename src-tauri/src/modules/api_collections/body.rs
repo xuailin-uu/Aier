@@ -201,7 +201,7 @@ impl CollectionDefaultHeaderKind {
     }
     fn initial(self) -> Option<String> {
         match self {
-            Self::UserAgent => Some(format!("DeveloperToolbox/{}", env!("CARGO_PKG_VERSION"))),
+            Self::UserAgent => Some(format!("Aier/{}", env!("CARGO_PKG_VERSION"))),
             Self::Connection => Some("keep-alive".into()),
             Self::Accept => Some("*/*".into()),
             Self::AcceptEncoding => Some("gzip, deflate, br".into()),

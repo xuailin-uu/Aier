@@ -64,6 +64,11 @@ pub(crate) fn installer_product_name(path: &std::path::Path) -> Option<String> {
     version_string(path, "ProductName")
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn installer_bundle_id(path: &std::path::Path) -> Option<String> {
+    version_string(path, "InternalName")
+}
+
 fn version_string(path: &std::path::Path, field: &str) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();

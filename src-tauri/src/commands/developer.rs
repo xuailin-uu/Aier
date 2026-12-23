@@ -98,7 +98,7 @@ pub async fn developer_log_export<R: Runtime>(
             app.dialog()
                 .file()
                 .set_title("导出运行日志")
-                .set_file_name("DeveloperToolbox-Diagnostics.json")
+                .set_file_name("Aier-Diagnostics.json")
                 .add_filter("诊断日志", &["json"])
                 .save_file(move |selected| {
                     let _ = send.send(selected);

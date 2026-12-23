@@ -114,7 +114,7 @@ impl McpMarketHttp {
     pub async fn register(&self, cancellation: &CancellationToken) -> AppResult<MarketCredentials> {
         let url = self.api_url(&["v1", "clients", "register"])?;
         let request = RegistrationRequest {
-            client_name: "Developer Toolbox MCP Market",
+            client_name: "Aier MCP Market",
             client_type: "cli",
             description: "MCP service discovery for the local developer toolbox",
             device_id: stable_device_id(),

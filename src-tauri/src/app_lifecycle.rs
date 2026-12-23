@@ -147,33 +147,23 @@ pub fn request_close<R: Runtime>(
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) -> AppResult<()> {
     let state = app.state::<AppState>();
     let guard = &state.window_close_guard;
-    let Some(id) = state.release_checks.prepared_id() else {
-        app.dialog()
-            .message("请先检查更新并下载经过校验的安装包。")
-            .title("开发者工具箱更新")
-            .show(|_| {});
-        return;
-    };
+    let id = state.release_checks.prepared_id().ok_or_else(|| {
+        crate::release_updates::handoff::handoff_error("update.installer_unavailable")
+    })?;
+    if !state.tasks.active_counts().is_empty() {
+        return Err(update_tasks_active());
+    }
     restore(app);
-    let Some(main) = app
-        .get_webview_window("main")
+    let main = app.get_webview_window("main")
         .filter(|_| guard.is_registered())
-    else {
-        app.dialog()
-            .message("主窗口还在准备退出保护。窗口就绪后可从托盘选择安装已验证的更新。")
-            .title("开发者工具箱更新")
-            .kind(MessageDialogKind::Warning)
-            .show(|_| {});
-        return;
-    };
+        .ok_or_else(|| AppErrorDto::new("update.close_guard_unavailable", "主窗口还在准备退出保护，请稍后重试。").retryable())?;
     {
         let mut intent = guard.update_exit.lock();
-        if intent.is_some() {
-            return;
+        if intent.as_ref().is_some_and(|(_, time)| time.elapsed() <= std::time::Duration::from_secs(5)) {
+            return Err(AppErrorDto::new("update.busy", "正在等待主窗口退出").retryable());
         }
         *intent = Some((id, std::time::Instant::now()));
         guard.exit.store(true, std::sync::atomic::Ordering::Release);
@@ -181,12 +171,14 @@ pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) {
     if main.close().is_err() {
         guard.update_exit.lock().take();
         guard.consume_exit();
-        app.dialog()
-            .message("无法请求主窗口安全退出，请重试。")
-            .title("开发者工具箱更新")
-            .kind(MessageDialogKind::Warning)
-            .show(|_| {});
+        return Err(crate::release_updates::handoff::handoff_error("update.close_request_failed"));
     }
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn update_tasks_active() -> AppErrorDto {
+    AppErrorDto::new("update.tasks_active", "请先完成或停止正在执行的任务，再安装更新。").retryable()
 }
 
 #[cfg(all(windows, feature = "desktop"))]
@@ -207,10 +199,7 @@ fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()>
     let id = uuid::Uuid::parse_str(id)
         .map_err(|_| handoff::handoff_error("update.invalid_operation"))?;
     if !state.tasks.active_counts().is_empty() {
-        return Err(AppErrorDto::new(
-            "update.tasks_active",
-            "请先完成或停止正在执行的任务，再从托盘安装已验证的更新。",
-        ));
+        return Err(update_tasks_active());
     }
     let profile = crate::application_data_dir(app)
         .map_err(|_| handoff::handoff_error("storage.profile_path"))?;
@@ -227,6 +216,7 @@ fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()>
         .take_installer(id)
         .ok_or_else(|| handoff::handoff_error("update.installer_unavailable"))?;
     let version = app.package_info().version.to_string();
+    let registry = handoff::install_registry_name(app.config()).to_owned();
     let handle = app.clone();
     app.run_on_main_thread(move || {
         let state = handle.state::<AppState>();
@@ -241,7 +231,7 @@ fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()>
             let _ = main.hide();
         }
         tauri::async_runtime::spawn(async move {
-            match handoff::launch(profile, installer, product, version, key).await {
+            match handoff::launch(profile, installer, product, registry, version, key).await {
                 Ok(()) => handle.exit(0),
                 Err(error) => show_update_stop(&handle, &error),
             }
@@ -257,7 +247,7 @@ fn show_update_stop<R: Runtime>(app: &AppHandle<R>, error: &AppErrorDto) {
     let handle = app.clone();
     app.dialog()
         .message(format!("{}\n\n错误码 {}", error.message, error.code))
-        .title("开发者工具箱更新")
+        .title("Aier更新")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "重新打开".into(),
@@ -286,7 +276,7 @@ pub fn hide_in_tray<R: Runtime>(
         let show = MenuItem::with_id(
             app,
             "schedules-show",
-            "打开开发者工具箱",
+            "打开Aier",
             true,
             None::<&str>,
         )?;
@@ -391,14 +381,6 @@ pub fn hide_in_tray<R: Runtime>(
                 MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
             menu.insert(&check, 1)?;
             if crate::release_updates::uses_private_repository(app.config()) {
-                let install = MenuItem::with_id(
-                    app,
-                    "app-install-update",
-                    "安装已验证的更新",
-                    true,
-                    None::<&str>,
-                )?;
-                menu.insert(&install, 2)?;
                 let credentials = MenuItem::with_id(
                     app,
                     "app-update-access",
@@ -406,11 +388,11 @@ pub fn hide_in_tray<R: Runtime>(
                     true,
                     None::<&str>,
                 )?;
-                menu.insert(&credentials, 3)?;
+                menu.insert(&credentials, 2)?;
             }
         }
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
-            .tooltip("开发者工具箱 · 后台运行")
+            .tooltip("Aier · 后台运行")
             .menu(&menu)
             .show_menu_on_left_click(false);
         if let Some(icon) = app.default_window_icon() {
@@ -421,9 +403,9 @@ pub fn hide_in_tray<R: Runtime>(
                 restore(app);
             }
             "app-check-updates" => {
-                app.state::<AppState>().release_checks.check_now();
+                restore(app);
+                app.state::<AppState>().release_checks.show_panel(app);
             }
-            "app-install-update" => request_update_exit(app),
             "app-update-access" => app
                 .state::<AppState>()
                 .release_checks

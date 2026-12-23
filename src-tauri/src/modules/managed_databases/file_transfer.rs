@@ -1519,7 +1519,7 @@ async fn run_sqlite_export_file(
         let mut writer = BufWriter::with_capacity(FILE_BUFFER_BYTES, file);
         let mut output_bytes = 0_u64;
         let export = async {
-            write_export_bytes(&mut writer, b"-- Developer Toolbox SQLite export (UTF-8)\n", &mut output_bytes, &cancellation, &reporter).await?;
+            write_export_bytes(&mut writer, b"-- Aier SQLite export (UTF-8)\n", &mut output_bytes, &cancellation, &reporter).await?;
             if request.include_structure {
                 for table in &tables {
                     let create: Option<String> = sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE type='table' AND name=? COLLATE BINARY")
@@ -1794,7 +1794,7 @@ async fn run_postgres_file_operation(
         .as_ref()
         .clone()
         .database(database)
-        .application_name("DeveloperToolbox file")
+        .application_name("Aier file")
         .disable_statement_logging();
     options = options.statement_cache_capacity(0);
     let mut postgres = tokio::select! {
@@ -2111,7 +2111,7 @@ async fn run_postgres_export_file(
         let export = async {
             write_export_bytes(
                 &mut writer,
-                format!("-- Developer Toolbox PostgreSQL export (UTF-8)\nCREATE SCHEMA IF NOT EXISTS {schema_identifier};\n").as_bytes(),
+                format!("-- Aier PostgreSQL export (UTF-8)\nCREATE SCHEMA IF NOT EXISTS {schema_identifier};\n").as_bytes(),
                 &mut output_bytes,
                 &cancellation,
                 &reporter,
@@ -2748,7 +2748,7 @@ async fn run_export_file(
     let export = async {
         write_export_bytes(
             &mut writer,
-            b"-- Developer Toolbox SQL export (UTF-8)\nSET FOREIGN_KEY_CHECKS=0;\n",
+            b"-- Aier SQL export (UTF-8)\nSET FOREIGN_KEY_CHECKS=0;\n",
             &mut output_bytes,
             &cancellation,
             &reporter,

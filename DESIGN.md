@@ -1,4 +1,4 @@
-# Developer Toolbox Design System
+# Aier Design System
 
 > 状态：已确认  
 > 适用范围：Tauri 桌面应用全部 React UI  
@@ -556,7 +556,7 @@ background
 - Sidebar 使用 `--sidebar-*`，不直接复用 Card 背景硬凑层级。
 - 当前导航使用背景 + 前景变化，不依赖左侧彩色粗条。
 - 一级功能可折叠；小工具不全部平铺。
-- 水平功能区右侧先放主题分段切换器，再放无文本的设置 SVG 图标按钮；图标按钮必须保留可访问名称与 Tooltip。
+- 水平功能区右侧按检查更新、主题切换、设置顺序放置图标按钮；图标按钮必须保留可访问名称与 Tooltip。
 - 设置路由替换整个主内容容器，使用独立设置导航，不继承主 Sidebar。
 - 设置导航顶部将返回箭头与“设置”标题分离：左侧为 32px 独立 Lucide SVG 返回图标按钮并视觉向左平移 5px，右侧为不可点击的 16px“设置”标题；结合设置导航外层间距后，返回行可见的上下边距均为 8px，并且不显示底部分割线。其下搜索框按分组、菜单名及对应页面的功能点、说明和选项直接过滤，保留分类筛选。正文命中时在菜单名下用 `--settings-search-description` 显示匹配片段，单行溢出省略，悬停可读完整文案。Enter 打开首个结果，清空搜索恢复单行导航。不使用搜索按钮或结果下拉层；搜索框不叠加左右外边距，与菜单项选中背景的左右边界对齐。
 - 设置导航浅色表面使用 `--settings-navigation-background: #f4f2f5`，菜单 Hover 使用 #eceaed，Selected 使用 #e9ebf1。分组标题用次要文字色，选中项不加粗。深色模式继续消费对应设置导航语义令牌。
@@ -640,6 +640,12 @@ background
 - 所有页面的 Dialog Footer 操作按钮统一为 32px 高、22px 行高、`4px 11px` 内边距、14px 字号、6px 圆角和至少 80px 宽。确认、保存、替换、粘贴等确认语义使用 `--primary` 蓝底白字与透明边框；取消、关闭等取消语义使用透明背景，浅色模式为黑字和 `#d0d7de` 边框，深色模式为白字和 `#505050` 边框；删除、放弃未保存更改等破坏性语义使用 `#e7594a` 红底白字与透明边框。样式由统一 Dialog 内容与 Footer 结构提供，不得按功能页面建立专用选择器，也不得影响 ContextMenu、DropdownMenu。
 - 危险操作使用 Destructive，不把危险按钮伪装成 Primary。
 - 关闭后焦点返回触发点。
+
+#### 更新与安装
+
+- 桌面主题按钮左侧使用 Lucide CircleArrowDown。发现新版本时图标使用 `--release-update-available`，映射 `--success`，提示和可访问名称同步显示版本。垂直布局将入口放在侧栏底部主题菜单内，折叠时保留图标入口。
+- 更新面板复用 Radix Dialog、Tabs 与全局弹窗按钮。使用 `--release-update-dialog-width`（720px）与 `--release-update-notes-height`（352px），更新说明区域共享滚动条令牌。面板内可查看当前版本、候选说明、备份和下载状态，并分页读取 GitHub 历史更新日志。
+- Light、Dark 与 System 解析使用现有背景、边框、焦点环和禁用态令牌。当前标签表面使用 `--split-pane-item-selected`，在悬停时保留选中态。
 
 ### 7.8 Tabs / Badge / Status
 

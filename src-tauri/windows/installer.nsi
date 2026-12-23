@@ -62,9 +62,19 @@ ManifestDPIAwareness PerMonitorV2
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
+!define UNINSTBASE "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+!if "${BUNDLEID}" == "com.toolsdesktop.app.validation"
+  !define UNINSTKEY "${UNINSTBASE}\${BUNDLEID}"
+  !define LEGACYPRODUCT "DeveloperToolbox Validation"
+  !define INSTALLFOLDER "Aier-Test"
+!else
+  !define UNINSTKEY "${UNINSTBASE}\${PRODUCTNAME}"
+  !define LEGACYPRODUCT "开发者工具箱"
+  !define INSTALLFOLDER "${PRODUCTNAME}"
+!endif
+!define LEGACYUNINSTKEY "${UNINSTBASE}\${LEGACYPRODUCT}"
 !define MANUKEY "Software\${MANUFACTURER}"
-!define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+!define MANUPRODUCTKEY "${MANUKEY}\${INSTALLFOLDER}"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
@@ -86,6 +96,7 @@ InstallDir "${PLACEHOLDER_INSTALL_DIR}"
 
 VIProductVersion "${VERSIONWITHBUILD}"
 VIAddVersionKey "ProductName" "${PRODUCTNAME}"
+VIAddVersionKey "InternalName" "${BUNDLEID}"
 VIAddVersionKey "FileDescription" "${PRODUCTNAME}"
 VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -279,7 +290,7 @@ Function .onInit
         StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
       ${EndIf}
     !else if "${INSTALLMODE}" == "currentUser"
-      StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
+      StrCpy $INSTDIR "$LOCALAPPDATA\${INSTALLFOLDER}"
     !endif
 
     Call RestorePreviousInstallLocation
@@ -495,6 +506,8 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  Call ToolboxCompleteBrandUpgrade
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -586,6 +599,9 @@ Section Uninstall
 
     ; Remove start menu shortcut
     !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+    !if "${BUNDLEID}" == "com.toolsdesktop.app.validation"
+      StrCpy $AppStartMenuFolder "${INSTALLFOLDER}"
+    !endif
     !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $0
     ${If} $0 = 1
@@ -656,6 +672,16 @@ Function un.SkipIfPassive
 FunctionEnd
 
 Function CreateOrUpdateStartMenuShortcut
+  !if "${BUNDLEID}" == "com.toolsdesktop.app.validation"
+    StrCpy $AppStartMenuFolder "${INSTALLFOLDER}"
+    ${If} $UpdateMode != 1
+    ${AndIf} $NoShortcutMode != 1
+      CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
+      CreateShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+    ${EndIf}
+    Return
+  !endif
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
   StrCpy $R0 0
@@ -695,6 +721,9 @@ Function CreateOrUpdateStartMenuShortcut
 FunctionEnd
 
 Function CreateOrUpdateDesktopShortcut
+  !if "${BUNDLEID}" == "com.toolsdesktop.app.validation"
+    Return
+  !endif
   ; We used to use product name as MAINBINARYNAME
   ; migrate old shortcuts to target the new MAINBINARYNAME
   !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"

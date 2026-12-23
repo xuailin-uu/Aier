@@ -98,7 +98,7 @@ async fn request(mut url: Url, accept: &str) -> Option<(Url, Response)> {
             .get(url.clone())
             .header(header::ACCEPT, accept)
             .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::USER_AGENT, "DeveloperToolbox/1.0 (link preview)")
+            .header(header::USER_AGENT, "Aier/1.0 (link preview)")
             .send()
             .await
             .ok()?;

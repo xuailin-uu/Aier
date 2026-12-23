@@ -7,6 +7,30 @@ pub(super) struct GitHubRelease {
     draft: bool,
     prerelease: bool,
     assets: Vec<ReleaseAsset>,
+    #[cfg(windows)]
+    body: Option<String>,
+    #[cfg(windows)]
+    published_at: Option<String>,
+}
+
+#[cfg(windows)]
+impl GitHubRelease {
+    fn note(self, version: String) -> super::ReleaseNote {
+        super::ReleaseNote {
+            version,
+            body: self.body,
+            published_at: self.published_at,
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+struct GitHubReleaseNote {
+    tag_name: String,
+    draft: bool,
+    body: Option<String>,
+    published_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,38 +50,44 @@ pub(super) fn repository(page: &Url) -> Option<(&str, &str)> {
 #[cfg(windows)]
 pub(super) async fn check(
     page: &Url,
+    private: bool,
     current: (u64, u64, u64),
-) -> Result<Option<String>, &'static str> {
-    let github = GitHub::connect(page).await?;
-    match github.latest().await? {
-        Some(release) => candidate(&release, current),
-        None => Ok(None),
-    }
+) -> Result<Option<super::ReleaseNote>, &'static str> {
+    let github = GitHub::connect(page, private).await?;
+    let Some(release) = github.latest().await? else {
+        return Ok(None);
+    };
+    Ok(candidate(&release, current)?.map(|version| release.note(version)))
 }
 
 #[cfg(windows)]
 struct GitHub {
     base: String,
     client: reqwest::Client,
-    authorization: reqwest::header::HeaderValue,
+    authorization: Option<reqwest::header::HeaderValue>,
 }
 
 #[cfg(windows)]
 impl GitHub {
-    async fn connect(page: &Url) -> Result<Self, &'static str> {
+    async fn connect(page: &Url, private: bool) -> Result<Self, &'static str> {
         use reqwest::header;
         let (owner, repo) = repository(page).ok_or("update.configuration")?;
         let name = format!("{owner}/{repo}");
-        let credential_name = name.clone();
-        let token = tokio::task::spawn_blocking(move || credential::read(&credential_name))
-            .await
-            .map_err(|_| "update.github_credentials_failed")??;
-        let bearer = zeroize::Zeroizing::new(format!("Bearer {}", token.as_str()));
-        let mut authorization = header::HeaderValue::from_str(&bearer)
-            .map_err(|_| "update.github_credentials_failed")?;
-        authorization.set_sensitive(true);
+        let authorization = if private {
+            let credential_name = name.clone();
+            let token = tokio::task::spawn_blocking(move || credential::read(&credential_name))
+                .await
+                .map_err(|_| "update.github_credentials_failed")??;
+            let bearer = zeroize::Zeroizing::new(format!("Bearer {}", token.as_str()));
+            let mut authorization = header::HeaderValue::from_str(&bearer)
+                .map_err(|_| "update.github_credentials_failed")?;
+            authorization.set_sensitive(true);
+            Some(authorization)
+        } else {
+            None
+        };
         let client = reqwest::Client::builder()
-            .user_agent(concat!("DeveloperToolbox/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Aier/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
             .read_timeout(std::time::Duration::from_secs(15))
@@ -70,25 +100,31 @@ impl GitHub {
         })
     }
 
+    fn request(&self, path: &str, accept: &'static str) -> reqwest::RequestBuilder {
+        use reqwest::header;
+        let request = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header(header::ACCEPT, accept);
+        match &self.authorization {
+            Some(authorization) => request.header(header::AUTHORIZATION, authorization.clone()),
+            None => request,
+        }
+    }
+
     async fn latest(&self) -> Result<Option<GitHubRelease>, &'static str> {
         use reqwest::{StatusCode, header};
         let response = self
-            .client
-            .get(format!("{}/releases/latest", self.base))
+            .request("/releases/latest", "application/vnd.github+json")
             .timeout(std::time::Duration::from_secs(15))
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, "application/vnd.github+json")
             .send()
             .await
             .map_err(|_| "update.check_failed")?;
         if response.status() == StatusCode::NOT_FOUND {
             // Listing releases checks the same Contents permission as the latest endpoint.
             let accessible = self
-                .client
-                .get(format!("{}/releases?per_page=1", self.base))
+                .request("/releases?per_page=1", "application/vnd.github+json")
                 .timeout(std::time::Duration::from_secs(15))
-                .header(header::AUTHORIZATION, self.authorization.clone())
-                .header(header::ACCEPT, "application/vnd.github+json")
                 .send()
                 .await
                 .map_err(|_| "update.check_failed")?;
@@ -125,10 +161,10 @@ impl GitHub {
     async fn asset(&self, asset: &ReleaseAsset) -> Result<reqwest::Response, &'static str> {
         use reqwest::{StatusCode, header};
         let mut response = self
-            .client
-            .get(format!("{}/releases/assets/{}", self.base, asset.id))
-            .header(header::AUTHORIZATION, self.authorization.clone())
-            .header(header::ACCEPT, "application/octet-stream")
+            .request(
+                &format!("/releases/assets/{}", asset.id),
+                "application/octet-stream",
+            )
             .send()
             .await
             .map_err(|_| "update.download_failed")?;
@@ -159,6 +195,71 @@ impl GitHub {
     }
 }
 
+#[cfg(windows)]
+pub(super) async fn history(
+    page: &Url,
+    private: bool,
+    number: u32,
+) -> Result<super::ReleaseHistory, &'static str> {
+    use reqwest::{StatusCode, header};
+    let github = GitHub::connect(page, private).await?;
+    let response = github
+        .request(
+            &format!("/releases?page={number}"),
+            "application/vnd.github+json",
+        )
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|_| "update.history_failed")?;
+    match response.status() {
+        StatusCode::OK => {}
+        StatusCode::TOO_MANY_REQUESTS => return Err("update.github_rate_limited"),
+        StatusCode::FORBIDDEN
+            if response
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|value| value == "0") =>
+        {
+            return Err("update.github_rate_limited");
+        }
+        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => {
+            return Err("update.github_access_denied");
+        }
+        _ => return Err("update.history_failed"),
+    }
+    // Only use the next relation. Build the actual request against the configured repository.
+    let has_next = response
+        .headers()
+        .get_all(header::LINK)
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .is_ok_and(|links| links.split(',').any(|link| link.contains("; rel=\"next\"")))
+        });
+    let releases = response
+        .json::<Vec<GitHubReleaseNote>>()
+        .await
+        .map_err(|_| "update.github_metadata_invalid")?
+        .into_iter()
+        .filter(|release| !release.draft)
+        .map(|release| super::ReleaseNote {
+            version: release.tag_name,
+            body: release.body,
+            published_at: release.published_at,
+        })
+        .collect();
+    Ok(super::ReleaseHistory {
+        releases,
+        next_page: if has_next {
+            number.checked_add(1)
+        } else {
+            None
+        },
+    })
+}
+
 #[cfg(any(windows, test))]
 fn asset_redirect_allowed(url: &Url) -> bool {
     url.scheme() == "https"
@@ -176,6 +277,7 @@ fn asset_redirect_allowed(url: &Url) -> bool {
 pub(super) async fn download(
     page: &Url,
     version: &str,
+    private: bool,
     current: (u64, u64, u64),
     pubkey: &str,
     destination: &std::path::Path,
@@ -184,7 +286,7 @@ pub(super) async fn download(
     use crate::infrastructure::cloud_document_files::ensure_safe_path;
     use tokio::io::AsyncWriteExt;
 
-    let github = GitHub::connect(page).await?;
+    let github = GitHub::connect(page, private).await?;
     let release = github.latest().await?.ok_or("update.release_changed")?;
     if candidate(&release, current)?.as_deref() != Some(version) {
         return Err("update.release_changed");
@@ -196,8 +298,9 @@ pub(super) async fn download(
             .find(|asset| asset.name == name)
             .ok_or("update.github_assets_incomplete")
     };
-    let installer = find_asset("DeveloperToolbox-Setup.exe")?;
-    let signature = find_asset("DeveloperToolbox-Setup.exe.sig")?;
+    let name = super::setup_name(version);
+    let installer = find_asset(&name)?;
+    let signature = find_asset(&format!("{name}.sig"))?;
     // A Tauri signature has two fixed-size signatures and a short trusted comment.
     if signature.size > 16 * 1024 {
         return Err("update.signature_invalid");
@@ -381,11 +484,8 @@ fn candidate(
     if target <= current {
         return Ok(None);
     }
-    for name in [
-        "DeveloperToolbox-Setup.exe",
-        "DeveloperToolbox-Setup.exe.sig",
-        "latest.json",
-    ] {
+    let name = super::setup_name(&version);
+    for name in [&name, &format!("{name}.sig"), "latest.json"] {
         let mut matches = release.assets.iter().filter(|asset| asset.name == name);
         if !matches
             .next()
@@ -414,8 +514,8 @@ pub(super) mod credential {
     };
     use zeroize::Zeroizing;
 
-    fn target(repository: &str) -> Vec<u16> {
-        format!("DeveloperToolbox/GitHubUpdates/{repository}")
+    fn target(product: &str, repository: &str) -> Vec<u16> {
+        format!("{product}/GitHubUpdates/{repository}")
             .encode_utf16()
             .chain([0])
             .collect()
@@ -428,7 +528,14 @@ pub(super) mod credential {
     }
 
     pub(super) fn read(repository: &str) -> Result<Zeroizing<String>, &'static str> {
-        let name = target(repository);
+        match read_target("Aier", repository) {
+            Err("update.github_credentials_missing") => read_target("DeveloperToolbox", repository),
+            result => result,
+        }
+    }
+
+    fn read_target(product: &str, repository: &str) -> Result<Zeroizing<String>, &'static str> {
+        let name = target(product, repository);
         let mut credential = std::ptr::null_mut();
         // SAFETY: The target is NUL-terminated and the credential pointer is a valid out parameter.
         if let Err(error) = unsafe {
@@ -470,11 +577,8 @@ pub(super) mod credential {
     }
 
     pub(crate) fn prompt(repository: &str) -> Result<bool, &'static str> {
-        let mut name = target(repository);
-        let caption: Vec<_> = "开发者工具箱 GitHub 更新权限"
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        let mut name = target("Aier", repository);
+        let caption: Vec<_> = "Aier GitHub 更新权限".encode_utf16().chain([0]).collect();
         let message: Vec<_> = format!("请在密码栏输入仅有 {repository} 仓库 Contents 读取权限的细粒度 GitHub Token。凭据将保存在 Windows 凭据管理器。")
             .encode_utf16().chain([0]).collect();
         let info = CREDUI_INFOW {
@@ -572,8 +676,8 @@ mod tests {
     #[test]
     fn only_newer_complete_stable_private_releases_are_reported() {
         let raw = json!({"tag_name": "v0.2.0", "draft": false, "prerelease": false, "assets": [
-            {"id": 1, "name": "DeveloperToolbox-Setup.exe", "size": 10, "state": "uploaded"},
-            {"id": 2, "name": "DeveloperToolbox-Setup.exe.sig", "size": 5, "state": "uploaded"},
+            {"id": 1, "name": "Aier-0.2.0-Setup.exe", "size": 10, "state": "uploaded"},
+            {"id": 2, "name": "Aier-0.2.0-Setup.exe.sig", "size": 5, "state": "uploaded"},
             {"id": 3, "name": "latest.json", "size": 3, "state": "uploaded"}
         ]});
         let mut release: GitHubRelease = serde_json::from_value(raw).unwrap();
@@ -582,6 +686,12 @@ mod tests {
         release.prerelease = true;
         assert_eq!(candidate(&release, (0, 1, 9)), Ok(None));
         release.prerelease = false;
+        release.assets[0].name = "Aier-0.2.1-Setup.exe".to_owned();
+        assert_eq!(
+            candidate(&release, (0, 1, 9)),
+            Err("update.github_assets_incomplete")
+        );
+        release.assets[0].name = "Aier-0.2.0-Setup.exe".to_owned();
         release.assets.pop();
         assert_eq!(
             candidate(&release, (0, 1, 9)),
