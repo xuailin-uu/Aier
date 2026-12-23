@@ -23,6 +23,8 @@ pub mod network;
 pub mod port_processes;
 #[cfg(windows)]
 mod process_metrics;
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) use process_metrics::installer_product_version;
 #[cfg(windows)]
 pub(crate) mod recycle_bin;
 pub(crate) mod side_browser;

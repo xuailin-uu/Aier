@@ -51,7 +51,17 @@ pub(super) fn sample(pid: u32) -> (Option<u64>, Option<IO_COUNTERS>) {
 }
 
 pub(super) fn description(path: &str) -> Option<String> {
-    let path: Vec<_> = path.encode_utf16().chain([0]).collect();
+    version_string(std::path::Path::new(path), "FileDescription")
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn installer_product_version(path: &std::path::Path) -> Option<String> {
+    version_string(path, "ProductVersion")
+}
+
+fn version_string(path: &std::path::Path, field: &str) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let filename = PCWSTR(path.as_ptr());
     // SAFETY: all returned views borrow the same live, size-checked version block.
     unsafe {
@@ -72,11 +82,10 @@ pub(super) fn description(path: &str) -> Option<String> {
         }
         let language = value.cast::<u16>().read_unaligned();
         let encoding = value.cast::<u16>().add(1).read_unaligned();
-        let name: Vec<_> =
-            format!("\\StringFileInfo\\{language:04x}{encoding:04x}\\FileDescription")
-                .encode_utf16()
-                .chain([0])
-                .collect();
+        let name: Vec<_> = format!("\\StringFileInfo\\{language:04x}{encoding:04x}\\{field}")
+            .encode_utf16()
+            .chain([0])
+            .collect();
         if !VerQueryValueW(base, PCWSTR(name.as_ptr()), &mut value, &mut len).as_bool()
             || value.is_null()
             || !(2..=512).contains(&len)
