@@ -86,8 +86,11 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     return attachWindowCloseGuard(
       async (token) => {
         const canHibernate = !requesting.current && !wouldBlock(paths()) && prepareResume(pathRef.current);
-        if (data(await commands.hideForAiSchedules(canHibernate))) return;
-        await request(paths(), async () => { data(await commands.requestApplicationClose(token)); });
+        const disposition = data(await commands.hideForAiSchedules(canHibernate));
+        if (disposition.hidden) return;
+        await request(paths(), async () => {
+          data(await commands.requestApplicationClose(token, disposition.updateInstallId));
+        });
       },
       () => setCloseReady(true),
       (error) => { toast.error(message(error)); },

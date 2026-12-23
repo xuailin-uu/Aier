@@ -280,8 +280,12 @@ impl AppState {
     }
 
     pub fn shutdown(&self) {
+        self.drain_for_shutdown();
+    }
+
+    pub(crate) fn drain_for_shutdown(&self) -> bool {
         if self.shutdown_started.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         #[cfg(feature = "desktop")]
@@ -307,7 +311,7 @@ impl AppState {
         self.translation.shutdown();
         self.web_search.shutdown();
         self.ai.shutdown();
-        self.terminal.shutdown();
+        let terminals_drained = self.terminal.drain_for_shutdown();
         self.tasks.cancel_all();
         let remaining = deadline.saturating_duration_since(Instant::now());
         let close_result = (!remaining.is_zero()).then(|| {
@@ -340,11 +344,14 @@ impl AppState {
             })
         });
         self.blocking_slots.close();
-        if close_result.is_none_or(|result| result.is_err()) {
+        let drained = terminals_drained && close_result.is_some_and(|result| result.is_ok())
+            && self.tasks.active_counts().is_empty();
+        if !drained {
             tracing::error!(
                 "background tasks, port/process collectors, or database exceeded application shutdown deadline"
             );
         }
+        drained
     }
 }
 

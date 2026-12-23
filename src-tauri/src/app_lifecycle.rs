@@ -18,6 +18,8 @@ pub struct WindowCloseGuard {
     #[cfg(all(windows, feature = "desktop"))]
     sleeping: std::sync::atomic::AtomicBool,
     exit: std::sync::atomic::AtomicBool,
+    #[cfg(all(windows, feature = "desktop"))]
+    update_exit: Mutex<Option<(uuid::Uuid, std::time::Instant)>>,
     registration: Mutex<Option<Registration>>,
 }
 impl WindowCloseGuard {
@@ -85,13 +87,34 @@ impl WindowCloseGuard {
     }
 }
 
-pub fn request_close<R: Runtime>(app: &AppHandle<R>, owner: &str, id: &str) -> AppResult<()> {
+pub fn request_close<R: Runtime>(
+    app: &AppHandle<R>,
+    owner: &str,
+    id: &str,
+    update_id: Option<String>,
+) -> AppResult<()> {
     if !app
         .state::<AppState>()
         .window_close_guard
         .begin(owner, id)?
     {
         return Ok(());
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Some(update_id) = update_id {
+        let result = begin_update_close(app, &update_id);
+        if result.is_err() {
+            app.state::<AppState>().window_close_guard.retry(id);
+        }
+        return result;
+    }
+    #[cfg(not(all(windows, feature = "desktop")))]
+    if update_id.is_some() {
+        app.state::<AppState>().window_close_guard.retry(id);
+        return Err(AppErrorDto::new(
+            "update.unsupported_platform",
+            "此平台无法执行 Windows 覆盖安装",
+        ));
     }
     let handle = app.clone();
     let token = id.to_owned();
@@ -121,6 +144,132 @@ pub fn request_close<R: Runtime>(app: &AppHandle<R>, owner: &str, id: &str) -> A
         ));
     }
     Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    let state = app.state::<AppState>();
+    let guard = &state.window_close_guard;
+    let Some(id) = state.release_checks.prepared_id() else {
+        app.dialog()
+            .message("请先检查更新并下载经过校验的安装包。")
+            .title("开发者工具箱更新")
+            .show(|_| {});
+        return;
+    };
+    restore(app);
+    let Some(main) = app
+        .get_webview_window("main")
+        .filter(|_| guard.is_registered())
+    else {
+        app.dialog()
+            .message("主窗口还在准备退出保护。窗口就绪后可从托盘选择安装已验证的更新。")
+            .title("开发者工具箱更新")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+        return;
+    };
+    {
+        let mut intent = guard.update_exit.lock();
+        if intent.is_some() {
+            return;
+        }
+        *intent = Some((id, std::time::Instant::now()));
+        guard.exit.store(true, std::sync::atomic::Ordering::Release);
+    }
+    if main.close().is_err() {
+        guard.update_exit.lock().take();
+        guard.consume_exit();
+        app.dialog()
+            .message("无法请求主窗口安全退出，请重试。")
+            .title("开发者工具箱更新")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn take_update_exit(state: &AppState) -> Option<String> {
+    state
+        .window_close_guard
+        .update_exit
+        .lock()
+        .take()
+        .filter(|(_, requested)| requested.elapsed() <= std::time::Duration::from_secs(5))
+        .map(|(id, _)| id.to_string())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()> {
+    use crate::release_updates::{handoff, update_public_key};
+    let state = app.state::<AppState>();
+    let id = uuid::Uuid::parse_str(id)
+        .map_err(|_| handoff::handoff_error("update.invalid_operation"))?;
+    if !state.tasks.active_counts().is_empty() {
+        return Err(AppErrorDto::new(
+            "update.tasks_active",
+            "请先完成或停止正在执行的任务，再从托盘安装已验证的更新。",
+        ));
+    }
+    let profile = crate::application_data_dir(app)
+        .map_err(|_| handoff::handoff_error("storage.profile_path"))?;
+    let product = app
+        .config()
+        .product_name
+        .clone()
+        .ok_or_else(|| handoff::handoff_error("update.installation_unknown"))?;
+    let key = update_public_key(app.config())
+        .ok_or_else(|| handoff::handoff_error("update.signature_invalid"))?
+        .to_owned();
+    let installer = state
+        .release_checks
+        .take_installer(id)
+        .ok_or_else(|| handoff::handoff_error("update.installer_unavailable"))?;
+    let version = app.package_info().version.to_string();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        if !state.drain_for_shutdown() {
+            show_update_stop(
+                &handle,
+                &handoff::handoff_error("update.shutdown_incomplete"),
+            );
+            return;
+        }
+        if let Some(main) = handle.get_webview_window("main") {
+            let _ = main.hide();
+        }
+        tauri::async_runtime::spawn(async move {
+            match handoff::launch(profile, installer, product, version, key).await {
+                Ok(()) => handle.exit(0),
+                Err(error) => show_update_stop(&handle, &error),
+            }
+        });
+    })
+    .map_err(|_| handoff::handoff_error("update.close_request_failed"))
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn show_update_stop<R: Runtime>(app: &AppHandle<R>, error: &AppErrorDto) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    tracing::warn!(target: "app::update", code = %error.code, request_id = %error.request_id, "in-app installation stopped");
+    let handle = app.clone();
+    app.dialog()
+        .message(format!("{}\n\n错误码 {}", error.message, error.code))
+        .title("开发者工具箱更新")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "重新打开".into(),
+            "退出".into(),
+        ))
+        .show(move |reopen| {
+            if reopen {
+                handle.request_restart();
+            } else {
+                handle.exit(1);
+            }
+        });
 }
 
 #[cfg(all(windows, feature = "desktop"))]
@@ -200,6 +349,14 @@ pub fn hide_in_tray<R: Runtime>(
                 MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
             menu.insert(&check, 1)?;
             if crate::release_updates::uses_private_repository(app.config()) {
+                let install = MenuItem::with_id(
+                    app,
+                    "app-install-update",
+                    "安装已验证的更新",
+                    true,
+                    None::<&str>,
+                )?;
+                menu.insert(&install, 2)?;
                 let credentials = MenuItem::with_id(
                     app,
                     "app-update-access",
@@ -207,7 +364,7 @@ pub fn hide_in_tray<R: Runtime>(
                     true,
                     None::<&str>,
                 )?;
-                menu.insert(&credentials, 2)?;
+                menu.insert(&credentials, 3)?;
             }
         }
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
@@ -224,6 +381,7 @@ pub fn hide_in_tray<R: Runtime>(
             "app-check-updates" => {
                 app.state::<AppState>().release_checks.check_now();
             }
+            "app-install-update" => request_update_exit(app),
             "app-update-access" => app
                 .state::<AppState>()
                 .release_checks

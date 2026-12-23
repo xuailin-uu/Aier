@@ -9,6 +9,8 @@ use tauri_plugin_dialog::{
 use tauri_plugin_updater::UpdaterExt;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(windows)]
+pub(crate) mod handoff;
 #[cfg(any(windows, test))]
 mod private_github;
 mod receipt;
@@ -18,6 +20,8 @@ pub(crate) struct ReleaseChecks {
     cancellation: CancellationToken,
     manual_check: Arc<tokio::sync::Notify>,
     worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    #[cfg(windows)]
+    installer: Mutex<Option<handoff::VerifiedInstaller>>,
 }
 
 impl ReleaseChecks {
@@ -56,6 +60,24 @@ impl ReleaseChecks {
     pub(crate) fn check_now(&self) {
         if self.is_enabled() {
             self.manual_check.notify_one();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn prepared_id(&self) -> Option<uuid::Uuid> {
+        self.installer.lock().as_ref().map(|installer| installer.id)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_installer(&self, id: uuid::Uuid) -> Option<handoff::VerifiedInstaller> {
+        let mut installer = self.installer.lock();
+        if installer
+            .as_ref()
+            .is_some_and(|candidate| candidate.id == id)
+        {
+            installer.take()
+        } else {
+            None
         }
     }
 
@@ -102,6 +124,17 @@ pub(crate) fn uses_private_repository(config: &tauri::Config) -> bool {
         .and_then(|release| release.get("private"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+}
+
+#[cfg(windows)]
+pub(crate) fn update_public_key(config: &tauri::Config) -> Option<&str> {
+    config
+        .plugins
+        .0
+        .get("updater")?
+        .get("pubkey")?
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
 }
 
 pub(crate) fn configured_page(config: &tauri::Config) -> Option<Url> {
@@ -371,14 +404,7 @@ async fn offer_private_download<R: Runtime>(
             _ => return false,
         }
     };
-    let Some(pubkey) = app
-        .config()
-        .plugins
-        .0
-        .get("updater")
-        .and_then(|settings| settings.get("pubkey"))
-        .and_then(serde_json::Value::as_str)
-    else {
+    let Some(pubkey) = update_public_key(app.config()) else {
         return false;
     };
     let current = &app.package_info().version;
@@ -400,8 +426,8 @@ async fn offer_private_download<R: Runtime>(
     stop_download.cancel();
     services.tasks.set_state(
         &task.id,
-        match result {
-            Ok(()) => crate::tasks::TaskState::Completed,
+        match &result {
+            Ok(_) => crate::tasks::TaskState::Completed,
             Err("update.download_cancelled") => crate::tasks::TaskState::Cancelled,
             Err(_) => crate::tasks::TaskState::Failed,
         },
@@ -410,7 +436,7 @@ async fn offer_private_download<R: Runtime>(
     // Coalesce requests made while the last confirmed release was downloading.
     let _ = manual.notified().now_or_never();
     match result {
-        Ok(()) => {
+        Ok(signature) => {
             tracing::info!(target: "app::update", operation_id = %task.id, version, "installer signature and product version verified");
             if let (Ok(root), Ok(id)) = (
                 crate::application_data_dir(app),
@@ -428,17 +454,42 @@ async fn offer_private_download<R: Runtime>(
                     tracing::warn!(target: "app::update", %id, "download verified but its readiness receipt could not be saved");
                 }
             }
-            let dialog = app.dialog().message("安装包已通过签名及版本校验。请先正常退出工具箱，再运行这个安装包进行原目录覆盖。")
+            let id = match uuid::Uuid::parse_str(&task.id) {
+                Ok(id) => id,
+                Err(_) => return false,
+            };
+            services
+                .release_checks
+                .installer
+                .lock()
+                .replace(handoff::VerifiedInstaller {
+                    id,
+                    path: destination.clone(),
+                    version: version.to_owned(),
+                    signature,
+                });
+            let dialog = app.dialog().message("安装包已通过签名及版本校验。选择安装后，工具箱会检查未保存修改和运行中的任务，创建恢复点，然后原位安装并重启。")
                 .title("更新安装包已下载")
-                .buttons(MessageDialogButtons::OkCancelCustom("打开所在文件夹".into(), "关闭".into()));
-            if matches!(show_single_dialog(dialog, manual, cancellation).await, Some(MessageDialogResult::Custom(choice)) if choice == "打开所在文件夹")
-                && crate::infrastructure::cloud_document_files::ensure_safe_path(&destination)
-                    .is_ok()
-            {
-                let _ = crate::infrastructure::platform::windows::file_shell::open_reply_file(
-                    &destination,
-                    true,
-                );
+                .buttons(MessageDialogButtons::YesNoCancelCustom("退出并安装".into(), "打开所在文件夹".into(), "稍后".into()));
+            match show_single_dialog(dialog, manual, cancellation).await {
+                Some(MessageDialogResult::Custom(choice)) if choice == "退出并安装" => {
+                    let window = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        crate::app_lifecycle::request_update_exit(&window)
+                    });
+                }
+                Some(MessageDialogResult::Custom(choice)) if choice == "打开所在文件夹" => {
+                    if crate::infrastructure::cloud_document_files::ensure_safe_path(&destination)
+                        .is_ok()
+                    {
+                        let _ =
+                            crate::infrastructure::platform::windows::file_shell::open_reply_file(
+                                &destination,
+                                true,
+                            );
+                    }
+                }
+                _ => {}
             }
         }
         Err("update.download_cancelled") => {}

@@ -180,7 +180,7 @@ pub(super) async fn download(
     pubkey: &str,
     destination: &std::path::Path,
     cancel: &tokio_util::sync::CancellationToken,
-) -> Result<(), &'static str> {
+) -> Result<String, &'static str> {
     use crate::infrastructure::cloud_document_files::ensure_safe_path;
     use tokio::io::AsyncWriteExt;
 
@@ -273,11 +273,18 @@ pub(super) async fn download(
         .map_err(|_| "update.download_failed")?;
     drop(file);
     let key = pubkey.to_owned();
+    let verification_signature = signature.clone();
     let destination = destination.to_owned();
     let version = version.to_owned();
     let cancellation = cancel.clone();
     tokio::task::spawn_blocking(move || {
-        verify_installer(stage.path(), &key, &signature, &version, &cancellation)?;
+        verify_installer(
+            stage.path(),
+            &key,
+            &verification_signature,
+            &version,
+            &cancellation,
+        )?;
         if cancellation.is_cancelled() {
             return Err("update.download_cancelled");
         }
@@ -288,11 +295,12 @@ pub(super) async fn download(
         Ok(())
     })
     .await
-    .map_err(|_| "update.download_failed")?
+    .map_err(|_| "update.download_failed")??;
+    Ok(signature)
 }
 
 #[cfg(windows)]
-fn verify_installer(
+pub(super) fn verify_installer(
     path: &std::path::Path,
     key: &str,
     signature: &str,

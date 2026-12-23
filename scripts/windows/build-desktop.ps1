@@ -5,6 +5,7 @@ param(
   [switch]$Validation,
   [string]$UpdateRepository,
   [switch]$PrivateUpdates,
+  [switch]$ValidationUpdateBaseline,
   [string]$UpdaterPublicKeyFile,
   [string]$ReleaseNotesPath
 )
@@ -51,8 +52,11 @@ try {
   if ($PrivateUpdates -and -not $UpdateRepository) {
     throw 'Private GitHub updates require a repository and its updater public key.'
   }
+  if ($ValidationUpdateBaseline -and (-not $Validation -or -not $PrivateUpdates)) {
+    throw 'An unsigned updater baseline is available only for isolated private-update validation.'
+  }
   if ($UpdateRepository) {
-    if ($OfflineInstaller -or -not $env:TAURI_SIGNING_PRIVATE_KEY -or
+    if ($OfflineInstaller -or (-not $env:TAURI_SIGNING_PRIVATE_KEY -and -not $ValidationUpdateBaseline) -or
         $UpdateRepository -notmatch '^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$' -or
         ($UpdateRepository.Split('/')[1] -in @('.', '..'))) {
       throw 'Updater artifacts require the standard setup, a GitHub owner/name and a Tauri signer.'
@@ -137,7 +141,7 @@ try {
     $releaseOverrides.bundle = @{ windows = @{ webviewInstallMode = @{ type = 'offlineInstaller'; silent = $true } } }
   }
   if ($UpdateRepository) {
-    $releaseOverrides.bundle = @{ createUpdaterArtifacts = $true }
+    $releaseOverrides.bundle = @{ createUpdaterArtifacts = -not [bool]$ValidationUpdateBaseline }
     $releaseOverrides.plugins = @{
       updater = @{
         pubkey = $updaterKey
@@ -198,6 +202,7 @@ try {
       schemaVersion = 1
       sourceRevision = $SourceRevision
       validation = [bool]$Validation
+      validationUpdateBaseline = [bool]$ValidationUpdateBaseline
       identifier = $identifier
       productName = $productName
       version = $version
@@ -212,7 +217,7 @@ try {
     } | ConvertTo-Json -Depth 5
     $manifestPath = Join-Path $stage 'release-manifest.json'
     [IO.File]::WriteAllText($manifestPath, $manifest, [Text.UTF8Encoding]::new($false))
-    if ($UpdateRepository) {
+    if ($UpdateRepository -and -not $ValidationUpdateBaseline) {
       & (Join-Path $PSScriptRoot 'new-github-release-assets.ps1') -ManifestPath $manifestPath -Repository $UpdateRepository -ReleaseNotesPath $ReleaseNotesPath -Validation:$Validation
     }
     [IO.Directory]::Move($stage, $published)

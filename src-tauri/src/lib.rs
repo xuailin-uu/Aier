@@ -773,6 +773,15 @@ fn export_storage_startup_diagnostic<R: tauri::Runtime>(
 pub fn run() -> tauri::Result<()> {
     use modules::ui_performance::{native_stage, process_started_at};
     let process_started = process_started_at();
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|argument| argument == "--aier-update-handoff") {
+        let status = release_updates::handoff::run(context.config(), &context.package_info().version.to_string());
+        if status != 0 {
+            std::process::exit(status);
+        }
+        return Ok(());
+    }
     let _runtime = install_tokio_runtime()?;
     install_rustls_crypto_provider();
     let bindings_started = std::time::Instant::now();
@@ -787,7 +796,6 @@ pub fn run() -> tauri::Result<()> {
             infrastructure::platform::windows::side_browser::native::clear();
         }
     });
-    let context = tauri::generate_context!();
     let builder = if release_updates::configured_page(context.config()).is_some() {
         builder.plugin(tauri_plugin_updater::Builder::new().build())
     } else {

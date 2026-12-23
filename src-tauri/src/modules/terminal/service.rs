@@ -720,12 +720,17 @@ impl TerminalService {
     }
 
     pub fn shutdown(&self) {
+        self.drain_for_shutdown();
+    }
+
+    pub(crate) fn drain_for_shutdown(&self) -> bool {
         if self.inner.shutting_down.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
         self.inner.lifecycle_slots.close();
         self.inner.session_slots.close();
         let start_deadline = Instant::now() + TERMINAL_START_SHUTDOWN_TIMEOUT;
+        let mut drained = true;
         let sessions = {
             let mut registry = self.inner.registry.lock();
             registry.accepting = false;
@@ -737,6 +742,7 @@ impl TerminalService {
                         pending_starts = registry.starting_panes.len(),
                         "terminal starts did not stop before application shutdown deadline"
                     );
+                    drained = false;
                     break;
                 }
                 self.inner
@@ -769,6 +775,7 @@ impl TerminalService {
                     session_id = %session.id,
                     "terminal workers exceeded application shutdown deadline"
                 );
+                drained = false;
             }
             self.inner.remove_session(&session.id, &session.pane_id);
             session
@@ -779,7 +786,9 @@ impl TerminalService {
         self.inner.tasks.cancel_all();
         if !self.inner.dispatcher.shutdown(worker_deadline) {
             tracing::error!("terminal event dispatcher exceeded application shutdown deadline");
+            drained = false;
         }
+        drained
     }
 
     pub fn session_directory(&self, session_id: &str) -> AppResult<TerminalDirectory> {

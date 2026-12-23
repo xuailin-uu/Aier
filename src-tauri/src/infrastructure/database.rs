@@ -16,6 +16,7 @@ use crate::modules::file_browser::FileRecoveryRecord;
 
 mod pre_migration;
 
+
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) use pre_migration::materialize_recovery_copy;
 
@@ -83,6 +84,22 @@ fn backup_path_error() -> AppErrorDto {
 }
 
 impl Persistence {
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn verify_update_backup(root: &Path, id: uuid::Uuid) -> AppResult<()> {
+        pre_migration::verify_before_update(root, id)
+    }
+
+    #[cfg(any(all(windows, feature = "desktop"), test))]
+    pub(crate) async fn create_stopped_update_backup(database: &Path, id: uuid::Uuid) -> AppResult<()> {
+        let pool = SqlitePoolOptions::new().max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(database).read_only(true)
+                .busy_timeout(std::time::Duration::from_secs(5)).disable_statement_logging())
+            .await.map_err(|_| pre_migration::update_backup_error())?;
+        let result = pre_migration::before_update(&pool, database, id).await;
+        pool.close().await;
+        result
+    }
+
     #[cfg(any(all(windows, feature = "desktop"), test))]
     pub(crate) async fn create_prompt_import_backup(&self, database: &Path, id: uuid::Uuid) -> AppResult<()> {
         pre_migration::before_prompt_import(self.pool()?, database, id).await

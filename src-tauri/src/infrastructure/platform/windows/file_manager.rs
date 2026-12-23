@@ -13,7 +13,7 @@ use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 use crate::contracts::{FileDrive, FileLocationKind};
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     // SAFETY: the Shell allocates a terminated string on success. Copy it before
     // releasing the matching task allocator buffer, including for redirected paths.
     unsafe {

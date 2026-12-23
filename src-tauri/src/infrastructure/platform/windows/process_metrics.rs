@@ -22,7 +22,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, w};
 
-pub(super) fn creation_time(handle: HANDLE) -> Option<u64> {
+pub(crate) fn creation_time(handle: HANDLE) -> Option<u64> {
     let (mut created, mut exit, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -57,6 +57,11 @@ pub(super) fn description(path: &str) -> Option<String> {
 #[cfg(feature = "desktop")]
 pub(crate) fn installer_product_version(path: &std::path::Path) -> Option<String> {
     version_string(path, "ProductVersion")
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn installer_product_name(path: &std::path::Path) -> Option<String> {
+    version_string(path, "ProductName")
 }
 
 fn version_string(path: &std::path::Path, field: &str) -> Option<String> {

@@ -88,7 +88,7 @@ export const commands = {
 	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
 	recordFrontendPerformance: (samples: UiPerformanceSample[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("record_frontend_performance", { samples })),
 	releaseWindowCloseGuard: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_window_close_guard", { id })),
-	requestApplicationClose: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("request_application_close", { id })),
+	requestApplicationClose: (id: string, updateInstallId: string | null) => typedError<null, AppErrorDto>(__TAURI_INVOKE("request_application_close", { id, updateInstallId })),
 	browseDatabaseTable: (request: BrowseDatabaseTableRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("browse_database_table", { request, onEvent })),
 	saveDatabaseTable: (request: SaveDatabaseTableRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("save_database_table", { request, onEvent })),
 	previewDatabaseCell: (request: PreviewDatabaseCellRequest, onEvent: Channel<DatabaseQueryFrame>) => typedError<string, AppErrorDto>(__TAURI_INVOKE("preview_database_cell", { request, onEvent })),
@@ -184,7 +184,7 @@ export const commands = {
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiSchedules: () => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("list_ai_schedules")),
 	changeAiSchedule: (change: AiScheduleChange) => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("change_ai_schedule", { change })),
-	hideForAiSchedules: (canHibernate: boolean) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("hide_for_ai_schedules", { canHibernate })),
+	hideForAiSchedules: (canHibernate: boolean) => typedError<WindowCloseDisposition, AppErrorDto>(__TAURI_INVOKE("hide_for_ai_schedules", { canHibernate })),
 	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
 	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
 	searchAiProjectFiles: (request: AiProjectPathRequest, names: string[], term: string) => typedError<AiProjectSearchHit[], AppErrorDto>(__TAURI_INVOKE("search_ai_project_files", { request, names, term })),
@@ -5419,6 +5419,11 @@ export type WebSearchSettings = {
 export type WebSearchTestStatus = "untested" | "success" | "failed";
 
 export type WebSourceParseStatus = "notRequested" | "success" | "failed";
+
+export type WindowCloseDisposition = {
+	hidden: boolean,
+	updateInstallId: string | null,
+};
 
 export type WindowsPtyBackend = "conpty";
 

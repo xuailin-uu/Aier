@@ -37,6 +37,7 @@ enum Purpose {
     PreMigration,
     Manual,
     BeforePromptImport,
+    BeforeUpdate,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,6 +167,32 @@ pub(super) async fn before_prompt_import(
 }
 
 #[cfg(any(all(windows, feature = "desktop"), test))]
+pub(super) async fn before_update(pool: &SqlitePool, database: &Path, id: Uuid) -> AppResult<()> {
+    let version: i64 = sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(pool)
+        .await
+        .map_err(|_| update_backup_error())?;
+    publish_snapshot(pool, database, id, Purpose::BeforeUpdate, version, version)
+        .await
+        .map_err(|_| update_backup_error())
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(super) fn update_backup_error() -> AppErrorDto {
+    AppErrorDto::new(
+        "storage.update_backup_failed",
+        "安装前的本地恢复点未能通过校验，已停止更新",
+    )
+    .retryable()
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(super) fn verify_before_update(root: &Path, id: Uuid) -> AppResult<()> {
+    verify_published_snapshot(&root.join(ROOT).join(format!("pre-update-{id}")), id, Purpose::BeforeUpdate)
+        .map_err(|_| update_backup_error())
+}
+
+#[cfg(any(all(windows, feature = "desktop"), test))]
 fn prompt_import_backup_error() -> AppErrorDto {
     AppErrorDto::new(
         "storage.prompt_import_backup_failed",
@@ -189,6 +216,7 @@ async fn publish_snapshot(
         Purpose::PreMigration => backup_root.join(format!("pre-migration-{from}-{to}-{backup_id}")),
         Purpose::Manual => backup_root.join(format!("manual-{backup_id}")),
         Purpose::BeforePromptImport => backup_root.join(format!("pre-prompt-import-{backup_id}")),
+        Purpose::BeforeUpdate => backup_root.join(format!("pre-update-{backup_id}")),
     };
     ensure_safe_path(&target).map_err(|_| backup_path_error())?;
 
@@ -602,6 +630,56 @@ async fn validate_snapshot(path: &Path) -> AppResult<()> {
 mod tests {
     use super::*;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn stopped_update_snapshot_reopens_a_read_only_database_and_includes_profile_files() {
+        use crate::infrastructure::{database::Persistence, protection::TestDataProtector};
+        let root = tempfile::tempdir().unwrap();
+        let database = root.path().join(DATABASE);
+        let persistence =
+            Persistence::for_test(&database, std::sync::Arc::new(TestDataProtector)).await;
+        let pool = persistence.pool_handle().unwrap();
+        sqlx::query("CREATE TABLE update_fixture (value TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO update_fixture VALUES ('committed before shutdown')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        persistence.close().await;
+        fs::write(
+            root.path().join("api-environments.dpapi"),
+            b"protected fixture",
+        )
+        .unwrap();
+
+        let id = Uuid::new_v4();
+        Persistence::create_stopped_update_backup(&database, id)
+            .await
+            .unwrap();
+        let copy = root.path().join(ROOT).join(format!("pre-update-{id}"));
+        verify_published_snapshot(&copy, id, Purpose::BeforeUpdate).unwrap();
+        assert_eq!(
+            fs::read(copy.join("profile/api-environments.dpapi")).unwrap(),
+            b"protected fixture"
+        );
+        let restored = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(copy.join(DATABASE))
+                    .read_only(true),
+            )
+            .await
+            .unwrap();
+        let value: String = sqlx::query_scalar("SELECT value FROM update_fixture")
+            .fetch_one(&restored)
+            .await
+            .unwrap();
+        assert_eq!(value, "committed before shutdown");
+        restored.close().await;
+    }
 
     #[tokio::test]
     async fn upgrade_keeps_verified_snapshot_of_committed_wal_data() {
