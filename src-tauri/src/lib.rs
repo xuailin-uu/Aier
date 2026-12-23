@@ -93,6 +93,9 @@ use commands::cloud_documents::{
     test_cloud_sync_connection, upload_cloud_documents,
 };
 use commands::credential_field::read_credential_field;
+use commands::developer::{
+    developer_log_export, developer_log_frontend_error, developer_log_page, developer_log_set_enabled,
+};
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
     open_environment_settings, restore_environment_variable_change, save_environment_variable,
@@ -357,6 +360,10 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             uninstall_mcp_plugin::<CommandMetadataRuntime>,
             cancel_mcp_plugin_operation::<CommandMetadataRuntime>,
             read_credential_field::<CommandMetadataRuntime>,
+            developer_log_export::<CommandMetadataRuntime>,
+            developer_log_frontend_error::<CommandMetadataRuntime>,
+            developer_log_page::<CommandMetadataRuntime>,
+            developer_log_set_enabled::<CommandMetadataRuntime>,
             get_ai_general_settings,
             probe_ai_agent_toolchain,
             update_ai_general_settings,
@@ -808,9 +815,13 @@ pub fn run() -> tauri::Result<()> {
     } else {
         builder
     };
+    let invoke_handler = bindings.invoke_handler();
     let app = builder
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(bindings.invoke_handler())
+        .invoke_handler(move |invoke| {
+            infrastructure::developer_diagnostics::command_dispatched(invoke.message.command());
+            invoke_handler(invoke)
+        })
         .setup(move |app| {
             event_bindings.mount_events(app);
             #[cfg(windows)]
@@ -839,6 +850,8 @@ pub fn run() -> tauri::Result<()> {
                     return Ok(());
                 }
             };
+            infrastructure::developer_diagnostics::restore(&app_data);
+            infrastructure::developer_diagnostics::install_panic_hook();
             if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
                 app.manage(log_runtime);
             }

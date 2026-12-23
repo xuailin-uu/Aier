@@ -581,3 +581,26 @@
 @media (max-width: 32rem) {
   .agent-parameters__list .settings-row { flex-wrap: wrap; }
 }
+
+.developer-settings [data-slot="table-cell"] {
+  vertical-align: top;
+}
+
+.developer-settings :is(code, pre) {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.developer-settings summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--settings-primary);
+}
+
+.developer-settings__pagination {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}

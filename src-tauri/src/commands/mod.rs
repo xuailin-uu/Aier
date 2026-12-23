@@ -5,6 +5,7 @@ pub mod api_capture;
 pub mod api_collections;
 pub mod cloud_documents;
 pub mod credential_field;
+pub mod developer;
 pub mod environment_variables;
 pub mod file_browser;
 pub mod file_manager;

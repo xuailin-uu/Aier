@@ -105,15 +105,18 @@ try {
  console.log(JSON.stringify({stage:'startup',label,debuggerObservedShellMs:results.processToShellMs,processToPresentedMs:results.processToPresentedMs,initial:results.initial}));
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
  const agentSettingsOnly = label.includes('agent-settings');
- if (agentSettingsOnly) {
+ const developerSettingsOnly = label.includes('developer-settings');
+ if (agentSettingsOnly || developerSettingsOnly) {
+  const path = developerSettingsOnly ? '/settings/developer' : '/settings/ai/agent';
   await ev(`document.querySelector('a[href="/settings"]')?.click()`);
-  await wait(`!!document.querySelector('[data-workspace-path="/settings/ai/agent"]')`,17000);
+  await wait(`!!document.querySelector('[data-workspace-path="\${path}"]')`,17000);
  }
- for(const [path,expectedLabel] of (agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/schedule','日程'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
+ for(const [path,expectedLabel] of (agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:developerSettingsOnly?[['/settings/developer','开发者模式']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/schedule','日程'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
   const start=performance.now();
-  const surface=agentSettingsOnly ? '.ai-agent-settings' : '#workspace-content';
+  const surface=agentSettingsOnly ? '.ai-agent-settings' : developerSettingsOnly ? '.developer-settings' : '#workspace-content';
   const element=`document.querySelector('${surface}')`;
   const ready=agentSettingsOnly ? "e.querySelector('#ai-agent-heading') && e.querySelector('[aria-label=轻量模型]:enabled')"
+   : developerSettingsOnly ? "e.querySelector('#developer-heading') && e.querySelector('[aria-label=记录运行日志]:enabled')"
    : path==='/schedule' ? `e.querySelector('.planner-page[data-ready="true"] .switcher button[aria-pressed="true"]') && e.querySelector('.planner-page :is(.gridPane,.month,.agenda,.board)')`
    : path.startsWith('/system/') ? `e.querySelector('.system-sidebar a[aria-current="page"][href="${path}"]')`
    : `e.getAttribute('aria-label')===${JSON.stringify(expectedLabel)}`;

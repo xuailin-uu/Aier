@@ -22,6 +22,7 @@ pub mod knowledge_repository;
 pub mod knowledge_vector_repository;
 #[cfg(any(feature = "desktop", test))]
 pub mod logging;
+pub mod developer_diagnostics;
 #[cfg(any(all(windows, feature = "desktop"), test))]
 pub(crate) mod storage_startup_diagnostics;
 pub mod managed_database_repository;

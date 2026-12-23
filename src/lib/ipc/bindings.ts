@@ -166,6 +166,10 @@ export const commands = {
 	uninstallMcpPlugin: (request: UninstallMcpPluginRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("uninstall_mcp_plugin", { request })),
 	cancelMcpPluginOperation: (ownerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_mcp_plugin_operation", { ownerId })),
 	readCredentialField: (field: CredentialField, preview: boolean) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_credential_field", { field, preview })),
+	developerLogExport: () => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("developer_log_export")),
+	developerLogFrontendError: (kind: FrontendDiagnosticKind, frames: FrontendDiagnosticFrame[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_frontend_error", { kind, frames })),
+	developerLogPage: (before: number | null) => typedError<DeveloperLogPage, AppErrorDto>(__TAURI_INVOKE("developer_log_page", { before })),
+	developerLogSetEnabled: (enabled: boolean) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_set_enabled", { enabled })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	probeAiAgentToolchain: () => typedError<AgentToolchainStatus, AppErrorDto>(__TAURI_INVOKE("probe_ai_agent_toolchain")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
@@ -2583,6 +2587,28 @@ export type DeleteSpeedTestSiteRequest = {
 	id: string,
 };
 
+export type DeveloperLogPage = {
+	enabled: boolean,
+	version: string,
+	os: string,
+	arch: string,
+	debug: boolean,
+	processId: number,
+	omitted: number,
+	nextBefore: number | null,
+	entries: DiagnosticEntry[],
+};
+
+export type DiagnosticEntry = {
+	id: number,
+	time: string,
+	level: string,
+	target: string,
+	location: string | null,
+	fields: { [key in string]: string },
+	stack: string[],
+};
+
 export type DirectoryEntry = DirectoryEntry_Serialize | DirectoryEntry_Deserialize;
 
 export type DirectoryEntry_Deserialize = {
@@ -3033,6 +3059,13 @@ export type FormatEntryForTerminalRequest = {
 export type FormattedTerminalPath = {
 	value: string,
 };
+
+export type FrontendDiagnosticFrame = {
+	line: number,
+	column: number,
+};
+
+export type FrontendDiagnosticKind = "error" | "unhandledRejection";
 
 export type GenerationDefaults = {
 	maxTokens: number | null,

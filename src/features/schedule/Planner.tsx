@@ -59,7 +59,7 @@ import {
 import { RowActions, RowMenu, ScheduleActions, type Action } from './Actions';
 import { ScheduleDate } from './Fields';
 import { sampleSchedule } from './examples';
-import { readSchedule, storeSchedule, currentSource, selectSource, type Source } from './storage';
+import { readSchedule, storeSchedule, useScheduleSource, type Source } from './storage';
 import { Calendar, Dot, tint, occKey } from './Calendar';
 import {
   make,
@@ -106,7 +106,11 @@ type Layer =
   | { kind: 'groupRemove'; group: Group };
 const short = (s: string) => (s ? s.slice(5).replace('-', '/') : '');
 export default function Planner() {
-  const [source, setSource] = useState(currentSource);
+  const source = useScheduleSource();
+  return <PlannerSource key={source} source={source} />;
+}
+
+function PlannerSource({ source }: { source: Source }) {
   const examples = source === 'examples';
   const [{ data: db, writable }, commit] = useState(() => readSchedule(source));
   const [now, clock] = useState(Date.now),
@@ -242,13 +246,11 @@ export default function Planner() {
       group: g || { id: uid(), name: '', pin: false, color: colors[(db.groups.length + 1) % colors.length]! },
     });
   const change = (g: Group) => set({ ...db, groups: db.groups.map((x) => (x.id === g.id ? g : x)) });
-  const loadSource = (next: Source, reset = false) => {
+  const resetExamples = () => {
     try {
-      const snapshot = reset ? { data: sampleSchedule(), writable: true } : readSchedule(next);
-      if (reset) storeSchedule(snapshot.data, 'examples');
+      const snapshot = { data: sampleSchedule(), writable: true };
+      storeSchedule(snapshot.data, 'examples');
       clearTimeout(groupClick.current);
-      selectSource(next);
-      setSource(next);
       commit(snapshot);
       select('');
       search('');
@@ -258,7 +260,7 @@ export default function Planner() {
       chooseColor(undefined);
       hide(Object.fromEntries(snapshot.data.groups.map((g, i) => [g.id, i !== 0])));
     } catch {
-      toast.error('无法切换日程数据，请检查本地存储', { className: severeToastClassName });
+      toast.error('无法重置模拟数据，请检查本地存储', { className: severeToastClassName });
     }
   };
   const collapse = (id: string) => hide((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -601,10 +603,6 @@ export default function Planner() {
             已跳过的日期
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={() => loadSource(examples ? 'personal' : 'examples')}>
-          <TestTubeDiagonal />
-          {examples ? '切换到我的数据' : '查看模拟数据'}
-        </DropdownMenuItem>
         {examples && (
           <DropdownMenuItem onSelect={() => dialog({ kind: 'resetExamples' })}>
             <RotateCcw />
@@ -858,14 +856,10 @@ export default function Planner() {
                   {switcher}
                   <div className="topRight">
                     {examples && (
-                      <button
-                        className="sample-indicator"
-                        title="切换到我的数据"
-                        onClick={() => loadSource('personal')}
-                      >
-                        <TestTubeDiagonal size={14} />
+                      <span className="sample-indicator">
+                        <TestTubeDiagonal size={14} aria-hidden="true" />
                         <span>模拟数据</span>
-                      </button>
+                      </span>
                     )}
                     {filterTag}
                     {addMenu}
@@ -1088,7 +1082,7 @@ export default function Planner() {
               onOpenChange={(v) => {
                 if (!v) close();
               }}
-              onConfirm={() => loadSource('examples', true)}
+              onConfirm={resetExamples}
             />
           )}
         </div>

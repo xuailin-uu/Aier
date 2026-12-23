@@ -12,12 +12,20 @@ pub struct AppErrorDto {
 }
 
 impl AppErrorDto {
+    #[track_caller]
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        let code = code.into();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        crate::infrastructure::developer_diagnostics::application_error(
+            &code,
+            &request_id,
+            std::panic::Location::caller(),
+        );
         Self {
-            code: code.into(),
+            code,
             message: message.into(),
             retryable: false,
-            request_id: uuid::Uuid::new_v4().to_string(),
+            request_id,
             field: None,
         }
     }
