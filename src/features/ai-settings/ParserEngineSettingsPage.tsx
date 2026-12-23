@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CircleDashed,
   CircleX,
+  Download,
   FileScan,
   FlaskConical,
   LoaderCircle,
@@ -84,6 +85,7 @@ const markItDownFormats = [
 type BusyAction =
   | "save-markitdown"
   | "test-markitdown"
+  | "install-markitdown"
   | "samples-markitdown"
   | "save-mineru"
   | "test-mineru"
@@ -160,7 +162,7 @@ export function ParserEngineSettingsPage() {
     }
   };
 
-  const testMarkItDown = async () => {
+  const testMarkItDown = async (install = false) => {
     if (!markItDownDraft || busyAction) return;
     const errors = validateMarkItDownDraft(markItDownDraft);
     if (Object.keys(errors).length) {
@@ -168,11 +170,12 @@ export function ParserEngineSettingsPage() {
       toast.error("请先修正 MarkItDown 配置。");
       return;
     }
-    setBusyAction("test-markitdown");
+    setBusyAction(install ? "install-markitdown" : "test-markitdown");
     try {
-      const result = await commandData(
-        commands.testMarkitdown({ config: markItDownConfigFrom(markItDownDraft) }),
-      );
+      const config = markItDownConfigFrom(markItDownDraft);
+      const result = await commandData(install
+        ? commands.installAndTestMarkitdown({ config })
+        : commands.testMarkitdown({ config }));
       setMarkItDownTest(result);
       toast[result.status === "healthy" ? "success" : "error"]("MarkItDown " + testLabel(result.status));
       await settingsQuery.refetch();
@@ -382,7 +385,7 @@ export function ParserEngineSettingsPage() {
                     }}
                   />
                   <small>
-                    仅允许 markitdown / markitdown.exe；应用会自动查找 PATH、uv 与 Python 用户脚本目录。
+                    命令名会优先使用工具箱内安装的 MarkItDown，也可以填写可执行文件的完整路径。
                   </small>
                 </Field>
                 <Field
@@ -432,6 +435,19 @@ export function ParserEngineSettingsPage() {
                   生成并解析测试文件
                 </Button>
                 <span className="parser-engine-actions__spacer" />
+                <Button
+                  className="settings-action settings-action--quiet"
+                  disabled={isBusy}
+                  onClick={() => void testMarkItDown(true)}
+                  title="使用 uv 安装到工具箱目录并检查现有配置"
+                >
+                  {busyAction === "install-markitdown" ? (
+                    <LoaderCircle className="is-spinning" size={15} />
+                  ) : (
+                    <Download size={15} aria-hidden="true" />
+                  )}
+                  {busyAction === "install-markitdown" ? "正在安装并检查" : "安装并检查"}
+                </Button>
                 <Button
                   className="settings-action settings-action--quiet"
                   disabled={isBusy}

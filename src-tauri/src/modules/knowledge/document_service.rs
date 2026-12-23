@@ -57,7 +57,7 @@ pub struct KnowledgeDocumentService {
     base_lifecycle: RwLock<()>,
     initialized: OnceCell<()>,
     closing: AtomicBool,
-    root: PathBuf,
+    app_data: PathBuf,
     client: Client,
 }
 impl KnowledgeDocumentService {
@@ -94,7 +94,7 @@ impl KnowledgeDocumentService {
             base_lifecycle: RwLock::new(()),
             initialized: OnceCell::new(),
             closing: AtomicBool::new(false),
-            root: root.join("knowledge-document-work"),
+            app_data: root.to_owned(),
             client,
         }))
     }
@@ -425,7 +425,7 @@ impl KnowledgeDocumentService {
                         .await?;
                     let text = super::document_parser::parse_document(
                         &self.parsers,
-                        &self.root,
+                        &self.app_data,
                         doc,
                         &bytes,
                         cancellation,

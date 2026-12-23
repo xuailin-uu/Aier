@@ -45,6 +45,43 @@ pub async fn test_markitdown(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn install_and_test_markitdown<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, AppState>,
+    request: TestMarkItDownRequest,
+) -> AppResult<ParserEngineTestResult> {
+    use crate::{error::AppErrorDto, tasks::TaskState};
+    if window.label() != "main" {
+        return Err(AppErrorDto::new(
+            "parser_engine.install_window",
+            "请在主窗口安装解析引擎",
+        ));
+    }
+    let task = state.tasks.register(window.label(), "markitdown_install");
+    state.tasks.set_state(&task.id, TaskState::Running);
+    let result = state
+        .parser_engines
+        .install_and_test_markitdown(request, &task.cancellation)
+        .await;
+    state.tasks.set_state(
+        &task.id,
+        if task.cancellation.is_cancelled() {
+            TaskState::Cancelled
+        } else if result.as_ref().is_ok_and(|outcome| {
+            outcome.status
+                == crate::modules::parser_engines::domain::ParserEngineTestStatus::Healthy
+        }) {
+            TaskState::Completed
+        } else {
+            TaskState::Failed
+        },
+    );
+    state.tasks.remove(&task.id);
+    result
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn test_mineru_connection(
     state: State<'_, AppState>,
     request: TestMinerURequest,

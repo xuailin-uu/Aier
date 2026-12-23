@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
@@ -113,6 +114,129 @@ impl ParserEngineService {
             .record_markitdown_test_if_matching(&config, &result)
             .await?;
         Ok(result)
+    }
+
+    pub async fn install_and_test_markitdown(
+        &self,
+        request: TestMarkItDownRequest,
+        cancellation: &CancellationToken,
+    ) -> AppResult<ParserEngineTestResult> {
+        if cancellation.is_cancelled() {
+            return Err(install_cancelled());
+        }
+        let config = normalize_markitdown_config(request.config)?;
+        let _permit = self.process_slots.try_acquire().map_err(|_| {
+            AppErrorDto::new("parser_engine.busy", "另一个解析引擎操作尚未结束").retryable()
+        })?;
+        let started = Instant::now();
+        let mut test = self
+            .probe_markitdown(&config, started, Some(cancellation))
+            .await;
+        if test.code == "parser_engine.executable_not_found"
+            && is_automatic_markitdown(&config.executable_path)
+        {
+            let tools = self.app_data.join("parser-engine-tools");
+            let bin = tools.join("bin");
+            self.install_markitdown_package(&tools, &bin, cancellation)
+                .await?;
+            test = self
+                .probe_markitdown(&config, started, Some(cancellation))
+                .await;
+        }
+        if cancellation.is_cancelled() {
+            return Err(install_cancelled());
+        }
+        self.repository
+            .record_markitdown_test_if_matching(&config, &test)
+            .await?;
+        Ok(test)
+    }
+
+    async fn install_markitdown_package(
+        &self,
+        tools: &Path,
+        bin: &Path,
+        cancellation: &CancellationToken,
+    ) -> AppResult<()> {
+        tokio::fs::create_dir_all(bin).await.app_error(
+            "parser_engine.markitdown_install_directory",
+            "无法创建 MarkItDown 安装目录",
+        )?;
+        let uv = resolve_process_executable("uv").await;
+        let mut command = Command::new(uv);
+        command
+            .current_dir(tools)
+            .env("UV_TOOL_DIR", tools.join("environments"))
+            .env("UV_TOOL_BIN_DIR", bin)
+            .env("UV_PYTHON_INSTALL_DIR", tools.join("python"))
+            .env("UV_CACHE_DIR", tools.join("cache"))
+            .args([
+                "--no-config",
+                "--no-progress",
+                "tool",
+                "install",
+                "markitdown[all]",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        configure_process(&mut command);
+        #[cfg(windows)]
+        let launch_slot = tokio::select! {
+            _ = cancellation.cancelled() => return Err(install_cancelled()),
+            slot = self.blocking_slots.clone().acquire_owned() => slot.map_err(|_| install_cancelled())?,
+        };
+        #[cfg(windows)]
+        command.creation_flags(
+            windows::Win32::System::Threading::CREATE_NO_WINDOW.0
+                | windows::Win32::System::Threading::CREATE_SUSPENDED.0,
+        );
+        let mut child = command.spawn().map_err(|_| {
+            AppErrorDto::new(
+                "parser_engine.uv_unavailable",
+                "无法启动 uv，安装 uv 后可重试",
+            )
+        })?;
+        #[cfg(windows)]
+        let job = {
+            use crate::infrastructure::process_job::{ProcessJob, resume_suspended_child};
+            let process_id = child.id();
+            let attached = tokio::task::spawn_blocking(move || {
+                let _slot = launch_slot;
+                let job = ProcessJob::attach(process_id)?;
+                resume_suspended_child(process_id.ok_or_else(install_cancelled)?)?;
+                Ok(job)
+            })
+            .await;
+            match attached {
+                Ok(Ok(job)) => job,
+                result => {
+                    let _ = child.kill().await;
+                    return match result {
+                        Ok(Err(error)) => Err(error),
+                        _ => Err(AppErrorDto::new(
+                            "parser_engine.install_worker",
+                            "无法启动安装进程",
+                        )),
+                    };
+                }
+            }
+        };
+        let result = tokio::select! {
+            _ = cancellation.cancelled() => Err(install_cancelled()),
+            result = tokio::time::timeout(Duration::from_secs(300), child.wait()) => match result {
+                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(_) => Err(AppErrorDto::new("parser_engine.markitdown_install_failed", "uv 无法安装 MarkItDown，请检查 Python 和软件包源连接")),
+                Err(_) => Err(AppErrorDto::new("parser_engine.markitdown_install_timeout", "MarkItDown 安装超过 5 分钟")),
+            },
+        };
+        if result.is_err() {
+            #[cfg(windows)]
+            job.terminate();
+            let _ = child.kill().await;
+        }
+        result
     }
 
     pub async fn test_mineru(
@@ -227,6 +351,15 @@ impl ParserEngineService {
                 );
             }
         };
+        self.probe_markitdown(config, started, None).await
+    }
+
+    async fn probe_markitdown(
+        &self,
+        config: &MarkItDownConfig,
+        started: Instant,
+        cancellation: Option<&CancellationToken>,
+    ) -> ParserEngineTestResult {
         let probe_directory = self
             .app_data
             .join("parser-engine-tests")
@@ -252,10 +385,13 @@ impl ParserEngineService {
             OsString::from("-o"),
             output_path.as_os_str().to_owned(),
         ];
+        let executable =
+            resolve_markitdown_executable(&config.executable_path, &self.app_data).await;
         let outcome = run_process(
-            &config.executable_path,
+            &executable,
             &args,
             Duration::from_secs(u64::from(config.timeout_seconds)),
+            cancellation,
         )
         .await;
         let result = match outcome {
@@ -318,10 +454,12 @@ impl ParserEngineService {
                 );
             }
         };
+        let executable = resolve_process_executable(&config.executable_path).await;
         let outcome = run_process(
-            &config.executable_path,
+            &executable,
             &[OsString::from("--help")],
             Duration::from_secs(u64::from(config.timeout_seconds)),
+            None,
         )
         .await;
         match outcome {
@@ -478,10 +616,13 @@ impl ParserEngineService {
             OsString::from("-o"),
             output_path.as_os_str().to_owned(),
         ];
+        let executable =
+            resolve_markitdown_executable(&config.executable_path, &self.app_data).await;
         let outcome = run_process(
-            &config.executable_path,
+            &executable,
             &args,
             Duration::from_secs(u64::from(config.timeout_seconds)),
+            None,
         )
         .await;
         let latency_ms = elapsed_millis(started);
@@ -562,13 +703,20 @@ impl ParserEngineService {
     }
 }
 
+fn install_cancelled() -> AppErrorDto {
+    AppErrorDto::new(
+        "parser_engine.markitdown_install_cancelled",
+        "MarkItDown 安装已取消",
+    )
+}
+
 async fn run_process(
-    executable: &str,
+    executable: &OsStr,
     args: &[OsString],
     timeout: Duration,
+    cancellation: Option<&CancellationToken>,
 ) -> AppResult<ProcessOutcome> {
-    let resolved_executable = resolve_process_executable(executable).await;
-    let mut command = Command::new(&resolved_executable);
+    let mut command = Command::new(executable);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -577,7 +725,10 @@ async fn run_process(
         .kill_on_drop(true);
     configure_process(&mut command);
     let mut child = command.spawn().map_err(|_| {
-        let executable_name = executable.rsplit(['/', '\\']).next().unwrap_or("解析引擎");
+        let executable_name = Path::new(executable)
+            .file_name()
+            .and_then(OsStr::to_str)
+            .unwrap_or("解析引擎");
         AppErrorDto::new(
             "parser_engine.executable_not_found",
             format!("无法启动 {executable_name}；请先安装，或填写完整可执行文件路径"),
@@ -595,25 +746,64 @@ async fn run_process(
             "无法读取解析引擎错误输出",
         )
     })?;
-    let stdout_task = tokio::spawn(read_bounded(stdout, MAX_PROCESS_OUTPUT_BYTES));
-    let stderr_task = tokio::spawn(read_bounded(stderr, MAX_PROCESS_OUTPUT_BYTES));
-    let (status, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => (Some(status), false),
-        Ok(Err(_)) => (None, false),
+    let result = tokio::select! {
+        _ = async {
+            match cancellation {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending().await,
+            }
+        } => {
+            let _ = child.kill().await;
+            return Err(install_cancelled());
+        }
+        result = tokio::time::timeout(timeout, async {
+            tokio::join!(
+                child.wait(),
+                read_bounded(stdout, MAX_PROCESS_OUTPUT_BYTES),
+                read_bounded(stderr, MAX_PROCESS_OUTPUT_BYTES),
+            )
+        }) => result,
+    };
+    match result {
+        Ok((status, stdout, stderr)) => Ok(ProcessOutcome {
+            status: status.ok(),
+            timed_out: false,
+            stdout,
+            stderr,
+        }),
         Err(_) => {
             let _ = child.kill().await;
-            let status = child.wait().await.ok();
-            (status, true)
+            Ok(ProcessOutcome {
+                status: None,
+                timed_out: true,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
         }
-    };
-    let stdout = stdout_task.await.unwrap_or_default();
-    let stderr = stderr_task.await.unwrap_or_default();
-    Ok(ProcessOutcome {
-        status,
-        timed_out,
-        stdout,
-        stderr,
-    })
+    }
+}
+
+fn is_automatic_markitdown(executable: &str) -> bool {
+    executable.eq_ignore_ascii_case("markitdown")
+        || executable.eq_ignore_ascii_case("markitdown.exe")
+}
+
+pub(crate) async fn resolve_markitdown_executable(executable: &str, app_data: &Path) -> OsString {
+    if is_automatic_markitdown(executable) {
+        let name = if cfg!(windows) {
+            "markitdown.exe"
+        } else {
+            "markitdown"
+        };
+        let managed = app_data.join("parser-engine-tools").join("bin").join(name);
+        if tokio::fs::metadata(&managed)
+            .await
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return managed.into_os_string();
+        }
+    }
+    resolve_process_executable(executable).await
 }
 
 pub(crate) async fn resolve_process_executable(executable: &str) -> OsString {
@@ -891,9 +1081,10 @@ mod tests {
     #[tokio::test]
     async fn missing_executable_error_is_actionable() {
         let error = match run_process(
-            "definitely-missing-parser-engine.exe",
+            OsStr::new("definitely-missing-parser-engine.exe"),
             &[],
             Duration::from_secs(1),
+            None,
         )
         .await
         {
@@ -907,6 +1098,48 @@ mod tests {
                 .contains("definitely-missing-parser-engine.exe")
         );
         assert!(error.message.contains("完整可执行文件路径"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_and_check_keeps_the_configured_command_and_healthy_status() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().expect("tempdir");
+        let bin = directory.path().join("parser-engine-tools/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let executable = bin.join("markitdown");
+        std::fs::write(&executable, b"#!/bin/sh\ncp \"$1\" \"$3\"\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let database = Persistence::for_test(
+            &directory.path().join("parser-install.sqlite3"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let service = ParserEngineService::new(
+            ParserEngineRepository::from_persistence(&database),
+            directory.path(),
+            Arc::new(Semaphore::new(1)),
+        )
+        .unwrap();
+        let config = MarkItDownConfig::default();
+        let test = service
+            .install_and_test_markitdown(
+                TestMarkItDownRequest {
+                    config: config.clone(),
+                },
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(test.status, ParserEngineTestStatus::Healthy);
+        let settings = service.get_settings().await.unwrap().mark_it_down;
+        assert_eq!(settings.config, config);
+        assert_eq!(settings.test.status, ParserEngineTestStatus::Healthy);
+        assert_eq!(
+            resolve_markitdown_executable("/custom/markitdown", directory.path()).await,
+            OsStr::new("/custom/markitdown"),
+        );
+        database.close().await;
     }
 
     #[test]

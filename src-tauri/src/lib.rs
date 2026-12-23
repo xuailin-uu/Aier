@@ -160,7 +160,7 @@ use commands::network::{
 };
 use commands::parser_engines::{
     get_parser_engine_settings, run_markitdown_sample_suite, save_markitdown_config,
-    save_mineru_config, test_markitdown, test_mineru_connection,
+    install_and_test_markitdown, save_mineru_config, test_markitdown, test_mineru_connection,
 };
 use commands::port_processes::{
     list_port_processes, open_local_service, open_process_location, port_process_changes,
@@ -625,6 +625,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             save_markitdown_config,
             save_mineru_config,
             test_markitdown,
+            install_and_test_markitdown::<CommandMetadataRuntime>,
             test_mineru_connection,
             run_markitdown_sample_suite,
             get_vector_database_settings,

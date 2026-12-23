@@ -384,6 +384,7 @@ fn main() {
         "save_markitdown_config",
         "save_mineru_config",
         "test_markitdown",
+        "install_and_test_markitdown",
         "test_mineru_connection",
         "run_markitdown_sample_suite",
     ];

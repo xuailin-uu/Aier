@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-install-and-test-markitdown"
+description = "Enables the install_and_test_markitdown command without any pre-configured scope."
+commands.allow = ["install_and_test_markitdown"]
+
+[[permission]]
+identifier = "deny-install-and-test-markitdown"
+description = "Denies the install_and_test_markitdown command without any pre-configured scope."
+commands.deny = ["install_and_test_markitdown"]

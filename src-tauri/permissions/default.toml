@@ -414,6 +414,7 @@ permissions = [
   "allow-save-markitdown-config",
   "allow-save-mineru-config",
   "allow-test-markitdown",
+  "allow-install-and-test-markitdown",
   "allow-test-mineru-connection",
   "allow-run-markitdown-sample-suite",
 ]

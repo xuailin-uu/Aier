@@ -551,6 +551,7 @@ export const commands = {
 	saveMarkitdownConfig: (request: SaveMarkItDownConfigRequest) => typedError<MarkItDownSettings, AppErrorDto>(__TAURI_INVOKE("save_markitdown_config", { request })),
 	saveMineruConfig: (request: SaveMinerUConfigRequest) => typedError<MinerUSettings, AppErrorDto>(__TAURI_INVOKE("save_mineru_config", { request })),
 	testMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_markitdown", { request })),
+	installAndTestMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("install_and_test_markitdown", { request })),
 	testMineruConnection: (request: TestMinerURequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_mineru_connection", { request })),
 	runMarkitdownSampleSuite: (request: RunMarkItDownSamplesRequest) => typedError<MarkItDownSampleSuiteResult, AppErrorDto>(__TAURI_INVOKE("run_markitdown_sample_suite", { request })),
 	getVectorDatabaseSettings: () => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("get_vector_database_settings")),

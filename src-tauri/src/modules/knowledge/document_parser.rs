@@ -11,7 +11,7 @@ const MAX_PARSED_BYTES: u64 = 4 * 1024 * 1024;
 
 pub async fn parse_document(
     repo: &ParserEngineRepository,
-    root: &Path,
+    app_data: &Path,
     document: &KnowledgeDocument,
     bytes: &[u8],
     cancellation: &CancellationToken,
@@ -49,7 +49,7 @@ pub async fn parse_document(
             config.mark_it_down.config.timeout_seconds,
         )
     };
-    let directory = root.join(&document.id);
+    let directory = app_data.join("knowledge-document-work").join(&document.id);
     tokio::fs::create_dir_all(&directory)
         .await
         .app_error("knowledge.document.temp_failed", "无法创建解析临时目录")?;
@@ -58,7 +58,11 @@ pub async fn parse_document(
     let output = directory.join("output.md");
     let result = async {
         tokio::fs::write(&input, bytes).await.app_error("knowledge.document.temp_failed", "无法写入解析临时文件")?;
-        let executable = crate::modules::parser_engines::resolve_process_executable(executable).await;
+        let executable = if miner {
+            crate::modules::parser_engines::resolve_process_executable(executable).await
+        } else {
+            crate::modules::parser_engines::resolve_markitdown_executable(executable, app_data).await
+        };
         let mut command = Command::new(executable);
         if miner { command.args(["-p"]).arg(&input).arg("-o").arg(&directory).args(["-m", "auto"]); }
         else { command.arg(&input).arg("-o").arg(&output); }
