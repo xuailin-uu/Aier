@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { PortableAppearance } from "../lib/ipc/bindings";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type NavigationLayout = "vertical" | "horizontal";
@@ -19,6 +20,7 @@ type UiState = PersistedUiSettings & {
 };
 
 const storageKey = "developer-toolbox.ui";
+const appearanceBackupKey = "developer-toolbox.ui.before-appearance-import";
 
 const defaultSettings: PersistedUiSettings = {
   version: 1,
@@ -93,3 +95,20 @@ export const useUiStore = create<UiState>((set) => {
     setTheme: (theme) => update({ theme }),
   };
 });
+
+export function applyImportedAppearance(settings: PortableAppearance): void {
+  const previous = parseUiSettings(useUiStore.getState());
+  const next = parseUiSettings(settings);
+  localStorage.setItem(appearanceBackupKey, JSON.stringify(previous));
+  localStorage.setItem(storageKey, JSON.stringify(next));
+  useUiStore.setState(next);
+}
+
+export function appearanceImportBackup(): PortableAppearance | null {
+  try {
+    const stored = localStorage.getItem(appearanceBackupKey);
+    return stored === null ? null : parseUiSettings(JSON.parse(stored));
+  } catch {
+    return null;
+  }
+}

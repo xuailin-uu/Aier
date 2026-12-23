@@ -86,6 +86,13 @@ export const commands = {
 	getCaptureCertificate: () => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("get_capture_certificate")),
 	trustCaptureCertificate: (install: boolean, confirmed: boolean) => typedError<CaptureCertificateStatus, AppErrorDto>(__TAURI_INVOKE("trust_capture_certificate", { install, confirmed })),
 	registerWindowCloseGuard: () => typedError<string, AppErrorDto>(__TAURI_INVOKE("register_window_close_guard")),
+	exportAppearance: (settings: PortableAppearance) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_appearance", { settings })),
+	readAppearance: () => typedError<{
+	theme: AppearanceTheme,
+	navigationLayout: AppearanceNavigation,
+	workspaceTabsEnabled: boolean,
+	sidebarCollapsed: boolean,
+} | null, AppErrorDto>(__TAURI_INVOKE("read_appearance")),
 	recordFrontendPerformance: (samples: UiPerformanceSample[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("record_frontend_performance", { samples })),
 	releaseWindowCloseGuard: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("release_window_close_guard", { id })),
 	requestApplicationClose: (id: string, updateInstallId: string | null) => typedError<null, AppErrorDto>(__TAURI_INVOKE("request_application_close", { id, updateInstallId })),
@@ -1315,6 +1322,10 @@ export type AppErrorDto = {
 	requestId: string,
 	field: string | null,
 };
+
+export type AppearanceNavigation = "vertical" | "horizontal";
+
+export type AppearanceTheme = "system" | "light" | "dark";
 
 export type AppendAiChatMessageRequest = {
 	conversationId: string,
@@ -4070,6 +4081,13 @@ export type PortProcessSummary = {
 	developmentProcesses: number,
 	reachableServices: number,
 	suspectedConflicts: number,
+};
+
+export type PortableAppearance = {
+	theme: AppearanceTheme,
+	navigationLayout: AppearanceNavigation,
+	workspaceTabsEnabled: boolean,
+	sidebarCollapsed: boolean,
 };
 
 export type PostgreSqlSslMode = "disable" | "prefer" | "require" | "verifyFull";

@@ -84,6 +84,7 @@ use commands::app_lifecycle::{
     hide_for_ai_schedules, record_frontend_performance, register_window_close_guard,
     release_window_close_guard, request_application_close,
 };
+use commands::appearance_package::{export_appearance, read_appearance};
 use commands::cloud_documents::{
     batch_cloud_documents, change_cloud_document, choose_cloud_library, copy_cloud_document,
     create_cloud_document, export_cloud_document, get_cloud_library, get_cloud_sync_settings,
@@ -285,6 +286,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             get_capture_certificate,
             trust_capture_certificate,
             register_window_close_guard::<CommandMetadataRuntime>,
+            export_appearance::<CommandMetadataRuntime>,
+            read_appearance::<CommandMetadataRuntime>,
             record_frontend_performance::<CommandMetadataRuntime>,
             release_window_close_guard::<CommandMetadataRuntime>,
             request_application_close::<CommandMetadataRuntime>,

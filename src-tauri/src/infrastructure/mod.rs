@@ -6,6 +6,7 @@ pub mod ai_repository;
 pub(crate) mod ai_schedule_file;
 pub(crate) mod ai_scope_repository;
 pub mod api_collection_repository;
+pub(crate) mod appearance_package;
 pub mod capture_history_repository;
 pub mod cloud_document_files;
 pub mod cloud_document_repository;

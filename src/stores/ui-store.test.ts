@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { parseUiSettings, useUiStore } from "./ui-store";
+import { appearanceImportBackup, applyImportedAppearance, parseUiSettings, useUiStore } from "./ui-store";
 
 describe("界面设置解析", () => {
   it("首次使用和缺失设置时默认折叠，同时保留手动展开的设置", () => {
@@ -55,6 +55,25 @@ describe("界面设置解析", () => {
       initial.setWorkspaceTabsEnabled(true);
       expect(useUiStore.getState().workspaceTabsEnabled).toBe(true);
       expect(setItem.mock.lastCall?.[1]).toBe(JSON.stringify(parseUiSettings(useUiStore.getState())));
+    } finally {
+      vi.unstubAllGlobals();
+      useUiStore.setState(initial);
+    }
+  });
+
+  it("导入前保存保护点，写盘失败时保留当前会话设置", () => {
+    const initial = useUiStore.getState();
+    const values = new Map<string, string>();
+    const incoming = { theme: "dark", navigationLayout: "horizontal", workspaceTabsEnabled: false, sidebarCollapsed: false } as const;
+    const setItem = vi.fn((key: string, value: string) => { values.set(key, value); });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem });
+    try {
+      applyImportedAppearance(incoming);
+      expect(appearanceImportBackup()).toEqual(parseUiSettings(initial));
+      expect(parseUiSettings(useUiStore.getState())).toEqual(parseUiSettings(incoming));
+      setItem.mockImplementationOnce(() => { throw new Error("storage full"); });
+      expect(() => applyImportedAppearance(initial)).toThrow("storage full");
+      expect(parseUiSettings(useUiStore.getState())).toEqual(parseUiSettings(incoming));
     } finally {
       vi.unstubAllGlobals();
       useUiStore.setState(initial);

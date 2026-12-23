@@ -298,7 +298,7 @@ async fn transfer_database_connections<R: Runtime>(
     }
 }
 
-fn validate_export_path(path: &Path, profile: &Path) -> AppResult<()> {
+pub(crate) fn validate_export_path(path: &Path, profile: &Path) -> AppResult<()> {
     ensure_safe_path(path).map_err(|_| transfer_failed())?;
     let parent = path.parent().ok_or_else(transfer_failed)?;
     let parent = std::fs::canonicalize(parent).map_err(|_| transfer_failed())?;

@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { isTauri } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import { locateSetting, matchSettingsPage, type SettingsMatch } from "./settings-search";
 import { beginUiNavigation } from "../lib/ui-performance";
 
@@ -39,8 +41,11 @@ import {
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  ConfirmDialog,
 } from "../components/ui";
-import { useUiStore, type NavigationLayout, type ThemePreference } from "../stores/ui-store";
+import { showSaveSuccessToast } from "../components/ui/Sonner";
+import { commands, type PortableAppearance } from "../lib/ipc/bindings";
+import { appearanceImportBackup, applyImportedAppearance, useUiStore, type NavigationLayout, type ThemePreference } from "../stores/ui-store";
 import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
 import { useWorkspaceProtection } from "../components/shell/WorkspaceProtection";
 
@@ -273,6 +278,41 @@ export function AppearanceSettingsPage() {
   const setNavigationLayout = useUiStore((state) => state.setNavigationLayout);
   const workspaceTabsEnabled = useUiStore((state) => state.workspaceTabsEnabled);
   const setWorkspaceTabsEnabled = useUiStore((state) => state.setWorkspaceTabsEnabled);
+  const [transferring, setTransferring] = useState(false);
+  const [appearancePreview, setAppearancePreview] = useState<PortableAppearance | null>(null);
+  const [importBackup, setImportBackup] = useState(appearanceImportBackup);
+
+  async function transferAppearance(exporting: boolean) {
+    setTransferring(true);
+    try {
+      if (exporting) {
+        const { theme, navigationLayout, workspaceTabsEnabled, sidebarCollapsed } = useUiStore.getState();
+        const result = await commands.exportAppearance({ theme, navigationLayout, workspaceTabsEnabled, sidebarCollapsed });
+        if (result.status === "error") throw new Error(result.error.message);
+        if (result.data) showSaveSuccessToast("已导出外观设置");
+      } else {
+        const result = await commands.readAppearance();
+        if (result.status === "error") throw new Error(result.error.message);
+        setAppearancePreview(result.data);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "外观设置数据包操作未能完成");
+    } finally {
+      setTransferring(false);
+    }
+  }
+
+  function confirmAppearance() {
+    if (!appearancePreview) return;
+    try {
+      applyImportedAppearance(appearancePreview);
+      setImportBackup(appearanceImportBackup());
+      setAppearancePreview(null);
+      showSaveSuccessToast("已应用外观设置");
+    } catch {
+      toast.error("无法保存当前设置的保护点或导入后的设置");
+    }
+  }
 
   return (
     <section className="appearance-section" aria-labelledby="appearance-heading">
@@ -344,6 +384,26 @@ export function AppearanceSettingsPage() {
           />
         </SettingsRow>
       </SettingsGroup>
+      {isTauri() && <SettingsGroup title="导入与导出">
+        <SettingsRow title="导出外观设置" description="在另一台设备上使用相同的主题、功能区和标签页设置。">
+          <Button disabled={transferring} onClick={() => void transferAppearance(true)}>导出</Button>
+        </SettingsRow>
+        <SettingsRow title="导入外观设置" description="预览数据包中的设置，确认后备份并替换当前外观。">
+          <Button disabled={transferring} onClick={() => void transferAppearance(false)}>导入</Button>
+        </SettingsRow>
+        {importBackup && <SettingsRow title="恢复导入前的外观设置">
+          <Button disabled={transferring} onClick={() => setAppearancePreview(importBackup)}>预览恢复</Button>
+        </SettingsRow>}
+      </SettingsGroup>}
+      {appearancePreview && <ConfirmDialog
+        open
+        title="应用所选外观设置？"
+        description={`${themeOptions.find(option => option.value === appearancePreview.theme)?.label}，${navigationLayoutOptions.find(option => option.value === appearancePreview.navigationLayout)?.label}功能区，${appearancePreview.workspaceTabsEnabled ? "启用" : "关闭"}标签页，侧栏${appearancePreview.sidebarCollapsed ? "折叠" : "展开"}。当前外观设置会先保存为保护点。`}
+        confirmLabel="备份并应用"
+        confirmVariant="primary"
+        onOpenChange={(open) => { if (!open) setAppearancePreview(null); }}
+        onConfirm={confirmAppearance}
+      />}
     </section>
   );
 }

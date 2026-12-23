@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod ai_chat;
+pub mod appearance_package;
 pub mod api_capture;
 pub mod api_collections;
 pub mod cloud_documents;
