@@ -10,12 +10,12 @@
 | --- | --- | --- | --- | --- |
 | W01 | 无 | 发行身份、目录边界、干净 Windows 构建与产物清单 | A01 | Windows Release 构建与隔离启动已实测 |
 | W02 | W01 | 首装选目录、覆盖安装、修复卸载、WebView2 和 WSL 依赖处理 | A02–A05 | 自选安装、同版修复、占用拦截和卸载已实测 |
-| W03 | W02 | 首启初始化、配置兜底、迁移门禁和独立诊断入口 | A06–A09 | 已实现首启及迁移保护，Windows 故障矩阵待补齐 |
-| W04 | W03 | 一致性备份、升级前快照、手动恢复、崩溃对账 | A10–A12 | 已实现升级前与手动触发的快照，恢复写回和周期备份待实施 |
-| W05 | W02 | GitHub Releases、安装包签名、Tauri updater 签名与发布校验 | A13 | 本地签名和更新清单已验证，GitHub 测试 Release 待发布 |
-| W06 | W02、W03、W04、W05 | 自动检查、提示、确认、下载、原位更新、首启回执 | A14–A17 | 自动检查、稍后和跳过版本已接入，一键下载安装待实施 |
-| W07 | W03、W04 | 可移植数据包、按模块导出、预览及冲突处理 | A18–A20 | 待实施 |
-| W08 | W06、W07 | Windows 实包端到端验收、日志脱敏、收尾清理 | A21–A22 | 待实施 |
+| W03 | W02 | 首启初始化、配置兜底、迁移门禁和独立诊断入口 | A06–A09 | 已实现首启及迁移保护与独立诊断导出，Windows 故障矩阵待补齐 |
+| W04 | W03 | 一致性备份、升级前快照、手动恢复、崩溃对账 | A10–A12 | 已实现升级前与手动快照、独立恢复副本。原档案写回及周期备份待实施 |
+| W05 | W02 | GitHub Releases、安装包签名、Tauri updater 签名与发布校验 | A13 | 私有仓库已建立，本地签名和更新清单已验证，测试 Release 待发布 |
+| W06 | W02、W03、W04、W05 | 自动检查、提示、确认、下载、原位更新、首启回执 | A14–A17 | 已接入私有包下载验签和目标版本就绪记录，自动关闭握手与覆盖重启待实施 |
+| W07 | W03、W04 | 可移植数据包、按模块导出、预览及冲突处理 | A18–A20 | 提示词、分类和标签已接入，其他业务模块及加密包待实施 |
+| W08 | W06、W07 | Windows 实包端到端验收、日志脱敏、收尾清理 | A21–A22 | 已扩展双版本实包验证入口，等待完整联调 |
 
 ## 当前代码与差距
 
@@ -25,7 +25,7 @@
 | 安装器保留内置 Agent Node、运行包和 Skills CLI，WSL 依赖改由应用检测。MCP 市场 CLI 另从 PATH 解析 Node 和 pnpm。 | 待验收无 WSL、依赖缺失、离线和显式修复。分别验证 Agent 与 MCP 市场。[WSL 配置](../src-tauri/windows/agent-wsl.nsh) · [Agent 打包](../scripts/windows/prepare-agent.ps1) · [运行时定位](../src-tauri/src/modules/ai/agent.rs) · [市场 CLI](../src-tauri/src/infrastructure/mcp_market_cli.rs) |
 | Rust 为用户档案加独占锁。主库用 SQLx WAL、外键、5 秒忙等待和最多 4 个池连接。旧库先校验迁移历史，存在待执行迁移时先备份。缺库或迁移失败时拦截依赖主库的服务。 | 待补齐 Windows 实包故障矩阵、普通配置和受保护配置的恢复验证。[启动入口](../src-tauri/src/lib.rs) · [数据库](../src-tauri/src/infrastructure/database.rs) |
 | 窗口关闭已有前端保护和有界资源回收，`AppState::shutdown()` 超时以日志报告。数据库与更新事件写入脱敏滚动日志，主库不可用时仍可打开恢复点目录。 | 应用内安装前还需可核验的关闭结果，以及独立的恢复执行和诊断导出入口。[关闭保护](../src-tauri/src/app_lifecycle.rs) · [资源回收](../src-tauri/src/app.rs) · [日志](../src-tauri/src/infrastructure/logging.rs) |
-| 已有 Tauri updater、带签名的更新清单生成脚本和本地验收记录。Git 远端尚未配置。 | 候选发布先使用隔离 GitHub Releases 和测试签名，正式构建再使用实际仓库和发布公钥。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) |
+| 私有仓库 `xuailin-uu/Aier` 的默认分支为 `develop`。Windows 构建支持私有更新通道。更新凭据按仓库写入当前用户的 Windows 凭据管理器。 | 候选发布先使用隔离标识和测试签名，正式构建使用独立的正式签名。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) · [私有仓库](https://github.com/xuailin-uu/Aier) |
 
 ## W01 发行身份和构建
 
@@ -70,7 +70,7 @@
 
 ## W05 GitHub 发行
 
-- [ ] 使用 GitHub Releases 的固定更新入口 `releases/latest/download/latest.json`。正式仓库和访问范围在发布前确认。公开发行附件无需客户端 GitHub Token。若确定采用私有发行，单独验证访问授权与过期处理。安装包和更新清单从同一版本的发行构建生成。
+- [ ] 公开更新通道使用 GitHub Releases 的固定入口 `releases/latest/download/latest.json`。`Aier` 采用私有通道，客户端走 GitHub Releases API，并使用当前 Windows 用户按仓库保存的细粒度读取凭据。分别验收授权、撤销、过期、无正式 Release 和限流。安装包和更新清单统一来自同一版本的发行构建。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases) · [GitHub Release 附件 API](https://docs.github.com/en/rest/releases/assets)
 - [ ] 在发行配置产出 Windows x64 NSIS 和官方 updater 签名。客户端内置发布公钥，签名私钥仅用于受控的发行构建。Windows Authenticode 身份和 Tauri updater 签名单独验证。草稿阶段检查平台、版本、文件地址和签名对应关系，附件齐备后再公开正式 Release。测试发布仓库和签名与正式版隔离。核对重复发布及附件误传不会向旧客户端提供混合版本。
 - [ ] 锁定兼容的 `tauri-plugin-updater` 版本，再对照该版本核实下载、校验、安装、退出及重启行为。下载阶段按实际实现制定有界资源与取消策略，验收覆盖真实安装包大小。当前官方 Rust 实现会在 Windows 启动安装器后结束应用进程，安装前的备份与资源释放必须先完成。[Tauri Updater 配置](https://v2.tauri.app/plugin/updater/) · [Windows updater 实现](https://docs.rs/tauri-plugin-updater/latest/src/tauri_plugin_updater/updater.rs.html) · [GitHub 最新发行附件](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
 - [ ] A13 发布测试 Release 并从旧版实包读取该更新清单。
@@ -159,4 +159,15 @@ Windows 实包验证使用隔离应用标识，编译产物覆盖 W01、W02 的�
 
 补跑的 WSL `cargo test --locked --offline --features desktop --lib infrastructure::` 有 217 项通过、2 项忽略、0 项失败，包含手动备份复用、摘要校验和取消请求。WSL `cargo test --locked --offline --features desktop --lib release_updates::tests` 有 2 项通过，覆盖仓库地址约束和跳过版本持久化。Windows 通过 `cargo check --locked --offline --release` 检查这两批变更，日志为 `D:\DeveloperToolbox\windows-release-checked\manual-backup-check.log` 和 `D:\DeveloperToolbox\windows-release-checked\update-choice-check.log`。两批变更尚未重新打进 Windows 实包做界面验收。
 
-本地 `develop` 无 Git 远端。隔离 GitHub Release 的创建、正式附件投递和旧客户端在线验收待指定测试发行仓库和发布授权。A18–A20 的跨设备数据包及 A21 的整链验证仍未完成。
+## 私有仓库接入后的验收记录
+
+| 阶段与提交 | 本轮实际结果 | 尚待验收或开发 |
+| --- | --- | --- |
+| W04 · `da88064` | 托盘新增独立恢复副本入口。校验恢复点摘要后复制，再验证副本的 SQLite 完整性和外键。WSL `pre_migration::tests` 两项通过，回读了历史记录、附件及受保护配置，拒绝被修改的备份或同名副本冲突。Windows Release 编译检查通过。 | 真实 Windows 托盘操作。计划中的原档案写回、回滚、历史任务再启用控制、自动备份周期及保留策略。 |
+| W05、W06 · `87291a9` | 已确认 `origin/develop` 的上游是私有仓库 `xuailin-uu/Aier`。已登录的 GitHub API 可读取仓库，匿名访问返回 404。私有版本检查使用用户配置的细粒度凭据，要求仓库 Contents 读取权限。候选检查验证了正式版本、较高版本和安装附件齐备。Windows Release 编译检查通过。 | 私有仓库尚无 Release，待完成带测试签名的旧版与新版实包验证。应用内自动退出、覆盖重启与回执仍待实施。 |
+| W07 · `1622b3f` | 托盘支持提示词数据包导入导出。JSON 包含提示词正文、分类和标签，导入预览会标记重复及同名不同内容，保留同名内容并跳过完全重复的项目。确认后先做 SQLite 保护点，再在一个事务内重新核对预览并写入。WSL 提示词测试五项通过，覆盖两档案往返、重复导入、过期预览、保护点读回以及损坏摘要和缺失关联。Windows Release 编译检查、前端类型检查和 35 项提示词前端测试通过。 | Windows 两个用户账户的实包迁移交互。普通设置、聊天及附件、其他业务模块的数据包，加密、主动覆盖策略和整链验收。 |
+| W08 · `e6ec5d9` | Windows 安装验证脚本可接受一对不同版本的隔离安装包，并核对注册位置、安装程序版本、Agent 文件和覆盖前后的 SQLite 文件。已用实包复测中文自选目录、同版本修复、非应用文件保留和卸载。同版本包作为升级目标时会在安装前被拒绝。 | 用两个真实版本各自构建并跑完正向覆盖、重启读回与回退。 |
+| W06 · `0e43b07` | 私有更新允许用户确认后下载。Authorization 只发送给 GitHub API，CDN 下载只使用 GitHub 提供的临时地址。下载校验真实签名和安装程序内的产品版本，再保存完整文件。目标版本启动且本地数据就绪后补记回执。同一频道和版本只写一次完成记录。WSL 更新测试六项通过，Windows Release 类型检查通过。 | 用私有仓库已发布的两个测试版本核验真实凭据、下载界面、退出握手、自动原位覆盖和回退。目前安装包下载后由用户正常退出并运行。 |
+| W03、W08 · `2306dd1` | 主库初始化失败的原生对话框可选择导出独立 JSON 诊断。记录错误码、请求编号、程序版本、时间和恢复点目录是否可用。WSL 一项测试通过，验证文件无错误详情和路径内容，同名文件保留。Windows Release 类型检查通过。 | Windows 实包启动故障的原生导出交互，以及安装、恢复和导入全链路的诊断对账。 |
+
+Windows 签名复测使用 `1622b3f` 源码、私有仓库配置、隔离安装标识和临时 Tauri 签名。Windows Release 与 NSIS 成功产出，安装包签名和 `latest.json` 附件信息匹配。对实际 Windows NSIS 字节验证了正确签名和单字节变更后的拒绝。实包重新验证 Unicode 目录、同版修复、启动读库、应用占用拦截和卸载。产物位于 `D:\DeveloperToolbox\release\0.1.0-1622b3ff6bcf-423e1574`。后续下载和诊断入口的 Windows 检查日志为 `D:\DeveloperToolbox\windows-release-checked\signed-download-check.log`。隔离程序和 WebView 子进程均已退出，临时签名私钥已清理。私有 GitHub Releases 尚未上传任何附件。未执行专项性能检测。
