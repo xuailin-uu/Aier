@@ -84,7 +84,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const setSidebarCollapsed = useUiStore((state) => state.setSidebarCollapsed);
   const horizontalNavigation = !isSettingsRoute && navigationLayout === "horizontal";
-  const titlebar = useWindowTitlebar(horizontalNavigation && protection.closeReady);
+  const titlebar = useWindowTitlebar(protection.closeReady);
   const showTitlebar = horizontalNavigation || titlebar.integrated;
   const resolvedTheme = useApplyTheme();
   const updates = useReleaseUpdates();

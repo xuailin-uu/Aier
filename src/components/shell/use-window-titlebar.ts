@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { createWindowTitlebarController } from "../../lib/window-titlebar";
 
 const updateFrame = createWindowTitlebarController((decorated) => getCurrentWindow().setDecorations(decorated));
-const reportFrameError = () => { toast.error("无法切换窗口标题栏，请重新切换导航布局。"); };
+const reportFrameError = () => { toast.error("无法切换窗口标题栏，已保留当前窗口控制。"); };
 type WindowAction = "minimize" | "maximize" | "close";
 
 export function useWindowTitlebar(enabled: boolean) {

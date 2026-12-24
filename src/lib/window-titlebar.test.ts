@@ -14,8 +14,8 @@ function fixture() {
   return { setDecorations, update, observer };
 }
 
-describe("horizontal window titlebar ownership", () => {
-  it("hides the native frame and restores it when leaving horizontal navigation", async () => {
+describe("window titlebar ownership", () => {
+  it("hides the native frame and restores it when integration is disabled", async () => {
     const f = fixture();
     f.update(true, f.observer);
     expect(f.observer.changed).toHaveBeenLastCalledWith(false);
