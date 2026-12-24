@@ -805,21 +805,31 @@
 }
 
 .file-image-preview__viewport {
-  display: flex;
+  position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  container-type: size;
+  overflow: clip;
+  user-select: none;
+}
+
+.file-image-preview__viewport[data-pannable=true] { cursor: grab; touch-action: none; }
+.file-image-preview__viewport[data-dragging=true] { cursor: grabbing; }
+
+.file-image-preview__frame {
+  position: absolute;
+  inset: var(--space-3);
+  display: grid;
+  place-items: center;
 }
 
 .file-image-preview .file-preview-image {
-  width: calc((100cqw - var(--space-6)) * var(--file-image-zoom));
-  height: calc((100cqh - var(--space-6)) * var(--file-image-zoom));
+  width: 100%;
+  height: 100%;
+  min-height: 0;
   max-width: none;
   max-height: none;
-  flex: none;
-  margin: auto;
   object-fit: contain;
+  transform: translate(var(--file-image-x), var(--file-image-y)) scale(var(--file-image-zoom));
 }
 
 .file-preview-pdf,

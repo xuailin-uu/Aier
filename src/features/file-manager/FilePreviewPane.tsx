@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { WorkbookPreview } from "./WorkbookPreview";
 import { useQuery } from "@tanstack/react-query";
@@ -218,27 +218,107 @@ function PreviewBody({
   }
 }
 
+type ImageTransform = { zoom: number; x: number; y: number };
+const fittedImage: ImageTransform = { zoom: FIT_IMAGE_ZOOM, x: 0, y: 0 };
+
 function ImagePreview({ name, source }: { name: string; source: string }) {
-  const [zoom, setZoom] = useState(FIT_IMAGE_ZOOM);
-  const style = { "--file-image-zoom": zoom / FIT_IMAGE_ZOOM } as CSSProperties;
+  const viewport = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [view, setView] = useState(fittedImage);
+  const { zoom, x, y } = view;
+  const style = {
+    "--file-image-zoom": zoom / FIT_IMAGE_ZOOM,
+    "--file-image-x": x + "px",
+    "--file-image-y": y + "px",
+  } as CSSProperties;
+
+  function constrain(view: ImageTransform): ImageTransform {
+    const box = frame.current;
+    const image = box?.querySelector("img");
+    if (!box || !image?.naturalWidth || view.zoom <= FIT_IMAGE_ZOOM) {
+      return view.x || view.y ? { ...view, x: 0, y: 0 } : view;
+    }
+    const scale = Math.min(box.clientWidth / image.naturalWidth, box.clientHeight / image.naturalHeight)
+      * view.zoom / FIT_IMAGE_ZOOM;
+    const maxX = Math.max(0, (image.naturalWidth * scale - box.clientWidth) / 2);
+    const maxY = Math.max(0, (image.naturalHeight * scale - box.clientHeight) / 2);
+    const x = Math.max(-maxX, Math.min(maxX, view.x));
+    const y = Math.max(-maxY, Math.min(maxY, view.y));
+    return x === view.x && y === view.y ? view : { ...view, x, y };
+  }
+
+  function changeZoom(step: number, anchorX = 0, anchorY = 0) {
+    setView(current => {
+      const zoom = Math.max(MIN_IMAGE_ZOOM, Math.min(MAX_IMAGE_ZOOM, current.zoom + step));
+      if (zoom === current.zoom) return current;
+      const ratio = zoom / current.zoom;
+      return constrain({ zoom, x: anchorX + (current.x - anchorX) * ratio, y: anchorY + (current.y - anchorY) * ratio });
+    });
+  }
+
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      const bounds = element.getBoundingClientRect();
+      changeZoom(-Math.sign(event.deltaY) * IMAGE_ZOOM_STEP,
+        event.clientX - bounds.left - bounds.width / 2,
+        event.clientY - bounds.top - bounds.height / 2);
+    };
+    const observer = new ResizeObserver(() => setView(constrain));
+    observer.observe(element);
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
   return (
     <div className="file-image-preview" style={style}>
       <div className="file-image-preview__controls" role="group" aria-label="图片缩放">
         <button className="icon-button" type="button" title="缩小" aria-label="缩小"
-          disabled={zoom <= MIN_IMAGE_ZOOM} onClick={() => setZoom(value => Math.max(MIN_IMAGE_ZOOM, value - IMAGE_ZOOM_STEP))}>
+          disabled={zoom <= MIN_IMAGE_ZOOM} onClick={() => changeZoom(-IMAGE_ZOOM_STEP)}>
           <ZoomOut size={16} aria-hidden="true" />
         </button>
         <button className="button button--secondary file-image-preview__reset" type="button" title="适应窗口"
-          aria-label={`适应窗口，当前缩放 ${zoom}%`} onClick={() => setZoom(FIT_IMAGE_ZOOM)}>
+          aria-label={"适应窗口，当前缩放 " + zoom + "%"} onClick={() => setView(fittedImage)}>
           {zoom}%
         </button>
         <button className="icon-button" type="button" title="放大" aria-label="放大"
-          disabled={zoom >= MAX_IMAGE_ZOOM} onClick={() => setZoom(value => Math.min(MAX_IMAGE_ZOOM, value + IMAGE_ZOOM_STEP))}>
+          disabled={zoom >= MAX_IMAGE_ZOOM} onClick={() => changeZoom(IMAGE_ZOOM_STEP)}>
           <ZoomIn size={16} aria-hidden="true" />
         </button>
       </div>
-      <div className="file-image-preview__viewport file-manager-scroll-surface">
-        <FileContentPreview kind="image" name={name} dataUrl={source} className="file-preview-image" />
+      <div ref={viewport} className="file-image-preview__viewport" data-pannable={zoom > FIT_IMAGE_ZOOM} data-dragging={dragging}
+        onDragStart={event => event.preventDefault()}
+        onPointerDown={event => {
+          if (event.button !== 0 || drag.current || zoom <= FIT_IMAGE_ZOOM || !frame.current?.querySelector("img")) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+          setDragging(true);
+        }}
+        onPointerMove={event => {
+          const previous = drag.current;
+          if (previous?.pointerId !== event.pointerId) return;
+          const dx = event.clientX - previous.x;
+          const dy = event.clientY - previous.y;
+          drag.current = { ...previous, x: event.clientX, y: event.clientY };
+          setView(current => constrain({ ...current, x: current.x + dx, y: current.y + dy }));
+        }}
+        onLostPointerCapture={event => {
+          if (drag.current?.pointerId !== event.pointerId) return;
+          drag.current = null;
+          setDragging(false);
+        }}>
+        <div ref={frame} className="file-image-preview__frame">
+          <FileContentPreview kind="image" name={name} dataUrl={source} className="file-preview-image" />
+        </div>
       </div>
     </div>
   );
