@@ -9,7 +9,7 @@ use crate::modules::mcp_plugins::MAX_TOOL_ARGUMENT_BYTES;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-pub(super) async fn fixture(
+pub(in crate::modules::ai) async fn fixture(
     base_url: &str,
 ) -> (
     tempfile::TempDir,
@@ -241,6 +241,7 @@ pub(crate) async fn project_mcp_roundtrip(
     Arc::get_mut(&mut chat.inner).unwrap().mcp_plugins = Some(services);
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             create_directory: true,
             parent_directory: chat
@@ -1604,6 +1605,7 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
     let (_root, chat, _ai, model, _) = fixture("http://127.0.0.1:1/v1").await;
     let collection = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             name: "资料".into(),
             existing_group_id: None,
@@ -1641,6 +1643,7 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
     );
     let managed = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             name: collection.name,
             existing_group_id: Some(collection.id.clone()),
@@ -1668,6 +1671,7 @@ async fn collection_can_resume_without_a_directory_and_create_storage_later() {
     );
     let attached = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             name: managed.name,
             existing_group_id: Some(managed.id.clone()),
@@ -1694,6 +1698,7 @@ async fn project_creation_binds_the_picked_directory_without_changing_its_files(
         .await
         .unwrap();
     let mut request = CreateAiChatGroupRequest {
+        remote_project: None,
         name: "Blog".into(),
         existing_directory: Some(selected.clone()),
         parent_directory: String::new(),
@@ -1727,6 +1732,7 @@ async fn project_creation_binds_the_picked_directory_without_changing_its_files(
 async fn attaching_an_existing_directory_checks_picker_purpose_and_identity() {
     let (dir, chat, _ai, _, _) = fixture("http://127.0.0.1:1").await;
     let mut request = CreateAiChatGroupRequest {
+        remote_project: None,
         name: "Collection".into(),
         existing_directory: None,
         parent_directory: String::new(),
@@ -1781,6 +1787,7 @@ async fn project_legacy_binding_preserves_conversations_and_requires_a_picker_gr
         .await
         .unwrap();
     let create = |parent_directory: String| CreateAiChatGroupRequest {
+        remote_project: None,
         existing_directory: None,
         create_directory: false,
         name: "Legacy".into(),
@@ -1879,6 +1886,7 @@ async fn verify_project_agent_writes(wsl: Option<tempfile::TempDir>) {
     };
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory,
             create_directory: false,
             parent_directory,
@@ -2905,6 +2913,7 @@ async fn benchmark_responses_clock_from_send() {
     .await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             create_directory: false,
             parent_directory: chat
@@ -3227,6 +3236,7 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     }
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             create_directory: false,
             parent_directory: chat.select_project_parent(root.path().to_owned()).unwrap(),

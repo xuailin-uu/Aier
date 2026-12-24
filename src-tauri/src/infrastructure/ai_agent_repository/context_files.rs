@@ -130,6 +130,9 @@ impl AgentJournal {
                    OR (m.role='assistant' AND m.status IN ('failed','cancelled') AND trim(m.content)<>''
                      AND (m.agent_task_id IS NOT NULL OR m.agent_failure_code IS NOT NULL OR m.tool_calls_json<>'[]' OR m.todos_json<>'[]')))
                UNION ALL
+               SELECT '/conversation/team.txt','team.txt','team-source',NULL,c.content,0
+               FROM ai_team_context c,boundary b WHERE c.run_id=?2
+               UNION ALL
                SELECT '/conversation/evidence/'||e.task_id||'/'||lower(hex(e.call_id))||'.txt',lower(hex(e.call_id))||'.txt',
                       e.task_id,e.call_id,e.content,m.sequence
                FROM ai_chat_messages m JOIN ai_agent_evidence e ON m.agent_task_id=e.task_id,boundary b
@@ -154,11 +157,20 @@ impl AgentJournal {
             .collect()
     }
 
+    pub(crate) async fn has_team_source(&self) -> AppResult<bool> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ai_team_context WHERE run_id=?)")
+            .bind(&self.thread).fetch_one(&self.pool).await
+            .app_error("ai.team_storage", "无法核实本轮群组资料")
+    }
+
     pub(crate) async fn context_text(&self, file: &ContextFile) -> AppResult<String> {
         let text: Option<String> = if let Some(call) = &file.call {
             sqlx::query_scalar("SELECT e.content FROM ai_agent_evidence e JOIN ai_chat_messages m ON m.agent_task_id=e.task_id
                 WHERE m.conversation_id=? AND e.task_id=? AND e.call_id=?")
                 .bind(&self.thread).bind(&file.id).bind(call).fetch_optional(&self.pool).await
+        } else if file.path == "/conversation/team.txt" {
+            sqlx::query_scalar("SELECT content FROM ai_team_context WHERE run_id=?")
+                .bind(&self.thread).fetch_optional(&self.pool).await
         } else {
             sqlx::query_scalar("SELECT content FROM ai_chat_messages WHERE conversation_id=? AND id=?")
                 .bind(&self.thread).bind(&file.id).fetch_optional(&self.pool).await

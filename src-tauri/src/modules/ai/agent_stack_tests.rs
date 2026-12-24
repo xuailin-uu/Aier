@@ -54,6 +54,7 @@ async fn windows_agent_stack_handles_tibo_parallel_project_and_host_restart() {
     let browser = conversation(&chat, true, &model.id).await;
     let group = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             create_directory: false,
             parent_directory: chat.select_project_parent(root.path().to_owned()).unwrap(),

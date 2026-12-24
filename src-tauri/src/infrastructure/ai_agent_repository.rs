@@ -44,6 +44,8 @@ fn is_default_command_permission(value: &AgentCommandPermission) -> bool {
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct RunDirectories {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_project: Option<crate::modules::terminal_connections::RemoteProjectBinding>,
     pub project: Option<super::ai_scope_repository::BoundDirectory>,
     pub additional: Option<super::ai_scope_repository::BoundDirectory>,
 }
@@ -1001,6 +1003,38 @@ impl AgentJournal {
         }
     }
 
+    pub(crate) async fn begin_ssh_operation(
+        &self,
+        id: &str,
+        args: &Value,
+    ) -> AppResult<Option<(String, bool)>> {
+        self.reserve_operation(id, "ssh_bash", args, false, true).await
+    }
+
+    pub(crate) async fn resolve_ssh_operation(
+        &self,
+        operation_id: &str,
+        output: &str,
+        failed: bool,
+    ) -> AppResult<()> {
+        self.verify_owner(true).await?;
+        let receipt = json!([output, failed]).to_string();
+        let mut tx = self.pool.begin().await
+            .app_error("ai.chat_write_failed", "无法保存 SSH 回执")?;
+        // A status check only settles receipts originally recorded as running.
+        let changed = sqlx::query(
+            "UPDATE ai_agent_operations SET receipt=?
+             WHERE task_id=? AND CASE WHEN name='ssh_bash' AND json_valid(json_extract(receipt,'$[0]'))
+               THEN json_extract(json_extract(receipt,'$[0]'),'$.status')='running'
+                AND json_extract(json_extract(receipt,'$[0]'),'$.operationId')=? ELSE false END",
+        ).bind(&receipt).bind(&self.task).bind(operation_id)
+            .execute(&mut *tx).await.app_error("ai.chat_write_failed", "无法保存 SSH 回执")?;
+        if changed.rows_affected() != 0 {
+            self.reserve_bytes(&mut tx, receipt.len().saturating_mul(changed.rows_affected() as usize)).await?;
+        }
+        tx.commit().await.app_error("ai.chat_write_failed", "无法提交 SSH 回执")
+    }
+
     pub(crate) async fn begin_project_git_operation(
         &self,
         id: &str,
@@ -1089,7 +1123,11 @@ impl AgentJournal {
                 JOIN ai_agent_runs r ON o.task_id = r.task_id
                 JOIN ai_agent_runs current ON current.assistant_id = r.assistant_id
                 WHERE current.task_id = ?
-                  AND (r.task_id <> current.task_id OR (o.call_id <> ? AND (? OR (? AND o.receipt IS NULL))))
+                  AND (r.task_id <> current.task_id OR (o.call_id <> ? AND (? OR (? AND (
+                      o.receipt IS NULL OR CASE WHEN o.name='ssh_bash' AND json_valid(json_extract(o.receipt,'$[0]'))
+                        THEN json_extract(json_extract(o.receipt,'$[0]'),'$.status')
+                            IN ('running', 'executionUnknown') ELSE false END
+                  )))))
                   AND o.name = ? AND o.arguments = ? AND o.name NOT LIKE 'sandbox.%' AND o.name NOT IN ('mcp__task_bash','mcp__task_writeback')
                 ORDER BY r.rowid DESC, o.rowid DESC LIMIT 1",
             )
@@ -1183,6 +1221,55 @@ impl AgentJournal {
 #[cfg(test)]
 mod agent_storage_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ssh_operation_replays_uncertain_or_running_and_allows_fresh_observations() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE ai_agent_runs(task_id TEXT PRIMARY KEY, thread_id TEXT, assistant_id TEXT, charged_bytes INTEGER);
+             CREATE TABLE ai_chat_messages(id TEXT PRIMARY KEY, conversation_id TEXT, agent_task_id TEXT, status TEXT);
+             CREATE TABLE ai_agent_operations(task_id TEXT, call_id TEXT, name TEXT, arguments TEXT, receipt TEXT,
+               PRIMARY KEY(task_id, call_id));
+             INSERT INTO ai_agent_runs VALUES('task', 'thread', 'reply', 0);
+             INSERT INTO ai_chat_messages VALUES('reply', 'thread', 'task', 'streaming');",
+        )
+        .execute(&pool).await.unwrap();
+
+        let journal = AgentJournal::new(&pool, "thread", "task");
+        let args = json!({"command":"pwd"});
+        let completed = json!({"status":"completed","operationId":"operation","stdout":"/fixture"}).to_string();
+        assert!(journal.begin_ssh_operation("first", &args).await.unwrap().is_none());
+        journal.finish_operation("first", &completed, false).await.unwrap();
+        assert_eq!(journal.begin_ssh_operation("first", &args).await.unwrap(), Some((completed.clone(), false)));
+        assert!(journal.begin_ssh_operation("fresh", &args).await.unwrap().is_none());
+        journal.finish_operation("fresh", "connection refused before sending", true).await.unwrap();
+        assert!(journal.begin_ssh_operation("retry", &args).await.unwrap().is_none());
+        assert_eq!(journal.begin_ssh_operation("retry-without-receipt", &args).await.unwrap_err().code,
+            "ai.agent_operation_uncertain");
+        journal.finish_operation("retry", &completed, false).await.unwrap();
+
+        let background = json!({"command":"sleep 1","background":true});
+        let running = json!({"status":"running","operationId":"background"}).to_string();
+        assert!(journal.begin_ssh_operation("background", &background).await.unwrap().is_none());
+        journal.finish_operation("background", &running, false).await.unwrap();
+        assert_eq!(journal.begin_ssh_operation("duplicate", &background).await.unwrap(), Some((running, false)));
+        let settled = json!({"status":"completed","operationId":"background","exitCode":0}).to_string();
+        journal.resolve_ssh_operation("background", &settled, false).await.unwrap();
+        assert_eq!(journal.begin_ssh_operation("background", &background).await.unwrap(), Some((settled, false)));
+        assert!(journal.begin_ssh_operation("new-background", &background).await.unwrap().is_none());
+
+        let uncertain = json!({"status":"executionUnknown","operationId":"operation","reason":"connectionLost"}).to_string();
+        assert!(journal.begin_ssh_operation("disconnected", &args).await.unwrap().is_none());
+        journal.finish_operation("disconnected", &uncertain, false).await.unwrap();
+        assert_eq!(journal.begin_ssh_operation("after-disconnect", &args).await.unwrap(), Some((uncertain.clone(), false)));
+
+        sqlx::raw_sql(
+            "INSERT INTO ai_agent_runs VALUES('regenerated', 'thread', 'reply', 0);
+             UPDATE ai_chat_messages SET agent_task_id='regenerated' WHERE id='reply';",
+        ).execute(&pool).await.unwrap();
+        let replay = AgentJournal::new(&pool, "thread", "regenerated");
+        assert_eq!(replay.begin_ssh_operation("regenerated", &args).await.unwrap(), Some((uncertain, false)));
+    }
 
     #[tokio::test]
     async fn reply_surface_receipt_is_durable_idempotent_and_task_owned() {

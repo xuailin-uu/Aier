@@ -387,6 +387,7 @@ async fn t10_projects_isolate_rules_and_read_only_denies_memory_writes() {
     assert!(!prompt_b.contains("分隔符 = 分号"));
     let registered = chat
         .create_group(CreateAiChatGroupRequest {
+            remote_project: None,
             existing_directory: None,
             create_directory: true,
             parent_directory: chat.select_project_parent(root.path().to_owned()).unwrap(),

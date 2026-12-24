@@ -88,9 +88,9 @@ test("selected MCP tool is indexed in the first request and callable via mcp cal
 
 test("web search priority is present alongside the actual provider tools", async t => {
   const all = [];
-  for (const profile of ["native", "desktop", "fallback"]) {
+  for (const profile of ["native", "desktop", "desktop-only", "fallback"]) {
     const server = await provider((_, n) => sse(profile === "native" ? "responses" : "chatCompletions",
-      profile === "desktop" && n === 1
+      (profile === "desktop" || profile === "desktop-only") && n === 1
         ? { calls: [{ id: "public-search", name: "search_web", args: { query: "fixture query" } }] }
         : { text: completed }));
     t.after(() => server.close());
@@ -98,7 +98,8 @@ test("web search priority is present alongside the actual provider tools", async
     const remote = "mcp__fixture__web_search";
     const result = await runSidecar(run(server.url, {
       ...(profile === "native" ? { format: "responses", hostedTools: [{ type: "web_search" }] } : {}),
-      ...(desktop ? { desktopWebSearch: true, mcpTools: [toolDef(remote)] } : {}),
+      ...(desktop ? { desktopWebSearch: true } : {}),
+      ...(desktop && profile !== "desktop-only" ? { mcpTools: [toolDef(remote)] } : {}),
     }), { frame(event, { write }) {
       if (event.type === "sandboxRequest") {
         assert.equal(event.name, "search_web");
@@ -123,10 +124,18 @@ test("web search priority is present alongside the actual provider tools", async
     if (profile === "desktop") {
       assert.match(prompt, /Selected MCP servers \(1 servers, 1 tools/);
       assert.ok(prompt.indexOf("Selected MCP servers catalog") < prompt.indexOf("Use search_web"));
-      assert.match(JSON.stringify(server.requests[1].body), new RegExp(proof));
+    }
+    if (profile === "desktop-only") {
+      assert.ok(!names.some(name => name === "web_search" || name.startsWith("mcp__")));
+      assert.doesNotMatch(prompt, /native web search first|Selected MCP servers/);
+    }
+    if (profile === "desktop" || profile === "desktop-only") {
+      const messages = server.requests[1].body.messages;
+      const reply = messages.find(message => message.tool_call_id === "public-search");
+      assert.match(reply.content, new RegExp(proof));
     }
   }
-  assert.deepEqual(all, ["search_web"]);
+  assert.deepEqual(all, ["search_web", "search_web"]);
 });
 
 test("dynamic MCP search discovers and loads tools across many servers without truncation", async t => {

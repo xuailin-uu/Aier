@@ -659,3 +659,28 @@ test("the page budget stays distinct from a logical target or next page",async()
     assert.deepEqual(evidenceArgs(args),{...args,limit:limit===undefined||limit===100000?2048:limit});
   }
 });
+
+for (const toolProtocol of ["legacy", undefined]) {
+  test("team context is read by one isolated subagent with " + (toolProtocol ?? "default") + " tools", async t => {
+    const result = await run(t, "chatCompletions", [
+      { calls: [toolProtocol === "legacy"
+        ? { name: "read_file", id: "read-private", args: { file_path: "/conversation/team.txt" } }
+        : { name: "read", id: "read-private", args: { path: "/conversation/team.txt" } }] },
+      { text: "Extracted conclusion." },
+      { text: "Member finished." },
+    ], { teamSource: true, toolProtocol }, (event, write) => {
+      if (event.type === "sandboxRequest") {
+        write({ sandboxResult: { id: event.id, output: JSON.stringify({
+          content: "PRIVATE_TEAM_SOURCE", totalLines: 1, startLine: 1, endLine: 1,
+        }), isError: false } });
+      }
+    });
+    assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-4)));
+    assert.equal(result.requests.length, 3);
+    assert.match(JSON.stringify(result.requests[0]), /You are the context-reader subagent/);
+    assert.match(JSON.stringify(result.requests[1]), /PRIVATE_TEAM_SOURCE/);
+    assert.doesNotMatch(JSON.stringify(result.requests[2]), /PRIVATE_TEAM_SOURCE/);
+    assert.match(JSON.stringify(result.requests[2]), /Extracted conclusion/);
+    assert.equal(result.frames.filter(e => e.type === "tool" && e.call.name === "task" && e.call.status === "completed").length, 1);
+  });
+}

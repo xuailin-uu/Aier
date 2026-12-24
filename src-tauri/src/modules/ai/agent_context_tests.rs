@@ -2458,6 +2458,7 @@ async fn agent_selected_projects_send_full_rules_to_the_model() {
         let project = root.path().join(name);
         let group = if marked {
             chat.create_group(CreateAiChatGroupRequest {
+                remote_project: None,
                 name: name.into(),
                 existing_group_id: None,
                 existing_directory: None,

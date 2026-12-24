@@ -24,10 +24,10 @@ export const MCP_MANAGEMENT_REPLY_MS = 660_000;
 // GitHub writes through selected MCP tools can wait for a host confirmation.
 // Collection and readback follow execution. Windows can also wait for host approval.
 const commandReturnGraceMs = 35_000;
-const windowsApprovalGraceMs = 60_000;
+const commandApprovalGraceMs = 60_000;
 // Node timers round an out-of-range delay down to 1 ms. Keep the full reply
 // interval representable even for an explicit command timeout.
-export const COMMAND_TIMEOUT_MAX_MS = 0x7fff_ffff - commandReturnGraceMs - windowsApprovalGraceMs;
+export const COMMAND_TIMEOUT_MAX_MS = 0x7fff_ffff - commandReturnGraceMs - commandApprovalGraceMs;
 
 export const PROJECT_GIT_REPLY_MS = 114_000;
 export const TOOL_RETRY = "Tool result exceeds the available size budget. Narrow the query, request fewer fields or use pagination, then retry. Do not repeat the same arguments. Do not replay operations with side effects; explain the limitation if a safe retry is unavailable.";
@@ -91,12 +91,20 @@ export const configuration = z.strictObject({
   traceContents: z.boolean().optional(),
   hasConversationSummary: z.boolean().optional(),
   unavailableMcp,
+  teamSource: z.boolean().optional(),
   desktopMemory: z.boolean().optional(),
   archiveAccess: z.boolean().optional(),
+  threadReferences: z.array(z.strictObject({
+    id: z.guid(),
+    status: z.enum(["available", "noProject", "unavailable"]),
+  })).default([]),
   commandAutoBackground: z.literal(true).optional(),
   steering: z.boolean().optional(),
   mcpManagement: z.boolean().optional(),
   windowsShell: z.boolean().optional(),
+  remoteProject: z.strictObject({
+    host: z.string(), port: z.int().min(1).max(65535), username: z.string(), directory: z.string(),
+  }).optional(),
   scheduledRun: z.boolean().optional(),
   delegationWebSearch: z.boolean().optional(),
   desktopWebSearch: z.boolean().optional(),
@@ -297,6 +305,7 @@ export class RunControl {
   private readonly storageRequests = new Map<string, (value: z.infer<typeof storageReply>) => void>();
   readonly abort = new AbortController();
   private readWidth = runtimeDefaults.MAX_PARALLEL_READS;
+  private projectCommandTimeoutMs = runtimeDefaults.PROJECT_COMMAND_TIMEOUT_S * 1000;
   private questionReplyMs: number | undefined;
   constructor(readonly emit: Emit) {}
   configureReads(parameters: Configuration["runtimeParameters"]) {
@@ -306,6 +315,9 @@ export class RunControl {
       throw new AgentFailure("ai.agent_invalid_request");
     }
     this.readWidth = width;
+  }
+  configureProjectCommandTimeout(parameters: Configuration["runtimeParameters"]) {
+    this.projectCommandTimeoutMs = parameters.PROJECT_COMMAND_TIMEOUT_S * 1000;
   }
   configureQuestions(config: Configuration) {
     const explicit = config.runtimeParameters.QUESTION_TIMEOUT_S * 1000;
@@ -434,9 +446,16 @@ export class RunControl {
     const requestedMs = typeof args.timeoutMs === "number" && Number.isInteger(args.timeoutMs)
       && args.timeoutMs > 0 && args.timeoutMs <= COMMAND_TIMEOUT_MAX_MS ? args.timeoutMs : 360_000;
     const commandReplyMs = requestedMs + commandReturnGraceMs
-      + (args.operation === "runWindows" ? windowsApprovalGraceMs : 0);
+      + (args.operation === "runWindows" ? commandApprovalGraceMs : 0);
+    const sshRun = type === "sandboxRequest" && name === "ssh_bash" && args.operation === "run";
+    const sshTimeoutMs = typeof args.timeoutMs === "number" && Number.isInteger(args.timeoutMs)
+      && args.timeoutMs > 0 && args.timeoutMs <= COMMAND_TIMEOUT_MAX_MS
+      ? args.timeoutMs : this.projectCommandTimeoutMs;
+    const sshReplyMs = (args.background === true ? 0 : sshTimeoutMs)
+      + commandReturnGraceMs + commandApprovalGraceMs;
     const replyMs = type === "questionRequest" ? this.questionReplyMs : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS
       : type === "mcpRequest" || name === "skills" || name === "lookup_mcp" ? undefined
+      : sshRun ? sshReplyMs
       : name === "project_git" ? PROJECT_GIT_REPLY_MS : command ? commandReplyMs : name === "search_web" ? 123_000 : 22000;
     const timer = replyMs === undefined ? undefined : setTimeout(() => {
       // The host may still be finishing the operation. Keep a bounded identity

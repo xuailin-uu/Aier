@@ -778,6 +778,7 @@ pub(crate) struct RuntimeLaunch<'a> {
     pub journal: Option<(&'a AgentJournal, &'a parking_lot::Mutex<Vec<AgentToolCall>>)>,
     pub blocking_slots: Arc<Semaphore>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
+    pub remote_project: Option<crate::modules::terminal_connections::RemoteProjectBinding>,
     pub(crate) memory: Option<&'a super::agent_memory::Memory>,
     pub mcp_manager: Option<crate::modules::mcp_plugins::AgentMcpManager>,
     pub mcp_session: Option<&'a crate::modules::mcp_plugins::AgentMcpSession>,
@@ -809,6 +810,7 @@ impl<'a> RuntimeLaunch<'a> {
             skills: None,
             blocking_slots,
             project: None,
+            remote_project: None,
             memory: None,
             mcp_manager: None,
             mcp_session: Some(mcp_session),
@@ -1037,6 +1039,7 @@ fn plan_tool(name: &str) -> bool {
             | "glob"
             | "grep"
             | "read_evidence"
+            | "read_thread_reference"
             | "extract_archive"
             | "ask_user_question"
     )
@@ -1188,6 +1191,7 @@ where
         skills: skill_launch,
         blocking_slots,
         project,
+        remote_project,
         memory,
         mcp_session,
         mut mcp_manager,
@@ -1999,6 +2003,7 @@ where
                             || name == "current_datetime"
                             || name == "create_scheduled_task"
                             || name == "read_evidence"
+                            || name == "read_thread_reference" && !security_review
                             || name == "search_web" && (desktop_web_search.is_some() || delegation_web_search.is_some())
                             || name == "extract_archive" && !security_review
                             || name == "render_ui" && render_ui
@@ -2259,6 +2264,15 @@ where
                         send_sandbox_reply(&mut input, id, result).await?;
                         continue;
                     }
+                    if name == "read_thread_reference" {
+                        let result = if security_review || active.parent.is_some() || active.requests != 1 {
+                            Err(invalid_tool_order())
+                        } else {
+                            chat.0.read_thread_reference(chat.1, arguments).await
+                        };
+                        send_sandbox_reply(&mut input, id, result).await?;
+                        continue;
+                    }
                     if plan_mode
                         && !(parallel_read(&name)
                             && matches!(arguments["operation"].as_str(), Some("run" | "download")))
@@ -2424,6 +2438,38 @@ where
                             };
                             (id, result)
                         }.boxed());
+                        continue;
+                    }
+                    if remote_project.is_some()
+                        && matches!(
+                            name.as_str(),
+                            "execute" | "run_script" | "write_file" | "edit_file"
+                                | "ls" | "glob" | "grep" | "read_file" | "read_batch"
+                        )
+                    {
+                        send_sandbox_reply(&mut input, id, Err(AppErrorDto::new(
+                            "ai.agent_tool_not_allowed", "远程项目的命令和文件操作需通过 ssh_bash",
+                        ))).await?;
+                        continue;
+                    }
+                    if name == "ssh_bash" {
+                        let result = if security_review || plan_mode || active.parent.is_some() || active.requests != 1 {
+                            Err(invalid_tool_order())
+                        } else if let (Some(binding), Some(store)) = (&remote_project, journal) {
+                            let _publication = chat.0.team_effect(chat.1, false).await?;
+                            managing.store(true, std::sync::atomic::Ordering::Release);
+                            let result = Box::pin(super::ssh_project::dispatch(
+                                chat.0.terminal_connections()?, binding, store, &call_id,
+                                arguments, command_permission, params.project_command_timeout_s,
+                                cancellation, &mut on_event,
+                            )).await;
+                            managing.store(false, std::sync::atomic::Ordering::Release);
+                            idle = tokio::time::Instant::now() + idle_window;
+                            result
+                        } else {
+                            Err(AppErrorDto::new("ai.agent_tool_not_allowed", "本轮没有授权的远程项目"))
+                        };
+                        send_sandbox_reply(&mut input, id, result).await?;
                         continue;
                     }
                     let scope = super::sandbox::Scope {
@@ -2703,6 +2749,7 @@ where
                                     "项目变更待验证时，请先完成或取消验证，再运行 Windows 命令",
                                 ));
                             }
+                            let _publication = chat.0.team_effect(chat.1, false).await?;
                             managing.store(true, std::sync::atomic::Ordering::Release);
                             let result = Box::pin(super::windows_command::dispatch(
                                 &scope,
@@ -2876,6 +2923,7 @@ where
                                             "本次 GitHub 写入未获确认",
                                         ));
                                     }
+                                    let _publication = chat.0.team_effect(chat.1, true).await?;
                                     manager.call(arguments, cancellation).await
                                 }
                                 .await;
@@ -2912,6 +2960,7 @@ where
                                             "本次 GitHub 写入未获确认",
                                         ));
                                     }
+                                    let _publication = chat.0.team_effect(chat.1, true).await?;
                                     session.call(&name, arguments).await
                                 }
                                 .await;
