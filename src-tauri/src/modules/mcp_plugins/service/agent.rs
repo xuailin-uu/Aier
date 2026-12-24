@@ -336,7 +336,34 @@ impl McpPluginService {
             .expect("fixture owns the remaining idle capacity")
     }
 
+    pub(crate) async fn team_plugin_ids(&self) -> AppResult<Vec<String>> {
+        self.0.repository.enabled_ids().await
+    }
+
+    // Keep the team's grants private while sharing the connection barrier and
+    // resource budget with the ordinary chat page. A run owns its own slots.
+    pub(crate) fn for_team_run(&self, ids: &[String], blocking_slots: Arc<Semaphore>) -> Self {
+        let mut page = self.0.chat_page.lock();
+        page.gates.retain(|_, gate| gate.strong_count() > 0);
+        let mut selected = HashMap::with_capacity(ids.len());
+        for id in ids {
+            let connection = page.gates.get(id)
+                .and_then(std::sync::Weak::upgrade)
+                .unwrap_or_default();
+            page.gates.insert(id.clone(), Arc::downgrade(&connection));
+            selected.insert(id.clone(), Arc::new(PagePlugin {
+                lifetime: self.0.stopped.child_token(),
+                blocking_slots: blocking_slots.clone(),
+                connection,
+            }));
+        }
+        Self(self.0.clone(), Some(Arc::new(selected)))
+    }
+
     pub(super) fn chat_page_plugin(&self, id: &str) -> Option<Arc<PagePlugin>> {
+        if let Some(selected) = &self.1 {
+            return selected.get(id).cloned();
+        }
         self.0.chat_page.lock().plugins.get(id).cloned()
     }
 
@@ -660,7 +687,7 @@ impl McpPluginService {
         if ids.is_empty() {
             return Ok(turn);
         }
-        if ids.len() > MAX_AGENT_CONNECTIONS {
+        if self.1.is_some() || ids.len() > MAX_AGENT_CONNECTIONS {
             turn.page_service = Some(self.clone());
             for id in ids {
                 let result = self.append_deferred_page_tools(id, cancellation, &mut turn).await;
@@ -762,7 +789,10 @@ impl McpPluginService {
         if self.0.agent_slots.available_permits() > 0 {
             return Ok(());
         }
-        let selected: Vec<_> = self.0.chat_page.lock().plugins.values().cloned().collect();
+        let mut selected: Vec<_> = self.0.chat_page.lock().plugins.values().cloned().collect();
+        if let Some(team) = &self.1 {
+            selected.extend(team.values().cloned());
+        }
         for slot in selected {
             if let Ok(mut gate) = slot.connection.try_lock()
                 && gate.as_ref().is_some_and(|session| session.clients.iter().all(|client| {

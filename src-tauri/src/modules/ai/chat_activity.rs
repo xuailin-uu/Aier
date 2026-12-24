@@ -83,7 +83,9 @@ impl ThinkingPrefix {
 }
 
 pub(super) struct ChatStreamObserver<'a> {
+    pub team_planner: bool,
     pub questions: ChatQuestions,
+    pub call: Option<(std::time::Instant, super::analytics::NewModelCallLog)>,
     prefix: Option<ThinkingPrefix>,
     task: Option<&'a ActiveChatTask>,
     publish: &'a (dyn Fn(String) + Sync),
@@ -97,6 +99,8 @@ impl<'a> ChatStreamObserver<'a> {
         publish: &'a (dyn Fn(String) + Sync),
     ) -> Self {
         Self {
+            call: None,
+            team_planner: false,
             questions: if task.is_some() {
                 ChatQuestions::new(prompt)
             } else {

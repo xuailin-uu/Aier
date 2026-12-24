@@ -1,4 +1,5 @@
 import { storedFile } from "./chat-drop-files";
+import { detectThreadReferences } from "./thread-references";
 import { ListX } from "lucide-react";
 import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { composerDropHandlers, type DroppedFiles, fileDrag } from "../../lib/chat-drag";
@@ -33,6 +34,8 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
+  lazy,
+  Suspense,
   useCallback,
   useEffectEvent,
   useEffect,
@@ -44,6 +47,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { notificationConversationParam } from "../../lib/task-completion-navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 
@@ -88,7 +92,8 @@ import { AgentMessageQueuePanel } from "./AgentMessageQueuePanel";
 import { agentMessageQueue, canSteerQueuedMessage } from "./agent-message-queue";
 import { ProjectEntry } from "./project-entry";
 import { AiSchedules, useSchedules } from "./AiSchedules";
-import { AiChatSidebar } from "./AiChatSidebar";
+import { AiChatSidebar, type TeamView } from "./AiChatSidebar";
+import type { TeamDraft } from "./team/TeamComposer";
 import { AgentScopePicker } from "./AgentScopePicker";
 import { ReplyContextMenu } from "./ReplyContextMenu";
 import { skillInvocationLabel, stripUserSkillPrefix } from "../../lib/agent/skill-display";
@@ -480,6 +485,8 @@ function AiChatDivider({ label, disabled }: { label: string; disabled?: boolean 
   );
 }
 
+const TeamSpace = lazy(() => import("./team/TeamSpace"));
+
 function AiChatWorkspace({ sidebar, children }: {
   sidebar: ReactNode;
   children: ReactNode;
@@ -511,7 +518,7 @@ function AiChatWorkspace({ sidebar, children }: {
 export function AiChatPage() {
   const statusTarget = useStatusBarTargets("/ai/chat")?.left ?? null;
   const queryClient = useQueryClient();
-  const { pathname } = useLocation();
+  const { pathname, search, key: locationKey } = useLocation();
   const [projectEntry] = useState(() => new ProjectEntry());
   const projectIntent = useRef(0);
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
@@ -522,6 +529,9 @@ export function AiChatPage() {
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [teamDrafts] = useState(() => new Map<string, TeamDraft>());
+  const [teamView, setTeamView] = useState<TeamView>("projects");
+  const [teamMount, setTeamMount] = useState<HTMLDivElement | null>(null);
   const [workspaceView, setWorkspaceView] = useState<"conversation" | "creations" | "schedules">(
     "conversation",
   );
@@ -549,15 +559,25 @@ export function AiChatPage() {
   const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
   const [reconnections, setReconnections] = useState<Record<string, number>>({});
   const [creatingSession, setCreatingSession] = useState(false);
+  const [failedConversationIds, setFailedConversationIds] = useState<ReadonlySet<string>>(() => new Set());
+  const markConversationFailed = useCallback((id: string, failed: boolean) => {
+    setFailedConversationIds(current => {
+      if (current.has(id) === failed) return current;
+      const next = new Set(current);
+      if (failed) next.add(id); else next.delete(id);
+      return next;
+    });
+  }, []);
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(() => new Set());
   const markStarting = useCallback((id: string, starting: boolean) => {
+    if (starting) markConversationFailed(id, false);
     setStartingIds(current => {
       if (current.has(id) === starting) return current;
       const next = new Set(current);
       if (starting) next.add(id); else next.delete(id);
       return next;
     });
-  }, []);
+  }, [markConversationFailed]);
   const processDisplay = useAgentProcessDisplay();
   const deliveryMode = useAgentMessageDelivery();
   const queuedMessages = useSyncExternalStore(agentMessageQueue.subscribe, agentMessageQueue.snapshot);
@@ -1069,7 +1089,8 @@ export function AiChatPage() {
       ),
     );
     releaseActiveTask(conversationId);
-  }, [queryClient, releaseActiveTask, rememberFinishedTask]);
+    markConversationFailed(conversationId, false);
+  }, [markConversationFailed, queryClient, releaseActiveTask, rememberFinishedTask]);
 
   const flushPendingTextUpdates = useCallback(() => {
     if (streamRenderFrameRef.current !== null) {
@@ -1124,6 +1145,7 @@ export function AiChatPage() {
       };
       setActiveTasks((current) => ({ ...current, [conversationId]: payload.task }));
       markStarting(conversationId, false);
+      markConversationFailed(conversationId, false);
       if (pendingStopConversationIdsRef.current.delete(conversationId)) {
         void commandData(commands.cancelAiChatTask({ conversationId }))
           .then(() => {
@@ -1397,6 +1419,7 @@ export function AiChatPage() {
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
+      markConversationFailed(conversationId, false);
       if (
         payload.message.generationKind === "imageGeneration" ||
         payload.message.attachments.some(attachment => attachment.kind === "image")
@@ -1432,6 +1455,7 @@ export function AiChatPage() {
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
+      markConversationFailed(conversationId, failedTask.agentExecution && payload.code !== "ai.cancelled");
       return;
     }
     if (payload.type === "titleUpdated") {
@@ -1443,6 +1467,7 @@ export function AiChatPage() {
     }
   }, [
     flushPendingTextUpdates,
+    markConversationFailed,
     markStarting,
     queryClient,
     rememberGenerationStart,
@@ -1614,11 +1639,47 @@ export function AiChatPage() {
   };
 
   const showConversationWorkspace = () => {
+    setTeamView("projects");
     setWorkspaceView("conversation");
     revealPrimaryOnSplit.current = companionExpanded;
     setCompanionView((view) => view === "expanded" ? "split" : view);
     if (chatViewportRef.current) chatViewportRef.current.scrollLeft = 0;
   };
+
+  const openedTrayRequest = useRef<string | null>(null);
+  const openTrayChat = useEffectEvent(async () => {
+    showConversationWorkspace();
+    const session = await createSession(null);
+    if (session && selectedIdRef.current === session.id) {
+      composerTextareaRefs.current.primary?.focus();
+    }
+  });
+  useEffect(() => {
+    if (pathname !== "/ai/chat" || loadingConversations || search !== "?trayNew=1") return;
+    if (openedTrayRequest.current === locationKey) return;
+    openedTrayRequest.current = locationKey;
+    void openTrayChat();
+  }, [pathname, search, locationKey, loadingConversations]);
+
+  const revealNotificationConversation = useEffectEvent((conversation: AiChatConversation) => {
+    selectSession(conversation);
+    showConversationWorkspace();
+  });
+  useEffect(() => {
+    if (pathname !== "/ai/chat" || loadingConversations) return;
+    const conversationId = new URLSearchParams(search).get(notificationConversationParam);
+    if (!conversationId) return;
+    let disposed = false;
+    void commandData(commands.listAiChatConversations({ cursor: null, includeConversationId: conversationId, limit: 1 }))
+      .then(page => {
+        if (disposed) return;
+        const conversation = [...page.items, page.included].find(item => item?.id === conversationId);
+        if (conversation) revealNotificationConversation(conversation);
+        else toast.info("该会话已删除或无法读取。");
+      })
+      .catch(error => { if (!disposed) toast.error(errorMessage(error)); });
+    return () => { disposed = true; };
+  }, [pathname, search, locationKey, loadingConversations]);
 
   const branchSession = async (source: AiChatConversation, throughMessageId: string | null) => {
     const branch = await createSession(source.groupId, undefined, {
@@ -1694,6 +1755,7 @@ export function AiChatPage() {
   const deleteSession = async (session: AiChatConversation) => {
     await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
     agentMessageQueue.clear(session.id);
+    markConversationFailed(session.id, false);
     setThoughts(current => Object.fromEntries(Object.entries(current)
       .filter(([, thought]) => thought.conversationId !== session.id)));
     queryClient.removeQueries({ queryKey: messageQueryKey(session.id), exact: true });
@@ -2058,6 +2120,9 @@ export function AiChatPage() {
       if (isCancellationError(error)) {
         settleCancelledTask(selected.id, undefined, original.id);
       } else {
+        if (selected.agentMode && generationKind === "chat") {
+          markConversationFailed(selected.id, true);
+        }
         if (previousStartedAt === undefined) generationStartsRef.current.delete(original.id);
         else rememberGenerationStart(original.id, previousStartedAt);
         mapCachedMessages(queryClient, selected.id, (candidate) =>
@@ -2250,6 +2315,9 @@ export function AiChatPage() {
         delete pendingRef.current[conversationId];
         pendingStopConversationIdsRef.current.delete(conversationId);
         markStarting(conversationId, false);
+        if (agentExecution && !isCancellationError(error)) {
+          markConversationFailed(conversationId, true);
+        }
       }
       throw error;
     }
@@ -2505,7 +2573,8 @@ export function AiChatPage() {
     }
     if (!content && remoteAttachments.length === 0) return;
     const agentExecution = generationKind === "chat" && !contextCompression
-      && !securityReview && !planning && !webSearchEnabled;
+      && !securityReview && !planning
+      && (!webSearchEnabled || detectThreadReferences(content).length > 0);
     const request: StartAiChatGenerationRequest = {
       conversationId: selected.id, content,
       modelConfigId: generationKind === "imageGeneration" ? imageModel?.id ?? null : agentExecution ? queuedModelId : null,
@@ -2517,7 +2586,7 @@ export function AiChatPage() {
           ...(searchLimit != null && { resultLimit: searchLimit }),
         },
       } : {}),
-      mcpPluginIds: agentExecution ? selectedMcpPluginIds : [],
+      mcpPluginIds: agentExecution && !webSearchEnabled ? selectedMcpPluginIds : [],
       commandPermission,
       extraBodySelections: generationKind === "imageGeneration" ? buildExtraBodySelections(imageExtraControls, imageSelectionState)
         : generationKind === "chat" && !contextCompression
@@ -2715,6 +2784,9 @@ export function AiChatPage() {
     const translationTargetLanguages =
       selectedTranslationConfig?.capabilities.targetLanguages ?? [];
     const hasQueueContent = Boolean(input.trim() || reviewScope !== null || activeCommandId === "contextCompression");
+    const threadReferences = translationMode || activeCommandId === "contextCompression" || isImageCommand || reviewScope !== null
+      ? []
+      : detectThreadReferences(input).filter(id => id !== selected?.id);
     const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? (skill ? skillInvocationLabel(skill.trim()) : null);
     const planMessage = selected && !startingIds.has(selected.id)
       && (!activeTask || activeTask.assistantMessageId === latestAssistantMessage?.id)
@@ -2733,6 +2805,11 @@ export function AiChatPage() {
           } catch (error) { toast.warning(errorMessage(error)); }
         }, !isGenerating && !isUploading && !translating)}
       >
+        {threadReferences.length > 0 && (
+          <div className="ai-chat-composer__attachments text-muted-foreground text-xs" role="status">
+            已识别 {threadReferences.length} 个会话引用{runningAgent ? "，将在新一轮读取" : ""}
+          </div>
+        )}
         {attachments.length > 0 && (
           <div className="ai-chat-composer__attachments">
             <Attachments variant="grid">
@@ -3224,17 +3301,29 @@ export function AiChatPage() {
 
   const sidebar = (
     <AiChatSidebar
+      teamView={teamView}
+      teamMount={setTeamMount}
+      onTeamView={setTeamView}
       groups={groups}
       conversations={sessions}
       models={chatModels}
       selectedId={workspaceView === "conversation" ? selectedId : null}
       schedulesActive={workspaceView === "schedules"}
       schedulesRunning={!!schedules.data?.tasks.some(task => task.running)}
-      onOpenSchedules={() => setWorkspaceView("schedules")}
+      onOpenSchedules={() => { setTeamView("projects"); setWorkspaceView("schedules"); }}
       activeConversationIds={new Set([
         ...Object.keys(activeTasks),
         ...startingIds,
       ])}
+      awaitingInputConversationIds={new Set(
+        Object.entries(questionPanels).flatMap(([conversationId, panel]) => {
+          const task = activeTasks[conversationId];
+          return task && task.taskId === panel.taskId && task.status !== "cancelling" && panel.batch.questions.length > 0
+            ? [conversationId]
+            : [];
+        }),
+      )}
+      failedConversationIds={failedConversationIds}
       creatingConversation={creatingSession}
       hasMoreConversations={conversationHasMore}
       loadingConversations={loadingConversations}
@@ -3263,7 +3352,7 @@ export function AiChatPage() {
       onRenameGroup={renameGroup}
       onDeleteGroup={deleteGroup}
       onRefresh={refreshConversations}
-      onOpenCreations={() => setWorkspaceView("creations")}
+      onOpenCreations={() => { setTeamView("projects"); setWorkspaceView("creations"); }}
       creationsActive={workspaceView === "creations"}
       onError={reportSidebarError}
     />
@@ -3294,6 +3383,12 @@ export function AiChatPage() {
         </span>, statusTarget,
       )}
       <main className="ai-chat-main" ref={chatViewportRef}>
+        {teamView !== "projects" && (
+          <Suspense fallback={<div className="team-loading" role="status">正在加载智能体团队…</div>}>
+            <TeamSpace drafts={teamDrafts} view={teamView} onView={setTeamView} mount={teamMount} models={chatModels} projects={groups}
+              messages={workspaceView === "conversation" ? storedMessages : []} />
+          </Suspense>
+        )}
         {workspaceView === "schedules" ? (
           <AiSchedules onClose={showConversationWorkspace} schedules={schedules} models={chatModels} model={model} parameters={extraBodySelectionState}
             onOpen={async id => {

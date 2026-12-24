@@ -105,6 +105,19 @@ impl WritebackBudget {
         }
     }
 
+    pub async fn publication(
+        &self,
+        gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+    ) -> crate::error::AppResult<tokio::sync::OwnedMutexGuard<()>> {
+        tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => Err(crate::error::AppErrorDto::new("ai.cancelled", "任务已取消")),
+            result = tokio::time::timeout_at(self.deadline.into(), gate.lock_owned()) => {
+                result.map_err(|_| crate::error::AppErrorDto::new("ai.task_file_timeout", "等待项目写回超时"))
+            }
+        }
+    }
+
     pub fn check(&self) -> crate::error::AppResult<()> {
         use crate::error::AppErrorDto;
         if self.cancellation.is_cancelled() {

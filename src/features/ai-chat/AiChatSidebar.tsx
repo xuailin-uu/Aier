@@ -18,6 +18,7 @@ import {
   CalendarClock,
   Check,
   ChevronRight,
+  CircleX,
   Folder,
   FolderMinus,
   FolderOpen,
@@ -35,6 +36,7 @@ import {
   PinOff,
   Search,
   Trash2,
+  Bot,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -52,6 +54,13 @@ import { AlertDialog, Dialog } from "radix-ui";
 
 import {
   showSaveSuccessToast,
+  ToggleGroup,
+  ToggleGroupItem,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
@@ -76,6 +85,7 @@ import {
   type AiChatConversation,
   type AiChatGroup,
   type CreateAiChatGroupRequest,
+  type RemoteProjectDirectoryListing,
   type AiModel,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
@@ -90,6 +100,7 @@ import {
   ungroupedContainerId,
 } from "./sidebar-model";
 import { projectColorOptions, useAiChatSidebarStore, type AiChatProjectColor } from "./sidebar-store";
+import "./team/navigation.css";
 import { GeneratedImageSidebarSection } from "./GeneratedImageHistory";
 
 type SidebarRow =
@@ -139,12 +150,19 @@ type DeleteTarget =
   | { kind: "conversation"; value: AiChatConversation }
   | { kind: "group"; value: AiChatGroup };
 
+export type TeamView = "projects" | "rooms" | "members";
+
 export type AiChatSidebarProps = {
+  teamView: TeamView;
+  onTeamView: (view: TeamView) => void;
+  teamMount: (node: HTMLDivElement | null) => void;
   groups: AiChatGroup[];
   conversations: AiChatConversation[];
   models: AiModel[];
   selectedId: string | null;
   activeConversationIds: ReadonlySet<string>;
+  awaitingInputConversationIds?: ReadonlySet<string>;
+  failedConversationIds?: ReadonlySet<string>;
   creatingConversation: boolean;
   hasMoreConversations: boolean;
   loadingConversations: boolean;
@@ -239,11 +257,14 @@ function groupNameError(name: string, groups: readonly AiChatGroup[], excludedId
 }
 
 export function AiChatSidebar({
+  teamView, onTeamView, teamMount,
   groups,
   conversations,
   models,
   selectedId,
   activeConversationIds,
+  awaitingInputConversationIds,
+  failedConversationIds,
   creatingConversation,
   hasMoreConversations,
   loadingConversations,
@@ -600,7 +621,7 @@ export function AiChatSidebar({
       disabled: creatingConversation,
       action: () => createProjectConversation(group.id),
     },
-    ...(!group.projectDirectory ? [{
+    ...(group.remoteProjectDirectory ? [] : !group.projectDirectory ? [{
       kind: "item" as const, id: "directory", label: "设置本地目录", icon: FolderPlus,
       action: () => { setDialogError(null); setOpenMenu(null); setGroupDialog({ mode: "bind", group }); },
     }] : [{
@@ -767,6 +788,11 @@ export function AiChatSidebar({
     {!collapsed && "定时任务"}
     {schedulesRunning && <LoaderCircle className="is-spinning" size={collapsed ? 10 : 16} aria-label="运行中" />}
   </button>;
+  const teamButton = <button type="button" className={collapsed ? "icon-button" : "ai-chat-sidebar-action"}
+    aria-current={teamView === "members" ? "page" : undefined} aria-label="智能体团队" title="智能体团队"
+    onClick={() => { closeSearch(); setCollapsed(false); onTeamView("members"); }}>
+    <Bot size={17} />{!collapsed && "智能体团队"}
+  </button>;
   if (collapsed) {
     return (
       <aside className="ai-chat-sidebar ai-chat-sidebar--collapsed" aria-label="会话面板已折叠">
@@ -777,10 +803,11 @@ export function AiChatSidebar({
           <button className="icon-button" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation} aria-label="新建会话" title="新建会话">
             {creatingConversation ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <MessageSquarePlus size={17} aria-hidden="true" />}
           </button>
-          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
+          <button className="icon-button" type="button" onClick={() => { onTeamView("projects"); focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
             <Search size={16} aria-hidden="true" />
           </button>
           {schedulesButton}
+          {teamButton}
         </div>
         <nav className="ai-chat-sidebar__collapsed-groups" aria-label="项目">
           {sortedGroups.map((group) => (
@@ -824,7 +851,7 @@ export function AiChatSidebar({
           <button
             aria-hidden={searchOpen}
             className="ai-chat-sidebar-action ai-chat-sidebar__search-trigger"
-            onClick={() => setSearchOpen(true)}
+            onClick={() => { onTeamView("projects"); setSearchOpen(true); }}
             ref={searchTriggerRef}
             tabIndex={searchOpen ? -1 : undefined}
             type="button"
@@ -847,16 +874,26 @@ export function AiChatSidebar({
           </label>
         </div>
         {schedulesButton}
+        {teamButton}
         <GeneratedImageSidebarSection
           active={creationsActive}
           onOpen={onOpenCreations}
           onOpenConversation={onSelect}
         />
       </div>
+      <ToggleGroup type="single" className="team-tabs" aria-label="会话分类" value={teamView === "projects" ? "projects" : "rooms"}
+        onValueChange={value => {
+          if (value === "rooms" || value === "projects") { closeSearch(); onTeamView(value); }
+        }}>
+        <ToggleGroupItem value="projects">项目</ToggleGroupItem>
+        <ToggleGroupItem value="rooms">群组</ToggleGroupItem>
+      </ToggleGroup>
+      {teamView !== "projects" && <div className="team-navigation" ref={teamMount} />}
       <DragDropContext collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
         <div
           aria-busy={loadingConversations || loadingMoreConversations}
           className="ai-chat-sidebar__scroll"
+          hidden={teamView !== "projects"}
           ref={scrollRef}
           onScroll={handleConversationScroll}
         >
@@ -889,7 +926,7 @@ export function AiChatSidebar({
                             if (row.searchContext || !row.expanded) onOpenProject(row.group);
                           }} />
                         ) : row.kind === "conversation" ? (
-                          <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
+                          <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} awaitingInput={awaitingInputConversationIds?.has(row.conversation.id) ?? false} failed={failedConversationIds?.has(row.conversation.id) ?? false} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
                         ) : row.kind === "showMore" ? (
                           <button
                             className="ai-chat-sidebar__load-more ai-chat-sidebar__show-more"
@@ -1007,7 +1044,7 @@ function GroupRow({ row, color, creatingConversation, openMenu, setOpenMenu, spe
         <div ref={droppable.setNodeRef} className={`ai-chat-group-row${droppable.isOver ? " is-drop-target" : ""}`} data-ai-chat-project-color={color}>
           <button className="ai-chat-group-row__toggle" type="button" onClick={onToggle} aria-expanded={row.expanded}>
             <FolderIcon className="ai-chat-project-icon" size={16} aria-hidden="true" />
-            <span title={row.group.projectDirectory ?? row.group.name}>{row.group.name}</span>
+            <span title={row.group.remoteProjectDirectory ?? row.group.projectDirectory ?? row.group.name}>{row.group.name}</span>
           </button>
           <button
             aria-label={`在${row.group.name}中新建会话`}
@@ -1033,7 +1070,7 @@ function GroupRow({ row, color, creatingConversation, openMenu, setOpenMenu, spe
   );
 }
 
-function ConversationRow({ conversation, depth, selected, active, disabled, openMenu, setOpenMenu, specs, onSelect }: { conversation: AiChatConversation; depth: 0 | 1; selected: boolean; active: boolean; disabled: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onSelect: () => void }) {
+function ConversationRow({ conversation, depth, selected, active, awaitingInput, failed, disabled, openMenu, setOpenMenu, specs, onSelect }: { conversation: AiChatConversation; depth: 0 | 1; selected: boolean; active: boolean; awaitingInput: boolean; failed: boolean; disabled: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onSelect: () => void }) {
   const menuBase = `conversation:${conversation.id}`;
   const sortable = useSortableDrag({
     id: `conversation:${conversation.id}`,
@@ -1050,7 +1087,19 @@ function ConversationRow({ conversation, depth, selected, active, disabled, open
             {conversation.isPinned && !conversation.groupId && <MessageSquareText className="ai-chat-conversation-row__icon" size={16} aria-hidden="true" />}
             <span>{conversation.title}</span>
           </button>
-          <div className="ai-chat-conversation-row__status">{active && <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />}</div>
+          <div className="ai-chat-conversation-row__status">
+            {awaitingInput ? (
+              <span className="badge badge--warning ai-chat-conversation-row__badge" role="status" title="需要用户手动输入">
+                询问用户问题
+              </span>
+            ) : active ? (
+              <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />
+            ) : failed ? (
+              <span className="ai-chat-conversation-row__failed" role="img" aria-label="执行失败" title="执行失败">
+                <CircleX aria-hidden="true" size={13} />
+              </span>
+            ) : null}
+          </div>
           <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
             <DropdownMenuTrigger asChild>
               <button className="ai-chat-row-action" type="button" aria-label={`${conversation.title} 会话操作`} title="更多操作"><MoreHorizontal aria-hidden="true" size={16} /></button>
@@ -1100,11 +1149,38 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   const [createDirectory, setCreateDirectory] = useState(false);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
+  const [remoteMode, setRemoteMode] = useState(false);
+  const [remoteAsset, setRemoteAsset] = useState("");
+  const [remoteListing, setRemoteListing] = useState<RemoteProjectDirectoryListing | null>(null);
+  const [remoteDirectoryInput, setRemoteDirectoryInput] = useState("");
   const locked = busy || picking;
+  const remoteConnections = useQuery({
+    queryKey: ["ai-chat", "remote-project-connections"],
+    queryFn: () => commandData(commands.listAiRemoteProjectConnections()),
+    enabled: remoteMode,
+    staleTime: 0,
+  });
+  const loadRemoteDirectory = async (directory?: string) => {
+    setPicking(true);
+    setPickerError(null);
+    try {
+      const listing = await commandData(commands.listAiRemoteProjectDirectories({
+        assetId: remoteAsset, directory: directory ?? null,
+      }));
+      setRemoteListing(listing);
+      setRemoteDirectoryInput(listing.directory);
+    } catch (failure) {
+      setPickerError(errorMessage(failure));
+    } finally {
+      setPicking(false);
+    }
+  };
   const directory = createDirectory && picked && name.trim()
     ? picked.replace(/[\\/]$/, "") + (picked.includes("\\") ? "\\" : "/") + name.trim()
     : picked;
-  const canSubmit = !locked && Boolean(name.trim()) && (!project || createDirectory || Boolean(picked));
+  const canSubmit = !locked && Boolean(name.trim()) && (remoteMode
+    ? Boolean(remoteAsset && remoteListing?.directory === remoteDirectoryInput)
+    : !project || createDirectory || Boolean(picked));
   const chooseDirectory = async () => {
     setPicking(true);
     setPickerError(null);
@@ -1123,8 +1199,10 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (canSubmit) void onSubmit({
-      name: name.trim(), existingDirectory: createDirectory ? null : picked || null,
-      parentDirectory: createDirectory ? picked : "", createDirectory,
+      name: name.trim(), existingDirectory: !remoteMode && !createDirectory ? picked || null : null,
+      parentDirectory: !remoteMode && createDirectory ? picked : "",
+      createDirectory: !remoteMode && createDirectory,
+      ...(remoteMode && remoteListing && { remoteProject: { assetId: remoteAsset, directory: remoteListing.directory } }),
     }, color);
   };
   return (
@@ -1141,19 +1219,71 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
             <label className="field-label">项目名称
               <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={locked} required />
             </label>
-            <label className="checkbox-field">
-              <input type="checkbox" checked={createDirectory} disabled={locked}
-                onChange={event => { setCreateDirectory(event.target.checked); setPicked(""); setPickerError(null); }} /> 新建与项目同名的文件夹
-            </label>
-            <div className="field-label">
-              <button className="button button--secondary" type="button" onClick={() => void chooseDirectory()} disabled={locked}>
-                <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : createDirectory ? "选择父目录…" : "选择已有目录…"}
-              </button>
-              <label className="field-label">项目目录
-                <input readOnly title={directory} value={directory} placeholder={createDirectory ? "默认在应用项目目录下创建" : "尚未选择目录"} />
+            {!project && <label className="checkbox-field">
+              <input type="checkbox" checked={remoteMode} disabled={locked}
+                onChange={event => { setRemoteMode(event.target.checked); setPickerError(null); }} /> 使用终端 SSH 连接
+            </label>}
+            {remoteMode ? (
+              <div className="field-label">
+                <Select value={remoteAsset} disabled={locked || !remoteConnections.data?.length}
+                  onValueChange={value => {
+                    setRemoteAsset(value);
+                    setRemoteListing(null);
+                    setRemoteDirectoryInput("");
+                    setPickerError(null);
+                  }}>
+                  <SelectTrigger aria-label="SSH 连接" className="w-full">
+                    <SelectValue placeholder={remoteConnections.isLoading ? "正在读取终端连接…" : "选择已连接的 SSH 服务器"} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {remoteConnections.data?.map(connection => <SelectItem key={connection.assetId} value={connection.assetId}>
+                      {connection.label} ({connection.username}@{connection.host}:{connection.port})
+                    </SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {remoteConnections.isError ? <p className="field-error" role="alert">{errorMessage(remoteConnections.error)}</p>
+                  : !remoteConnections.isLoading && !remoteConnections.data?.length
+                    ? <p role="status">请先在终端打开已保存的 SSH 连接。</p> : null}
+                <label className="field-label">默认目录
+                  <input value={remoteDirectoryInput} onChange={event => setRemoteDirectoryInput(event.target.value)}
+                    disabled={locked || !remoteAsset} placeholder="留空时使用终端的当前目录" />
+                </label>
+                <button className="button button--secondary" type="button"
+                  onClick={() => void loadRemoteDirectory(remoteDirectoryInput || undefined)} disabled={locked || !remoteAsset}>
+                  {picking ? "正在连接…" : "测试连接并读取目录"}
+                </button>
+                {remoteListing && <>
+                  <div className="flex gap-2">
+                    <button type="button" className="button button--secondary"
+                      disabled={locked || remoteListing.directory === "/"}
+                      onClick={() => void loadRemoteDirectory(remoteListing.directory.replace(/\/[^/]+\/?$/, "") || "/")}>
+                      上一级
+                    </button>
+                    {remoteListing.entries.length > 0 && <Select value="" disabled={locked}
+                      onValueChange={name => void loadRemoteDirectory(`${remoteListing.directory.replace(/\/$/, "")}/${name}`)}>
+                      <SelectTrigger aria-label="SSH 子目录"><SelectValue placeholder="进入子目录" /></SelectTrigger>
+                      <SelectContent>
+                        {remoteListing.entries.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>}
+                  </div>
+                </>}
+              </div>
+            ) : <>
+              <label className="checkbox-field">
+                <input type="checkbox" checked={createDirectory} disabled={locked}
+                  onChange={event => { setCreateDirectory(event.target.checked); setPicked(""); setPickerError(null); }} /> 新建与项目同名的文件夹
               </label>
-              {picked && <button type="button" className="button button--secondary" disabled={locked} onClick={() => setPicked("")}>清除选择</button>}
-            </div>
+              <div className="field-label">
+                <button className="button button--secondary" type="button" onClick={() => void chooseDirectory()} disabled={locked}>
+                  <Folder size={15} aria-hidden="true" />{picking ? "正在选择…" : createDirectory ? "选择父目录…" : "选择已有目录…"}
+                </button>
+                <label className="field-label">项目目录
+                  <input readOnly title={directory} value={directory} placeholder={createDirectory ? "默认在应用项目目录下创建" : "尚未选择目录"} />
+                </label>
+                {picked && <button type="button" className="button button--secondary" disabled={locked} onClick={() => setPicked("")}>清除选择</button>}
+              </div>
+            </>}
             {!project && <fieldset className="ai-chat-color-picker" disabled={locked}>
               <legend>颜色标签</legend>
               {projectColorOptions.map(({ value, label }) => (

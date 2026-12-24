@@ -167,6 +167,13 @@ impl McpPluginRepository {
         self.decode_row(row).await
     }
 
+    pub(crate) async fn enabled_ids(&self) -> AppResult<Vec<String>> {
+        sqlx::query_scalar("SELECT id FROM mcp_plugins WHERE enabled=1 ORDER BY id")
+            .fetch_all(self.pool()?)
+            .await
+            .app_error("mcp_plugin.storage_read_failed", "无法读取已启用的 MCP 服务")
+    }
+
     pub(crate) async fn list_page(
         &self,
         query: &str,
@@ -1032,6 +1039,18 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(corrupted.code, "mcp_plugin.invalid_stored_data");
+        persistence.close().await;
+    }
+
+    #[tokio::test]
+    async fn team_mcp_selection_follows_enabled_services() {
+        let (_directory, persistence, repository) = test_repository().await;
+        repository.insert(remote_record("plugin-1")).await.unwrap();
+        assert!(repository.enabled_ids().await.unwrap().is_empty());
+        repository.set_enabled("plugin-1", true).await.unwrap();
+        assert_eq!(repository.enabled_ids().await.unwrap(), ["plugin-1"]);
+        repository.set_enabled("plugin-1", false).await.unwrap();
+        assert!(repository.enabled_ids().await.unwrap().is_empty());
         persistence.close().await;
     }
 

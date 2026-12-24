@@ -68,6 +68,14 @@ describe("Agent message queue", () => {
     expect(queue.claim("a")).toMatchObject({ content: "edited", command });
   });
 
+  it("sends a linked session as a new turn so its reference is available to the model", () => {
+    const queue = new AgentMessageQueue();
+    const text = "See Aier://threads/01a2a694-576e-7ff0-a5c3-1705edf412d5";
+    queue.add(message(text, "a", true));
+    expect(queue.claim("a", "model-a")).toBeUndefined();
+    expect(queue.claim("a")?.content).toBe(text);
+  });
+
   it("rejects excess size and capacity without losing any admitted item", () => {
     const queue = new AgentMessageQueue();
     const long = "中".repeat(24_000);

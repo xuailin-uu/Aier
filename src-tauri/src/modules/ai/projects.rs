@@ -645,6 +645,8 @@ pub(crate) struct ProjectRun {
     scratch: Directory,
     temp: tempfile::TempDir,
     write_slot: Arc<Semaphore>,
+    #[cfg(windows)]
+    pub(super) team_publication: Option<Arc<tokio::sync::Mutex<()>>>,
     root: Directory,
 }
 
@@ -700,6 +702,8 @@ impl ProjectRun {
             temp,
             assembly,
             write_slot: Arc::new(Semaphore::new(1)),
+            #[cfg(windows)]
+            team_publication: None,
         })
     }
 
@@ -1165,8 +1169,14 @@ impl ProjectRun {
             .clone()
             .try_acquire_owned()
             .map_err(|_| AppErrorDto::new("ai.agent_busy", "项目写回正在进行"))?;
+        let publication = match &self.team_publication {
+            Some(gate) => Some(budget.publication(gate.clone()).await?),
+            None => None,
+        };
         let run = self.clone();
         blocking(slots, move || {
+            // Hold through validation, commit and rollback even on caller cancellation.
+            let _publication = publication;
             run.validate_managed_rules(&files)?;
             for (path, expected) in parents {
                 budget.check()?;

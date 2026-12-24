@@ -49,7 +49,10 @@ const PATH_GRANT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_PATH_GRANTS: usize = 64;
 
 #[derive(Clone)]
-pub struct McpPluginService(Arc<Inner>);
+pub struct McpPluginService(
+    Arc<Inner>,
+    Option<Arc<HashMap<String, Arc<agent::PagePlugin>>>>,
+);
 
 struct Inner {
     repository: McpPluginRepository,
@@ -119,7 +122,7 @@ impl McpPluginService {
             stopped: CancellationToken::new(),
             #[cfg(feature = "desktop")]
             dialog_app: Mutex::new(None),
-        })))
+        }), None))
     }
 
     #[cfg(feature = "desktop")]

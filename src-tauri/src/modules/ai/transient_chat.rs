@@ -406,7 +406,7 @@ impl AiTransientChatService {
                 },
                 extra_body_selections: &extra_body_selections,
                 allow_trimming: true,
-                question_task: None,
+                stored_task: None,
                 publish_reasoning: &|delta| {
                     send_active(
                         &active,

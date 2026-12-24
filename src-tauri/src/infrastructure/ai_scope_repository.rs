@@ -14,6 +14,40 @@ pub(crate) struct BoundDirectory {
 pub(crate) struct AiScopeRepository<'a>(pub &'a SqlitePool);
 
 impl AiScopeRepository<'_> {
+    pub async fn save_remote_project(
+        &self,
+        id: &str,
+        name: &str,
+        binding: &crate::modules::terminal_connections::RemoteProjectBinding,
+    ) -> AppResult<()> {
+        let binding = serde_json::to_string(binding)
+            .app_error("ai.chat_invalid_data", "无法编码远程项目绑定")?;
+        let now = Utc::now().to_rfc3339();
+        sqlx::query("INSERT INTO ai_chat_groups(id,name,remote_project,sort_order,created_at,updated_at)
+            SELECT ?,?,?,COALESCE(MAX(sort_order)+1,0),?,? FROM ai_chat_groups")
+            .bind(id).bind(name).bind(binding).bind(&now).bind(&now)
+            .execute(self.0).await.app_error("ai.chat_write_failed", "无法保存远程项目")?;
+        Ok(())
+    }
+
+    pub async fn remote_project_for_conversation(
+        &self,
+        conversation: &str,
+    ) -> AppResult<Option<crate::modules::terminal_connections::RemoteProjectBinding>> {
+        let binding: Option<String> = sqlx::query_scalar(
+            "SELECT g.remote_project FROM ai_chat_conversations c
+             JOIN ai_chat_groups g ON g.id=c.group_id
+             WHERE c.id=? AND g.remote_project IS NOT NULL",
+        )
+        .bind(conversation)
+        .fetch_optional(self.0)
+        .await
+        .app_error("ai.chat_read_failed", "无法读取远程项目绑定")?;
+        binding.map(|binding| {
+            serde_json::from_str(&binding)
+                .app_error("ai.chat_invalid_data", "远程项目绑定无效")
+        }).transpose()
+    }
     pub async fn save_project(
         &self,
         id: &str,
@@ -203,5 +237,65 @@ impl AiScopeRepository<'_> {
         .fetch_optional(self.0)
         .await
         .app_error("ai.chat_read_failed", "无法读取项目最近会话")
+    }
+}
+
+/// One team run is one Agent journal thread in a physically separate database.
+/// Copy only the host's current project grant, never a path from IPC.
+impl AiScopeRepository<'_> {
+    pub(crate) async fn create_team_run(
+        &self,
+        source: &SqlitePool,
+        id: &str,
+        model: &str,
+        group: Option<&str>,
+        agent: bool,
+    ) -> AppResult<()> {
+        let grant = if let Some(group) = group {
+            let row = sqlx::query("SELECT project_directory,directory_identity,remote_project FROM ai_chat_groups WHERE id=?")
+                .bind(group).fetch_optional(source).await.app_error("ai.chat_read_failed", "无法读取团队项目")?
+                .ok_or_else(|| AppErrorDto::new("ai.chat_group_not_found", "团队关联项目已不存在"))?;
+            Some((group, row))
+        } else {
+            None
+        };
+        let now = Utc::now().to_rfc3339();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await
+            .app_error("ai.team_write_failed", "无法初始化团队运行")?;
+        if let Some((group, row)) = grant {
+            let directory: Option<String> = row.get("project_directory");
+            let identity: Option<String> = row.get("directory_identity");
+            let remote: Option<String> = row.get("remote_project");
+            // The current project may have replaced a deleted binding for this path.
+            sqlx::query("UPDATE ai_chat_groups SET project_directory=NULL,directory_identity=NULL WHERE id<>? AND (project_directory=? OR directory_identity=?)")
+                .bind(group).bind(&directory).bind(&identity).execute(&mut *tx).await
+                .app_error("ai.team_write_failed", "无法更新团队项目归属")?;
+            sqlx::query("INSERT INTO ai_chat_groups(id,name,project_directory,directory_identity,remote_project,created_at,updated_at,sort_order)
+                VALUES(?,?,?,?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+                project_directory=excluded.project_directory,directory_identity=excluded.directory_identity,
+                remote_project=excluded.remote_project,updated_at=excluded.updated_at")
+                .bind(group).bind(group).bind(directory).bind(identity).bind(remote)
+                .bind(&now).bind(&now).execute(&mut *tx).await.app_error("ai.team_write_failed","无法绑定团队项目")?;
+        }
+        let claim = sqlx::query("INSERT INTO ai_chat_conversations(id,agent_mode,group_id,title,title_source,model_config_id,created_at,updated_at)
+            VALUES(?,?,?,'团队任务','manual',?,?,?) ON CONFLICT(id) DO NOTHING")
+            .bind(id).bind(agent).bind(group).bind(model).bind(&now).bind(&now)
+            .execute(&mut *tx).await.app_error("ai.team_write_failed", "无法保存团队运行")?;
+        if claim.rows_affected() != 1 {
+            return Err(AppErrorDto::new("ai.team_duplicate_run", "本次团队运行已经登记，不能重复启动"));
+        }
+        tx.commit().await.app_error("ai.team_write_failed", "无法登记团队运行")
+    }
+
+    pub(crate) async fn team_context(&self, id: &str, content: &str) -> AppResult<()> {
+        sqlx::query("INSERT INTO ai_team_context(run_id,content) VALUES(?,?)")
+            .bind(id).bind(content).execute(self.0).await
+            .app_error("ai.team_write_failed", "团队资料转存失败")?;
+        Ok(())
+    }
+
+    pub(crate) async fn team_reply_id(&self, run: &str) -> AppResult<Option<String>> {
+        sqlx::query_scalar("SELECT id FROM ai_chat_messages WHERE conversation_id=? AND role='assistant' ORDER BY sequence DESC LIMIT 1")
+            .bind(run).fetch_optional(self.0).await.app_error("ai.chat_read_failed", "无法读取团队运行结果")
     }
 }

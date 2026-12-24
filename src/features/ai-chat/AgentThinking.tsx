@@ -1,3 +1,4 @@
+import { useRunEvidence } from "./TeamRunContext";
 import { AgentImageOwner, AgentImageStrip, toolPictures, type AgentPicture, type ImageOwner } from "./AgentImageStrip";
 import { AgentActivityIcon, ImageScanningStatus } from "./AgentActivityIcon";
 import {
@@ -19,7 +20,7 @@ import { agentFileIcon } from "./agent-file-icons";
 import { planModeMarkdown } from "./composer-commands";
 import { JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
 import { commandData, errorMessage } from "../local-terminal/ipc";
-import { commands, type AgentOutputRef, type AgentReplySurface, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
+import { type AgentOutputRef, type AgentReplySurface, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   buildAgentExecutionLayout,
@@ -114,10 +115,11 @@ function ToolPayload({ label, value, meta }: {
 function PagedToolOutput({ reference, meta }: {
   reference: AgentOutputRef; meta: ReactNode;
 }) {
+  const evidence = useRunEvidence();
   const [page, setPage] = useState(0);
   const result = useQuery({
-    queryKey: ["ai-tool-output", reference, page],
-    queryFn: () => commandData(commands.readAiToolOutputPage(reference, page)),
+    queryKey: [evidence.key("ai-tool-output"), reference, page],
+    queryFn: () => commandData(evidence.output(reference, page)),
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,
   });
   return (

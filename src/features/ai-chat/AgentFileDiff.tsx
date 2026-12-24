@@ -1,3 +1,4 @@
+import { useRunEvidence } from "./TeamRunContext";
 import { fileDrag } from "../../lib/chat-drag";
 import { decodedFile } from "./chat-drop-files";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -7,7 +8,7 @@ import { Accordion } from "radix-ui";
 import { lazy, Suspense, useRef, useState, type UIEvent } from "react";
 
 import { MessageAction } from "../../components/ai-elements";
-import { commands, type AgentDiffFile } from "../../lib/ipc/bindings";
+import { type AgentDiffFile } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { previewContent } from "./ReplyFilePreview";
 import { agentFileIcon } from "./agent-file-icons";
@@ -19,17 +20,18 @@ export type AgentDiffReference = { conversationId: string; messageId: string; ca
 const fileActions = { created: "新增", modified: "修改", deleted: "删除" };
 
 function FileComparison({ reference, file }: { reference: AgentDiffReference; file: AgentDiffFile }) {
+  const evidence = useRunEvidence();
   const { conversationId, messageId, callId } = reference;
   const hasText = file.added !== null && file.removed !== null;
   const binary = !hasText && file.kind === "created";
   const preview = useQuery({
-    queryKey: ["ai-agent-diff-preview", conversationId, messageId, callId, file.path],
-    queryFn: () => commandData(commands.readAiAgentDiffPreview(conversationId, messageId, callId, file.path)),
+    queryKey: [evidence.key("ai-agent-diff-preview"), conversationId, messageId, callId, file.path],
+    queryFn: () => commandData(evidence.preview(conversationId, messageId, callId, file.path)),
     enabled: binary, gcTime: 0, staleTime: Infinity, retry: false,
   });
   const comparison = useQuery({
-    queryKey: ["ai-agent-file-diff", conversationId, messageId, callId, file.path],
-    queryFn: () => commandData(commands.readAiAgentDiffText(conversationId, messageId, callId, file.path)),
+    queryKey: [evidence.key("ai-agent-file-diff"), conversationId, messageId, callId, file.path],
+    queryFn: () => commandData(evidence.text(conversationId, messageId, callId, file.path)),
     enabled: hasText,
     gcTime: 0,
     staleTime: Infinity,
@@ -71,12 +73,13 @@ function FileComparison({ reference, file }: { reference: AgentDiffReference; fi
 }
 
 export default function AgentFileDiff(reference: AgentDiffReference) {
+  const evidence = useRunEvidence();
   const { conversationId, messageId, callId } = reference;
   const viewport = useRef<HTMLDivElement>(null);
   const [expandedFile, setExpandedFile] = useState("");
   const pages = useInfiniteQuery({
-    queryKey: ["ai-agent-diff-files", conversationId, messageId, callId],
-    queryFn: ({ pageParam }) => commandData(commands.readAiAgentDiffFiles(conversationId, messageId, callId, pageParam)),
+    queryKey: [evidence.key("ai-agent-diff-files"), conversationId, messageId, callId],
+    queryFn: ({ pageParam }) => commandData(evidence.files(conversationId, messageId, callId, pageParam)),
     initialPageParam: 0,
     getNextPageParam: (page) => page.nextOffset ?? undefined,
     gcTime: 0,
@@ -107,9 +110,9 @@ export default function AgentFileDiff(reference: AgentDiffReference) {
     const name = file.path.split("/").at(-1) ?? file.path;
     const { Icon, color } = agentFileIcon(name);
     const drag = file.kind === "created" ? fileDrag(name, async () =>
-      decodedFile(name, await commandData(commands.readAiAgentArtifactBytes(conversationId, messageId, callId, file.path))))
+      decodedFile(name, await commandData(evidence.bytes(conversationId, messageId, callId, file.path))))
       : file.kind === "modified" && file.added !== null ? fileDrag(name, async () => {
-        const diff = await commandData(commands.readAiAgentDiffText(conversationId, messageId, callId, file.path));
+        const diff = await commandData(evidence.text(conversationId, messageId, callId, file.path));
         if (!diff) throw new Error("文件快照已不可用");
         return new File([diff.after], name, { type: "text/plain" });
       }) : {};

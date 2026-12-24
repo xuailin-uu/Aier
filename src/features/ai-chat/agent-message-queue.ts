@@ -1,5 +1,6 @@
 import { arrayMove } from "@dnd-kit/sortable";
 import { isComposerSkillInvocation } from "./composer-commands";
+import { detectThreadReferences } from "./thread-references";
 import type { AgentCommandPermission, ExtraBodySelection, StartAiChatGenerationRequest, TranslationProviderKind } from "../../lib/ipc/bindings";
 
 export type QueuedMessage = {
@@ -29,6 +30,7 @@ export function canSteerQueuedMessage(
   activeModelConfigId: string | null,
 ) {
   return !item.command && !isComposerSkillInvocation(item.content)
+    && !detectThreadReferences(item.content).length
     && (item.modelConfigId === null || item.modelConfigId === activeModelConfigId);
 }
 

@@ -1,3 +1,4 @@
+import { useRunEvidence } from "./TeamRunContext";
 import { fileDrag } from "../../lib/chat-drag";
 import { imageFile } from "./chat-drop-files";
 import { useQuery } from "@tanstack/react-query";
@@ -6,7 +7,6 @@ import { ChevronLeft, ChevronRight, ImageOff, LoaderCircle } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { MessageAction } from "../../components/ai-elements";
-import { commands } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import type { ToolStageModel } from "./agent-execution-model";
 import { observeElementNearViewport } from "./image-lazy-visibility";
@@ -50,6 +50,7 @@ function Picture({ item, owner, active, onResource }: {
   item: AgentPicture; owner: ImageOwner | undefined; active: boolean;
   onResource: (id: string, url: string | null | undefined) => void;
 }) {
+  const evidence = useRunEvidence();
   const container = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [broken, setBroken] = useState(false);
@@ -64,12 +65,12 @@ function Picture({ item, owner, active, onResource }: {
   }, [active]);
   const { id } = item;
   const image = useQuery({
-    queryKey: ["agent-image", owner?.conversationId, owner?.messageId, id],
+    queryKey: [evidence.key("agent-image"), owner?.conversationId, owner?.messageId, id],
     enabled: !!owner && visible && !item.url,
     queryFn: async () => {
       if (!owner) return null;
       const { conversationId, messageId } = owner;
-      const preview = await commandData(commands.readAiAgentImage(conversationId, messageId, id));
+      const preview = await commandData(evidence.image(conversationId, messageId, id));
       return preview?.kind === "image" ? preview.dataUrl : null;
     },
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,

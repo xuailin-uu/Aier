@@ -622,7 +622,7 @@ impl AiChatService {
         call_id: &str,
         args: serde_json::Value,
     ) -> AppResult<serde_json::Value> {
-        if active.scheduled.is_some() || active.cancellation.is_cancelled() || call_id.len() > 256 {
+        if self.is_team_host() || active.scheduled.is_some() || active.cancellation.is_cancelled() || call_id.len() > 256 {
             return Err(invalid("本次执行不能创建定时任务"));
         }
         let tool: ToolInput =

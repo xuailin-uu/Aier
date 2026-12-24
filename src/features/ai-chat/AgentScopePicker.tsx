@@ -1,5 +1,5 @@
 import { Command } from "cmdk";
-import { Check, ChevronDown, Folder, FolderOpen, FolderMinus, Monitor, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Folder, FolderOpen, FolderMinus, Monitor, Server, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
 import {
@@ -37,24 +37,29 @@ export function AgentScopePicker({
     if (disabled) setOpen(false);
   }, [disabled]);
 
-  const value = additionalDirectory ? "current-directory" : groupId ?? "machine";
+  const remoteProject = groups.find(group => group.id === groupId)?.remoteProjectDirectory;
+  const localDirectory = remoteProject ? null : additionalDirectory;
+  const value = localDirectory ? "current-directory" : groupId ?? "machine";
   const options: ScopeOption[] = [
     { value: "machine", label: "本机", icon: Monitor },
     ...groups.map((group) => ({
-      value: group.id, label: group.name, directory: group.projectDirectory, icon: Folder,
+      value: group.id,
+      label: group.name,
+      directory: group.remoteProjectDirectory ?? group.projectDirectory,
+      icon: group.remoteProjectDirectory ? Server : Folder,
     })),
   ];
-  if (additionalDirectory) {
-    const name = additionalDirectory.split(/[\\/]/).filter(Boolean).at(-1) ?? additionalDirectory;
+  if (localDirectory) {
+    const name = localDirectory.split(/[\\/]/).filter(Boolean).at(-1) ?? localDirectory;
     const project = groups.find((group) => group.id === groupId);
     options.push({
       value: "current-directory", icon: FolderOpen,
       label: project ? `${project.name} · ${name}` : name,
-      directory: additionalDirectory,
+      directory: localDirectory,
     });
   }
-  options.push({ value: "pick", label: "自定义路径", icon: FolderOpen });
-  if (additionalDirectory) options.push({ value: "clear-directory", label: "移除操作目录", icon: FolderMinus });
+  if (!remoteProject) options.push({ value: "pick", label: "自定义路径", icon: FolderOpen });
+  if (localDirectory) options.push({ value: "clear-directory", label: "移除操作目录", icon: FolderMinus });
 
   const selected = options.find((option) => option.value === value);
   const selectedIcon = selected?.icon ?? Folder;
