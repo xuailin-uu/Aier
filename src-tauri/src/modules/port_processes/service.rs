@@ -347,9 +347,9 @@ impl PortProcessService {
                     .map_err(|_| AppErrorDto::new("system.shutting_down", "应用正在退出"))?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    windows_platform::validate_target(pid, &fingerprint)?;
                     match mode {
                         StopMode::Graceful => {
+                            windows_platform::validate_target(pid, &fingerprint)?;
                             if !terminal.interrupt_process(pid)? {
                                 windows_platform::request_close(pid, &fingerprint)?;
                             }
@@ -2042,24 +2042,47 @@ printf '%s' "$count"
 #[cfg(windows)]
 const WSL_TERM_SCRIPT: &str = r#"pid=$1; expected=$2
 [ "$pid" -gt 1 ] 2>/dev/null || exit 40
-[ -r "/proc/$pid/stat" ] || exit 41
-statline=$(cat "/proc/$pid/stat"); rest=${statline##*) }; start='0'; i=1
-for field in $rest; do if [ "$i" -eq 20 ]; then start=$field; break; fi; i=$((i + 1)); done
-case "$expected" in *":$pid:$start") ;; *) exit 42 ;; esac
-kill -TERM -- "$pid"
+target_state() {
+  statline=$(cat "/proc/$pid/stat" 2>/dev/null) || {
+    [ ! -d "/proc/$pid" ] && return 1
+    return 41
+  }
+  rest=${statline##*) }
+  set -- $rest
+  state=$1
+  shift 19 || return 41
+  case "$expected" in *":$pid:$1") ;; *) return 42 ;; esac
+  case "$state" in Z|X) return 1 ;; esac
+  return 0
+}
+target_state
+case "$?" in 0) ;; 1) exit 0 ;; *) exit "$?" ;; esac
+sent=0
+kill -TERM "$pid" && sent=1
 i=0
-while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 15 ]; do sleep 0.1; i=$((i + 1)); done
-kill -0 "$pid" 2>/dev/null && exit 43
+while :; do
+  target_state
+  case "$?" in 0) ;; 1|42) exit 0 ;; *) exit "$?" ;; esac
+  [ "$sent" -eq 1 ] || exit 44
+  [ "$i" -lt 15 ] || exit 43
+  sleep 0.1
+  i=$((i + 1))
+done
 "#;
 
 #[cfg(windows)]
 const WSL_KILL_SCRIPT: &str = r#"pid=$1; expected=$2
 [ "$pid" -gt 1 ] 2>/dev/null || exit 40
-[ -r "/proc/$pid/stat" ] || exit 41
-statline=$(cat "/proc/$pid/stat"); rest=${statline##*) }; start='0'; i=1
+statline=$(cat "/proc/$pid/stat" 2>/dev/null) || {
+  [ ! -d "/proc/$pid" ] && exit 0
+  exit 41
+}
+rest=${statline##*) }; start='0'; i=1
 for field in $rest; do if [ "$i" -eq 20 ]; then start=$field; break; fi; i=$((i + 1)); done
 case "$expected" in *":$pid:$start") ;; *) exit 42 ;; esac
-kill -KILL -- "$pid"
+case "$rest" in Z\ *|X\ *) exit 0 ;; esac
+kill -KILL "$pid" && exit 0
+[ ! -d "/proc/$pid" ]
 "#;
 
 #[cfg(windows)]
@@ -2069,7 +2092,7 @@ const WSL_KILL_TREE_SCRIPT: &str = r#"pid=$1; expected=$2
 statline=$(cat "/proc/$pid/stat"); rest=${statline##*) }; start='0'; i=1
 for field in $rest; do if [ "$i" -eq 20 ]; then start=$field; break; fi; i=$((i + 1)); done
 case "$expected" in *":$pid:$start") ;; *) exit 42 ;; esac
-kill_tree() { for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done; kill -KILL -- "$1" 2>/dev/null || true; }
+kill_tree() { for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done; kill -KILL "$1" 2>/dev/null || true; }
 kill_tree "$pid"
 "#;
 

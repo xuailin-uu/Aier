@@ -13,7 +13,9 @@ mod implementation {
     use super::super::process_metrics::{self, GpuQuery, TcpUsage};
     use base64::Engine as _;
     use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System, UpdateKind};
-    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WAIT_TIMEOUT, WPARAM};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    };
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
         DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
@@ -289,8 +291,17 @@ mod implementation {
     }
 
     pub fn terminate(pid: u32, fingerprint: &str, tree: bool) -> AppResult<()> {
+        if pid <= 4 || pid == std::process::id() {
+            return Err(AppErrorDto::new(
+                "system.protected_process",
+                "禁止结束系统关键进程或本应用",
+            ));
+        }
+        if !tree {
+            return terminate_one(pid, Some(fingerprint));
+        }
         validate_target(pid, fingerprint)?;
-        let mut targets = if tree { process_tree(pid)? } else { vec![pid] };
+        let mut targets = process_tree(pid)?;
         targets.reverse();
         for target in targets {
             terminate_one(target, (target == pid).then_some(fingerprint))?;
@@ -833,11 +844,24 @@ mod implementation {
                 false,
                 pid,
             )
-        }
-        .map_err(|error| {
-            tracing::warn!(%error, pid, "failed to open process for termination");
-            AppErrorDto::new("system.access_denied", "没有权限结束该进程")
-        })?;
+        };
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(error)
+                if error.code()
+                    == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) =>
+            {
+                // A previously confirmed PID may disappear when its application shuts down.
+                return Ok(());
+            }
+            Err(error) => {
+                tracing::warn!(%error, pid, "failed to open process for termination");
+                return Err(AppErrorDto::new(
+                    "system.access_denied",
+                    "没有权限结束该进程",
+                ));
+            }
+        };
         // Recheck the exact termination handle. PID reuse after preview must never
         // redirect a confirmed operation to a new process.
         if let Some(expected) = fingerprint
@@ -847,6 +871,11 @@ mod implementation {
             // SAFETY: this function exclusively owns the handle.
             let _ = unsafe { CloseHandle(handle) };
             return Err(error);
+        }
+        // SAFETY: a zero-time wait checks the state of the owned process handle.
+        if unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0 {
+            let _ = unsafe { CloseHandle(handle) };
+            return Ok(());
         }
         let mut critical = BOOL::default();
         // SAFETY: handle is valid and critical points to writable memory.
@@ -870,8 +899,13 @@ mod implementation {
         // SAFETY: handle was opened with PROCESS_TERMINATE.
         let termination = unsafe { TerminateProcess(handle, 1) };
         if let Err(error) = termination {
-            // SAFETY: handle is owned by this function.
+            // TerminateProcess can fail after the same process has exited during the call.
+            // SAFETY: both operations use the same valid owned process handle.
+            let exited = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
             let _ = unsafe { CloseHandle(handle) };
+            if exited {
+                return Ok(());
+            }
             tracing::warn!(%error, pid, "failed to terminate process");
             return Err(AppErrorDto::new("system.stop_failed", "无法结束进程"));
         }
@@ -884,6 +918,9 @@ mod implementation {
                 "system.stop_timeout",
                 "进程未在两秒内结束",
             ));
+        }
+        if wait != WAIT_OBJECT_0 {
+            return Err(AppErrorDto::new("system.stop_failed", "无法确认进程已结束"));
         }
         Ok(())
     }
