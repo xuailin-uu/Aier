@@ -2089,90 +2089,6 @@ a {
   font-size: var(--text-sm);
 }
 
-.parser-engine-mode-group {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
-
-.settings-editor .parser-engine-mode-option.el-radio {
-  display: block;
-  margin: 0;
-  border-radius: var(--radius-md);
-  outline: none;
-  box-shadow: none;
-}
-
-.settings-editor .parser-engine-mode-option.el-radio .el-radio__input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  clip-path: inset(50%);
-  white-space: nowrap;
-  outline: none;
-  box-shadow: none;
-}
-
-.settings-editor .parser-engine-mode-option.el-radio .el-radio__label {
-  display: grid;
-  min-height: 4.25rem;
-  align-content: center;
-  gap: var(--space-1);
-  padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--foreground);
-  background: var(--background);
-  white-space: normal;
-  outline: none;
-  box-shadow: none;
-  cursor: pointer;
-}
-
-.settings-editor .parser-engine-mode-option.el-radio:hover .el-radio__label {
-  background: var(--settings-navigation-hover);
-}
-
-.settings-editor .parser-engine-mode-option.el-radio.is-active .el-radio__label {
-  border-color: var(--settings-primary);
-  background: color-mix(in oklab, var(--settings-primary) 8%, var(--card));
-}
-
-.settings-editor .parser-engine-mode-option.el-radio:has(.el-radio__original:focus-visible) .el-radio__label {
-  border-color: var(--settings-primary);
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
-}
-
-.settings-editor .parser-engine-mode-option.el-radio.is-active:has(.el-radio__original:focus-visible) .el-radio__label {
-  border-color: var(--settings-primary);
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
-}
-
-.parser-engine-mode-option strong {
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-}
-
-.parser-engine-mode-option span {
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.parser-engine-field .parser-engine-single-line {
-  overflow: hidden;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .parser-engine-progress {
   display: grid;
   gap: var(--space-2);
@@ -2214,45 +2130,6 @@ a {
   border-radius: var(--radius-full);
   background: var(--settings-primary);
   transition: width var(--duration-normal) var(--ease-standard);
-}
-
-.parser-engine-progress.is-done .parser-engine-progress__bar {
-  background: var(--success);
-}
-
-.parser-engine-progress.is-failed .parser-engine-progress__bar {
-  background: var(--destructive);
-}
-
-.parser-engine-progress__steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-
-.parser-engine-progress__steps > span.is-active {
-  color: var(--settings-primary);
-  font-weight: var(--weight-medium);
-}
-
-.parser-engine-progress__steps > span.is-complete {
-  color: var(--foreground);
-}
-
-.parser-engine-saved-paths {
-  display: grid;
-  gap: var(--space-1);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-
-.parser-engine-saved-paths code {
-  overflow: hidden;
-  font-family: var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .parser-engine-clear-secret.settings-action.el-button {
@@ -2415,8 +2292,7 @@ a {
 }
 
 @media (max-width: 900px) {
-  .parser-engine-field-grid,
-  .parser-engine-mode-group {
+  .parser-engine-field-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -4669,6 +4545,8 @@ a {
 .ai-chat-conversation-row__icon { flex:none; color:var(--sidebar-muted); }
 .ai-chat-conversation-row__status { display:grid; place-items:center; color:var(--sidebar-muted); }
 .ai-chat-conversation-row__status > svg { margin-inline:var(--space-1); }
+.ai-chat-conversation-row__failed { display:grid; place-items:center; margin-inline:var(--space-1); color:var(--destructive); }
+.ai-chat-conversation-row__badge { flex:0 0 auto; margin-inline:var(--space-1); padding-inline:var(--space-2); line-height:1; white-space:nowrap; }
 .ai-chat-row-action {
   display:grid;
   width:var(--ai-chat-row-action-size);

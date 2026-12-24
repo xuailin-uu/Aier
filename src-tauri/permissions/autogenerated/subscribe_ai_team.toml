@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-subscribe-ai-team"
+description = "Enables the subscribe_ai_team command without any pre-configured scope."
+commands.allow = ["subscribe_ai_team"]
+
+[[permission]]
+identifier = "deny-subscribe-ai-team"
+description = "Denies the subscribe_ai_team command without any pre-configured scope."
+commands.deny = ["subscribe_ai_team"]

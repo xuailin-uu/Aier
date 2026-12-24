@@ -95,6 +95,7 @@ pub(super) struct AgentInvocation<'a> {
     pub trace_contents: bool,
     pub worker: &'a mut Option<super::agent::RuntimeWorker>,
     pub project: Option<Arc<super::projects::ProjectRun>>,
+    pub remote_project: Option<crate::modules::terminal_connections::RemoteProjectBinding>,
     pub memory: &'a super::agent_memory::Memory,
     pub mcp_catalog: Option<crate::modules::mcp_market::McpMarketService>,
     pub mcp_plugins: Option<crate::modules::mcp_plugins::McpPluginService>,
@@ -1517,6 +1518,7 @@ impl AiInvocationService {
             trace_contents,
             worker,
             project,
+            remote_project,
             memory,
             mcp_plugins,
             mcp_catalog,
@@ -1628,6 +1630,12 @@ impl AiInvocationService {
             }
         }
         tracing::info!(target: "ai_agent::diagnostics", stage = "prepare_mcp_tools", "Agent preparation");
+        let team = image_chat.0.is_team_host();
+        let mcp_plugins = if team && !read_only_command {
+            mcp_plugins.map(|service| service.for_team_run(mcp_plugin_ids, blocking_slots.clone()))
+        } else {
+            mcp_plugins
+        };
         let mcp_manager = mcp_plugins
             .as_ref()
             .filter(|_| !read_only_command && project.as_ref().is_none_or(|p| p.writable()))
@@ -1723,6 +1731,11 @@ impl AiInvocationService {
                 "Prior assistant image originals by message number. Use read_file to see an image, or pass literal read-only paths in execute (wsl-bash) to inspect or process original bytes:\n{paths}"
             ))] }
         });
+        let thread_references = if security_review || team {
+            Vec::new()
+        } else {
+            image_chat.0.thread_references(&journal.thread, user_message).await?
+        };
         let mut input_files = HashMap::new();
         let mut grants = HashMap::new();
         let mut configuration = json!({
@@ -1738,11 +1751,12 @@ impl AiInvocationService {
             "contextLimit": model.config.effective_chat_context_window(),
             "contextFromModelProfile": agent_uses_native_context_profile(&model.config, &credentials.provider),
             "hasConversationSummary": has_conversation_summary,
-            "desktopMemory": !read_only_command,
+            "desktopMemory": !read_only_command && !team,
+            "threadReferences": thread_references,
             "archiveAccess": messages.iter().flat_map(|message| &message.parts)
                 .any(|part| matches!(part, AiChatRequestPart::FileText(text) if text.starts_with("extract_archive attachmentId="))),
             "steering": !read_only_command,
-            "windowsShell": cfg!(windows) && !read_only_command,
+            "windowsShell": cfg!(windows) && !read_only_command && remote_project.is_none(),
             "mcpManagement": mcp_manager.is_some(),
             "mcpTools": mcp_session.as_ref().map(|session| session.model_tools()).unwrap_or(json!([])),
             "messages": messages.iter().take(messages.len().saturating_sub(1)).chain(catalog.iter()).chain(messages.last()).map(|message| {
@@ -1758,6 +1772,17 @@ impl AiInvocationService {
             if self.agent_model_timeout != AGENT_MODEL_TIMEOUT {
                 configuration["modelTimeoutMs"] = json!(self.agent_model_timeout.as_millis());
             }
+        }
+        if team && !read_only_command {
+            configuration["teamSource"] = json!(journal.has_team_source().await?);
+        }
+        if let Some(remote) = &remote_project {
+            configuration["remoteProject"] = json!({
+                "host": remote.host,
+                "port": remote.port,
+                "username": remote.username,
+                "directory": remote.directory,
+            });
         }
         if !unavailable.is_empty() {
             configuration["unavailableMcp"] = json!(unavailable);
@@ -1779,16 +1804,23 @@ impl AiInvocationService {
             configuration["delegationWebSearch"] = json!(true);
         }
         if !read_only_command {
-            configuration["skillsEnabled"] = json!(true);
-            configuration["scheduledRun"] = json!(image_chat.1.scheduled.is_some());
+            if remote_project.is_none() {
+                configuration["skillsEnabled"] = json!(true);
+            }
+            if !team {
+                configuration["scheduledRun"] = json!(image_chat.1.scheduled.is_some());
+            }
         }
         if security_review {
             configuration["securityReviewPrompt"] =
                 json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
         }
         if plan_mode {
-            configuration["planModePrompt"] =
-                json!(include_str!("../../../../docs/ts-agent/计划模式.md"));
+            configuration["planModePrompt"] = if team {
+                json!("以指定团队身份简短发表独立观点。只读核实资料，区分事实、推断和证据缺口。遵守用户指定的交付格式。")
+            } else {
+                json!(include_str!("../../../../docs/ts-agent/计划模式.md"))
+            };
         }
         if trace_contents {
             configuration["traceContents"] = json!(true);
@@ -1912,7 +1944,7 @@ impl AiInvocationService {
                 user_message,
                 command_permission,
                 journal: Some((journal, tool_calls)),
-                skills: (!read_only_command).then_some(super::skills::Launch {
+                skills: (!read_only_command && remote_project.is_none()).then_some(super::skills::Launch {
                     user_message,
                     scratch: skill_scratch,
                     command_permission,
@@ -1922,7 +1954,8 @@ impl AiInvocationService {
                 }),
                 blocking_slots,
                 project,
-                memory: (!read_only_command).then_some(memory),
+                remote_project,
+                memory: (!read_only_command && !team).then_some(memory),
                 mcp_session: mcp_session.as_ref(),
                 mcp_manager,
                 prepared: worker.take(),
@@ -2017,6 +2050,11 @@ impl AiInvocationService {
         request_reasoning_summary(&mut body, &credentials.provider);
         if let Some(q) = observer.as_deref_mut() {
             q.begin(&model.model_id);
+            if q.team_planner && let Some(fields) = body.as_object_mut() {
+                for field in ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"] {
+                    fields.remove(field);
+                }
+            }
             if q.has_questions() {
                 q.questions.configure(format, &mut body)?;
             }
@@ -2237,6 +2275,17 @@ impl AiInvocationService {
         } else {
             request
         };
+        if let Some(stream) = observer.as_deref_mut() {
+            stream.call = Some((
+                Instant::now(),
+                super::analytics::NewModelCallLog::chat(
+                    &prepared.model,
+                    prepared.format,
+                    stream_endpoint_name(prepared.format),
+                    &request_id,
+                ),
+            ));
+        }
         let mut response = tokio::select! {
             _ = self.shutdown.cancelled() => {
                 return Err(with_request_id(cancelled_error(), &request_id));
@@ -2260,6 +2309,9 @@ impl AiInvocationService {
             },
         };
         log_http_response_headers(&request_id, action, request_started, &response);
+        if let Some((_, call)) = observer.as_deref_mut().and_then(|s| s.call.as_mut()) {
+            call.status_code = Some(response.status().as_u16());
+        }
         if !response.status().is_success() {
             let status = response.status();
             log_http_status_failure(&request_id, action, status, request_started);
@@ -3568,7 +3620,7 @@ where
         ));
     }
     let suppress_text = observer.as_ref().is_some_and(|q| q.questions.force);
-    if let Some(q) = observer {
+    if let Some(q) = observer.as_deref_mut() {
         q.observe(format, &value)?;
     }
     let current_finish_reason = match format {
@@ -3674,6 +3726,23 @@ where
     let has_usage = current.input_tokens.is_some() || current.output_tokens.is_some();
     usage.input_tokens = current.input_tokens.or(usage.input_tokens);
     usage.output_tokens = current.output_tokens.or(usage.output_tokens);
+    if let Some((started, call)) = observer.and_then(|s| s.call.as_mut()) {
+        if evidence.is_some() && call.first_token_ms.is_none() {
+            call.first_token_ms = i64::try_from(started.elapsed().as_millis()).ok();
+        }
+        call.input_tokens = usage.input_tokens.map(i64::from);
+        call.output_tokens = usage.output_tokens.map(i64::from);
+        if let Some(counts) = stream_usage(format, &value) {
+            call.cache_creation_tokens = counts["cache_creation_input_tokens"]
+                .as_i64()
+                .or(call.cache_creation_tokens);
+            call.cache_read_tokens = counts["cache_read_input_tokens"]
+                .as_i64()
+                .or_else(|| counts["prompt_tokens_details"]["cached_tokens"].as_i64())
+                .or_else(|| counts["input_tokens_details"]["cached_tokens"].as_i64())
+                .or(call.cache_read_tokens);
+        }
+    }
     let terminal = match format {
         // finish_reason closes the choice; include_usage can arrive in the next SSE event.
         // [DONE] or transport EOF closes a Chat Completions stream.
@@ -3709,8 +3778,8 @@ where
     })
 }
 
-fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
-    let usage = match format {
+fn stream_usage(format: AiApiFormat, value: &Value) -> Option<&Value> {
+    match format {
         AiApiFormat::ChatCompletions | AiApiFormat::Gemini => value.get("usage"),
         AiApiFormat::Responses => value
             .get("usage")
@@ -3720,7 +3789,11 @@ fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
             Some("message_delta") => value.get("usage"),
             _ => None,
         },
-    };
+    }
+}
+
+fn usage_from_json(format: AiApiFormat, value: &Value) -> AiStreamUsage {
+    let usage = stream_usage(format, value);
     let number = |keys: &[&str]| {
         let usage = usage?;
         keys.iter()
@@ -5798,7 +5871,7 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\n",
-            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":2}}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":7}}}\n\n",
             "data: [DONE]\n\n",
         ]
         .concat();
@@ -5831,6 +5904,7 @@ mod tests {
         let cancellation = CancellationToken::new();
         let mut deltas = String::new();
         let receipts = parking_lot::Mutex::new(Vec::new());
+        let mut observer = ChatStreamObserver::new("", None, &|_| {});
         let result = service
             .stream_chat(
                 Some(&model.id),
@@ -5846,7 +5920,7 @@ mod tests {
                     selected_item_ids: vec!["news".into()],
                 }],
                 &cancellation,
-                None,
+                Some(&mut observer),
                 Some(&|usage| receipts.lock().push(usage)),
                 |delta| {
                     deltas.push_str(delta);
@@ -5855,6 +5929,13 @@ mod tests {
             )
             .await
             .expect("stream chat");
+        let (_, call) = observer.call.expect("HTTP attempt");
+        assert_eq!(call.status_code, Some(200));
+        assert!(call.first_token_ms.is_some());
+        assert_eq!(call.input_tokens, Some(12));
+        assert_eq!(call.output_tokens, Some(2));
+        assert_eq!(call.cache_read_tokens, Some(7));
+        assert!(call.response_body.is_none());
         let snapshots = receipts.lock();
         assert_eq!(snapshots[0].input_tokens, None);
         assert_eq!(snapshots[0].breakdown.unwrap().files, 2048);

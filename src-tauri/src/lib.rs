@@ -32,6 +32,18 @@ use commands::ai::{
     probe_ai_agent_toolchain, probe_ai_provider, reorder_ai_models, reveal_ai_provider_api_key, test_ai_model,
     update_ai_general_settings, update_ai_model, update_ai_provider, update_ai_provider_api_key,
 };
+use commands::ai_analytics::{
+    get_ai_usage_analytics, get_ai_usage_log_detail, list_ai_usage_logs, list_tray_chat_tasks,
+};
+use commands::ai_team_evidence::{
+    read_ai_team_tool_output_page,
+    read_ai_team_diff_files,
+    read_ai_team_diff_text,
+    read_ai_team_diff_preview,
+    read_ai_team_artifact_bytes,
+    read_ai_team_artifacts,
+    read_ai_team_image,
+};
 use commands::ai_chat::{
     append_ai_chat_message, available_ai_reply_files, cancel_ai_chat_task,
     cancel_ai_message_link_preview, cancel_ai_prediction, cancel_ai_transient_chat,
@@ -40,6 +52,8 @@ use commands::ai_chat::{
     detach_ai_project_directory, expand_ai_archive, get_ai_agent_settings,
     list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
     list_ai_generated_images, list_ai_installed_skills, list_ai_memories, list_ai_project_files,
+    subscribe_ai_team, unsubscribe_ai_team, get_ai_team, change_ai_team,
+    list_ai_remote_project_connections, list_ai_remote_project_directories,
     list_ai_schedules, list_ai_settings_skills, move_ai_chat_conversation, open_ai_message_file,
     open_ai_message_link, pick_ai_agent_scope, pick_ai_project_parent, predict_ai_message,
     prepare_ai_chat_memory, prepare_ai_chat_project, preview_ai_message_link, read_ai_agent_artifact_bytes,
@@ -232,6 +246,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             ReleaseUpdateChanged
         ])
         .commands(collect_commands![
+            commands::task_completion::take_task_completion_activation,
             list_capture_history,
             get_capture_history,
             mutate_capture_history,
@@ -374,6 +389,10 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             developer_log_frontend_error::<CommandMetadataRuntime>,
             developer_log_page::<CommandMetadataRuntime>,
             developer_log_set_enabled::<CommandMetadataRuntime>,
+            list_tray_chat_tasks,
+            get_ai_usage_analytics,
+            list_ai_usage_logs,
+            get_ai_usage_log_detail,
             get_ai_general_settings,
             probe_ai_agent_toolchain,
             update_ai_general_settings,
@@ -413,6 +432,10 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             set_ai_chat_work_directory::<CommandMetadataRuntime>,
             detach_ai_project_directory,
             pick_ai_project_parent::<CommandMetadataRuntime>,
+            subscribe_ai_team, unsubscribe_ai_team, get_ai_team,
+            change_ai_team,
+            list_ai_remote_project_connections,
+            list_ai_remote_project_directories,
             create_ai_chat_group,
             rename_ai_chat_group,
             delete_ai_chat_group,
@@ -429,6 +452,13 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             set_ai_chat_conversation_mode,
             delete_ai_chat_conversation,
             list_ai_chat_messages,
+            read_ai_team_tool_output_page::<CommandMetadataRuntime>,
+            read_ai_team_diff_files::<CommandMetadataRuntime>,
+            read_ai_team_diff_text::<CommandMetadataRuntime>,
+            read_ai_team_diff_preview::<CommandMetadataRuntime>,
+            read_ai_team_artifact_bytes::<CommandMetadataRuntime>,
+            read_ai_team_artifacts::<CommandMetadataRuntime>,
+            read_ai_team_image::<CommandMetadataRuntime>,
             read_ai_tool_output_page,
             read_ai_agent_diff_files,
             read_ai_agent_diff_text,
@@ -916,6 +946,9 @@ pub fn run() -> tauri::Result<()> {
             native_stage("persistence", persistence_started);
             let state_started = std::time::Instant::now();
             let mut state = AppState::new(persistence, &app_data)?;
+            app.manage(tasks::TaskCompletionNavigation::default());
+            #[cfg(windows)]
+            infrastructure::platform::windows::task_notifications::install(&state.tasks, app.handle().clone());
             state.restoration_review = restoration.1;
             #[cfg(windows)]
             { state.restore_tasks = restore_tasks; }

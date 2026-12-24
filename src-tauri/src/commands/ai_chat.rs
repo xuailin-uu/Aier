@@ -6,6 +6,9 @@ use crate::modules::ai::chat::*;
 use crate::modules::ai::memory::{AiMemoryChange, AiMemoryPage, AiMemoryScope};
 use crate::modules::ai::transient_chat::*;
 use crate::modules::ai::{AiScheduleChange, AiSchedules};
+use crate::modules::terminal_connections::{
+    RemoteProjectConnection, RemoteProjectDirectoriesRequest, RemoteProjectDirectoryListing,
+};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -107,6 +110,21 @@ pub async fn pick_ai_project_parent<R: tauri::Runtime>(
         .ai_chat
         .pick_project_parent(&window, existing.unwrap_or(false))
         .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn list_ai_remote_project_connections(state: State<'_, AppState>) -> AppResult<Vec<RemoteProjectConnection>> {
+    Ok(state.terminal_connections.remote_project_connections())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ai_remote_project_directories(
+    state: State<'_, AppState>,
+    request: RemoteProjectDirectoriesRequest,
+) -> AppResult<RemoteProjectDirectoryListing> {
+    state.terminal_connections.remote_project_directories(request).await
 }
 
 #[tauri::command]
@@ -801,7 +819,7 @@ pub async fn read_ai_project_file<R: tauri::Runtime>(
     state.ai_chat.read_project_file(request).await
 }
 
-fn ensure_project_browser_window(label: &str) -> AppResult<()> {
+pub(super) fn ensure_project_browser_window(label: &str) -> AppResult<()> {
     if label == "main" {
         Ok(())
     } else {
@@ -825,4 +843,46 @@ pub async fn change_ai_schedule(
     change: AiScheduleChange,
 ) -> AppResult<AiSchedules> {
     state.ai_chat.change_schedule(&state.ai, change).await
+}
+
+fn project_team_outputs(mut data: crate::modules::ai::team::TeamState) -> crate::modules::ai::team::TeamState {
+    for message in data.turns.iter_mut().flat_map(|turn| &mut turn.jobs).flat_map(|job| &mut job.attempts) {
+        for call in &mut message.tool_calls {
+            call.project_output(&message.conversation_id, &message.id);
+        }
+    }
+    data
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ai_team(
+    state: State<'_, AppState>,
+ ) -> AppResult<crate::modules::ai::team::TeamState> {
+    state.ai_team.snapshot(None).await.map(project_team_outputs)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn subscribe_ai_team(
+    state: State<'_, AppState>,
+    channel: Channel<u32>,
+) -> AppResult<crate::modules::ai::team::TeamState> {
+    state.ai_team.snapshot(Some(channel)).await.map(project_team_outputs)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn unsubscribe_ai_team(state: State<'_, AppState>, id: u32) -> AppResult<()> {
+    state.ai_team.unsubscribe(id).await;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn change_ai_team(
+    state: State<'_, AppState>,
+    action: crate::modules::ai::team::TeamAction,
+) -> AppResult<crate::modules::ai::team::TeamState> {
+    state.ai_team.change(action).await.map(project_team_outputs)
 }

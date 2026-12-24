@@ -63,6 +63,7 @@ pub struct AppState {
     pub ai: Arc<AiService>,
     pub mcp_market: crate::modules::mcp_market::McpMarketService,
     pub mcp_plugins: crate::modules::mcp_plugins::McpPluginService,
+    pub ai_team: crate::modules::ai::team::TeamService,
     pub ai_chat: AiChatService,
     pub ai_transient_chat: AiTransientChatService,
     pub translation: Arc<TranslationService>,
@@ -173,7 +174,8 @@ impl AppState {
             blocking_slots.clone(),
             Some(mcp_plugins.clone()),
         )
-        .with_mcp_catalog(mcp_market.clone());
+        .with_mcp_catalog(mcp_market.clone())
+        .with_terminal_connections(terminal_connections.clone());
         ai_chat.start_memory(ai.clone());
         let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
         let knowledge = KnowledgeService::new(
@@ -231,6 +233,7 @@ impl AppState {
             ),
             mcp_market,
             mcp_plugins,
+            ai_team: crate::modules::ai::team::TeamService::new(&persistence,blocking_slots.clone(),tasks.clone(),ai_chat.clone(),ai.clone(),web_search.clone()),
             persistence,
             managed_databases,
             ai,
@@ -296,6 +299,8 @@ impl AppState {
             return false;
         }
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
+        #[cfg(all(windows, feature = "desktop"))]
+        self.tasks.clear_completion_sink();
         #[cfg(feature = "desktop")]
         self.release_checks.cancel();
         self.link_previews.shutdown();
@@ -314,6 +319,7 @@ impl AppState {
         self.file_search.shutdown();
         self.everything.shutdown();
         self.files.shutdown();
+        self.ai_team.shutdown();
         self.ai_chat.shutdown();
         self.ai_transient_chat.shutdown();
         self.translation.shutdown();
@@ -345,6 +351,7 @@ impl AppState {
                 self.network.wait_for_shutdown().await;
                 self.file_search.wait_for_shutdown().await;
                 self.everything.wait_for_shutdown().await;
+                self.ai_team.join().await;
                 self.ai_chat.wait_for_shutdown().await;
                 self.ai_transient_chat.wait_for_shutdown().await;
                 self.knowledge_documents.wait_for_shutdown().await;

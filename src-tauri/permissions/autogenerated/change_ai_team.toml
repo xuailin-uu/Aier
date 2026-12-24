@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-change-ai-team"
+description = "Enables the change_ai_team command without any pre-configured scope."
+commands.allow = ["change_ai_team"]
+
+[[permission]]
+identifier = "deny-change-ai-team"
+description = "Denies the change_ai_team command without any pre-configured scope."
+commands.deny = ["change_ai_team"]

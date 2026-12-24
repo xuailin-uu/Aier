@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-ai-remote-project-directories"
+description = "Enables the list_ai_remote_project_directories command without any pre-configured scope."
+commands.allow = ["list_ai_remote_project_directories"]
+
+[[permission]]
+identifier = "deny-list-ai-remote-project-directories"
+description = "Denies the list_ai_remote_project_directories command without any pre-configured scope."
+commands.deny = ["list_ai_remote_project_directories"]

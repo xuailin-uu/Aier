@@ -1,5 +1,7 @@
 pub mod ai;
+pub mod ai_analytics;
 pub mod ai_chat;
+pub mod ai_team_evidence;
 pub mod appearance_package;
 pub mod api_capture;
 pub mod api_collections;
@@ -18,6 +20,7 @@ pub mod parser_engines;
 pub mod port_processes;
 pub mod prompts;
 pub mod quick_drafts;
+pub(crate) mod task_completion;
 pub mod terminal;
 pub mod terminal_assets;
 pub mod translation;

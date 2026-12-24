@@ -5,6 +5,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	takeTaskCompletionActivation: () => typedError<{
+	taskId: string,
+	target: TaskCompletionTarget,
+} | null, AppErrorDto>(__TAURI_INVOKE("take_task_completion_activation")),
 	listCaptureHistory: () => typedError<CaptureHistoryEntry[], AppErrorDto>(__TAURI_INVOKE("list_capture_history")),
 	getCaptureHistory: (id: string) => typedError<CaptureHistorySession, AppErrorDto>(__TAURI_INVOKE("get_capture_history", { id })),
 	mutateCaptureHistory: (mutation: CaptureHistoryMutation) => typedError<null, AppErrorDto>(__TAURI_INVOKE("mutate_capture_history", { mutation })),
@@ -175,6 +179,10 @@ export const commands = {
 	developerLogFrontendError: (kind: FrontendDiagnosticKind, frames: FrontendDiagnosticFrame[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_frontend_error", { kind, frames })),
 	developerLogPage: (before: number | null) => typedError<DeveloperLogPage, AppErrorDto>(__TAURI_INVOKE("developer_log_page", { before })),
 	developerLogSetEnabled: (enabled: boolean) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_set_enabled", { enabled })),
+	listTrayChatTasks: () => typedError<TrayChatTask[], AppErrorDto>(__TAURI_INVOKE("list_tray_chat_tasks")),
+	getAiUsageAnalytics: (query: AiUsageQuery) => typedError<AiUsageAnalyticsResponse, AppErrorDto>(__TAURI_INVOKE("get_ai_usage_analytics", { query })),
+	listAiUsageLogs: (query: AiUsageLogQuery) => typedError<AiUsageLogPage, AppErrorDto>(__TAURI_INVOKE("list_ai_usage_logs", { query })),
+	getAiUsageLogDetail: (id: string, isLegacy: boolean) => typedError<AiUsageLogDetail, AppErrorDto>(__TAURI_INVOKE("get_ai_usage_log_detail", { id, isLegacy })),
 	getAiGeneralSettings: () => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("get_ai_general_settings")),
 	probeAiAgentToolchain: () => typedError<AgentToolchainStatus, AppErrorDto>(__TAURI_INVOKE("probe_ai_agent_toolchain")),
 	updateAiGeneralSettings: (request: UpdateAiGeneralSettingsRequest) => typedError<AiGeneralSettings, AppErrorDto>(__TAURI_INVOKE("update_ai_general_settings", { request })),
@@ -201,7 +209,7 @@ export const commands = {
 	listAiSchedules: () => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("list_ai_schedules")),
 	changeAiSchedule: (change: AiScheduleChange) => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("change_ai_schedule", { change })),
 	hideForAiSchedules: (canHibernate: boolean) => typedError<WindowCloseDisposition, AppErrorDto>(__TAURI_INVOKE("hide_for_ai_schedules", { canHibernate })),
-	listAiChatGroups: () => typedError<AiChatGroup[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
+	listAiChatGroups: () => typedError<AiChatGroup_Serialize[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
 	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
 	searchAiProjectFiles: (request: AiProjectPathRequest, names: string[], term: string) => typedError<AiProjectSearchHit[], AppErrorDto>(__TAURI_INVOKE("search_ai_project_files", { request, names, term })),
 	listAiProjectFiles: (request: AiProjectPathRequest) => typedError<AiProjectFileEntry[], AppErrorDto>(__TAURI_INVOKE("list_ai_project_files", { request })),
@@ -211,6 +219,7 @@ export const commands = {
 	saveAiFileSource: (request: SaveAiFileSourceRequest) => typedError<string, AppErrorDto>(__TAURI_INVOKE("save_ai_file_source", { request })),
 	releaseAiChatProject: (viewId: string) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("release_ai_chat_project", { viewId })),
 	pickAiAgentScope: () => typedError<{
+	remoteProjectDirectory?: string | null,
 	projectDirectory: string | null,
 	id: string,
 	name: string,
@@ -219,10 +228,16 @@ export const commands = {
 	updatedAt: string,
 } | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_agent_scope")),
 	setAiChatWorkDirectory: (conversationId: string, clear: boolean) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_work_directory", { conversationId, clear })),
-	detachAiProjectDirectory: (request: AiChatGroupIdRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("detach_ai_project_directory", { request })),
+	detachAiProjectDirectory: (request: AiChatGroupIdRequest) => typedError<AiChatGroup_Serialize, AppErrorDto>(__TAURI_INVOKE("detach_ai_project_directory", { request })),
 	pickAiProjectParent: (existing: boolean | null) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("pick_ai_project_parent", { existing })),
-	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
-	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
+	subscribeAiTeam: (channel: Channel<number>) => typedError<TeamState_Serialize, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_team", { channel })),
+	unsubscribeAiTeam: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("unsubscribe_ai_team", { id })),
+	getAiTeam: () => typedError<TeamState_Serialize, AppErrorDto>(__TAURI_INVOKE("get_ai_team")),
+	changeAiTeam: (action: TeamAction) => typedError<TeamState_Serialize, AppErrorDto>(__TAURI_INVOKE("change_ai_team", { action })),
+	listAiRemoteProjectConnections: () => typedError<RemoteProjectConnection[], AppErrorDto>(__TAURI_INVOKE("list_ai_remote_project_connections")),
+	listAiRemoteProjectDirectories: (request: RemoteProjectDirectoriesRequest) => typedError<RemoteProjectDirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_ai_remote_project_directories", { request })),
+	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup_Serialize, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
+	renameAiChatGroup: (request: RenameAiChatGroupRequest) => typedError<AiChatGroup_Serialize, AppErrorDto>(__TAURI_INVOKE("rename_ai_chat_group", { request })),
 	deleteAiChatGroup: (request: AiChatGroupIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_group", { request })),
 	listAiChatConversations: (request: ListAiChatConversationsRequest) => typedError<AiChatConversationPage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_conversations", { request })),
 	listAiMemories: (offset: number, scope: "global" | "project" | null) => typedError<AiMemoryPage, AppErrorDto>(__TAURI_INVOKE("list_ai_memories", { offset, scope })),
@@ -237,6 +252,28 @@ export const commands = {
 	setAiChatConversationMode: (request: SetAiChatConversationModeRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_mode", { request })),
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
 	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
+	readAiTeamToolOutputPage: (reference: AgentOutputRef, page: number) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_ai_team_tool_output_page", { reference, page })),
+	readAiTeamDiffFiles: (conversationId: string, messageId: string, callId: string, offset: number) => typedError<AgentDiffPage, AppErrorDto>(__TAURI_INVOKE("read_ai_team_diff_files", { conversationId, messageId, callId, offset })),
+	readAiTeamDiffText: (conversationId: string, messageId: string, callId: string, path: string) => typedError<{
+	before: string,
+	after: string,
+} | null, AppErrorDto>(__TAURI_INVOKE("read_ai_team_diff_text", { conversationId, messageId, callId, path })),
+	readAiTeamDiffPreview: (conversationId: string, messageId: string, callId: string, path: string) => typedError<{
+	kind: FilePreviewKind,
+	mimeType: string | null,
+	text: string | null,
+	dataUrl: string | null,
+	truncated: boolean,
+} | null, AppErrorDto>(__TAURI_INVOKE("read_ai_team_diff_preview", { conversationId, messageId, callId, path })),
+	readAiTeamArtifactBytes: (conversationId: string, messageId: string, callId: string, path: string) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_ai_team_artifact_bytes", { conversationId, messageId, callId, path })),
+	readAiTeamArtifacts: (conversationId: string, messageId: string, callId: string) => typedError<AgentArtifacts_Serialize, AppErrorDto>(__TAURI_INVOKE("read_ai_team_artifacts", { conversationId, messageId, callId })),
+	readAiTeamImage: (conversationId: string, messageId: string, callId: string) => typedError<{
+	kind: FilePreviewKind,
+	mimeType: string | null,
+	text: string | null,
+	dataUrl: string | null,
+	truncated: boolean,
+} | null, AppErrorDto>(__TAURI_INVOKE("read_ai_team_image", { conversationId, messageId, callId })),
 	readAiToolOutputPage: (reference: AgentOutputRef, page: number) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_ai_tool_output_page", { reference, page })),
 	readAiAgentDiffFiles: (conversationId: string, messageId: string, callId: string, offset: number) => typedError<AgentDiffPage, AppErrorDto>(__TAURI_INVOKE("read_ai_agent_diff_files", { conversationId, messageId, callId, offset })),
 	readAiAgentDiffText: (conversationId: string, messageId: string, callId: string, path: string) => typedError<{
@@ -865,7 +902,14 @@ export type AiChatConversation_Serialize = {
 
 export type AiChatGenerationKind = "chat" | "imageGeneration" | "translation";
 
-export type AiChatGroup = {
+export type AiChatGroup = AiChatGroup_Serialize | AiChatGroup_Deserialize;
+
+export type AiChatGroupIdRequest = {
+	groupId: string,
+};
+
+export type AiChatGroup_Deserialize = {
+	remoteProjectDirectory: string | null,
 	projectDirectory: string | null,
 	id: string,
 	name: string,
@@ -874,8 +918,14 @@ export type AiChatGroup = {
 	updatedAt: string,
 };
 
-export type AiChatGroupIdRequest = {
-	groupId: string,
+export type AiChatGroup_Serialize = {
+	remoteProjectDirectory?: string | null,
+	projectDirectory: string | null,
+	id: string,
+	name: string,
+	sortOrder: number,
+	createdAt: string,
+	updatedAt: string,
 };
 
 export type AiChatMessage = AiChatMessage_Serialize | AiChatMessage_Deserialize;
@@ -1341,6 +1391,173 @@ export type AiTransientChatTask = {
 	taskId: string,
 	sessionId: string,
 	status: AiChatTaskStatus,
+};
+
+export type AiUsageAnalyticsResponse = {
+	generatedAt: string,
+	range: AiUsageRange,
+	summary: AiUsageSummary,
+	modelShares: AiUsageModelShareItem[],
+	projectShares: AiUsageProjectShareItem[],
+	toolRanking: AiUsageToolRankItem[],
+	trend: AiUsageTrendPoint[],
+	assets: WorkspaceAssetSummary,
+	hasHttpLogs: boolean,
+	filters: AiUsageFilterOptions,
+};
+
+export type AiUsageFilterOptions = {
+	models: string[],
+	projects: AiUsageProjectOption[],
+};
+
+export type AiUsageLogDetail = {
+	item: AiUsageLogItem,
+	responseBody: string | null,
+	toolNames: string[],
+	failureMessage: string | null,
+};
+
+export type AiUsageLogItem = {
+	id: string,
+	requestId: string | null,
+	source: string,
+	modelName: string,
+	providerName: string,
+	apiKeyLabel: string | null,
+	apiFormat: string | null,
+	inboundEndpoint: string | null,
+	upstreamEndpoint: string | null,
+	isStream: boolean,
+	statusCode: number | null,
+	upstreamStatusCode: number | null,
+	outcome: string,
+	inputTokens: number | null,
+	outputTokens: number | null,
+	cacheCreationTokens: number | null,
+	cacheReadTokens: number | null,
+	firstTokenMs: number | null,
+	totalDurationMs: number | null,
+	outputTps: number | null,
+	errorCode: string | null,
+	errorMessage: string | null,
+	responsePreview: string | null,
+	responseTruncated: boolean,
+	conversationId: string | null,
+	conversationTitle: string | null,
+	projectGroupId: string | null,
+	projectName: string | null,
+	agentTaskId: string | null,
+	toolCallsCount: number,
+	createdAt: string,
+	isLegacy: boolean,
+};
+
+export type AiUsageLogPage = {
+	items: AiUsageLogItem[],
+	total: number,
+	page: number,
+	pageSize: number,
+};
+
+export type AiUsageLogQuery = {
+	range: AiUsageRange,
+	search: string | null,
+	model: string | null,
+	projectGroupId: string | null,
+	outcome: string | null,
+	statusClass: string | null,
+	page: number | null,
+	pageSize: number | null,
+	sortBy: AiUsageLogSortBy | null,
+	sortDir: SortDirection | null,
+};
+
+export type AiUsageLogSortBy = "createdAt" | "modelName" | "totalTokens" | "totalDurationMs";
+
+export type AiUsageModelShareItem = {
+	modelName: string,
+	providerName: string,
+	calls: number,
+	inputTokens: number | null,
+	outputTokens: number | null,
+	totalTokens: number | null,
+	shareByTokens: number | null,
+	shareByCalls: number | null,
+};
+
+export type AiUsageProjectOption = {
+	id: string,
+	name: string,
+	isProject: boolean,
+};
+
+export type AiUsageProjectShareItem = {
+	groupId: string | null,
+	groupName: string,
+	isProject: boolean,
+	conversations: number,
+	agentRuns: number,
+	messages: number,
+	shareByConversations: number | null,
+};
+
+export type AiUsageQuery = {
+	range: AiUsageRange,
+	model: string | null,
+	projectGroupId: string | null,
+	outcome: string | null,
+};
+
+export type AiUsageRange = "today" | "days7" | "days30" | "all";
+
+export type AiUsageSummary = {
+	agentRuns: number,
+	agentCompleted: number,
+	agentFailed: number,
+	agentCancelled: number,
+	agentRunning: number,
+	agentSuccessRate: number | null,
+	modelCalls: number,
+	agentModelCalls: number,
+	chatModelCalls: number,
+	summaryModelCalls: number,
+	toolCalls: number,
+	uniqueToolCount: number,
+	totalInputTokens: number | null,
+	totalOutputTokens: number | null,
+	totalCacheCreationTokens: number | null,
+	totalCacheReadTokens: number | null,
+	avgFirstTokenMs: number | null,
+	avgTotalDurationMs: number | null,
+	avgOutputTps: number | null,
+	providerCount: number,
+	modelCount: number,
+	apiKeyCount: number,
+	enabledMcpCount: number,
+	conversationCount: number,
+	projectCount: number,
+	rpm: number | null,
+	tpm: number | null,
+};
+
+export type AiUsageToolRankItem = {
+	toolName: string,
+	calls: number,
+	completed: number,
+	failed: number,
+};
+
+export type AiUsageTrendPoint = {
+	bucket: string,
+	inputTokens: number | null,
+	outputTokens: number | null,
+	cacheCreationTokens: number | null,
+	cacheReadTokens: number | null,
+	cacheHitRate: number | null,
+	requests: number,
+	avgFirstTokenMs: number | null,
+	avgTotalDurationMs: number | null,
 };
 
 export type ApiKeyChange = { type: "unchanged" } | { type: "replace"; value: string };
@@ -2186,6 +2403,7 @@ export type CreateAiChatConversationRequest = {
 };
 
 export type CreateAiChatGroupRequest = {
+	remoteProject?: RemoteProjectSelection | null,
 	existingDirectory?: string | null,
 	parentDirectory?: string,
 	createDirectory?: boolean,
@@ -4565,6 +4783,30 @@ export type RemoteFileOperationResult = {
 	outputPath: string | null,
 };
 
+export type RemoteProjectConnection = {
+	assetId: string,
+	label: string,
+	host: string,
+	port: number,
+	username: string,
+	currentDirectory: string | null,
+};
+
+export type RemoteProjectDirectoriesRequest = {
+	assetId: string,
+	directory: string | null,
+};
+
+export type RemoteProjectDirectoryListing = {
+	directory: string,
+	entries: string[],
+};
+
+export type RemoteProjectSelection = {
+	assetId: string,
+	directory: string,
+};
+
 export type RemoteReadTextFileRequest = {
 	sessionId: string,
 	entryPath: string,
@@ -4912,6 +5154,8 @@ export type SideBrowserLocation = {
 	url: string,
 };
 
+export type SortDirection = "asc" | "desc";
+
 export type SourceHealth = {
 	kind: SystemSourceKind,
 	label: string,
@@ -5118,6 +5362,119 @@ export type SubscribeAiChatTaskRequest = {
 };
 
 export type SystemSourceKind = "windows" | "wsl" | "docker";
+
+export type TaskCompletion = {
+	taskId: string,
+	target: TaskCompletionTarget,
+};
+
+export type TaskCompletionTarget = { kind: "agent"; conversationId: string } | { kind: "cloudDocuments" } | { kind: "knowledgeDocument"; knowledgeBaseId: string; documentId: string };
+
+export type TeamAction = { kind: "saveMember"; member: TeamMember } | { kind: "saveRoom"; room: TeamRoom } | { kind: "deleteMember"; memberId: string } | { kind: "deleteRoom"; roomId: string } | { kind: "category"; from: string; to: string } | { kind: "send"; id: string; roomId: string; text: string; mentions: string[]; materials: string[] } | { kind: "read"; turnId: string } | { kind: "cancel"; turnId: string } | { kind: "retry"; turnId: string; jobId: string } | { kind: "accept"; turnId: string; jobId: string } | { kind: "control"; turnId: string; jobId: string; action: AgentAction };
+
+export type TeamJob = TeamJob_Serialize | TeamJob_Deserialize;
+
+export type TeamJob_Deserialize = {
+	id: string,
+	memberId: string,
+	goal: string,
+	acceptance: string,
+	proof: string,
+	dependsOn: string[],
+	status: string,
+	report: string,
+	runIds: string[],
+};
+
+export type TeamJob_Serialize = {
+	id: string,
+	memberId: string,
+	goal: string,
+	acceptance: string,
+	proof: string,
+	dependsOn: string[],
+	status: string,
+	report: string,
+	runIds: string[],
+	attempts: AiChatMessage_Serialize[],
+	question: AgentQuestionBatch_Serialize | null,
+};
+
+export type TeamMember = {
+	id: string,
+	name: string,
+	role: string,
+	modelId: string,
+	category: string,
+	manual: boolean,
+};
+
+export type TeamRoom = {
+	id: string,
+	name: string,
+	memberIds: string[],
+	leaderId: string,
+	projectId: string | null,
+	roles: { [key in string]: string },
+};
+
+export type TeamState = TeamState_Serialize | TeamState_Deserialize;
+
+export type TeamState_Deserialize = {
+	members: TeamMember[],
+	rooms: TeamRoom[],
+	categories: string[],
+	turns: TeamTurn_Deserialize[],
+	revision: number,
+};
+
+export type TeamState_Serialize = {
+	members: TeamMember[],
+	rooms: TeamRoom[],
+	categories: string[],
+	turns: TeamTurn_Serialize[],
+	revision: number,
+};
+
+export type TeamTurn = TeamTurn_Serialize | TeamTurn_Deserialize;
+
+export type TeamTurn_Deserialize = {
+	id: string,
+	roomId: string,
+	text: string,
+	mode: string,
+	reason: string,
+	status: string,
+	summary: string,
+	createdAt: string,
+	unread: boolean,
+	jobs: TeamJob_Deserialize[],
+	mentions: string[],
+	materials: string[],
+	roster: TeamMember[],
+	leaderId: string,
+	projectId: string | null,
+	history: string[],
+};
+
+export type TeamTurn_Serialize = {
+	id: string,
+	roomId: string,
+	text: string,
+	mode: string,
+	reason: string,
+	status: string,
+	summary: string,
+	createdAt: string,
+	unread: boolean,
+	jobs: TeamJob_Serialize[],
+	mentions: string[],
+	materials: string[],
+	roster: TeamMember[],
+	leaderId: string,
+	projectId: string | null,
+	history: string[],
+};
 
 export type TerminalAsset = {
 	id: string,
@@ -5356,6 +5713,19 @@ export type TranslationSettings = {
 };
 
 export type TransportProtocol = "tcp" | "udp";
+
+export type TrayChatTask = {
+	conversationId: string,
+	title: string,
+	status: AiChatTaskStatus,
+	waitingForInput: boolean,
+	agent: boolean,
+	compressing: boolean,
+	approval: boolean,
+	step: string | null,
+	subagents: number,
+	elapsedSeconds: number,
+};
 
 export type UiPerformancePhase = "startupEntry" | "startupPresented" | "routeModule" | "routeCommit" | "routeReady" | "routeTimeout";
 
@@ -5622,6 +5992,22 @@ export type WindowsPtyBackend = "conpty";
 export type WindowsPtyRendererTraits = {
 	backend: WindowsPtyBackend,
 	buildNumber: number | null,
+};
+
+export type WorkspaceAssetSummary = {
+	providers: number,
+	models: number,
+	apiKeys: number,
+	mcpPlugins: number,
+	mcpEnabled: number,
+	prompts: number,
+	knowledgeBases: number,
+	knowledgeDocuments: number,
+	cloudDrafts: number,
+	databaseConnections: number,
+	apiCollections: number,
+	apiRequests: number,
+	terminalCommands: number,
 };
 
 export type WriteTerminalInputRequest = {

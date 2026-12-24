@@ -16,6 +16,11 @@
   --titlebar-navigation-radius: var(--radius-sm);
   --titlebar-control-width: 2.875rem;
   --titlebar-drag-min-width: var(--space-8);
+  --tray-panel-background: var(--popover);
+  --tray-task-hover: var(--split-pane-item-hover);
+  --tray-task-active: var(--split-pane-item-selected);
+  --usage-panel-background: var(--card);
+  --usage-panel-divider: var(--border-subtle);
   --workspace-chrome-background: var(--background);
   --workspace-tab-bar-height: calc(var(--control-height) + var(--space-2));
   --workspace-tab-gap: 6px;
@@ -169,6 +174,10 @@
   --provider-catalog-width: 22.5rem;
   --provider-option-active: color-mix(in oklab, var(--settings-primary) 8%, var(--card));
   --provider-option-ink: color-mix(in oklab, var(--settings-primary) 76%, var(--foreground));
+  --settings-mineru-mode-track: var(--split-pane-sidebar-background);
+  --settings-mineru-mode-selected: var(--split-pane-item-selected);
+  --settings-mineru-brand-size: 1.5rem;
+  --settings-mineru-brand-scale: 1.5;
   --settings-editor-hint: color-mix(in oklab, var(--muted-foreground) 96%, var(--card));
   --settings-parameter-track: color-mix(in oklab, var(--foreground) 13%, var(--card));
   --settings-parameter-input-width: 8rem;
