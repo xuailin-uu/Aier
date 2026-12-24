@@ -1,6 +1,7 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { ChevronLeft, Eye, FilePenLine, Save } from "lucide-react";
-import { Tabs } from "radix-ui";
+
 
 import {
   Select,

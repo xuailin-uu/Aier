@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useRecentPages, useWindowVisibility, useWorkspaceLeases } from "../../lib/workspace-resources";
 import type { DragEndEvent } from "@dnd-kit/core";
+import { MoreTabs, useTabOverflow } from "../ui/TabOverflow";
 import { DragDropContext, useSortableDrag } from "../ui/DragDrop";
 import {
   horizontalListSortingStrategy,
@@ -82,7 +83,7 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
   const visible = useWindowVisibility() && !hidden;
   const pinned = useWorkspaceLeases();
   const leases = [...new Set(pinned.map(path => path === "/system/environment" ? "/system/ports" : path))];
-  const recent = useRecentPages(tabPaths, visible ? workspacePath : "", visible ? effectiveSplit?.path : undefined);
+  const recent = useRecentPages(visibleTabPaths, visible ? workspacePath : "", visible ? effectiveSplit?.path : undefined);
   const retained = leases.filter(path => !visibleTabPaths.includes(path));
   const handleTabChange = (path: string) => {
     const hidden = protection.paths().filter((guarded) => guarded !== path && effectiveSplit?.path !== guarded);
@@ -138,7 +139,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
   const closeSplit = useWorkspaceTabsStore((state) => state.closeSplit);
   const reorderTab = useWorkspaceTabsStore((state) => state.reorderTab);
   const splitTab = useWorkspaceTabsStore((state) => state.splitTab);
-  const visibleTabPaths = tabPaths;
+  const { strip, visible, hidden } = useTabOverflow(tabPaths, activePath, path => path);
 
   const releaseActivation = () => {
     window.setTimeout(() => {
@@ -155,7 +156,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
     request([path], () => closeConfirmed(path));
   };
   const closeConfirmed = (path: string) => {
-    const primaryPaths = visibleTabPaths.filter((candidate) => candidate !== split?.path);
+    const primaryPaths = tabPaths.filter((candidate) => candidate !== split?.path);
     const fallbackPath = workspacePathAfterClose(primaryPaths, path);
     const isActive = activePath === path;
     closeTab(path);
@@ -171,16 +172,16 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
   };
 
   const handleCloseOthers = (path: string) => {
-    request(visibleTabPaths.filter((candidate) => candidate !== path), () => { closeOtherTabs(path); navigate(path, { viewTransition: true }); });
+    request(tabPaths.filter((candidate) => candidate !== path), () => { closeOtherTabs(path); navigate(path, { viewTransition: true }); });
   };
 
   const handleCloseAll = () => {
-    request(visibleTabPaths, () => { closeAllTabs(); navigate(workspaceEmptyPath, { viewTransition: true }); });
+    request(tabPaths, () => { closeAllTabs(); navigate(workspaceEmptyPath, { viewTransition: true }); });
     window.requestAnimationFrame(() => document.getElementById("workspace-content")?.focus());
   };
 
   const handleSplit = (path: string, direction: WorkspaceSplitDirection) => {
-    const primaryPath = activePath === path ? workspacePathAfterClose(visibleTabPaths, path) : activePath;
+    const primaryPath = activePath === path ? workspacePathAfterClose(tabPaths, path) : activePath;
     request(protection.paths().filter((guarded) => guarded !== path && guarded !== primaryPath), () => {
       splitTab(path, direction);
       if (activePath === path) navigate(primaryPath, { viewTransition: true });
@@ -196,7 +197,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
 
   return (
     <div className="workspace-tabs">
-      <DragDropContext keyboard={false}
+      <div ref={strip} className="tab-strip"><DragDropContext keyboard={false}
         onDragStart={() => {
           suppressActivationRef.current = true;
         }}
@@ -204,8 +205,8 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
         onDragEnd={handleDragEnd}
       >
         <Tabs.List className="workspace-tabs__list" aria-label="已打开页面">
-          <SortableContext items={visibleTabPaths} strategy={horizontalListSortingStrategy}>
-            {visibleTabPaths.map((path) => {
+          <SortableContext items={visible} strategy={horizontalListSortingStrategy}>
+            {visible.map((path) => {
               const item = workspaceNavigationItem(path);
               if (!item) return null;
 
@@ -214,7 +215,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
                   item={item}
                   path={path}
                   splitDirection={split?.path === path ? split.direction : null}
-                  tabCount={visibleTabPaths.length}
+                  tabCount={tabPaths.length}
                   key={path}
                   onActivate={() => handleActivate(path)}
                   onClose={() => handleClose(path)}
@@ -227,11 +228,14 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
           </SortableContext>
         </Tabs.List>
       </DragDropContext>
+        <MoreTabs tabs={hidden} getKey={path => path} label="更多工作标签页"
+          render={path => <span>{workspaceNavigationItem(path)?.label ?? path}</span>} onSelect={handleActivate} />
+      </div>
 
       <button
         className="workspace-tabs__close-all"
         type="button"
-        disabled={visibleTabPaths.length === 0}
+        disabled={tabPaths.length === 0}
         aria-label="关闭全部标签页"
         title="关闭全部标签页"
         onClick={handleCloseAll}

@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, Circle, LoaderCircle, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { MoreTabs, useTabOverflow } from "../ui/TabOverflow";
 import { fileDrag } from "../../lib/chat-drag";
 
 export type EditorStatus = "loading" | "saved" | "dirty" | "saving" | "error";
@@ -10,13 +10,11 @@ export function EditorTabs({ tabs, active, select, close }: {
   select: (key: string) => void;
   close: (key: string) => void;
 }) {
-  const list = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [active]);
+  const { strip, visible, hidden } = useTabOverflow(tabs, active, tab => tab.key);
   return (
-    <div ref={list} className="text-editor__tabs" role="tablist" aria-label="已打开的文本文件">
-      {tabs.map((tab) => (
+    <div ref={strip} className="tab-strip text-editor__tabs">
+      <div role="tablist" className="tab-strip__list" aria-label="已打开的文本文件">
+      {visible.map((tab) => (
         <div
           className={`text-editor-tab${tab.key === active ? " is-active" : ""}`}
           key={tab.key}
@@ -43,6 +41,10 @@ export function EditorTabs({ tabs, active, select, close }: {
           </button>
         </div>
       ))}
+      </div>
+      <MoreTabs tabs={hidden} getKey={tab => tab.key} label="更多文本文件标签"
+        render={tab => <><EditorStatusIcon status={tab.status} /><span title={tab.path}>{tab.name}</span></>}
+        onSelect={tab => select(tab.key)} />
     </div>
   );
 }

@@ -21,6 +21,10 @@
   --workspace-tab-gap: 6px;
   --workspace-tab-hover-background: var(--split-pane-item-hover);
   --workspace-tab-selected-background: var(--split-pane-item-selected);
+  --tab-strip-min-width: 112px;
+  --tab-strip-more-width: 28px;
+  --tab-strip-gap: 4px;
+  --workspace-tab-min-width: 96px;
   --workspace-tab-focus-ring: var(--border-strong);
   --titlebar-background: var(--workspace-chrome-background);
   --titlebar-foreground: var(--foreground);
