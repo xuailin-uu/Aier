@@ -564,6 +564,7 @@ export const commands = {
 	testMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_markitdown", { request })),
 	installAndTestMarkitdown: (request: TestMarkItDownRequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("install_and_test_markitdown", { request })),
 	testMineruConnection: (request: TestMinerURequest) => typedError<ParserEngineTestResult, AppErrorDto>(__TAURI_INVOKE("test_mineru_connection", { request })),
+	testMineruSample: (request: TestMinerUSampleRequest, onProgress: Channel<MinerUSampleProgressEvent>) => typedError<MinerUSampleTestResult, AppErrorDto>(__TAURI_INVOKE("test_mineru_sample", { request, onProgress })),
 	runMarkitdownSampleSuite: (request: RunMarkItDownSamplesRequest) => typedError<MarkItDownSampleSuiteResult, AppErrorDto>(__TAURI_INVOKE("run_markitdown_sample_suite", { request })),
 	getVectorDatabaseSettings: () => typedError<VectorDatabaseSettings, AppErrorDto>(__TAURI_INVOKE("get_vector_database_settings")),
 	saveVectorDatabaseConfig: (request: SaveVectorDatabaseConfigRequest) => typedError<VectorDatabaseConfig, AppErrorDto>(__TAURI_INVOKE("save_vector_database_config", { request })),
@@ -3224,6 +3225,19 @@ export type KnowledgeDocumentsRequest = {
 	documentIds: string[],
 };
 
+export type KnowledgeMinerUModelVersion = "auto" | "pipeline" | "vlm" | "MinerU-HTML";
+
+export type KnowledgeMinerUSettings = {
+	modelVersion?: KnowledgeMinerUModelVersion,
+	batchEnabled?: boolean,
+	batchSize?: number,
+	isOcr?: boolean,
+	enableFormula?: boolean,
+	enableTable?: boolean,
+	language?: string,
+	pageRanges?: string | null,
+};
+
 export type KnowledgeModelSettings = {
 	llmModelId: string | null,
 	embeddingModelId: string | null,
@@ -3239,6 +3253,7 @@ export type KnowledgeParserRule = {
 
 export type KnowledgeParsingSettings = {
 	rules: KnowledgeParserRule[],
+	minerU?: KnowledgeMinerUSettings,
 };
 
 export type KnowledgeSettings = {
@@ -3753,6 +3768,37 @@ export type MinerUConfig = {
 };
 
 export type MinerUInvocationMode = "local" | "api";
+
+export type MinerUSampleProgressEvent = {
+	stage: MinerUSampleStage,
+	percent: number,
+	message: string,
+	loadedBytes: number | null,
+	totalBytes: number | null,
+	extractedPages: number | null,
+	totalPages: number | null,
+	reusedCache: boolean,
+};
+
+export type MinerUSampleStage = "preparing" | "requestingUpload" | "uploading" | "parsing" | "downloading" | "extracting" | "done" | "failed";
+
+export type MinerUSampleTestResult = {
+	status: ParserEngineTestStatus,
+	fileName: string,
+	modelVersion: string | null,
+	batchId: string | null,
+	taskState: string | null,
+	traceId: string | null,
+	latencyMs: number,
+	testedAt: string,
+	code: string,
+	message: string,
+	details: string | null,
+	preview: string | null,
+	savedInputPath: string | null,
+	savedOutputPath: string | null,
+	reusedCache: boolean,
+};
 
 export type MinerUSettings = {
 	config: MinerUConfig,
@@ -5146,6 +5192,12 @@ export type TestMarkItDownRequest = {
 export type TestMinerURequest = {
 	config: MinerUConfig,
 	apiKeyChange: ParserSecretChange,
+};
+
+export type TestMinerUSampleRequest = {
+	config: MinerUConfig,
+	apiKeyChange: ParserSecretChange,
+	preferCache?: boolean,
 };
 
 export type TestTerminalConnectionRequest = {

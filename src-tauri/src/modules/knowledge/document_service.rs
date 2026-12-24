@@ -43,6 +43,7 @@ pub struct KnowledgeDocumentService {
     models: AiRepository,
     storage: VectorDatabaseRepository,
     parsers: ParserEngineRepository,
+    mineru_batches: Arc<super::document_parser::MinerUBatchCoordinator>,
     tasks: TaskRegistry,
     blocking: Arc<Semaphore>,
     processing: Semaphore,
@@ -80,6 +81,7 @@ impl KnowledgeDocumentService {
             models: AiRepository::from_persistence(persistence),
             storage: VectorDatabaseRepository::from_persistence(persistence),
             parsers: ParserEngineRepository::from_persistence(persistence),
+            mineru_batches: Arc::new(super::document_parser::MinerUBatchCoordinator::new()),
             tasks,
             blocking,
             processing: Semaphore::new(2),
@@ -425,6 +427,8 @@ impl KnowledgeDocumentService {
                         .await?;
                     let text = super::document_parser::parse_document(
                         &self.parsers,
+                        &self.mineru_batches,
+                        &settings.parsing.miner_u,
                         &self.app_data,
                         doc,
                         &bytes,

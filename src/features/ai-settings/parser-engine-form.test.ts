@@ -7,6 +7,7 @@ import {
   minerUApiKeyChange,
   minerUConfigFrom,
   minerUDraftFrom,
+  normalizeMinerUApiBaseUrl,
   validateMarkItDownDraft,
   validateMinerUDraft,
 } from "./parser-engine-form";
@@ -77,11 +78,38 @@ describe("parser engine settings form", () => {
     ).toEqual({});
   });
 
-  it("accepts only a MinerU service root for API mode", () => {
-    const draft = minerUDraftFrom(minerUSettings);
-    expect(validateMinerUDraft(draft)).toEqual({});
-    draft.apiBaseUrl = "https://key@mineru.example.com/v1?unsafe=true";
-    expect(validateMinerUDraft(draft).apiBaseUrl).toBeTruthy();
+  it("normalizes MinerU v4 endpoint URLs and rejects unsafe API URLs", () => {
+    for (const [input, expected] of [
+      ["https://mineru.example.com/", "https://mineru.example.com"],
+      ["https://mineru.net", "https://mineru.net"],
+      ["https://mineru.net/api/v4", "https://mineru.net"],
+      ["https://mineru.net/api/v4/extract/task", "https://mineru.net"],
+      ["https://mineru.net/api/v4/extract/task/", "https://mineru.net"],
+      ["https://mineru.net/api/v4/extract/task/batch", "https://mineru.net"],
+      ["https://mineru.net/api/v4/file-urls/batch", "https://mineru.net"],
+      ["https://mineru.net/api/v4/extract-results/batch", "https://mineru.net"],
+      [
+        "https://proxy.example.com/mineru/api/v4/extract/task",
+        "https://proxy.example.com/mineru",
+      ],
+    ] as const) {
+      const draft = minerUDraftFrom(minerUSettings);
+      draft.apiBaseUrl = input;
+      expect(validateMinerUDraft(draft)).toEqual({});
+      expect(normalizeMinerUApiBaseUrl(input)).toBe(expected);
+      expect(minerUConfigFrom(draft).apiBaseUrl).toBe(expected);
+    }
+
+    for (const invalid of [
+      "ftp://mineru.example.com",
+      "https://key@mineru.example.com/v1?unsafe=true",
+      "https://mineru.example.com/api/v4?token=abc",
+      "https://mineru.example.com/api/v4#frag",
+    ]) {
+      const draft = minerUDraftFrom(minerUSettings);
+      draft.apiBaseUrl = invalid;
+      expect(validateMinerUDraft(draft).apiBaseUrl).toBeTruthy();
+    }
   });
 
   it("validates only the active MinerU invocation mode", () => {

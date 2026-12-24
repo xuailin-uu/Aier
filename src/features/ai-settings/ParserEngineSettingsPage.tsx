@@ -1,4 +1,5 @@
 import { SettingsServiceIcon } from "./SettingsServiceIcon";
+import { Channel } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,6 +11,7 @@ import {
   FileScan,
   FlaskConical,
   LoaderCircle,
+  RotateCw,
   Save,
   Server,
   Trash2,
@@ -39,6 +41,9 @@ import {
   commands,
   type MarkItDownSampleSuiteResult,
   type MinerUInvocationMode,
+  type MinerUSampleProgressEvent,
+  type MinerUSampleStage,
+  type MinerUSampleTestResult,
   type MinerUTier,
   type ParserEngineSettings,
   type ParserEngineTestResult,
@@ -52,6 +57,7 @@ import {
   minerUApiKeyChange,
   minerUConfigFrom,
   minerUDraftFrom,
+  normalizeMinerUApiBaseUrl,
   validateMarkItDownDraft,
   validateMinerUDraft,
   type MarkItDownDraft,
@@ -67,10 +73,10 @@ const minerUModeLabels: Record<MinerUInvocationMode, string> = {
 };
 
 const minerUTierLabels: Record<MinerUTier, string> = {
-  flash: "Flash（极速预览）",
-  basic: "Basic（基础解析）",
-  standard: "Standard（推荐）",
-  advanced: "Advanced（高质量）",
+  flash: "Flash（极速 · pipeline）",
+  basic: "Basic（基础 · pipeline）",
+  standard: "Standard（推荐 · vlm）",
+  advanced: "Advanced（高质量 · vlm）",
 };
 
 const markItDownFormats = [
@@ -89,6 +95,7 @@ type BusyAction =
   | "samples-markitdown"
   | "save-mineru"
   | "test-mineru"
+  | "sample-mineru"
   | null;
 
 type TestDisplay = {
@@ -112,6 +119,8 @@ export function ParserEngineSettingsPage() {
   const [markItDownTest, setMarkItDownTest] = useState<ParserEngineTestResult | null>(null);
   const [minerUTest, setMinerUTest] = useState<ParserEngineTestResult | null>(null);
   const [sampleSuite, setSampleSuite] = useState<MarkItDownSampleSuiteResult | null>(null);
+  const [minerUSample, setMinerUSample] = useState<MinerUSampleTestResult | null>(null);
+  const [minerUProgress, setMinerUProgress] = useState<MinerUSampleProgressEvent | null>(null);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [editor, setEditor] = useState<"markItDown" | "minerU" | null>(null);
   const closeEditor = () => {
@@ -123,6 +132,8 @@ export function ParserEngineSettingsPage() {
     setMarkItDownTest(null);
     setMinerUTest(null);
     setSampleSuite(null);
+    setMinerUSample(null);
+    setMinerUProgress(null);
   };
 
   useEffect(() => {
@@ -262,12 +273,76 @@ export function ParserEngineSettingsPage() {
     }
   };
 
+  const runMinerUSample = async (preferCache = true) => {
+    if (!minerUDraft || busyAction) return;
+    const errors = validateMinerUDraft(minerUDraft);
+    if (Object.keys(errors).length) {
+      setMinerUErrors(errors);
+      toast.error("请先修正 MinerU 配置。");
+      return;
+    }
+    setBusyAction("sample-mineru");
+    setMinerUSample(null);
+    setMinerUProgress({
+      stage: "preparing",
+      percent: 2,
+      message: "准备测试文件",
+      loadedBytes: null,
+      totalBytes: null,
+      extractedPages: null,
+      totalPages: null,
+      reusedCache: false,
+    });
+    const onProgress = new Channel<MinerUSampleProgressEvent>();
+    onProgress.onmessage = (event) => {
+      setMinerUProgress(event);
+    };
+    try {
+      const result = await commandData(
+        commands.testMineruSample(
+          {
+            config: minerUConfigFrom(minerUDraft),
+            apiKeyChange: minerUApiKeyChange(minerUDraft),
+            preferCache,
+          },
+          onProgress,
+        ),
+      );
+      setMinerUSample(result);
+      setMinerUTest(null);
+      toast[result.status === "healthy" ? "success" : "error"](
+        result.status === "healthy"
+          ? result.reusedCache
+            ? "MinerU 已复用本地缓存测试文件"
+            : "MinerU 简单文件测试通过"
+          : "MinerU 简单文件测试失败",
+      );
+      await settingsQuery.refetch();
+    } catch (error) {
+      setMinerUProgress((current) => ({
+        stage: "failed",
+        percent: current?.percent ?? 0,
+        message: errorMessage(error),
+        loadedBytes: null,
+        totalBytes: null,
+        extractedPages: null,
+        totalPages: null,
+        reusedCache: false,
+      }));
+      toast.error(errorMessage(error));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const isBusy = busyAction !== null;
   const markItDownDisplay = resultDisplay(
     markItDownTest,
     settingsQuery.data?.markItDown.test,
   );
   const minerUDisplay = resultDisplay(minerUTest, settingsQuery.data?.minerU.test);
+  const trimmedMinerUUrl = minerUDraft?.apiBaseUrl.trim() ?? "";
+  const normalizedMinerUUrl = minerUDraft ? normalizeMinerUApiBaseUrl(trimmedMinerUUrl) : null;
 
   return (
     <section className="ai-settings parser-engine-settings" aria-labelledby="parser-engine-heading">
@@ -343,6 +418,14 @@ export function ParserEngineSettingsPage() {
                   void testMinerU();
                 },
               },
+              {
+                label: "简单文件测试",
+                icon: FlaskConical,
+                run: () => {
+                  setEditor("minerU");
+                  void runMinerUSample();
+                },
+              },
             ]}
           />
           {editor === "markItDown" && (
@@ -351,7 +434,61 @@ export function ParserEngineSettingsPage() {
               title="MarkItDown"
               busy={isBusy}
               onClose={closeEditor}
-              description="使用本地命令将常规文档转为 Markdown，保留标题、列表、表格和链接。"
+              description="使用本地命令将常规文档转为 Markdown。"
+              footer={
+                <div className="dialog-actions parser-engine-actions">
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={() => void runMarkItDownSamples()}
+                  >
+                    {busyAction === "samples-markitdown" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <FlaskConical size={15} aria-hidden="true" />
+                    )}
+                    生成并解析测试文件
+                  </Button>
+                  <span className="parser-engine-actions__spacer" />
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={() => void testMarkItDown(true)}
+                    title="使用 uv 安装到工具箱目录并检查现有配置"
+                  >
+                    {busyAction === "install-markitdown" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <Download size={15} aria-hidden="true" />
+                    )}
+                    {busyAction === "install-markitdown" ? "正在安装并检查" : "安装并检查"}
+                  </Button>
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={() => void testMarkItDown()}
+                  >
+                    {busyAction === "test-markitdown" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <FileScan size={15} aria-hidden="true" />
+                    )}
+                    测试解析
+                  </Button>
+                  <Button
+                    className="settings-action settings-action--primary"
+                    disabled={isBusy}
+                    onClick={() => void saveMarkItDown()}
+                  >
+                    {busyAction === "save-markitdown" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <Save size={15} aria-hidden="true" />
+                    )}
+                    保存
+                  </Button>
+                </div>
+              }
             >
               <div className="parser-engine-format-list" aria-label="MarkItDown 支持格式">
                 {markItDownFormats.map((format) => (
@@ -421,58 +558,6 @@ export function ParserEngineSettingsPage() {
               </div>
               <EngineTestPanel display={markItDownDisplay} />
               {sampleSuite && <SampleSuitePanel suite={sampleSuite} />}
-              <div className="dialog-actions parser-engine-actions">
-                <Button
-                  className="settings-action settings-action--quiet"
-                  disabled={isBusy}
-                  onClick={() => void runMarkItDownSamples()}
-                >
-                  {busyAction === "samples-markitdown" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <FlaskConical size={15} aria-hidden="true" />
-                  )}
-                  生成并解析测试文件
-                </Button>
-                <span className="parser-engine-actions__spacer" />
-                <Button
-                  className="settings-action settings-action--quiet"
-                  disabled={isBusy}
-                  onClick={() => void testMarkItDown(true)}
-                  title="使用 uv 安装到工具箱目录并检查现有配置"
-                >
-                  {busyAction === "install-markitdown" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <Download size={15} aria-hidden="true" />
-                  )}
-                  {busyAction === "install-markitdown" ? "正在安装并检查" : "安装并检查"}
-                </Button>
-                <Button
-                  className="settings-action settings-action--quiet"
-                  disabled={isBusy}
-                  onClick={() => void testMarkItDown()}
-                >
-                  {busyAction === "test-markitdown" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <FileScan size={15} aria-hidden="true" />
-                  )}
-                  测试解析
-                </Button>
-                <Button
-                  className="settings-action settings-action--primary"
-                  disabled={isBusy}
-                  onClick={() => void saveMarkItDown()}
-                >
-                  {busyAction === "save-markitdown" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <Save size={15} aria-hidden="true" />
-                  )}
-                  保存
-                </Button>
-              </div>
             </SettingsEditor>
           )}
           {editor === "minerU" && (
@@ -481,7 +566,59 @@ export function ParserEngineSettingsPage() {
               title="MinerU"
               busy={isBusy}
               onClose={closeEditor}
-              description="适用于 OCR、多栏排版、公式与复杂表格。支持本机 CLI、自托管或云端 V1 API。"
+              description="适用于 OCR、多栏排版、公式与复杂表格。支持本机 CLI、MinerU v4 云端或自托管 /v1 API。"
+              footer={
+                <div className="dialog-actions parser-engine-actions">
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={() => void runMinerUSample(true)}
+                  >
+                    {busyAction === "sample-mineru" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <FlaskConical size={15} aria-hidden="true" />
+                    )}
+                    {busyAction === "sample-mineru" ? "正在测试…" : "简单文件测试"}
+                  </Button>
+                  {minerUSample && (
+                    <Button
+                      className="settings-action settings-action--quiet"
+                      disabled={isBusy}
+                      onClick={() => void runMinerUSample(false)}
+                      title="忽略本地缓存，重新上传并解析"
+                    >
+                      <RotateCw size={15} aria-hidden="true" />
+                      重新测试
+                    </Button>
+                  )}
+                  <span className="parser-engine-actions__spacer" />
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={() => void testMinerU()}
+                  >
+                    {busyAction === "test-mineru" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <FileScan size={15} aria-hidden="true" />
+                    )}
+                    {minerUDraft.mode === "api" ? "测试连接" : "测试本地命令"}
+                  </Button>
+                  <Button
+                    className="settings-action settings-action--primary"
+                    disabled={isBusy}
+                    onClick={() => void saveMinerU()}
+                  >
+                    {busyAction === "save-mineru" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <Save size={15} aria-hidden="true" />
+                    )}
+                    保存
+                  </Button>
+                </div>
+              }
             >
               <div className="parser-engine-mode-group" role="radiogroup" aria-label="MinerU 调用方式">
                 {(Object.keys(minerUModeLabels) as MinerUInvocationMode[]).map((mode) => (
@@ -499,13 +636,15 @@ export function ParserEngineSettingsPage() {
                       setMinerUDraft((current) => (current ? { ...current, mode } : current));
                       setMinerUErrors({});
                       setMinerUTest(null);
+                      setMinerUSample(null);
+                      setMinerUProgress(null);
                     }}
                   >
                     <strong>{minerUModeLabels[mode]}</strong>
                     <span>
                       {mode === "local"
-                        ? "直接调用当前计算机上的 mineru 命令"
-                        : "通过服务根地址调用 /v1/* 接口"}
+                        ? "调用本机 mineru 命令"
+                        : "连接根地址或 v4 接口"}
                     </span>
                   </Radio>
                 ))}
@@ -533,16 +672,17 @@ export function ParserEngineSettingsPage() {
                         );
                         setMinerUErrors((current) => ({ ...current, executablePath: "" }));
                         setMinerUTest(null);
+                        setMinerUSample(null);
                       }}
                     />
-                    <small>
-                      支持 mineru 与 mineru-kit；连接测试验证命令入口，模型状态在首次真实解析时确认。
+                    <small className="parser-engine-single-line" title="支持 mineru 与 mineru-kit">
+                      支持 mineru / mineru-kit
                     </small>
                   </Field>
                 ) : (
                   <>
                     <Field
-                      label="API 服务根地址"
+                      label="API 服务地址"
                       required
                       error={minerUErrors.apiBaseUrl}
                       htmlFor="mineru-api-url"
@@ -552,7 +692,7 @@ export function ParserEngineSettingsPage() {
                         aria-invalid={Boolean(minerUErrors.apiBaseUrl)}
                         className="settings-field-control"
                         id="mineru-api-url"
-                        placeholder="http://127.0.0.1:8000"
+                        placeholder="https://mineru.net"
                         spellCheck={false}
                         type="url"
                         value={minerUDraft.apiBaseUrl}
@@ -562,9 +702,20 @@ export function ParserEngineSettingsPage() {
                           );
                           setMinerUErrors((current) => ({ ...current, apiBaseUrl: "" }));
                           setMinerUTest(null);
+                          setMinerUSample(null);
                         }}
                       />
-                      <small>填写 /v1 之前的地址；测试使用 GET /v1/health。</small>
+                      <small
+                        className="parser-engine-single-line"
+                        title="支持填写服务根地址（如 https://mineru.net）或 v4 接口地址（如 https://mineru.net/api/v4/extract/task），保存时会自动归一化。"
+                      >
+                        支持根地址或 v4 接口，自动归一化
+                      </small>
+                      {normalizedMinerUUrl && normalizedMinerUUrl !== trimmedMinerUUrl && (
+                        <small className="parser-engine-single-line" title={normalizedMinerUUrl}>
+                          归一化：<code>{normalizedMinerUUrl}</code>
+                        </small>
+                      )}
                     </Field>
                     <Field label="API Key" error={minerUErrors.apiKey} htmlFor="mineru-api-key">
                       <SecretField
@@ -575,7 +726,7 @@ export function ParserEngineSettingsPage() {
                         autoComplete="new-password"
                         className="settings-field-control"
                         id="mineru-api-key"
-                        placeholder="本地匿名服务可留空"
+                        placeholder="MinerU v4 API 必填；本地匿名 /v1 可留空"
                         value={minerUDraft.apiKey}
                         onChange={(event) => {
                           setMinerUDraft((current) =>
@@ -583,6 +734,7 @@ export function ParserEngineSettingsPage() {
                           );
                           setMinerUErrors((current) => ({ ...current, apiKey: "" }));
                           setMinerUTest(null);
+                          setMinerUSample(null);
                         }}
                       />
                       {minerUDraft.hasSavedApiKey && minerUDraft.apiKeyDirty && !minerUDraft.apiKey && (
@@ -598,6 +750,7 @@ export function ParserEngineSettingsPage() {
                               current ? { ...current, apiKey: "", apiKeyDirty: true } : current,
                             );
                             setMinerUTest(null);
+                            setMinerUSample(null);
                           }}
                         >
                           <Trash2 size={14} aria-hidden="true" />
@@ -615,6 +768,7 @@ export function ParserEngineSettingsPage() {
                         current ? { ...current, tier: value as MinerUTier } : current,
                       );
                       setMinerUTest(null);
+                      setMinerUSample(null);
                     }}
                   >
                     <SelectTrigger id="mineru-tier" aria-label="MinerU 解析质量">
@@ -628,9 +782,14 @@ export function ParserEngineSettingsPage() {
                       ))}
                     </SelectContent>
                   </Select>
-                  <small>Flash 最快，Basic 资源占用较低，Standard 适合复杂 PDF，Advanced 质量优先。</small>
+                  <small
+                    className="parser-engine-single-line"
+                    title="Flash / Basic 使用 pipeline，Standard / Advanced 使用 vlm"
+                  >
+                    Flash/Basic→pipeline；其余→vlm
+                  </small>
                 </Field>
-                <Field label="连接超时" required error={minerUErrors.timeoutSeconds} htmlFor="mineru-timeout">
+                <Field label="测试/连接超时" required error={minerUErrors.timeoutSeconds} htmlFor="mineru-timeout">
                   <div className="parser-engine-input-suffix">
                     <input
                       aria-describedby={minerUErrors.timeoutSeconds ? "mineru-timeout-error" : undefined}
@@ -648,40 +807,22 @@ export function ParserEngineSettingsPage() {
                         );
                         setMinerUErrors((current) => ({ ...current, timeoutSeconds: "" }));
                         setMinerUTest(null);
+                        setMinerUSample(null);
                       }}
                     />
                     <span>秒</span>
                   </div>
+                  <small
+                    className="parser-engine-single-line"
+                    title="简单文件测试会上传 1 页 PDF 并轮询结果，建议设为 30–120 秒"
+                  >
+                    文件测试建议 30–120 秒
+                  </small>
                 </Field>
               </div>
+              {minerUProgress && <MinerUProgressPanel progress={minerUProgress} />}
               <EngineTestPanel display={minerUDisplay} />
-              <div className="dialog-actions parser-engine-actions">
-                <span className="parser-engine-actions__spacer" />
-                <Button
-                  className="settings-action settings-action--quiet"
-                  disabled={isBusy}
-                  onClick={() => void testMinerU()}
-                >
-                  {busyAction === "test-mineru" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <FileScan size={15} aria-hidden="true" />
-                  )}
-                  {minerUDraft.mode === "api" ? "测试连接" : "测试本地命令"}
-                </Button>
-                <Button
-                  className="settings-action settings-action--primary"
-                  disabled={isBusy}
-                  onClick={() => void saveMinerU()}
-                >
-                  {busyAction === "save-mineru" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <Save size={15} aria-hidden="true" />
-                  )}
-                  保存
-                </Button>
-              </div>
+              {minerUSample && <MinerUSamplePanel result={minerUSample} />}
             </SettingsEditor>
           )}
         </SettingsGroup>
@@ -739,6 +880,164 @@ function EngineTestPanel({ display }: { display: TestDisplay }) {
         {display.testedAt && (
           <small>{formatTestTime(display.testedAt)}{display.latencyMs !== null ? ` · ${display.latencyMs} ms` : ""}</small>
         )}
+      </div>
+    </div>
+  );
+}
+
+function MinerUProgressPanel({ progress }: { progress: MinerUSampleProgressEvent }) {
+  const stageOrder: MinerUSampleStage[] = [
+    "uploading",
+    "parsing",
+    "downloading",
+  ];
+  const stageIndex = (stage: MinerUSampleStage) => {
+    switch (stage) {
+      case "preparing":
+      case "requestingUpload":
+        return -1;
+      case "uploading":
+        return 0;
+      case "parsing":
+        return 1;
+      case "downloading":
+        return 2;
+      case "extracting":
+      case "done":
+        return 3;
+      case "failed":
+        return -2;
+    }
+  };
+  const current = stageIndex(progress.stage);
+  const metricParts: string[] = [`${progress.percent}%`];
+  if (progress.loadedBytes !== null && progress.totalBytes !== null) {
+    metricParts.push(`${formatBytes(progress.loadedBytes)} / ${formatBytes(progress.totalBytes)}`);
+  } else if (progress.loadedBytes !== null) {
+    metricParts.push(formatBytes(progress.loadedBytes));
+  }
+  if (progress.extractedPages !== null && progress.totalPages !== null) {
+    metricParts.push(`${progress.extractedPages}/${progress.totalPages} 页`);
+  }
+  if (progress.reusedCache) {
+    metricParts.push("缓存");
+  }
+  const statusClass = progress.stage === "done"
+    ? "is-done"
+    : progress.stage === "failed"
+      ? "is-failed"
+      : "";
+  const labels: Record<MinerUSampleStage, string> = {
+    preparing: "准备",
+    requestingUpload: "申请上传",
+    uploading: "上传",
+    parsing: "解析",
+    downloading: "下载",
+    extracting: "解压",
+    done: "完成",
+    failed: "失败",
+  };
+  return (
+    <div className={`parser-engine-progress ${statusClass}`} role="status" aria-live="polite">
+      <div className="parser-engine-progress__header">
+        <strong>{progress.message}</strong>
+        <span>{metricParts.join(" · ")}</span>
+      </div>
+      <div
+        className="parser-engine-progress__track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progress.percent}
+        aria-label={progress.message}
+      >
+        <div
+          className="parser-engine-progress__bar"
+          style={{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }}
+        />
+      </div>
+      <div className="parser-engine-progress__steps">
+        {stageOrder.map((stage, index) => (
+          <span
+            key={stage}
+            className={
+              current === index
+                ? "is-active"
+                : current > index
+                  ? "is-complete"
+                  : undefined
+            }
+          >
+            {labels[stage]}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function MinerUSamplePanel({ result }: { result: MinerUSampleTestResult }) {
+  const success = result.status === "healthy";
+  return (
+    <div className="parser-engine-sample-suite">
+      <div className="parser-engine-sample-suite__heading">
+        <div>
+          <h4>简单文件测试结果</h4>
+          <p>{result.message}{result.details ? ` · ${result.details}` : ""}</p>
+        </div>
+        {result.batchId && <code title={result.batchId}>batch: {result.batchId}</code>}
+      </div>
+      {(result.savedInputPath || result.savedOutputPath) && (
+        <div className="parser-engine-saved-paths">
+          {result.savedInputPath && (
+            <code title={result.savedInputPath}>测试文件：{result.savedInputPath}</code>
+          )}
+          {result.savedOutputPath && (
+            <code title={result.savedOutputPath}>
+              结果缓存{result.reusedCache ? "（已复用）" : ""}：{result.savedOutputPath}
+            </code>
+          )}
+        </div>
+      )}
+      <div className="parser-engine-sample-table">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>文件</TableHead>
+              <TableHead>模型</TableHead>
+              <TableHead>状态</TableHead>
+              <TableHead>耗时</TableHead>
+              <TableHead>预览</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow>
+              <TableCell><code>{result.fileName}</code></TableCell>
+              <TableCell>{result.modelVersion ?? "local"}</TableCell>
+              <TableCell>
+                <span className={success ? "parser-engine-sample-status is-success" : "parser-engine-sample-status is-failed"}>
+                  {success ? <CheckCircle2 size={14} aria-hidden="true" /> : <CircleX size={14} aria-hidden="true" />}
+                  {result.taskState ?? (success ? "done" : "failed")}
+                </span>
+              </TableCell>
+              <TableCell>{result.latencyMs} ms</TableCell>
+              <TableCell>
+                {result.preview ? (
+                  <details className="parser-engine-sample-preview" open>
+                    <summary>查看</summary>
+                    <pre>{result.preview}</pre>
+                  </details>
+                ) : "—"}
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
     </div>
   );

@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::error::{AppErrorDto, AppResult};
-use crate::modules::parser_engines::domain::ParserEngineKind;
+use crate::modules::parser_engines::domain::{
+    MINERU_V4_LANGUAGES, MINERU_V4_MAX_BATCH_SIZE, ParserEngineKind,
+};
 use crate::modules::vector_databases::domain::VectorDatabaseEngine;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -30,10 +32,51 @@ pub struct KnowledgeParserRule {
     pub engine: ParserEngineKind,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum KnowledgeMinerUModelVersion {
+    #[default]
+    Auto,
+    Pipeline,
+    Vlm,
+    #[serde(rename = "MinerU-HTML")]
+    MinerUHtml,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeMinerUSettings {
+    pub model_version: KnowledgeMinerUModelVersion,
+    pub batch_enabled: bool,
+    pub batch_size: u8,
+    pub is_ocr: bool,
+    pub enable_formula: bool,
+    pub enable_table: bool,
+    pub language: String,
+    pub page_ranges: Option<String>,
+}
+
+impl Default for KnowledgeMinerUSettings {
+    fn default() -> Self {
+        Self {
+            model_version: KnowledgeMinerUModelVersion::Auto,
+            batch_enabled: true,
+            batch_size: 10,
+            is_ocr: false,
+            enable_formula: true,
+            enable_table: true,
+            language: "ch".into(),
+            page_ranges: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KnowledgeParsingSettings {
     pub rules: Vec<KnowledgeParserRule>,
+    #[serde(default)]
+    pub miner_u: KnowledgeMinerUSettings,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -134,6 +177,7 @@ impl Default for KnowledgeSettings {
                         },
                     })
                     .collect(),
+                miner_u: KnowledgeMinerUSettings::default(),
             },
             chunking: KnowledgeChunkSettings::default(),
         }
@@ -275,6 +319,36 @@ impl KnowledgeSettings {
                 ));
             }
         }
+        let miner_u = &self.parsing.miner_u;
+        if !(1..=MINERU_V4_MAX_BATCH_SIZE as u8).contains(&miner_u.batch_size) {
+            return Err(settings_error(
+                "invalid_mineru_batch_size",
+                "MinerU 单批解析文件数必须为 1–50",
+            ));
+        }
+        if !MINERU_V4_LANGUAGES.contains(&miner_u.language.as_str()) {
+            return Err(settings_error(
+                "invalid_mineru_language",
+                "所选 MinerU 文档语言不受支持",
+            ));
+        }
+        if let Some(ranges) = miner_u
+            .page_ranges
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            if ranges.len() > 64
+                || !ranges
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'-' | b' '))
+            {
+                return Err(settings_error(
+                    "invalid_mineru_page_ranges",
+                    "页码范围仅支持数字、逗号和连字符（如 1-50 或 2,4-6）",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -372,6 +446,38 @@ mod tests {
                 "section": "chunking", "value": {"unknown": true}
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn mineru_batch_settings_validate_bounds_and_legacy_defaults() {
+        let legacy: KnowledgeParsingSettings = serde_json::from_value(serde_json::json!({
+            "rules": [{"fileType": "pdf", "engine": "mineru"}]
+        }))
+        .expect("legacy parsing settings without minerU field");
+        assert_eq!(legacy.miner_u, KnowledgeMinerUSettings::default());
+
+        let mut value = KnowledgeSettings::default();
+        value.parsing.miner_u.batch_size = 50;
+        value.parsing.miner_u.page_ranges = Some("1-20, 25--28".into());
+        assert!(value.validate().is_ok());
+
+        value.parsing.miner_u.batch_size = 51;
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_mineru_batch_size"
+        );
+        value.parsing.miner_u.batch_size = 10;
+        value.parsing.miner_u.language = "unknown".into();
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_mineru_language"
+        );
+        value.parsing.miner_u.language = "ch".into();
+        value.parsing.miner_u.page_ranges = Some("1-5;drop".into());
+        assert_eq!(
+            value.validate().unwrap_err().code,
+            "knowledge.invalid_mineru_page_ranges"
         );
     }
 }

@@ -74,8 +74,9 @@ export function validateMinerUDraft(draft: MinerUDraft): ParserEngineFieldErrors
   ) {
     errors.executablePath = "可执行文件名必须为 mineru 或 mineru-kit（可含 .exe）。";
   }
-  if (draft.mode === "api" && !isApiRootUrl(draft.apiBaseUrl)) {
-    errors.apiBaseUrl = "请输入不含路径、查询和凭证的 HTTP(S) 服务根地址。";
+  if (draft.mode === "api" && normalizeMinerUApiBaseUrl(draft.apiBaseUrl) === null) {
+    errors.apiBaseUrl =
+      "请输入有效的 HTTP(S) 服务根地址或 MinerU v4 接口地址（不含凭证、查询和片段）。";
   }
   if (new TextEncoder().encode(draft.apiKey).length > 16 * 1024) {
     errors.apiKey = "API Key 超过 16 KiB 上限。";
@@ -94,10 +95,11 @@ export function markItDownConfigFrom(draft: MarkItDownDraft): MarkItDownConfig {
 }
 
 export function minerUConfigFrom(draft: MinerUDraft): MinerUConfig {
+  const trimmedUrl = draft.apiBaseUrl.trim();
   return {
     mode: draft.mode,
     executablePath: draft.executablePath.trim(),
-    apiBaseUrl: draft.apiBaseUrl.trim().replace(/\/$/, ""),
+    apiBaseUrl: normalizeMinerUApiBaseUrl(trimmedUrl) ?? trimmedUrl.replace(/\/+$/, ""),
     tier: draft.tier,
     timeoutSeconds: parseTimeout(draft.timeoutSeconds) ?? 30,
   };
@@ -121,19 +123,38 @@ function hasExecutableName(value: string, allowedNames: readonly string[]): bool
   return allowedNames.includes(fileName);
 }
 
-function isApiRootUrl(value: string): boolean {
+const MINERU_V4_SUFFIXES = [
+  "/api/v4/extract/task/batch",
+  "/api/v4/extract/task",
+  "/api/v4/extract-results/batch",
+  "/api/v4/file-urls/batch",
+  "/api/v4",
+] as const;
+
+export function normalizeMinerUApiBaseUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
   try {
-    const url = new URL(value.trim());
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      Boolean(url.hostname) &&
-      !url.username &&
-      !url.password &&
-      (url.pathname === "/" || url.pathname === "") &&
-      !url.search &&
-      !url.hash
-    );
+    const url = new URL(trimmed);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return null;
+    }
+    let path = url.pathname.replace(/\/+$/, "");
+    for (const suffix of MINERU_V4_SUFFIXES) {
+      if (path.endsWith(suffix)) {
+        path = path.slice(0, -suffix.length).replace(/\/+$/, "");
+        break;
+      }
+    }
+    return `${url.origin}${path}`;
   } catch {
-    return false;
+    return null;
   }
 }

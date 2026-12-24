@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, showSaveSuccessToast } from "../../components/ui";
 import { commands, type AiModel, type KnowledgeSettings, type KnowledgeSettingsPatch } from "../../lib/ipc/bindings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
-import { knowledgePatch, knowledgeSeparators, parserFileLabels, validateKnowledgeSettings } from "./knowledge-settings";
+import { knowledgePatch, knowledgeSeparators, minerULanguages, parserFileLabels, resolveKnowledgeMinerU, validateKnowledgeSettings, type ResolvedKnowledgeMinerUSettings } from "./knowledge-settings";
 
 type Section = KnowledgeSettingsPatch["section"];
 type Option = { value: string; label: string; disabled?: boolean };
@@ -64,6 +64,8 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
   const update = <K extends Section>(key: K, value: KnowledgeSettings[K]) => { setError(null); setDraft((current) => ({ ...current, [key]: value })); };
   const chunks = draft.chunking;
   const chunk = <K extends keyof typeof chunks>(key: K, value: typeof chunks[K]) => update("chunking", { ...chunks, [key]: value });
+  const minerU = resolveKnowledgeMinerU(draft.parsing.minerU);
+  const updateMinerU = <K extends keyof ResolvedKnowledgeMinerUSettings>(key: K, value: ResolvedKnowledgeMinerUSettings[K]) => update("parsing", { ...draft.parsing, minerU: { ...minerU, [key]: value } });
 
   return <form className="knowledge-form knowledge-settings-form" onSubmit={(event) => {
     event.preventDefault();
@@ -89,12 +91,73 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
         <p className="knowledge-help">连接地址、凭据与测试在<Link to="/settings/ai/vector-databases">向量数据库设置</Link>中管理。</p>
       </>}
       {section === "parsing" && <>
-        <p className="knowledge-help">MarkItDown：{parsers.data?.markItDown.test.status === "healthy" ? "测试通过" : "尚未通过测试"}；MinerU：{parsers.data?.minerU.test.status === "healthy" ? "测试通过" : "尚未通过测试"}。<Link to="/settings/ai/parser-engines">配置与测试解析引擎</Link></p>
+        <p className="knowledge-help">MarkItDown：{parsers.data?.markItDown.test.status === "healthy" ? "测试通过" : "尚未通过测试"}；MinerU：{parsers.data?.minerU.test.status === "healthy" ? "测试通过" : "尚未通过测试"}（{parsers.data?.minerU.config.mode === "api" ? "API 批量/单文件" : "本地 CLI"}）。<Link to="/settings/ai/parser-engines">配置与测试解析引擎</Link></p>
         <div className="knowledge-parser-grid">{draft.parsing.rules.map((rule, index) => {
           const minerOnly = ["image", "scannedPdf", "complexPdf"].includes(rule.fileType);
           const options = minerOnly ? [{ value: "mineru", label: "MinerU" }] : rule.fileType === "pdf" ? [{ value: "markitdown", label: "MarkItDown" }, { value: "mineru", label: "MinerU" }] : [{ value: "markitdown", label: "MarkItDown" }];
-          return <ConfigurationSelect key={rule.fileType} label={parserFileLabels[rule.fileType] ?? rule.fileType} value={rule.engine} options={options} onChange={(value) => update("parsing", { rules: draft.parsing.rules.map((entry, i) => i === index ? { ...entry, engine: value as typeof entry.engine } : entry) })} />;
+          return <ConfigurationSelect key={rule.fileType} label={parserFileLabels[rule.fileType] ?? rule.fileType} value={rule.engine} options={options} onChange={(value) => update("parsing", { ...draft.parsing, rules: draft.parsing.rules.map((entry, i) => i === index ? { ...entry, engine: value as typeof entry.engine } : entry) })} />;
         })}</div>
+        <div className="knowledge-switch-field">
+          <div>
+            <strong>MinerU 批量解析（v4 API）</strong>
+            <p>并发上传多份文档时自动合并为单次 /api/v4/file-urls/batch 请求。</p>
+          </div>
+          <Switch
+            aria-label="MinerU 批量解析"
+            checked={minerU.batchEnabled}
+            onCheckedChange={(value) => updateMinerU("batchEnabled", value)}
+          />
+        </div>
+        <div className="knowledge-settings-grid">
+          <NumericField
+            label="单批最大文件数"
+            value={minerU.batchSize}
+            min={1}
+            max={50}
+            onChange={(value) => updateMinerU("batchSize", value)}
+            help="MinerU v4 单次申请上限为 50 个文件。"
+          />
+          <ConfigurationSelect
+            label="MinerU 模型版本"
+            value={minerU.modelVersion}
+            options={[
+              { value: "auto", label: "跟随全局解析质量" },
+              { value: "pipeline", label: "pipeline（标准/快速）" },
+              { value: "vlm", label: "vlm（高精度推荐）" },
+              { value: "MinerU-HTML", label: "MinerU-HTML（网页）" },
+            ]}
+            onChange={(value) => updateMinerU("modelVersion", value as ResolvedKnowledgeMinerUSettings["modelVersion"])}
+          />
+          <ConfigurationSelect
+            label="文档语言"
+            value={minerU.language}
+            options={minerULanguages.map((entry) => ({ value: entry.value, label: entry.label }))}
+            onChange={(value) => updateMinerU("language", value)}
+          />
+          <label className="knowledge-field">
+            <span>页码范围（可选）</span>
+            <input
+              type="text"
+              maxLength={64}
+              placeholder="例如：1-50 或 2,4-6"
+              value={minerU.pageRanges ?? ""}
+              onChange={(event) => updateMinerU("pageRanges", event.target.value.trim() ? event.target.value : null)}
+            />
+            <small>留空表示解析全部页面。</small>
+          </label>
+        </div>
+        <div className="knowledge-switch-field">
+          <div><strong>启用 OCR</strong><p>扫描件或图片型 PDF 建议开启。</p></div>
+          <Switch aria-label="启用 OCR" checked={minerU.isOcr} onCheckedChange={(value) => updateMinerU("isOcr", value)} />
+        </div>
+        <div className="knowledge-switch-field">
+          <div><strong>公式识别</strong><p>识别文档中的行内与块级公式。</p></div>
+          <Switch aria-label="公式识别" checked={minerU.enableFormula} onCheckedChange={(value) => updateMinerU("enableFormula", value)} />
+        </div>
+        <div className="knowledge-switch-field">
+          <div><strong>表格识别</strong><p>保留复杂表格结构输出为 Markdown。</p></div>
+          <Switch aria-label="表格识别" checked={minerU.enableTable} onCheckedChange={(value) => updateMinerU("enableTable", value)} />
+        </div>
       </>}
       {section === "chunking" && <>
         <ConfigurationSelect label="分块策略" value={chunks.strategy} options={[{ value: "auto", label: "自动" }, { value: "heading", label: "按标题切分" }, { value: "structure", label: "结构感知" }, { value: "length", label: "按长度切分" }]} onChange={(value) => chunk("strategy", value as typeof chunks.strategy)} help="自动根据文档结构选择策略；按标题保留章节边界；结构感知识别段落、列表与表格；按长度遵循字符上限与分隔符切分。" />

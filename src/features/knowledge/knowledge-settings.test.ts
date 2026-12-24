@@ -7,7 +7,19 @@ function settings(): KnowledgeSettings {
     schemaVersion: 1,
     models: { llmModelId: null, embeddingModelId: null, rerankModelId: null, embeddingDimensions: null, embeddingBatchSize: 32 },
     storage: { engine: null, dimensions: null, connectionUpdatedAt: null },
-    parsing: { rules: [] },
+    parsing: {
+      rules: [],
+      minerU: {
+        modelVersion: "auto",
+        batchEnabled: true,
+        batchSize: 10,
+        isOcr: false,
+        enableFormula: true,
+        enableTable: true,
+        language: "ch",
+        pageRanges: null,
+      },
+    },
     chunking: { strategy: "auto", chunkSize: 512, overlap: 80, separators: ["\n\n", "。"], parentChild: false, parentSize: 4096, childSize: 384, generateQuestions: false, questionCount: 3, questionRequirements: "" },
   };
 }
@@ -46,5 +58,28 @@ describe("知识库配置", () => {
     draft.chunking.separators = ["。"];
     draft.chunking.parentSize = draft.chunking.childSize;
     expect(validateKnowledgeSettings(draft)).toContain("父块");
+  });
+
+  it("校验 MinerU 批量解析数量、语言与页码范围", () => {
+    const draft = settings();
+    draft.parsing.minerU = {
+      modelVersion: "auto",
+      batchEnabled: true,
+      batchSize: 51,
+      isOcr: false,
+      enableFormula: true,
+      enableTable: true,
+      language: "ch",
+      pageRanges: null,
+    };
+    expect(validateKnowledgeSettings(draft)).toContain("1–50");
+    draft.parsing.minerU.batchSize = 50;
+    draft.parsing.minerU.language = "invalid";
+    expect(validateKnowledgeSettings(draft)).toContain("语言");
+    draft.parsing.minerU.language = "en";
+    draft.parsing.minerU.pageRanges = "1-2, 4--6";
+    expect(validateKnowledgeSettings(draft)).toBeNull();
+    draft.parsing.minerU.pageRanges = "abc";
+    expect(validateKnowledgeSettings(draft)).toContain("页码范围");
   });
 });

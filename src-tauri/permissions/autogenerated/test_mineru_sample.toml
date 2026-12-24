@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-mineru-sample"
+description = "Enables the test_mineru_sample command without any pre-configured scope."
+commands.allow = ["test_mineru_sample"]
+
+[[permission]]
+identifier = "deny-test-mineru-sample"
+description = "Denies the test_mineru_sample command without any pre-configured scope."
+commands.deny = ["test_mineru_sample"]

@@ -397,6 +397,7 @@ fn main() {
         "test_markitdown",
         "install_and_test_markitdown",
         "test_mineru_connection",
+        "test_mineru_sample",
         "run_markitdown_sample_suite",
     ];
 

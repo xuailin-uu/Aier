@@ -77,6 +77,15 @@ pub enum MinerUTier {
     Advanced,
 }
 
+impl MinerUTier {
+    pub fn v4_model_version(self) -> &'static str {
+        match self {
+            Self::Flash | Self::Basic => "pipeline",
+            Self::Standard | Self::Advanced => "vlm",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarkItDownConfig {
@@ -249,6 +258,75 @@ pub struct MarkItDownSampleSuiteResult {
     pub results: Vec<MarkItDownSampleResult>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MinerUSampleStage {
+    Preparing,
+    RequestingUpload,
+    Uploading,
+    Parsing,
+    Downloading,
+    Extracting,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MinerUSampleProgressEvent {
+    pub stage: MinerUSampleStage,
+    pub percent: u8,
+    pub message: String,
+    pub loaded_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub extracted_pages: Option<u64>,
+    pub total_pages: Option<u64>,
+    pub reused_cache: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TestMinerUSampleRequest {
+    pub config: MinerUConfig,
+    pub api_key_change: ParserSecretChange,
+    #[serde(default)]
+    pub prefer_cache: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MinerUSampleTestResult {
+    pub status: ParserEngineTestStatus,
+    pub file_name: String,
+    pub model_version: Option<String>,
+    pub batch_id: Option<String>,
+    pub task_state: Option<String>,
+    pub trace_id: Option<String>,
+    pub latency_ms: u64,
+    pub tested_at: String,
+    pub code: String,
+    pub message: String,
+    pub details: Option<String>,
+    pub preview: Option<String>,
+    pub saved_input_path: Option<String>,
+    pub saved_output_path: Option<String>,
+    pub reused_cache: bool,
+}
+
+impl MinerUSampleTestResult {
+    pub fn test_result(&self) -> ParserEngineTestResult {
+        ParserEngineTestResult {
+            engine: ParserEngineKind::MinerU,
+            status: self.status,
+            latency_ms: self.latency_ms,
+            tested_at: self.tested_at.clone(),
+            code: self.code.clone(),
+            message: self.message.clone(),
+            details: self.details.clone(),
+        }
+    }
+}
+
 pub fn normalize_markitdown_config(mut config: MarkItDownConfig) -> AppResult<MarkItDownConfig> {
     config.executable_path = normalize_executable(
         &config.executable_path,
@@ -330,8 +408,79 @@ fn normalize_executable(
     Ok(value.to_owned())
 }
 
+pub const MINERU_V4_MAX_BATCH_SIZE: usize = 50;
+pub const MINERU_V4_LANGUAGES: &[&str] = &[
+    "ch",
+    "ch_server",
+    "en",
+    "japan",
+    "korean",
+    "chinese_cht",
+    "ta",
+    "te",
+    "ka",
+    "el",
+    "th",
+    "latin",
+    "arabic",
+    "cyrillic",
+    "east_slavic",
+    "devanagari",
+];
+
+const MINERU_V4_SUFFIXES: &[&str] = &[
+    "/api/v4/extract/task/batch",
+    "/api/v4/extract/task",
+    "/api/v4/extract-results/batch",
+    "/api/v4/file-urls/batch",
+    "/api/v4",
+];
+
+pub fn is_explicit_mineru_v4_url(value: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(value.trim()) else {
+        return false;
+    };
+    if url.host_str().is_some_and(|host| {
+        let host = host.to_ascii_lowercase();
+        host == "mineru.net" || host.ends_with(".mineru.net")
+    }) {
+        return true;
+    }
+    let path = url.path().trim_end_matches('/');
+    MINERU_V4_SUFFIXES
+        .iter()
+        .any(|suffix| path.ends_with(suffix))
+}
+
+pub fn validate_mineru_transfer_url(value: &str) -> AppResult<reqwest::Url> {
+    let url = reqwest::Url::parse(value.trim()).map_err(|_| {
+        AppErrorDto::new(
+            "parser_engine.mineru_api_invalid_response",
+            "MinerU API 返回的文件地址无效",
+        )
+    })?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(AppErrorDto::new(
+            "parser_engine.mineru_api_invalid_response",
+            "MinerU API 返回的文件地址不受信任",
+        ));
+    }
+    Ok(url)
+}
+
 fn normalize_api_base_url(value: &str) -> AppResult<String> {
     let value = value.trim();
+    if value.chars().any(char::is_control) {
+        return Err(field_error(
+            "parser_engine.invalid_api_url",
+            "MinerU API 地址包含非法控制字符",
+            "config.apiBaseUrl",
+        ));
+    }
     let mut url = reqwest::Url::parse(value).map_err(|_| {
         field_error(
             "parser_engine.invalid_api_url",
@@ -345,15 +494,21 @@ fn normalize_api_base_url(value: &str) -> AppResult<String> {
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || !matches!(url.path(), "" | "/")
     {
         return Err(field_error(
             "parser_engine.invalid_api_url",
-            "MinerU API 地址应为服务根地址，且不能包含凭证、路径、查询或片段",
+            "MinerU API 地址必须是有效的 HTTP(S) 地址，且不能包含凭证、查询或片段",
             "config.apiBaseUrl",
         ));
     }
-    url.set_path("");
+    let mut path = url.path().trim_end_matches('/').to_owned();
+    for suffix in MINERU_V4_SUFFIXES {
+        if let Some(prefix) = path.strip_suffix(suffix) {
+            path = prefix.trim_end_matches('/').to_owned();
+            break;
+        }
+    }
+    url.set_path(&path);
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
@@ -404,22 +559,59 @@ mod tests {
     }
 
     #[test]
-    fn mineru_api_url_is_a_root_http_url_without_embedded_credentials() {
-        let config = normalize_mineru_config(MinerUConfig {
-            mode: MinerUInvocationMode::Api,
-            executable_path: "mineru".into(),
-            api_base_url: "https://mineru.example.com/".into(),
-            tier: MinerUTier::Standard,
-            timeout_seconds: 30,
-        })
-        .expect("valid API root");
-        assert_eq!(config.api_base_url, "https://mineru.example.com");
+    fn mineru_api_url_normalizes_v4_endpoints_and_rejects_unsafe_urls() {
+        for (input, expected) in [
+            ("https://mineru.example.com/", "https://mineru.example.com"),
+            ("https://mineru.net", "https://mineru.net"),
+            ("https://mineru.net/api/v4", "https://mineru.net"),
+            ("https://mineru.net/api/v4/", "https://mineru.net"),
+            (
+                "https://mineru.net/api/v4/extract/task",
+                "https://mineru.net",
+            ),
+            (
+                "https://mineru.net/api/v4/extract/task/",
+                "https://mineru.net",
+            ),
+            (
+                "https://mineru.net/api/v4/extract/task/batch",
+                "https://mineru.net",
+            ),
+            (
+                "https://mineru.net/api/v4/file-urls/batch",
+                "https://mineru.net",
+            ),
+            (
+                "https://mineru.net/api/v4/extract-results/batch",
+                "https://mineru.net",
+            ),
+            (
+                "https://proxy.example.com/mineru/api/v4/extract/task",
+                "https://proxy.example.com/mineru",
+            ),
+        ] {
+            let config = normalize_mineru_config(MinerUConfig {
+                mode: MinerUInvocationMode::Api,
+                executable_path: "mineru".into(),
+                api_base_url: input.into(),
+                tier: MinerUTier::Standard,
+                timeout_seconds: 30,
+            })
+            .unwrap_or_else(|error| panic!("{input} should be valid: {}", error.message));
+            assert_eq!(config.api_base_url, expected, "for input {input}");
+        }
+
+        assert!(is_explicit_mineru_v4_url("https://mineru.net"));
+        assert!(is_explicit_mineru_v4_url(
+            "https://proxy.example.com/api/v4/extract/task"
+        ));
+        assert!(!is_explicit_mineru_v4_url("http://127.0.0.1:8000"));
 
         for invalid in [
             "ftp://mineru.example.com",
             "https://key@mineru.example.com",
-            "https://mineru.example.com/v1",
             "https://mineru.example.com?key=value",
+            "https://mineru.example.com/api/v4#frag",
         ] {
             assert!(
                 normalize_mineru_config(MinerUConfig {

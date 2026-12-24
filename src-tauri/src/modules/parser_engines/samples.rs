@@ -279,7 +279,24 @@ fn write_zip_entry<W: Write + Seek>(
 }
 
 fn sample_pdf_bytes() -> Vec<u8> {
-    let stream = b"BT /F1 18 Tf 72 720 Td (MarkItDown PDF Sample) Tj 0 -28 Td /F1 11 Tf (PDF text extraction and layout test.) Tj ET";
+    simple_pdf_bytes(
+        "MarkItDown PDF Sample",
+        "PDF text extraction and layout test.",
+    )
+}
+
+pub fn mineru_probe_pdf_bytes() -> Vec<u8> {
+    simple_pdf_bytes(
+        "MinerU API Probe",
+        "Simple PDF extraction connection test.",
+    )
+}
+
+fn simple_pdf_bytes(title: &str, subtitle: &str) -> Vec<u8> {
+    let stream = format!(
+        "BT /F1 18 Tf 72 720 Td ({title}) Tj 0 -28 Td /F1 11 Tf ({subtitle}) Tj ET"
+    );
+    let stream = stream.as_bytes();
     let objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>".as_slice(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".as_slice(),
