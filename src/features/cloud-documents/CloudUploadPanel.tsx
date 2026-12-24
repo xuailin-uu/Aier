@@ -28,7 +28,7 @@ export function CloudUploadPanel({ upload, busy, onClose, onOpen }: {
   const Icon = running ? LoaderCircle : failed ? TriangleAlert : CheckCircle2;
   return <Collapsible.Root className="cloud-upload-panel" open={expanded} onOpenChange={setExpanded} aria-label="上传任务">
     <header className="cloud-upload-panel__header">
-      <Icon size={30} className="cloud-upload-panel__status-icon" data-status={running ? "running" : failed ? "failed" : "success"} aria-hidden="true" />
+      <Icon size={30} className={running ? "cloud-upload-panel__status-icon is-spinning" : "cloud-upload-panel__status-icon"} data-status={running ? "running" : failed ? "failed" : "success"} aria-hidden="true" />
       <strong role="status">{title}</strong>
       <Collapsible.Trigger asChild><button className="icon-button" aria-label={expanded ? "收起上传列表" : "展开上传列表"} title={expanded ? "收起" : "展开"}><ChevronDown size={20} className="cloud-upload-panel__chevron" data-expanded={expanded} /></button></Collapsible.Trigger>
       <button className="icon-button" onClick={onClose} aria-label="关闭上传面板" title={running ? "隐藏面板，上传继续" : "关闭"}><X size={20} /></button>

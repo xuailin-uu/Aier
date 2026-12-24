@@ -39,7 +39,7 @@
     align-items: center;
     gap: var(--space-2);
   }
-  & .provider-name-control button, & .provider-auth-options button {
+  & .provider-name-control button {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -51,10 +51,10 @@
     height: var(--control-height);
   }
   & :is(button:not(:disabled), label:has(input:is([type=radio],[type=checkbox]):enabled)) { cursor: pointer; }
-  & :is(.provider-auth-options, .provider-name-control) button:hover:not(:disabled) { border-color: var(--settings-primary); }
-  & :is(.provider-auth-options, .provider-name-control) button:disabled { opacity: var(--control-disabled-opacity); background: var(--muted); }
-  & :is(.provider-auth-options, .provider-name-control) button:active:not(:disabled) { background: var(--settings-navigation-hover); }
-  & :is(button:focus-visible, .provider-platforms label:has(:focus-visible), .provider-catalog label:has(:focus-visible)) {
+  & .provider-name-control button:hover:not(:disabled) { border-color: var(--settings-primary); }
+  & .provider-name-control button:disabled { opacity: var(--control-disabled-opacity); background: var(--muted); }
+  & .provider-name-control button:active:not(:disabled) { background: var(--settings-navigation-hover); }
+  & :is(button:where(:not([data-slot="select-trigger"])):focus-visible, .provider-platforms label:has(:focus-visible), .provider-catalog label:has(:focus-visible)) {
     outline: 2px solid var(--ring);
     outline-offset: -2px;
   }
@@ -114,22 +114,7 @@
   font-weight: var(--weight-semibold);
 }
 .provider-platforms:disabled { opacity: var(--control-disabled-opacity); }
-.provider-auth-options { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); margin-top: var(--space-2); }
-.provider-dialog[data-create="true"] .provider-auth-options button { height: calc(var(--control-height) + var(--space-4)); }
-.provider-auth-options button::after {
-  content: "";
-  width: var(--text-sm);
-  height: var(--text-sm);
-  border-radius: 50%;
-  border: 1px solid var(--input);
-  margin-left: auto;
-}
-.provider-dialog[data-create="true"] .provider-auth-options button[data-state="active"] {
-  background: var(--provider-option-active);
-  border-color: var(--settings-primary);
-  color: var(--provider-option-ink);
-}
-.provider-auth-options button[data-state="active"]::after { border: 4px solid var(--settings-primary); }
+.provider-auth-options { margin-top: var(--space-2); }
 .provider-auth-options small, .provider-catalog small { color: var(--settings-editor-hint); font-size: var(--text-xs); }
 .provider-catalog {
   width: min(32%, var(--provider-catalog-width));

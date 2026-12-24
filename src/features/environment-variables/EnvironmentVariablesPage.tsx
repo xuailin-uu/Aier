@@ -1,3 +1,4 @@
+import { SearchField } from "../../components/ui/SearchField";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
@@ -5,7 +6,7 @@ import { useStatusBarTargets } from "../../components/shell/use-status-bar-targe
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, LoaderCircle, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import { ExternalLink, LoaderCircle, MoreHorizontal, Plus, RefreshCw, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -98,9 +99,9 @@ export function EnvironmentVariablesPage() {
       </Tabs.List>
       {tab === "variables" && (
         <div className="environment-toolbar-actions">
-          <button className="icon-button environment-toolbar-icon" type="button" aria-label="刷新环境变量" title="刷新" disabled={busy || query.isFetching} onClick={() => void refresh()}><RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={16} aria-hidden="true" /></button>
-          <button className="icon-button environment-toolbar-icon" aria-label="新建变量" title="新建变量" type="button" disabled={busy || availableSources.length === 0} onClick={event => { returnFocus.current = event.currentTarget; setEditing("new"); }}><Plus size={16} aria-hidden="true" /></button>
-          <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button environment-toolbar-icon" type="button" aria-label="环境变量的更多操作" title="更多操作" disabled={busy}><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
+          <button className="icon-button" type="button" aria-label="刷新环境变量" title="刷新" disabled={busy || query.isFetching} onClick={() => void refresh()}><RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={16} aria-hidden="true" /></button>
+          <button className="icon-button" aria-label="新建变量" title="新建变量" type="button" disabled={busy || availableSources.length === 0} onClick={event => { returnFocus.current = event.currentTarget; setEditing("new"); }}><Plus size={16} aria-hidden="true" /></button>
+          <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" type="button" aria-label="环境变量的更多操作" title="更多操作" disabled={busy}><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
             <DropdownMenuContent className="environment-scroll-surface" align="end">
               <DropdownMenuItem onSelect={() => void openSettings()}><ExternalLink size={16} aria-hidden="true" />系统设置</DropdownMenuItem>
               <DropdownMenuItem disabled={busy || !snapshot?.restoreAvailable} onSelect={restore}><RotateCcw size={16} aria-hidden="true" />{snapshot?.restoreLabel ?? "撤销最近修改"}</DropdownMenuItem>
@@ -112,10 +113,14 @@ export function EnvironmentVariablesPage() {
     <Tabs.Content value="variables" className="environment-tab-panel">
     <div className="environment-variables-toolbar">
       <div className="environment-toolbar-filter-row">
-        <label className="search-field environment-search"><Search size={16} aria-hidden="true" /><span className="sr-only">过滤环境变量</span>
-          <input ref={searchInput} type="search" value={search} placeholder="搜索变量名或值" onChange={event => setSearch(event.target.value)} />
-          {search && <button className="icon-button environment-search-clear" type="button" aria-label="清除搜索" title="清除搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></button>}
-        </label>
+        <SearchField
+          className="environment-search"
+          aria-label="过滤环境变量" inputRef={searchInput} type="search"
+          value={search}
+          placeholder="搜索变量名或值"
+          onValueChange={setSearch}
+          clearLabel="清除搜索"
+        />
         <Select value={scope} onValueChange={next => { if (next === "all" || next === "windowsUser" || next === "windowsSystem") setScope(next); }}>
           <SelectTrigger className="environment-scope-select" aria-label="环境变量来源"><SelectValue /></SelectTrigger>
           <SelectContent className="environment-scroll-surface"><SelectItem value="all">全部来源</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent>

@@ -43,14 +43,12 @@ export function ConversationEmptyState({
   ...props
 }: ConversationEmptyStateProps) {
   return (
-    <div className={clsx("ai-element-conversation__empty", className)} {...props}>
+    <div className={clsx("empty-panel ai-element-conversation__empty", className)} {...props}>
       {children ?? (
         <>
-          {icon && <div className="ai-element-conversation__empty-icon">{icon}</div>}
-          <div>
-            <h2>{title}</h2>
-            {description && <p>{description}</p>}
-          </div>
+          {icon}
+          <h2>{title}</h2>
+          {description && <p>{description}</p>}
         </>
       )}
     </div>

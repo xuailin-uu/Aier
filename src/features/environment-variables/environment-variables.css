@@ -62,46 +62,11 @@
   height: var(--control-height-sm);
 }
 
-:is(.environment-variables-header, .environment-variables-toolbar) .environment-toolbar-icon,
-.environment-search .environment-search-clear {
-  color: var(--muted-foreground);
-  background: transparent;
-}
-
-:is(.environment-variables-header, .environment-variables-toolbar) .environment-toolbar-icon:is(:hover, [data-state="open"]):not(:disabled),
-.environment-search .environment-search-clear:hover:not(:disabled) {
-  color: var(--foreground);
-  background: var(--split-pane-button-hover);
-}
-
-:is(.environment-variables-header, .environment-variables-toolbar) .environment-toolbar-icon:active:not(:disabled),
-.environment-search .environment-search-clear:active:not(:disabled) {
-  background: var(--split-pane-item-selected);
-}
-
 .environment-variables-page .environment-search {
   width: min(100%, var(--environment-search-width));
   min-width: 12rem;
   flex: 0 1 var(--environment-search-width);
-  height: var(--control-height-sm);
-  font-size: var(--text-sm);
-  background: var(--split-pane-content-background);
 }
-
-.environment-search > svg {
-  width: var(--space-4);
-  height: var(--space-4);
-  flex: 0 0 auto;
-}
-
-.environment-search input { flex: 1; }
-.environment-search input::-webkit-search-cancel-button { appearance: none; }
-.environment-search .environment-search-clear {
-  width: var(--cloud-search-clear-size);
-  height: var(--cloud-search-clear-size);
-  flex: 0 0 auto;
-}
-
 
 .environment-state {
   display: flex;
@@ -139,48 +104,12 @@
   overflow-wrap: anywhere;
 }
 
-.environment-table-region {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-  flex: 1;
-  overflow: auto;
-  scrollbar-gutter: stable;
-}
-.environment-table {
-  width: 100%;
-  min-width: var(--environment-table-min-width);
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: var(--text-sm);
-}
+.environment-table { min-width: var(--environment-table-min-width); }
 .environment-table__index-column { width: var(--environment-index-column-width); }
 .environment-table__name-column { width: var(--environment-name-column-width); }
 .environment-table__actions-column { width: var(--environment-actions-column-width); }
-.environment-table th {
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  height: var(--control-height);
-  padding: 0 var(--space-3);
-  border-bottom: 1px solid var(--border);
-  color: var(--muted-foreground);
-  background: var(--table-header);
-  font-weight: var(--weight-normal);
-  text-align: left;
-}
-.environment-table td {
-  height: var(--environment-table-row-height);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
-  vertical-align: middle;
-}
-.environment-table tbody tr:hover { background: var(--split-pane-item-hover); }
-.environment-table tbody tr[data-state="selected"],
-.environment-table tbody tr[data-state="selected"]:hover { background: var(--split-pane-item-selected); }
-.environment-table .environment-table__spacer,
-.environment-table .environment-table__spacer:hover { border: 0; background: transparent; }
-.environment-table .environment-table__spacer td { padding: 0; border: 0; }
+.environment-table th { height: var(--control-height); padding-block: 0; }
+.environment-table td { height: var(--environment-table-row-height); }
 .environment-table__index { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .environment-table strong,
 .environment-table code {
@@ -251,19 +180,9 @@
 .environment-form__static { min-height: var(--control-height); align-content: center; color: var(--foreground); font-size: var(--text-sm); font-weight: var(--weight-normal); }
 .environment-form__error { margin: 0; color: var(--destructive); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
-@media (prefers-reduced-motion: reduce) {
-  .environment-variables-page .is-spinning,
-  .environment-scroll-surface .is-spinning { animation: none; }
-}
 
 /* The page owns its tab surfaces; force-mounted PATH drafts survive tab switches. */
 .environment-variables-header { display: flex; justify-content: space-between; flex-wrap: wrap; flex: 0 0 auto; min-height: var(--feature-header-height); padding-inline: var(--space-3); border-bottom: 1px solid var(--border); }
-.environment-tabs { display: flex; min-height: var(--feature-header-height); align-items: stretch; gap: var(--space-4); }
-.environment-tabs > button { border: 0; border-bottom: 2px solid transparent; padding: 0 var(--space-1); color: var(--muted-foreground); background: transparent; font-size: var(--text-sm); font-weight: var(--weight-medium); cursor: pointer; }
-.environment-tabs > button:hover:not(:disabled) { color: var(--foreground); background: var(--split-pane-item-hover); }
-.environment-tabs > button:active:not(:disabled) { background: var(--split-pane-item-selected); }
-.environment-tabs > button[data-state="active"]:not(:disabled) { border-bottom-color: var(--primary); color: var(--primary); background: transparent; }
-.environment-tabs > button:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }
 .environment-tab-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; outline: none; }
 .environment-tab-panel[data-state="inactive"] { display: none; }
 .environment-toolbar-filter-row .environment-toolbar-actions { margin-inline-start: auto; }
@@ -273,19 +192,9 @@
 .environment-row-actions .environment-row-action { display: inline-flex; justify-content: center; align-items: center; width: var(--control-height-sm); height: var(--control-height-sm); min-width: 0; flex: 0 0 auto; padding: 0; border: 0; color: var(--muted-foreground); background: transparent; box-shadow: none; }
 .environment-row-actions .environment-row-action:is(:hover, :active):not(:disabled) { color: var(--foreground); background: transparent; }
 .environment-row-actions .environment-row-action:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
-.environment-row-actions .environment-copy-icon[data-copy-state="done"],
-.environment-row-actions .environment-copy-icon[data-copy-state="done"]:is(:hover, :active) { color: var(--success); background: transparent; }
-.environment-row-actions .environment-copy-icon[data-copy-state="error"],
-.environment-row-actions .environment-copy-icon[data-copy-state="error"]:is(:hover, :active) { color: var(--destructive); background: transparent; }
-.environment-copy-icon .copy-button__label { position: absolute; width: 1px; height: 1px; min-width: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.environment-variables-page :is(.icon-button, .environment-tabs > button, .environment-row-action, .environment-table tbody tr):focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+.environment-variables-page :is(.icon-button, .environment-tabs > button, .environment-row-action):focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
 .environment-path-handle-column { width: var(--environment-path-handle-width); }
 .environment-path-actions-column { width: var(--environment-actions-column-width); }
-.environment-path-table td:first-child { padding-inline: var(--space-2); }
-.environment-path-table .environment-drag-handle { color: var(--muted-foreground); background: transparent; cursor: grab; touch-action: none; }
-.environment-path-table .environment-drag-handle:is(:hover, :active):not(:disabled) { color: var(--foreground); background: transparent; }
-.environment-path-table .environment-drag-handle:active:not(:disabled) { cursor: grabbing; }
-.environment-path-table .environment-drag-handle:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }
 .environment-path-table .environment-path-input { display: block; width: 100%; min-width: 0; height: var(--control-height-sm); padding: 0 var(--space-2); border: 1px solid var(--input); border-radius: var(--radius-sm); color: var(--foreground); background: var(--split-pane-content-background); font: var(--text-sm) var(--font-mono); }
 .environment-path-table .environment-path-input:focus { border-color: var(--ring); outline: none; box-shadow: none; }
 .environment-path-table .environment-path-input:disabled { cursor: not-allowed; opacity: var(--control-disabled-opacity); }

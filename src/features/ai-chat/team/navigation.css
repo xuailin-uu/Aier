@@ -1,24 +1,7 @@
 .ai-chat-sidebar .team-tabs {
   margin: var(--space-2);
-  padding: 2px;
-  border-radius: var(--radius-md);
-  background: var(--split-pane-item-selected);
   flex-shrink: 0;
 }
-.ai-chat-sidebar .team-tabs > button {
-  flex: 1;
-  min-height: calc(var(--control-height-sm) - var(--space-1));
-  font-size: var(--text-sm);
-  color: var(--split-pane-muted-foreground);
-  border-radius: var(--radius-sm);
-}
-.ai-chat-sidebar .team-tabs > button:hover { background: var(--split-pane-button-hover); }
-.ai-chat-sidebar .team-tabs > button:is([data-state="on"], :active) {
-  background: var(--split-pane-content-background);
-  color: var(--foreground);
-  font-weight: var(--weight-medium);
-}
-.ai-chat-sidebar .team-tabs > button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); }
 .ai-chat-sidebar .team-navigation { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ai-chat-main:has(> :is(.team-stage, .team-loading)) { position: relative; }
 .ai-chat-main > .team-loading { position: absolute; inset: var(--space-4); z-index: 10; background: var(--background); }

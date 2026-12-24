@@ -19,7 +19,7 @@ const QuickDraftPage = lazyThemedFeature(workspaceFeatureLoaders["/files/drafts"
 const SystemWorkspace = lazyThemedFeature(() => import("./SystemWorkspace"), module => module.SystemWorkspace);
 
 function featureContent(path: string, content: ReactNode, loading: string) {
-  return <Suspense fallback={<div className="route-loading">{loading}</div>}>
+  return <Suspense fallback={<div className="route-loading loading-state loading-state--fill" role="status">{loading}</div>}>
     <RoutePerformance path={path}>{content}</RoutePerformance>
   </Suspense>;
 }
@@ -53,7 +53,7 @@ export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: Wor
     case "/system/ports":
     case "/system/network":
     case "/system/environment":
-      return <Suspense fallback={<div className="route-loading">正在加载系统工具…</div>}><SystemWorkspace /></Suspense>;
+      return <Suspense fallback={<div className="route-loading loading-state loading-state--fill" role="status">正在加载系统工具…</div>}><SystemWorkspace /></Suspense>;
     case workspaceEmptyPath:
       return <RoutePerformance path={path}><WorkspaceEmptyPage /></RoutePerformance>;
     default:

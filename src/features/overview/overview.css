@@ -134,12 +134,6 @@
   border-color: color-mix(in oklab, var(--primary) 50%, var(--border));
 }
 
-.ov-widget.is-dragging {
-  opacity: 0.72;
-  border-color: var(--primary);
-  z-index: 10;
-}
-
 .ov-widget__header {
   flex-wrap: wrap;
   display: flex;
@@ -167,64 +161,10 @@
   text-overflow: ellipsis;
 }
 
-.ov-drag-handle {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: grab;
-  flex: none;
-  opacity: 0;
-}
-
-.ov-widget:hover .ov-drag-handle,
-.ov-widget.is-editing .ov-drag-handle,
-.ov-drag-handle:focus-visible {
-  opacity: 1;
-}
-
-.ov-drag-handle:hover {
-  background: var(--split-pane-button-hover);
-  color: var(--foreground);
-}
-
-.ov-drag-handle:active {
-  cursor: grabbing;
-}
-
 .ov-widget__controls {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-.ov-span-picker {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--secondary);
-}
-
-.ov-span-picker button {
-  height: 20px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  cursor: pointer;
-}
-
-.ov-span-picker button.is-active {
-  background: var(--usage-panel-background);
-  color: var(--foreground);
-  font-weight: var(--weight-medium);
 }
 
 .ov-remove-btn {
@@ -254,55 +194,6 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-}
-
-/* KPI widget body */
-.ov-kpi-body {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.ov-kpi-content {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ov-kpi-row {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.ov-kpi-row strong {
-  font-size: 1.5rem;
-  line-height: 1.2;
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  color: var(--foreground);
-}
-
-.ov-kpi-badge {
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  padding: 1px 7px;
-  border-radius: var(--radius-full);
-  background: color-mix(in oklab, var(--success) 14%, var(--card));
-  color: var(--success);
-  white-space: nowrap;
-}
-
-.ov-kpi-meta {
-  font-size: var(--text-xs);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Today todos widget */
@@ -566,27 +457,9 @@
 }
 
 .ov-empty-board {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
   padding: 4rem var(--space-4);
   border-radius: var(--radius-md);
   border: 1px dashed var(--border);
-  color: var(--muted-foreground);
-  text-align: center;
-}
-
-.ov-empty-board h2 {
-  margin: 0;
-  font-size: var(--text-lg);
-  color: var(--foreground);
-}
-
-.ov-empty-board p {
-  margin: 0;
-  font-size: var(--text-sm);
 }
 
 .ov-empty-board__actions {
@@ -659,13 +532,11 @@
   line-height: 1.45;
 }
 
-.ov-span-picker button:not(.is-active):hover,
 .ov-todo-check[aria-pressed="false"]:hover {
   background: var(--split-pane-button-hover);
 }
 
-:is(.ov-drag-handle, .ov-span-picker button, .ov-inline-link):focus-visible {
+.ov-inline-link:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
-

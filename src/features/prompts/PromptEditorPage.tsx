@@ -205,7 +205,7 @@ export function PromptEditorPage({
             </Tabs.Trigger>
           </Tabs.List>
           <Tabs.Content value="edit">
-            <Suspense fallback={<div className="prompt-markdown-loading">正在加载 Markdown 编辑器…</div>}>
+            <Suspense fallback={<div className="loading-state prompt-markdown-loading" role="status">正在加载 Markdown 编辑器…</div>}>
               <WangMarkdownEditor
                 ref={markdownEditorRef}
                 ariaLabel="提示词 Markdown 内容"

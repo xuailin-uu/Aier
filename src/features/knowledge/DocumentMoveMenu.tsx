@@ -24,7 +24,7 @@ function FolderOptions({ documents,baseId,path,onMove }:FolderProps) {
 }
 function RemoteFolders({baseId,onMove}:{baseId:string;onMove:FolderProps["onMove"]}) {
   const query=useQuery({queryKey:["knowledge","documents",baseId],gcTime:0,queryFn:()=>commandData(commands.listKnowledgeDocuments({knowledgeBaseId:baseId}))});
-  if(query.isPending)return <DropdownMenuItem disabled><LoaderCircle className="knowledge-directory-loading" size={15} aria-hidden="true" />正在读取目录…</DropdownMenuItem>;
+  if(query.isPending)return <DropdownMenuItem disabled><LoaderCircle className="is-spinning" size={15} aria-hidden="true" />正在读取目录…</DropdownMenuItem>;
   if(query.isError)return <DropdownMenuItem title={knowledgeErrorMessage(query.error)} onSelect={event=>{event.preventDefault();void query.refetch();}}>目录加载失败，点击重试</DropdownMenuItem>;
   return <FolderOptions documents={query.data} baseId={baseId} path="" onMove={onMove}/>;
 }

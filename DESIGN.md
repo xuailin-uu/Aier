@@ -4,13 +4,48 @@
 > 适用范围：Tauri 桌面应用全部 React UI  
 > 平台：Windows-first  
 > 主题：Light / Dark / System  
-> 最后更新：2026-11-07
+> 最近核对：云文档基准、通用状态、水平切换及共享组件，2026-12-25
 
 ## 0. 样式设计前置检查（强制）
 
 每次提出配色、设计组件或修改 UI 样式之前，必须读取本文并核对 `src/styles/tokens.css`、已有公共组件和目标页面的样式来源；不得仅凭记忆或组件库默认主题设计。先检查全局选择器、继承、层叠顺序与 specificity，再决定覆盖位置。
 
+### 0.1 云文档作为功能页基准
+
+同一用途优先复用下表中的公共实现。核对时同时打开源码和实际样式，页面覆盖只负责内容布局。遇到旧章节的不同写法，以此处的组件边界和第 3.4、7.8 节为准。
+
+| 用途 | 核对位置 | 复用和验收 |
+|---|---|---|
+| 分栏、搜索、导航 | [CloudDocumentPage](src/features/cloud-documents/CloudDocumentPage.tsx) | 使用 Resizable、`.split-pane-page`、`.search-field.feature-sidebar-search`、`.feature-sidebar-menu`，保留清空和键盘操作 |
+| 树行与更多操作 | [CloudDocumentTree](src/features/cloud-documents/CloudDocumentTree.tsx) 与 [云文档样式](src/features/cloud-documents/cloud-documents.css) | 整行承载悬停和选中背景，行内按钮透明。活动行存在时只标记该行，缺少活动行时由树容器显示焦点 |
+| 标题、面包屑、数据行 | [CloudDocumentsHome](src/features/cloud-documents/CloudDocumentsHome.tsx) | 复用 PathBreadcrumbs 与 Table。工具栏、空态、加载和错误提示与内容同属一个分栏 |
+| 弹出操作和状态 | [公共组件](src/components/ui) | 普通菜单项、危险项、独立编辑按钮分别遵循第 7 节。页面状态进入 AppShell 全局状态栏 |
+| 固定水平切换 | [系统网络实时流量](src/features/network/NetworkPage.tsx) | 使用第 7.8 节分段样式，保留原有业务选中值和键盘行为 |
+
+通用弱高亮使用 `--accent` 与 `--accent-foreground`。Light 为 `#f0f0f1` 和黑色，Dark 使用中性选中表面和正文前景。主操作、真实链接、用户指定的项目颜色、代码和图表的数据色保留各自语义。复合控件只显示一个焦点位置。输入时由外框变色，焦点移到清空、复制或关闭按钮时由该按钮显示焦点。禁止同时叠加容器阴影、边框和子控件描边。
+
 用户指定的视觉调整优先，并必须同批更新本文、语义令牌和目标页面。交付前逐项检查 Light/Dark/System 与 default、hover、focus-visible、active、selected、disabled，明确区分源码检查、编译检查和实际界面验证；未验证项必须说明。
+
+### 0.2 共享组件与页面职责
+
+新增页面先在下表选择入口。业务页传入内容、事件和容器约束。相同用途的高度、图标、间距、前景、背景和交互状态在公共实现中调整。判断能否复用时，同时核对键盘操作、滚动容器和状态来源。
+
+| 场景 | 公共实现 | 页面保留的职责与验收 |
+|---|---|---|
+| 列表搜索 | [SearchField](src/components/ui/SearchField.tsx) 与 `.search-field` | 通过 `value` 与 `onValueChange` 传递文本。清空时传空串并恢复输入焦点，需要单独重置查询时可传 `onClear`。复合搜索可以附加计数或收起入口，沿用同一外框 |
+| 工具栏图标 | [公共样式](src/styles/app.css) 的 `.icon-button` | 32px 正方形，悬停用 `--split-pane-button-hover`，按下和展开用 `--split-pane-item-selected`。主操作加 `.icon-button--primary`。行内背景由所属行控制 |
+| 复制 | [CopyButton](src/components/ui/CopyButton.tsx) | 纯图标传 `iconOnly`，保留可访问名称与实时反馈。普通模式显示文字。业务只处理复制数据、权限和错误提示 |
+| 路径导航 | [PathBreadcrumbs、PathBreadcrumb](src/components/ui/PathBreadcrumbs.tsx) | 由公共组件负责间距、分隔与焦点。目录跳转、地址编辑、当前节点和可用宽度仍由业务控制 |
+| 主页与工具栏 | [列表布局](src/styles/list-page.css) 的 `.ui-list-page`、`.ui-list-toolbar`、`.ui-list-action` | 参照云文档标题与工具栏。单行页头直接使用工具栏类，标题和操作分行时将工具栏置于 header 内 |
+| 吸顶表格 | [Table](src/components/ui/Table.tsx) 与 [表格样式](src/components/ui/table.css) | 标准列表用 `variant="list"`，共用吸顶、分隔线、文字省略与虚拟占位行。专用表格仅传 `stickyHeader`。列宽、固定列及虚拟行测量归业务页 |
+| 弹窗底部操作 | `.dialog-content .dialog-actions` | 按第 7.7 节选择确认、取消或危险语义。公共规则同时覆盖普通按钮与设置页 Element 按钮的高度、最小高度和边距 |
+| 空状态 | `.empty-panel` | 图标、标题、正文和可选操作纵向居中，间距 12px。按容器选 `--fill` 或 `--card` 修饰类。表格单行提示可保留单元格排版 |
+| 加载状态 | `.loading-state`、`.is-spinning` | 图标与文案间距 8px。旋转周期 800ms，偏好减少动态时停转。保留状态文案、进度来源和既有页面就绪标记 |
+| 数字指标 | [KpiCard](src/components/ui/KpiCard.tsx) | 概览复用部件外层标题，主数字 24px。带 `label` 的紧凑卡片主数字 20px。趋势图、计量单位和数据色由业务提供 |
+| 上下页 | [PageControls](src/components/ui/PageControls.tsx) | 箭头按钮 28px，图标 16px。分页边界、页码输入、偏移量和查询仍由业务控制。完整分页器和目录菜单保持各自交互 |
+| 拖拽排序 | [DragHandle](src/components/ui/DragDrop.tsx) 与 `.drag-owner` | 24px 手柄，在支持悬停的设备上移入、键盘聚焦、编辑或拖动时显示。保留原有拖动范围、键盘监听、取消与提交 |
+| 弹窗关闭 | [DialogCloseButton](src/components/ui/DialogCloseButton.tsx) | 复用 Radix Dialog.Close、32px 图标按钮和 16px 关闭图标。传入可访问名称和禁用状态。草稿保护和关闭决定留在所属弹窗 |
+
 
 ## 1. 设计定位
 
@@ -81,8 +116,8 @@
 
   --muted: oklch(0.965 0.005 248);
   --muted-foreground: oklch(0.531 0.017 251);
-  --accent: oklch(0.954 0.028 228);
-  --accent-foreground: oklch(0.451 0.164 258);
+  --accent: #f0f0f1;
+  --accent-foreground: #000000;
   --menu-background: var(--popover);
   --menu-foreground: var(--popover-foreground);
   --menu-muted-foreground: var(--muted-foreground);
@@ -141,8 +176,8 @@
   --settings-primary-foreground: var(--primary-foreground);
 
   --table-header: var(--secondary);
-  --table-row-hover: var(--muted);
-  --table-row-selected: var(--accent);
+  --table-row-hover: var(--split-pane-item-hover);
+  --table-row-selected: var(--split-pane-item-selected);
   --table-fixed-column-shadow: #e3e5e7;
   --draft-list-background: var(--split-pane-sidebar-background);
   --draft-list-row-active: var(--split-pane-item-selected);
@@ -180,13 +215,13 @@
 
   --muted: oklch(0.267 0.015 257);
   --muted-foreground: oklch(0.666 0.018 251);
-  --accent: oklch(0.3 0.05 255);
+  --accent: var(--split-pane-item-selected);
   --accent-foreground: var(--foreground);
   --menu-background: #30363d;
   --menu-foreground: #ffffff;
   --menu-muted-foreground: #ffffff;
   --menu-item-selected-foreground: #ffffff;
-  --menu-item-destructive-foreground: #ffffff;
+  --menu-item-destructive-foreground: var(--destructive);
   --menu-item-warning-foreground: #ffffff;
   --menu-item-success-foreground: #ffffff;
   --menu-item-hover-background: #292e34;
@@ -231,7 +266,7 @@
   --sidebar-active: var(--accent);
   --sidebar-active-foreground: var(--accent-foreground);
 
-  --settings-navigation-background: var(--vertical-sidebar-background);
+  --settings-navigation-background: var(--background);
   --settings-navigation-hover: var(--muted);
   --settings-navigation-active: color-mix(in oklab, var(--muted) 72%, var(--foreground));
   --settings-navigation-group-foreground: var(--muted-foreground);
@@ -240,8 +275,8 @@
   --settings-primary-foreground: var(--primary-foreground);
 
   --table-header: var(--card);
-  --table-row-hover: var(--muted);
-  --table-row-selected: var(--accent);
+  --table-row-hover: var(--split-pane-item-hover);
+  --table-row-selected: var(--split-pane-item-selected);
   --table-fixed-column-shadow: oklch(0.02 0.01 264 / 0.48);
   --draft-list-background: var(--split-pane-sidebar-background);
   --draft-list-row-active: var(--split-pane-item-selected);
@@ -315,7 +350,7 @@
 
 - 系统为单工作区，外层直达。内部复用云文档的 Resizable、18rem 侧栏（14rem 至 45%）、分栏菜单和全局状态栏。依次为进程与连接、环境变量、网络。右侧最小 320px，工具栏换行。网络页以可搜索的 Dialog 打开已保存的 Wi-Fi，选中单条复制时遵守 Windows 权限，密码不进入界面。
 - 进程表使用共享 Table、ContextMenu、ToggleGroup 与虚拟列表。双层吸顶表头（--process-header-height，60px）在列名上方显示进程和隐藏数量、可用资源统计。名称列在首位且空间充足时固定，组内显示应用图标、应用名、数量和可执行文件名，展开后按 PID 区分。行高 --process-row-height 为 36px，表宽按可见列宽求和，窄栏横向滚动。端口默认紧邻 PID。筛选行右侧的字段面板（--process-column-panel-width）允许显隐、排序和恢复默认，至少保留一列。表头分隔线支持拖动、方向键调宽和双击复位。不显示冲突标记及仅监听、仅冲突筛选。排序字段强调，数字右对齐。按进程指纹去重后统计资源，缺失值显示长横线，零值弱化。
-- 资源单元格以 --process-heat-1 至 --process-heat-4 标记四档非零负载，随主题解析。选中行优先使用 --process-selection 和左侧 --primary 标记。分组操作仅作用于确认时列明的成员。截图中的进程数、速率和应用均由运行时数据替换。
+- 资源单元格以 --process-heat-1 至 --process-heat-4 标记四档非零负载，随主题解析。选中行使用映射到云文档选中表面的 `--process-selection`，保留左侧 `--primary` 标记。分组操作仅作用于确认时列明的成员。截图中的进程数、速率和应用均由运行时数据替换。
 
 #### 环境变量
 
@@ -333,14 +368,14 @@
 
 - 页首只保留功能页签，右侧排列刷新与已保存 Wi-Fi 图标按钮。弹窗宽度使用 --network-wifi-dialog-width 并受视口约束，标题旁显示网络数或匹配数，下方为权限说明、搜索和刷新、可滚动网络列表及标准关闭操作。
 
-- 实时流量时间范围复用公共 ToggleGroup：三项等宽，选中块使用 `--network-range-selected` 与 `--network-range-selected-shadow` 增强层次，轨道使用 `--network-range-track`；选中块在180ms内水平滑动，选中状态优先于hover，保留方向键与focus-visible。Light使用卡片表面，Dark使用较亮中性边框表面和对应阴影，System跟随根主题；减少动态效果时立即切换。
+- 实时流量范围使用第 7.8 节的公共分段样式。三个时间范围等宽，保留方向键、切换动效和减少动态效果偏好。
 - 下载速度与下载量的标签、图标使用 `--decorative-blue`，上传速度与上传量使用 `--decorative-cyan`，活跃连接标签使用 `--success`；数值保持主文本色。适配器实时／累计流量的上下箭头复用相同下载／上传颜色，数据文字保持不变。
 - 适配器Select按名称自适应，受标题剩余空间约束；长名称单行截断并提供完整title，弹层保留键盘选择与选中标记。正在使用的网卡用 `--network-adapter-active`（success）绿色涟漪点标识，辅助技术仍可读“正在使用”；减少动态效果时静止。描述直接显示设备名称，不追加“以太网”等类型前缀。
 - 适配器详情行共用 `--network-adapter-row-height`（40px）。IPv6展开使用24px图标按钮与aria-expanded，多地址展开后每地址独占等高行；长地址截断并保留完整title。链接速度按接收／传输顺序显示 `1000/1000 (Mbps)`，缺失值明确为“未知”。
 
 ### 网络测速
 
-- 标题栏的新增站点图标按钮与重新测速按钮共用 `--network-speed-toolbar-control-height`（映射 `--control-height`），舒适模式36px、紧凑模式32px；新增按钮保持等宽等高，按钮垂直居中，三主题与交互状态不改变尺寸。卡片内的单站测速图标仍使用原有小号尺寸。
+- 网络标题栏与卡片的图标操作复用 32px 的 `.icon-button`，重新测速等文字按钮跟随 `--control-height`。
 - 网络测速按站点展示紧凑单元：官方站点图标、名称、最近 8 次真实请求的圆点（由旧到新）、最新延迟与单站测试入口；不显示下载带宽。响应式网格最小列宽 `--network-speed-column-min-width`（13.6rem，相对原值缩小20%），行高 `--network-speed-row-height`（58px），不要求横向滚动。
 - 每卡复用公共 ContextMenu，提供移除、重新测试、编辑；默认站点与自定义站点均可编辑和移除，移除二次确认，测试期间禁用修改与重复测试。新增站点使用带title和可访问名称的加号图标按钮，直接打开原新增弹窗，不再显示下拉菜单。配置保存完整站点列表，兼容旧自定义站点格式，重启后不恢复已移除站点；全部移除后显示空状态并保留新增入口。
 - 默认 8 个国内站点依次为 DeepSeek、抖音、哔哩哔哩、京东、腾讯QQ、微信、飞书、小红书，官方 favicon 随应用打包。进入可见页面后自动测试全部站点，各站独立连续请求 8 次；重新测速重置本批 8 个位置，单站完成一轮立即显示最新毫秒值，无需等待其他站点。保留自定义站点管理，卡片不再展示选择复选框。
@@ -353,13 +388,13 @@
 
 - 外网延迟与流量页共用 `NetworkTestCards` 和连续8次测试生命周期：HTTP响应头计时、轻量favicon探测、4秒单次超时、逐站更新、八个圆点、相同阈值和精简Tooltip。站点全部测试、单站重测、右键移除／编辑和空状态沿用同一组件；默认外网站点也允许编辑／移除，v1配置升级后保留原有自定义站点和空列表。外网HTTP与出口元数据共用原有4个网络槽，不增加Win32 Ping线程。
 - 代理摘要四个图标取消背景。公网IP、风险、网络类型、地理位置分别使用 `--network-proxy-ip-icon/risk-icon/type-icon/location-icon`，映射既有blue／高对比amber／cyan与主文字混色／purple语义色；已提供风险分时风险图标仍可使用success/warning/destructive语义。值保持原文字颜色，三主题只替换语义令牌。
-- 新增检测、重新测试、公网出口重新检测与全局刷新使用有title和可访问名称的静态图标按钮；代理与测速工具栏按钮共用 `--network-speed-toolbar-control-height`，disabled、hover、active与focus-visible不改变尺寸。外网重新测试图标按钮保留主要操作蓝底白图标及主操作hover语义，其他普通图标按钮保持中性。全局刷新只反映主动操作的忙碌状态，不再随每秒流量轮询旋转、变灰或闪动。
+- 新增检测、重新测试、公网出口重新检测与全局刷新使用有title和可访问名称的静态图标按钮；代理与测速工具栏图标复用 `.icon-button`，disabled、hover、active与focus-visible不改变尺寸。外网重新测试图标按钮保留主要操作蓝底白图标及主操作hover语义，其他普通图标按钮保持中性。全局刷新只反映主动操作的忙碌状态，不再随每秒流量轮询旋转、变灰或闪动。
 - 出口来源复用公共Select：自动多源补全、IPPure、Cloudflare、ipwho.is。选择器最大宽度使用 `--network-egress-source-width`（15rem），长文本在容器内截断。手动来源只请求选定服务并用RIPE NCC补充匹配路由前缀／ASN；自动模式合并同一出口的补充信息。不同服务观察到不同IP时分开展示，不拼接不同出口的风险、位置或归属。保留原有全部字段并增加ISP、网络域名、洲／邮编、路由前缀、Cloudflare节点、HTTP／TLS与WARP；明确展示评分和分类来源。
 - 网络数据读取期间保持代理页和外网测试入口可操作，以真实“正在检测”状态表达外部任务。未提供风险分或网络分类时展示具体原因；IPv6明确“未评分”，不得用ASN／ISP、系统代理开关、连接成功或缺失值伪造住宅属性、安全结论或0分。
 
 ### 3.5 接口捕获工作台
 
-- 接口沿用云文档的中性分栏与文字层级，并限定在接口组件边界内：侧栏标题为 `--api-ui-font-size`（13px）/600，一级导航为 `--api-navigation-font-size`（14px）/500；目录、搜索、页签、紧凑工具与数据表格为 13px，计数及辅助信息为 12px，36px 的主要文字操作为 14px。搜索使用 `--api-search-font-size`（13px）及 `--api-search-icon-size`（16px），图标禁止收缩；侧栏搜索表面为分栏内容背景。普通工具栏图标使用 `--api-action-icon-size`（16px），紧凑文字按钮与图标按钮统一 32px。输入、Select 和搜索仅切换原有 1px 边框，不叠加焦点环；按钮与列表保留键盘焦点。普通图标按钮的 hover/active 不覆盖删除及脚本清空语义。空工作区使用 `--api-empty-icon-size`（24px）图标、标题、说明纵向排列，没有工作标签时不显示空标签栏。单行变量编辑器样式仅作用于 `.collection-variable-input`，不改变其他功能文字。
+- 接口沿用云文档的中性分栏与文字层级，并限定在接口组件边界内：侧栏标题为 `--api-ui-font-size`（13px）/600，一级导航为 `--api-navigation-font-size`（14px）/500；目录、搜索、页签、紧凑工具与数据表格为 13px，计数及辅助信息为 12px，36px 的主要文字操作为 14px。搜索使用 `--feature-sidebar-search-font-size`（13px）及 `--feature-sidebar-search-icon-size`（16px），图标禁止收缩；侧栏搜索表面为分栏内容背景。普通工具栏图标使用 `--api-action-icon-size`（16px），紧凑文字按钮与图标按钮统一 32px。输入、Select 和搜索仅切换原有 1px 边框，不叠加焦点环；按钮与列表保留键盘焦点。普通图标按钮的 hover/active 不覆盖删除及脚本清空语义。空工作区使用 `--api-empty-icon-size`（24px）图标、标题、说明纵向排列，没有工作标签时不显示空标签栏。单行变量编辑器样式仅作用于 `.collection-variable-input`，不改变其他功能文字。
 - 调试筛选将 HTTP 版本与内容类型收纳进已有“更多筛选”的子菜单，保留传输类型、1xx–5xx 与 All；状态码及传输筛选按组换行，避免与数据表形成两层横向滚动。更多入口指示版本、内容或资源类型是否存在筛选，All 仍重置全部条件。集合搜索与菜单外边界对齐，根集合箭头与菜单箭头左对齐。环境变量列表默认 14rem、最小 10rem、最大 45%，右侧编辑区最小 15rem，继续复用 Resizable 的拖拽、键盘及收起功能；折叠与新建同排，搜索独占下一行，防止窄栏将输入与图标压扁。三主题继续消费既有令牌，不修改捕获表格指定选中色、状态色或语法色。
 
 - “历史记录”和“配置”使用现有中性图标按钮，位于左栏顶部“接口”文字同一行的右侧，顺序为历史记录、配置；尺寸使用 `--capture-navigation-action-size`（`--control-height-sm`），保留可访问名称、标题、焦点环和选中优先于悬停的反馈。默认下方保留“调试 / 集合”菜单。点击历史记录后，下方改为占满剩余高度的纵向历史列表并隐藏调试、集合菜单；再次点击恢复此前的调试或集合工作区。配置按钮始终在右侧打开配置页，左栏恢复调试、集合菜单。历史列表顶部复用公共 ToggleGroup 切换“调试 / 接口”，默认接口。历史列表复用 3.4 节中性侧栏令牌，按本地日期折叠，32px 虚拟行显示方法与省略 URL；方法使用 `--api-history-method-foreground`（映射明暗主题琥珀色）。两类列表顶部均提供批量管理，点击显示复选框、全选（接口为本页全选）与批量删除；调试支持重命名，接口支持打开、复制脱敏 URL 与删除。菜单、重命名及删除确认复用公共组件，选中优先于悬停。右侧复用集合工作区的 Radix Tabs，允许调试和接口历史同时打开、去重、切换和关闭；切换左侧类型或其他功能页保留标签元数据。调试标签直接显示原捕获字段的虚拟表格、搜索和已有详情抽屉。调试和历史捕获的搜索结果共用 `--capture-search-match` 标出命中文字，保留行选中和手动着色。接口标签直接显示方法、URL 与可调整的请求/响应分栏，含参数、头、正文、原始数据。标签复用终端样式，搜索宽度用 `--api-history-search-width`（26rem）；最多 32 个元数据标签，仅活动标签挂载数据视图，离开后释放正文缓存，不新增状态栏。
@@ -370,8 +405,8 @@
 - “接口”使用 `.split-pane-page`；左侧导航沿用 3.4 节云文档分栏配色。调试下方常显集合搜索框，输入时展开目录。搜索框下方是 Radix Collapsible 集合菜单，左侧箭头、黄色文件夹和名称共用触发区，最右侧为独立的新建集合图标按钮。菜单与根集合使用相同的 `--capture-switcher-width`，目录箭头与名称共用整行悬停和选中背景，点击箭头切换展开，点击名称打开内容。菜单、集合和文件夹使用 `--collection-folder-color`，展开和折叠分别显示 FolderOpen 和 Folder，保留键盘焦点和展开状态。历史列表直接位于顶部标题行下方，不嵌套为菜单分支。折叠或切换历史模式均不销毁集合目录实例、已打开工作标签与草稿。集合行右侧提供复用 DropdownMenu 的“新建接口或文件夹”入口与原有配置入口，右键菜单继续可用；目录树复用已有 Ant Design Tree 的受控展开、键盘和虚拟化能力，行高使用 `--collection-row-height`（28px），选中优先于悬停。
 - 集合与历史工作标签保留 Radix Tabs 的键盘切换，复用终端 `.terminal-tabs` 和 `.terminal-tab` 的 32px 圆角标签、分隔线、选中背景和关闭图标。悬停、键盘聚焦或选中时显示关闭按钮，未保存标记始终可见。标签栏下方的层级路径复用 PathBreadcrumbs，点击上级进入对应标签，当前项仅标明位置。集合请求历史保留右上角关闭图标和 Esc，省略底部关闭按钮。集合、文件夹和接口定义的保存复用主操作和保存成功 Toast，关闭脏页签及工作区复用全局弹窗保护；不创建页面底部状态栏。真实发生删除清理待完成时，状态放入全局左槽，右槽复用状态栏图标按钮重试原操作；关闭工作区前等待清理完成。
 - 集合搜索复用现有 `.search-field`，独占一行。搜索结果保留祖先路径，行高使用 `--collection-search-row-height`（44px）。目录菜单复用 Radix ContextMenu，删除沿用全局破坏性语义。目录显示复用 Ant Design Tree，拖拽复用 7.0.1 节的共享实现，支持放在同行上方、下方或移入目录，悬停可展开有效目录；同时支持 Alt+方向键移动和 Shift+F10 菜单。清空搜索恢复展开及滚动，所有行保留选中优先于悬停规则；选中行的方法文字使用 `--foreground` 保证可读，未选中行保留原有方法语义色。
-- 集合/文件夹/接口的共用配置使用 Radix 水平下划线页签，包含参数、请求头、脚本、授权。键值表复用公共 Table 与现有输入/复选控件，TanStack Virtual 按 `--collection-grid-row-height`（36px）虚拟化；滚动上限为 `--collection-grid-max-height`（18rem），单元格不增加卡片表面。有效配置预览显示来源和敏感值掩码，右侧向上箭头按钮收起预览。授权类型复用 Select，密码、Token 和敏感键值通过全局 Dialog 表单编辑，正文和按钮沿用统一弹窗语义；确认后只在标签状态保存受保护引用。Python 编辑器复用 TextCodeEditor，初始高度为 `--collection-script-editor-height`（18rem），启用复选框与语言提示同排。右侧的 Python 环境、导入、导出、模板和清空图标复用普通图标按钮；清空使用 `--delete-action-*` 删除语义与全局确认弹窗。替换模板/导入内容使用确认语义。环境对话框复用全局 Dialog、Select 和按钮，宽度沿用 `--capture-settings-width`；解释器路径允许换行，探测/创建状态只在有任务时展示，取消等待资源释放，三主题均使用现有语义令牌。
-- HTTP 方法、URL、跟随调试与发送/取消同排，控件使用 `--collection-address-height`（36px）垂直居中。方法选择器的当前值与选项使用同一组 `--collection-method-*` 语义文本色。请求体选择器上下和各区间距统一用 `--collection-body-gap`（12px），设置复选框与右侧首行标题居中对齐。发送按钮使用主操作语义与 `--collection-send-min-width`（5rem）；名称通过目录菜单编辑。下方复用 Resizable 的请求/响应分栏，初始为 60% / 40%，优先保证请求配置空间，请求配置与响应均独立滚动，分隔条保留键盘焦点。配置下划线页签使用 `--collection-config-tab-gap`（12px），窄栏保留水平滚动，同时提供复用 DropdownMenu 的“全部配置页签”入口；切换后让当前页签保持可见，不用明显的原生横向滚动条占用页签高度。响应复用 TextCodeEditor、Table 与按需加载的 @uiw/react-json-view；有脚本诊断时追加同一套水平页签“脚本输出”，使用已脱敏的只读编辑器，后续无输出时回到响应体，不增加第二套配色或全局状态；正文视图的选中态优先于悬停态；状态码和实际协议在页签右端同排显示，1xx–5xx 分别使用 `--api-response-informational`、`--api-response-success`、`--api-response-redirect`、`--api-response-client-error`、`--api-response-server-error`，无状态码使用中性文字。耗时和大小只在“原始”工具栏左侧显示。
+- 集合/文件夹/接口的共用配置使用 第 7.8 节的水平分段页签，包含参数、请求头、脚本、授权。键值表复用公共 Table 与现有输入/复选控件，TanStack Virtual 按 `--collection-grid-row-height`（36px）虚拟化；滚动上限为 `--collection-grid-max-height`（18rem），单元格不增加卡片表面。有效配置预览显示来源和敏感值掩码，右侧向上箭头按钮收起预览。授权类型复用 Select，密码、Token 和敏感键值通过全局 Dialog 表单编辑，正文和按钮沿用统一弹窗语义；确认后只在标签状态保存受保护引用。Python 编辑器复用 TextCodeEditor，初始高度为 `--collection-script-editor-height`（18rem），启用复选框与语言提示同排。右侧的 Python 环境、导入、导出、模板和清空图标复用普通图标按钮；清空使用 `--delete-action-*` 删除语义与全局确认弹窗。替换模板/导入内容使用确认语义。环境对话框复用全局 Dialog、Select 和按钮，宽度沿用 `--capture-settings-width`；解释器路径允许换行，探测/创建状态只在有任务时展示，取消等待资源释放，三主题均使用现有语义令牌。
+- HTTP 方法、URL、跟随调试与发送/取消同排，控件使用 `--collection-address-height`（36px）垂直居中。方法选择器的当前值与选项使用同一组 `--collection-method-*` 语义文本色。请求体选择器上下和各区间距统一用 `--collection-body-gap`（12px），设置复选框与右侧首行标题居中对齐。发送按钮使用主操作语义与 `--collection-send-min-width`（5rem）；名称通过目录菜单编辑。下方复用 Resizable 的请求/响应分栏，初始为 60% / 40%，优先保证请求配置空间，请求配置与响应均独立滚动，分隔条保留键盘焦点。配置页签按可用宽度收起多余项，使用公共“更多”菜单；切换后让当前页签保持可见，不用明显的原生横向滚动条占用页签高度。响应复用 TextCodeEditor、Table 与按需加载的 @uiw/react-json-view；有脚本诊断时追加同一套水平页签“脚本输出”，使用已脱敏的只读编辑器，后续无输出时回到响应体，不增加第二套配色或全局状态；正文视图的选中态优先于悬停态；状态码和实际协议在页签右端同排显示，1xx–5xx 分别使用 `--api-response-informational`、`--api-response-success`、`--api-response-redirect`、`--api-response-client-error`、`--api-response-server-error`，无状态码使用中性文字。耗时和大小只在“原始”工具栏左侧显示。
 - 集合 HTTP 响应区共用调试详情下半区的页签、工具栏高度、表格与搜索样式。Text 保留原文并按内容高亮，JSON 只调整缩进与空白，Tree 的键使用与编辑器相同的 `--api-response-json-key` 配色，值与结构复用现有语法和分栏令牌。搜索、复制图标固定在视图切换行右端。正文和原始内容使用编辑器搜索，响应头与 Tree 在图标左侧展开筛选。保留截断提示和宿主脱敏，省略常驻凭据提示。取消中与释放中禁用重复动作，未发送时显示空状态；有效状态进入全局状态栏，不添加页面底栏。
 - WebSocket 复用 HTTP 地址栏与 Resizable 分栏，左侧只显示消息、参数、请求头三个页签；连接时冻结握手字段，消息编辑仍可使用六种格式。右侧消息表复用 Table 与 TanStack Virtual，行高沿用 `--collection-grid-row-height`，列表上限高度沿用 `--collection-grid-max-height`；选中行优先于悬停。消息正文按需读取到只读 TextCodeEditor，二进制支持 Hex/Base64；握手对话框复用全局 Dialog 和 `--capture-settings-width`。连接状态及收发计数进入全局状态栏。
 - 集合内输入框和选择器沿用单边框焦点，按钮与复选框保留键盘焦点环。HTTP 请求体、Python 脚本、WS 消息与响应编辑器均选择 TextCodeEditor 的 `document` 表面变体，内容背景映射 `--split-pane-content-background`；集合多行编辑器的活动行与行号使用共享代码行样式。响应复制复用 CopyButton 的图标及状态反馈，标签文字采用屏幕阅读器可读的收起样式，按钮与响应页签各自保留宽度，避免窄栏溢出。
@@ -515,8 +550,8 @@ background
 
 - Select、Dropdown Menu、Context Menu、Navigation Menu 统一从 `src/components/ui/` 使用项目内的 shadcn/ui 组件；业务页面不得直接拼装原生 `<select>` 或重复实现 Portal、选中标记、子菜单箭头和通用弹层样式。
 - shadcn/ui 组件负责可访问性语义、键盘交互、弹层定位与基础状态；业务样式只补充宽度、密度和具体布局，不覆盖其通用交互状态。
-- Dropdown Menu 与 Context Menu 的语义项统一使用组件 `variant`：浅色模式下，删除、覆盖等危险操作使用红色 `destructive`，警告操作使用黄色 `warning`，成功或确认完成态使用绿色 `success`；深色菜单内所有 variant 的文字与图标统一为白色。
-- 所有 Select、Dropdown Menu、Context Menu、Navigation Menu、Command Menu 及其他下拉或弹出菜单必须使用菜单专用表面令牌。浅色模式沿用 Popover 表面，菜单项在鼠标移入、键盘聚焦或库组件等价的高亮态下使用黑色文本 `#000000` 与 `#ecf0f4` 背景；深色模式菜单使用白色文本 `--menu-foreground: #ffffff`、`--menu-background: #30363d`，高亮态保持白色文本并改用 `--menu-item-hover-background: #292e34`。该规则同样覆盖 destructive、warning、success 与当前选中项的高亮显示，业务样式不得改写。
+- DropdownMenu 和 ContextMenu 共用菜单项的高亮规则。编辑、重命名、暂停等普通项使用默认样式，图标继承文字颜色。页面上的独立编辑按钮使用 `--edit-action-*`，映射到通用中性高亮与前景。菜单内禁止为单一普通项另设描边、背景或前景色。
+- Select、DropdownMenu、ContextMenu、NavigationMenu 和命令菜单使用 `--menu-*` 表面和高亮令牌。普通项悬停及键盘高亮使用 `--menu-item-hover-background` 与 `--menu-item-hover-foreground`。危险项在两种主题下都保留 `--menu-item-destructive-foreground`，高亮时使用 `--menu-item-destructive-hover-background`。警告和成功项默认使用对应前景，高亮时跟随普通项。
 
 ### 颜色菜单（以云文档为标准）
 
@@ -578,7 +613,7 @@ background
 | Destructive | `--destructive` | `--destructive-foreground` | 已确认的危险动作 |
 
 - 舒适模式高度 36px，紧凑模式 32px。
-- 图标按钮为正方形，必须提供可访问名称和 Tooltip。
+- 标准图标按钮为 32px 正方形，必须提供可访问名称和 Tooltip。
 - 同一区域只保留一个 Primary。
 - Primary 保持蓝色；绿色只用于 Success 和明确的成功结果，不把通用“新建、保存、确认”改成绿色。
 - 编辑、删除、测速与已收藏语义按钮必须分别消费 `--edit-action-*`、`--delete-action-*`、`--test-action-*` 与 `--favorite-action-*` 令牌；知识库和设置页已激活的收藏星标统一使用 `--favorite-action-foreground`（亮黄色 `#f6ba2a`），Light/Dark/System 及悬停、按下、焦点状态均不改变图标颜色。Dark/System 深色解析使用深色主题表面与高对比语义前景，禁止沿用浅色主题的淡色背景。
@@ -589,18 +624,17 @@ background
 - 下拉多选项统一在右侧预留勾选位置，文本从左侧对齐。
 
 - 使用 `--card` 或透明背景，边框为 `--input`。
-- Input、Textarea、Select、Search 及复用输入框外观的编辑器统一复用快速草稿搜索框的 Focus 样式：仅将原有 1px `--input` 边框切换为 `--ring`，并清除额外的 `outline` 与 `box-shadow`，禁止叠加成双层蓝色框线。非输入类交互控件继续使用 `--focus-ring-width`。
+- Input、Textarea、Select、Search 及复用输入框外观的编辑器遵循云文档侧栏搜索框的单层焦点规则。仅将原有 1px `--input` 边框切换为 `--ring`，并清除额外的 `outline` 与 `box-shadow`，禁止叠加成双层蓝色框线。非输入类交互控件继续使用 `--focus-ring-width`。
 - 原生搜索与公共代码编辑器的 Placeholder 使用 `--input-placeholder-foreground`（映射 `--muted-foreground`），不叠加浏览器默认透明度；Light/Dark/System 共用同一语义映射。单行代码输入的文字在既有控件高度内垂直居中，不额外撑高 URL 或参数表格行。
 - `aria-invalid="true"` 的错误状态统一将同一条 1px 边框切换为 `--destructive`，不得叠加第二层焦点环，并显示具体原因。
 - 必填字段在标签后使用 `--destructive` 的 `*` 标记；提交时为每个缺失字段分别在控件下方显示具体错误，不以一条笼统提示替代字段级反馈。
 - 命令面板搜索框可以无外边框，但必须与结果区有分隔线。
 - 标准高度跟随 `--control-height`。
-- AI 会话侧栏的展开搜索属于列表筛选层级：输入文字及占位文字使用 `--ai-chat-search-font-size`（`--text-sm`，13px），放大镜使用 `--ai-chat-search-icon-size`（`--space-4`，16px）且不参与 flex 收缩，与搜索入口图标保持一致。规则仅作用于 `.ai-chat-sidebar .ai-chat-search`，Light/Dark/System 保留既有语义颜色、单边框焦点、搜索开关与键盘行为。
-- 云文档侧栏搜索沿用同一列表筛选比例：输入文字及占位文字使用 `--cloud-search-font-size`（`--text-sm`，13px），放大镜使用 `--cloud-search-icon-size`（`--space-4`，16px）且不参与 flex 收缩。规则仅作用于 `.cloud-documents .cloud-documents__search`，保留既有 Light/Dark/System 语义颜色、控件高度和单边框焦点。
+- 云文档侧栏、AI 会话、定时任务与设置的搜索框统一复用 `.search-field`。输入与占位文字为 13px，放大镜 16px，清空按钮 24px。外框使用 `--radius-sm` 和 `--split-pane-content-background`。AI 会话保留收起开关和键盘行为。
 
 ### 数据库与云文档组件对照验收（2026-11-07）
 
-- 两页侧栏搜索复用 `.feature-sidebar-search`：高度 `--feature-sidebar-search-height` 映射 `--control-height`，舒适36px、紧凑32px；输入13px、搜索图标16px、清空按钮24px。保留统一清空按钮，隐藏search类型输入的浏览器原生清空图标，避免重复入口。不得再以数据库专用高度覆盖。
+- 两页侧栏搜索复用 `SearchField` 和 `.feature-sidebar-search`：高度 `--feature-sidebar-search-height` 映射 `--control-height`，舒适36px、紧凑32px；输入13px、搜索图标16px、清空按钮24px。保留统一清空按钮，隐藏search类型输入的浏览器原生清空图标，避免重复入口。不得再以数据库专用高度覆盖。
 - 数据库“命令行界面”和云文档“主页”复用 `.feature-sidebar-menu`：14px文字、19px图标、8px内边距，按同一文字行高自然撑高；搜索和菜单必须分别在舒适/紧凑及四种主题解析下比较实际尺寸。
 - 树层级缩进共用 `--feature-sidebar-tree-indent`（16px），对象图标18px；12px是展开箭头及叶节点箭头占位的尺寸，不能误作层级缩进。文件图标的原始彩色资源保持不变。
 - 选中字段、索引、外键即显示对应减号移除图标；点击、键盘聚焦和右键选中保持一致。加号与减号使用相同28px中性图标按钮，default、hover、active、focus-visible、disabled均不出现红色。移除仅改设计草稿，保存仍沿用原有预览/确认流程。
@@ -610,7 +644,7 @@ background
 
 - 表头使用 `--table-header`，面板外框使用 `--border`，内部行分隔优先使用 `--border-subtle`。公共Table的每一条真实数据行（含末行）保留 `--table-row-divider-width`（1px）底部分割线；页面不得用last-child移除。虚拟占位行不绘制分割线。
 - Hover 使用 `--table-row-hover`，Selected 使用 `--table-row-selected`。
-- Hover 与 Selected 必须能同时区分。
+- 实际数据行的悬停和选中分别映射到云文档的 `--split-pane-item-hover` 和 `--split-pane-item-selected`。选中优先，虚拟占位行透明。
 - 数字右对齐；名称和路径左对齐；状态列保持固定宽度。
 - 模型池表格必须使用固定列布局，列宽不得随当前分页数据重新计算；供应商 API 格式保持单行并在列宽不足时省略，禁止长协议名称改变分页间的列宽和行高。
 - PID、端口、耗时、大小使用 Tabular Numbers 或等宽字体。
@@ -651,7 +685,9 @@ background
 
 ### 7.8 Tabs / Badge / Status
 
-- Tabs 用底边或表面色表达选中，不同时使用多个强调方式。
+- 固定水平单选切换统一参照系统网络的「实时流量」。面板用 `ResponsiveTabs`，模式及范围用 `ToggleGroup`，两者共用 `.ui-segments`。保留原有角色、选中语义与方向键行为。页签按内容宽度测量并保留更多菜单，固定范围等宽。业务层只处理外侧布局、计数和溢出。
+- 常规轨道高 `--control-height-sm`，全局状态栏内的图标组按 `--statusbar-height` 减去 `--space-1` 适配。轨道内缩 `--segment-inset`，使用 `--border`、`--radius-sm` 和 `--segment-track`。文字用 `--text-xs`，选中项用 `--weight-semibold`、`--segment-selected` 和 `--segment-selected-shadow`。悬停不遮盖选中块。支持锚点定位时选中块随当前项滑动，减少动态效果时立即切换。键盘焦点只属于当前按钮，禁用项无交互反馈。
+- 可关闭的文档、终端和工作区标签保留自己的标签栏。多选和垂直列表保留原语义。缩略图、独立筛选标签和动态任务列表使用 `variant="plain"`。
 - “设置 → 外观 → 布局”中的功能区选项为“垂直”和“水平”。“使用标签页”默认开启，两种布局共用该偏好，修改后立即生效并保存在本机。开启时工作标签栏高度为 `--workspace-tab-bar-height`。关闭后移除整行，用户通过功能区切换页面，保留已打开页面和已有分屏，不影响工具内部的标签页。
 - 工作标签位于功能区与内容页之间。标签之间保留 `--workspace-tab-gap`（6px），未选中项透明，短竖线置于间距中央。悬停和按压使用 `--workspace-tab-hover-background`，选中使用 `--workspace-tab-selected-background` 并保持优先。焦点环使用 `--workspace-tab-focus-ring`。图标、名称和关闭按钮保持单行，单个关闭按钮复用所在标签的表面。支持键盘方向键切换、拖动排序、单个关闭及右键上下文操作，并在最右侧固定提供带可访问名称的简约 SVG“关闭全部”图标按钮。拖动标签不得激活目标标签，拖动过程的高频状态只能影响标签栏，不得触发工作页面树重渲染。
 - 横向标签栏按可用宽度和可见数量收起多余标签。保留当前页签，未显示项进入可用键盘操作的“更多”菜单。共享尺寸使用 `--tab-strip-min-width`、`--tab-strip-more-width` 和 `--tab-strip-gap`。主工作标签的最小宽度使用 `--workspace-tab-min-width`。
@@ -714,7 +750,7 @@ background
 
 ### 7.11 AI 设置
 
-- 新增模型供应商按第二版预览采用三行平台、两列账号类型与名称/协议表单。图标入口展开原有图标字段。单栏宽度取 `--provider-form-width`，连接成功后在同一弹窗右侧增加 `--provider-catalog-width`，不受普通小弹窗宽度限制。选项用 `--provider-option-active` 与 `--provider-option-ink`，目录选中背景优先于悬停。底部左侧测试，右侧沿用统一取消、保存操作。
+- 新增模型供应商按第二版预览采用三行平台、两列账号类型与名称/协议表单。图标入口展开原有图标字段。单栏宽度取 `--provider-form-width`，连接成功后在同一弹窗右侧增加 `--provider-catalog-width`，不受普通小弹窗宽度限制。鉴权方式使用公共水平分段控件，目录选中背景优先于悬停。底部左侧测试，右侧沿用统一取消、保存操作。
 
 - 智能体配置复用设置行、模型选择器和编辑弹窗。执行权限与输入框同步，三级协作模型可分别沿用主模型。选择器复用对话模型搜索框与模型池高级筛选，常驻供应商、模型类型下拉框，显示名称、ID、供应商、类别、协议、上下文及能力。列表沿用设置页分页大小，底部保留“沿用主模型”，选择器高度受视口与 `--settings-agent-model-height` 限制。Agent 运行参数弹窗以固定键、当前值、中文说明、单位、范围和默认值分组展示，支持按键名和说明搜索、逐项或整体恢复默认。命令环境变量单独编辑，按键、值、描述排列，窄窗口分行。保存后随下次执行生效。用户级 AGENT.md 在多行输入框中编辑。
 
@@ -723,7 +759,7 @@ background
 - 简单偏好即时生效。复杂配置以图标、名称、摘要及中性的配置入口排列，名称也可打开编辑。更多菜单只展示额外操作，右键菜单保留配置入口。列表省略“已配置”，保留缺少凭据、默认与测试结果。编辑弹窗的次要说明采用 `--settings-editor-hint`。拖拽手柄仅悬停、键盘聚焦或拖动中可见。弹窗内只保留一处保存，失败保留草稿，反馈复用全局 Toast。
 
 - AI 管理入口只放在独立设置导航中，使用“AI → 模型供应商 / 模型池”二级结构，不在主 Sidebar 重复增加入口。
-- 设置侧栏按通用、AI、知识库分组。知识库下排列向量数据库引擎和解析引擎。AI 只保留一个插件入口，插件页用水平页签切换 MCP 和已安装的 Skills，复用模型参数页签的主色指示线。MCP 市场由插件页进入，浏览期间侧栏仍选中插件。
+- 设置侧栏按通用、AI、知识库分组。知识库下排列向量数据库引擎和解析引擎。AI 只保留一个插件入口，插件页用水平页签切换 MCP 和已安装的 Skills，复用模型参数的分段样式。MCP 市场由插件页进入，浏览期间侧栏仍选中插件。
 - MCP 安装面板将本地参数、远程访问方式和服务商说明分开。配置页的连接提示和授权区之间使用 `--mcp-setup-gap`。浏览器授权等待期间保留重新打开、复制登录链接及取消操作，禁用冲突的测试和保存操作。
 - MCP 市场列表中，服务类型与单行描述对齐，下载量和 Star 数与更新日期同排居中。描述溢出时只在右端按 `--mcp-market-description-fade` 渐隐，保留悬停查看全文。已安装徽章使用 `--mcp-market-installed-background` 和 `--mcp-market-installed-foreground` 绿色成功状态令牌，其他徽章保持中性。
 - 连接、解析、搜索及翻译的配置按钮使用对应服务的本地图标。弹窗标题与默认供应商选择器沿用相同图标，深色主题下深色标志可使用 `--settings-brand-light-surface` 衬底。搜索、正文解析和翻译的测试菜单统一写作“测试调用”。
@@ -731,14 +767,14 @@ background
 - 远端模型目录只在弹窗内临时展示，超过可视区域必须虚拟化。使用标题栏关闭图标或 Escape 退出，底部只在可跳转时显示“前往模型池”。
 - 供应商与模型的 LobeHub 品牌图标优先使用官方 `Color` 版本；没有 `Color` 版本时使用带品牌背景色的 `Avatar`，禁止统一渲染为继承正文颜色的黑白 `Mono` 图标。使用白色字形的 Kimi 彩色图标在两种主题下均采用 `--settings-brand-dark-surface` 衬底。
 - 凭据编辑复用 SecretField。密钥默认仅显示前 6 后 4 个真实字符，短于 11 个字符时全遮盖。支持主动查看、隐藏和复制完整密钥。密码与私钥口令全遮盖，只允许主动查看，禁止复制、剪切与拖出。已保存原值按字段读取，只读回显与修改草稿分开，隐藏、失焦离窗与关闭后清除回显。原值不进入 Query 缓存、全局状态、日志或 Toast。
-- 主动切换到多模态时勾选全部能力，重新打开沿用已保存选择。标准参数和 extra_body 使用水平页签，选中项显示主色下划线。标准参数使用滑杆与精确输入，留空保持默认。轨道使用 `--settings-parameter-track`，输入宽度使用 `--settings-parameter-input-width`。
+- 主动切换到多模态时勾选全部能力，重新打开沿用已保存选择。标准参数和 extra_body 使用第 7.8 节的水平分段页签。标准参数使用滑杆与精确输入，留空保持默认。轨道使用 `--settings-parameter-track`，输入宽度使用 `--settings-parameter-input-width`。
 - 模型高级配置按基础信息、标准生成参数和 `extra_body` 参数分区；不提供思考推理、内置工具或厂商预设入口，图像、向量、重排序模型不显示无关文本生成字段。
 - `extra_body` 使用紧凑的参数树。参数、Object 键和 Array 元素的可选中文描述由名称框内靠右的图标按钮打开浮层编辑。按钮与输入框同处一个网格单元，右对齐并为文字预留空间。描述按钮在未填、已填、悬停、按下、聚焦和浮层打开时均保持透明背景，使用图标颜色区分状态，并保留键盘焦点环。移除按钮保持中性。复制和粘贴保留类型、嵌套、描述及选择默认值。粘贴到已有配置时确认替换，保存模型后生效。
 - 默认模型必须同时用文字和 Star 图标标识；模型使用专用手柄在同一使用场景内进行可排序拖拽，拖动时使用 7.0.1 节的模型名称浮层，相邻项实时让位，松开后持久化最终顺序。
 - JSON 与候选项编辑区使用代码字体和语义表面色；空状态说明参数按需添加，参数达到上限时明确禁用添加动作。
 - Select、DropdownMenu、ContextMenu 等 Portal 浮层统一使用 `--z-popover`，必须高于 `--z-dialog` 与 `--z-dialog-overlay`；禁止让弹窗内的供应商、模型分类或参数类型菜单落到遮罩层下方。
 
-- MinerU 配置复用设置弹窗、服务图标、ToggleGroup、SecretField 和 Select。 列表和弹窗标题共用本地品牌图标，使用 `--settings-mineru-brand-size` 固定图标的 24px 显示区域，使用 `--settings-mineru-brand-scale` 缩减原图留白，浅色与深色均保留品牌浅色衬底。服务地址和 API Token 沿用服务配置的上置标签，解析质量与超时并排。顶部调用方式使用 `--settings-mineru-mode-track` 和 `--settings-mineru-mode-selected` 映射云文档的中性表面，选中优先于悬停。「测试」使用云文档式中性工具栏按钮和单行状态，进度与回执共用位置，详情按需展开。弹窗滚动区、关闭按钮和底部取消、保存沿用共享样式。
+- MinerU 配置复用设置弹窗、服务图标、ToggleGroup、SecretField 和 Select。 列表和弹窗标题共用本地品牌图标，使用 `--settings-mineru-brand-size` 固定图标的 24px 显示区域，使用 `--settings-mineru-brand-scale` 缩减原图留白，浅色与深色均保留品牌浅色衬底。服务地址和 API Token 沿用服务配置的上置标签，解析质量与超时并排。顶部调用方式使用公共分段样式，选中优先于悬停。「测试」使用云文档式中性工具栏按钮和单行状态，进度与回执共用位置，详情按需展开。弹窗滚动区、关闭按钮和底部取消、保存沿用共享样式。
 - MarkItDown 的「安装并检查」沿用解析引擎编辑区和现有测试回执。使用命令名时优先采用工具箱目录中的安装，完整路径继续指向用户选定的可执行文件。
 - DuckDuckGo 复用联网搜索的启用和默认供应商控件，供应商行显示“无需密钥”，配置弹窗说明使用条件。仅需要 API Key 的搜索供应商显示测试入口和测试状态。
 
@@ -808,7 +844,7 @@ background
 
 - 对话中的选区、图片、代码块语言标题、产物和项目文件支持拖入输入面板，复用第 7 节拖拽预览和放置反馈。选区追加至草稿，文件按原件或快照加入附件，不触发发送。
 - 联网搜索命令在模型右侧依次展示本次搜索引擎和保留来源条数，复用 --ai-chat-composer-selector-height 和 --ai-chat-source-count-width。项目目录中的 PDF 复用文件预览器，隐藏文本编辑操作。
-- 对话输入区的命令和技能固定在文本滚动区外，发送后复用图标、名称和 --ai-chat-highlight 高亮，提示词仅插入正文。附件超过三项显示清空图标。Agent 运行时滚到底部按钮使用 --ai-chat-scroll-surface 白底和浮动三点，减少动态效果时静止。
+- 对话输入区的命令和技能固定在文本滚动区外，发送后复用图标、名称和 `--accent` 配对的中性高亮，提示词仅插入正文。附件超过三项显示清空图标。Agent 运行时滚到底部按钮使用 --ai-chat-scroll-surface 白底和浮动三点，减少动态效果时静止。
 - 有明确来源的数字引用使用可点击的高亮上角标。回复时间左侧以最多四个重叠站点图标和来源总数打开本条回复的侧栏来源标签。来源列表复用会话摘要列表，点击来源打开独立浏览器标签。浏览器标签与地址栏按实际导航显示站点图标，图标缺失时显示地球。空侧栏默认显示「新标签页」，选择内容时填充该页，后续打开的内容以独立标签保留。
 - 回复正文与引用链接复用统一 ContextMenu：HTTP/HTTPS 链接提供“在浏览器打开”“在侧边浏览器打开”；右键选区提供“添加到对话框”“复制”“在侧边聊天框中提问”。菜单打开前保存选区快照，仅处理当前回复内且覆盖右键位置的选区；链接被选中时优先显示选区操作。添加文本保留已有草稿；侧边提问追加到侧边输入框并聚焦，由用户编辑后发送。菜单沿用全局深浅主题与焦点语义，定位在触发它的聊天栏内，侧边浏览器在菜单未遮挡其视口时保持可见。
 
@@ -838,7 +874,7 @@ background
 - 上传不按文件类型拦截，资源预算为单文件 10 MiB、单批 64 MiB / 1,000 个文件和目录、目录深度 32 层、120 秒；串行处理文件，状态转发队列最多 16 项，单批最多 1,001 条进度消息。超限、重名、链接或读取失败明确反馈，已完成项目保留；不合并已有同名目录、不覆盖原文件。远端同步沿用已有请求、流量和修订预算。
 - 面板使用 `--upload-panel-width: 32rem`、`--upload-panel-background`、`--upload-panel-summary-background`、`--upload-panel-foreground` 与 `--upload-panel-muted-foreground`。Light 映射现有 Popover/Muted 表面和文字令牌；Dark 的主体为 `#262626`、汇总条为 `#353535`，System 跟随解析后的主题。成功图标使用 `--success`，操作按钮保留 hover、active、focus-visible 和 disabled；面板层级为 `--z-upload-panel: 70`，低于弹窗。长结果列表虚拟化，减少动态效果时禁用加载图标旋转。
 
-- 云文档与 AI 对话侧栏共用 `--feature-list-width: 18rem` 作为默认宽度；侧栏使用 7.0.1 节的共享分隔条调整宽度，并支持键盘调整。云文档侧栏取消折叠入口与折叠态，保留14rem最小宽度；顶部左侧为“云文档”，右侧依次放仅图标的同步、同步设置按钮，保留title、可访问名称、禁用和同步中动效。主页工具栏不再重复放置这两个入口。侧栏搜索有内容时显示清空图标，尺寸用 `--cloud-search-clear-size`（24px），清空后恢复输入焦点，继续保留13px文字与16px搜索图标。
+- 云文档与 AI 对话侧栏共用 `--feature-list-width: 18rem` 作为默认宽度；侧栏使用 7.0.1 节的共享分隔条调整宽度，并支持键盘调整。云文档侧栏取消折叠入口与折叠态，保留14rem最小宽度；顶部左侧为“云文档”，右侧依次放仅图标的同步、同步设置按钮，保留title、可访问名称、禁用和同步中动效。主页工具栏不再重复放置这两个入口。侧栏搜索有内容时显示清空图标，尺寸用 `--feature-sidebar-search-clear-size`（24px），清空后恢复输入焦点，继续保留13px文字与16px搜索图标。
 - 侧栏依次为搜索、主页、可折叠的置顶文档、可折叠的我的文档库；文档库标题右侧仅放新建和批量管理。文件行保留虚拟化；更多按钮仅在整行 Hover、键盘 Focus 或菜单展开时显示。整行背景覆盖文件夹右侧操作区，选中优先于悬停。
 - 文件夹、表格和画板使用 Lucide 简约图标及 `--decorative-*` 色；文件夹可在右键菜单中选择主题语义色并随文档元数据保存。Markdown 和其他文件类型按文件管理的 `VscodeFileIcon` 扩展名映射显示原色图标。仅显示时隐藏 `.md`、`.univer.json`、`.drawnix`（兼容 `.drwanix`）后缀，文件夹及其他扩展名保持原样，实际文件名不变；拖拽时预览跟随指针，沿用原图标与显示名称，不显示画板和表格的后缀。
 - 侧栏按钮和按钮组之间统一使用 `--space-1`（4px），列表项内部图标、文字之间使用 `--cloud-list-inner-gap`（2px）；无可见子项的文件夹不显示展开箭头，图标和文字仍按有箭头行对齐。目录整行和文档树空白区支持拖放，目录行优先于根目录命中，当前目录与自身/子目录不作为目标，命中反馈覆盖整行。
@@ -872,7 +908,7 @@ background
 - 卡片右上按钮组必须高于文字层，卡片隔离内部层级；按钮提供悬停、按下、焦点和菜单展开状态反馈；已收藏星标使用统一的 `--favorite-action-foreground` 亮黄色（`#f6ba2a`），悬停、按下和聚焦均保持该颜色，仅背景反馈交互状态。收藏使用独立请求状态，只禁用当前卡片的收藏按钮，成功后仅合并该条收藏字段，保留列表顺序、封面缓存版本和其他编辑。
 - 卡片菜单提供置顶/取消置顶、创建副本、编辑与删除。置顶是最多 256 条、版本化的本机 UI 偏好；副本原子复制基本信息、封面与配置，不继承收藏或置顶。
 
-- 知识库沿用 AI 对话的中性色系：配置侧栏表面、悬停与选中态分别复用 `--conversation-list-background`、`--conversation-list-item-hover` 和 `--conversation-list-selected`，文字使用 `--foreground`；不使用浅蓝背景搭配蓝字的侧栏选中态。
+- 知识库配置侧栏沿用云文档分栏规范。表面、悬停与选中分别复用 `--split-pane-sidebar-background`、`--split-pane-item-hover` 和 `--split-pane-item-selected`，文字使用 `--foreground`。已有 `--conversation-list-*` 仅作对应令牌的兼容别名。
 - 列表的全部/收藏过滤也使用中性表面；新建、保存等主要按钮继续使用全局主操作令牌，焦点反馈保留可见焦点环。
 - 点击知识库卡片进入独立的全宽文档管理页面，不显示配置侧栏；文档页提供返回知识库与进入配置的入口。编辑菜单进入单独的配置页面和基本信息；基本信息、模型配置、向量存储、解析引擎和分块设置采用可切换的左侧菜单与独立保存表单，切换时保护未保存修改。管理页的删除知识库按钮只出现在基本信息中。
 - 文档页提供名称搜索、标签/类型/状态/更新日期范围筛选和卡片/表格切换；文件夹上传保留所选文件夹根名与子目录，使用“根目录”面包屑逐层导航。上传确认 Dialog 左侧为文件列表、右侧为标签和按文件类型选择的解析引擎，确认后才上传并排队处理；取消不产生文档记录。文档详情使用右侧 Radix Dialog 抽屉显示基本信息和安全文本预览；批量标签与删除复用全局 Dialog 与语义按钮。
@@ -887,7 +923,7 @@ background
 - 树、表格、编辑器、终端及弹窗滚动区域统一接入7.0节共享滚动条，框架滚动条保留自身拖拽。数据库两棵树的行背景宽度扣除 `--database-tree-scrollbar-width`（8px滑块加2px透明净距），滚动条轨道在行边界之外；不得让整行hover/selected背景延伸到滑块下方。事务模式、开始事务、提交、回滚与重建会话统一置于查询工具栏的“事务”菜单，实时事务状态继续进入全局状态栏。
 
 - 右侧“我的连接”表格对照云文档主页：20px页面间距、52px数据行、13px字体、仅水平分隔线、内容表面表头、固定列宽与末尾更多操作；更多与右键菜单共用动作，选中优先于悬停，保留虚拟化及键盘选择。连接列宽使用 `--database-connections-name-width`（10rem，按最新要求由5rem加宽一倍），备注列宽使用 `--database-connections-note-width`（18rem，原6rem的三倍），表格最小63rem，窄窗横向滚动。工具栏左侧新建连接，右侧依次为可展开的名称/Host/用户名/备注搜索、刷新图标及带数据库图标和名称的连接类型Select；搜索与类型取交集，刷新保留条件，空结果明确显示无匹配。表/数据库删除项位于对应右键菜单最底部。
-- 设计表的水平Tab使用蓝色主色指示线；基本设置纵排；字段高级区压缩为紧凑布局，默认值标签与选择器同行。选中字段、索引或外键后在对应工具栏显示中性减号移除按钮；索引/外键表头不追加输入格式说明，格式说明仍保留在控件标签。设计表输入/Select统一32px。SQL预览复用CopyButton复制完整SQL。
+- 设计表的水平页签使用公共分段样式；基本设置纵排；字段高级区压缩为紧凑布局，默认值标签与选择器同行。选中字段、索引或外键后在对应工具栏显示中性减号移除按钮；索引/外键表头不追加输入格式说明，格式说明仍保留在控件标签。设计表输入/Select统一32px。SQL预览复用CopyButton复制完整SQL。
 - 新建查询复用TextCodeEditor的document外观，不重复显示SQL标题。顶部工具栏左侧为连接、数据库、运行、停止、新建查询，右侧为撤销、重做、SQL美化、搜索、复制；两组按钮统一32px并垂直居中，复制保持中性图标按钮及成功/失败反馈。工作区小于36rem时按组换行，保留选择器可读宽度，编辑操作组继续右对齐。移除关闭会话按钮，会话仍随标签关闭释放。工具栏下方的SQL编辑区与结果区初始各占50%，允许拖动调整。
 - 编辑器仅在存在选区时显示“运行此命令”右键项，执行选中SQL，沿用原有查询通道、事务确认、取消及限额；隐式提交确认重试保留原始选区快照，SQL正文变更后拒绝旧确认。SQL美化使用sql-formatter对应MySQL/PostgreSQL/SQLite方言，按需创建最多1个Worker、输入输出最多1MiB、5秒超时，完成/失败/切换标签/卸载时终止Worker。美化结果仅在当前标签、连接及原文未变时应用，作为一次可撤销的编辑，不覆盖异步等待期间的新输入。
 - 查询、表、设计和命令行标签共享可读宽度 `--database-tab-min-width`（144px）与 `--database-tab-max-width`（224px）。宽度不足时保留可见标签，把其余标签放入右侧“更多”DropdownMenu（`--database-tabs-more-width`，80px），选中溢出项后将其换入可见区域，不关闭或重建会话。

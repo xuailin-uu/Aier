@@ -1,6 +1,9 @@
-import { Bot, Crown, Pencil, Plus, Search, Tags, Trash2, X } from "lucide-react";
+import { Bot, Crown, Pencil, Plus, Tags, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState, type ReactNode } from "react";
+
+import { SearchField } from "../../../components/ui/SearchField";
+import { DialogCloseButton } from "../../../components/ui/DialogCloseButton";
 import {
   ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, TextEntryDialog,
 } from "../../../components/ui";
@@ -33,7 +36,7 @@ function Editor({ title, onClose, onSave, valid, pending, children, onDelete }: 
         }}>
           <div className="dialog-heading">
             <Dialog.Title>{title}</Dialog.Title>
-            <Dialog.Close className="icon-button" aria-label="关闭" type="button" disabled={pending}><X size={16} /></Dialog.Close>
+            <DialogCloseButton aria-label="关闭" disabled={pending} />
           </div>
           {children}
           <div className="dialog-actions">
@@ -166,7 +169,7 @@ function Categories({ data, pending, act, onClose }: TeamControls & { onClose: (
       <Dialog.Content className="dialog-content dialog-content--small team-editor" aria-describedby={undefined}>
         <div className="dialog-heading">
           <Dialog.Title>分类管理</Dialog.Title>
-          <Dialog.Close className="icon-button" aria-label="关闭"><X size={16} /></Dialog.Close>
+          <DialogCloseButton aria-label="关闭" />
         </div>
         {data.categories.map(category => <div key={category} className="team-row">
           <span className="team-grow">{category}</span>
@@ -199,8 +202,12 @@ export function TeamDirectory({ data, models, pending, act, onClose }: MemberCon
       <h2 className="team-grow">智能体团队 <small>{data.members.length}</small></h2>
       <button className="team-link" onClick={() => setCategories(true)}><Tags size={15} />分类管理</button>
       <CategorySelect value={category} onChange={setCategory} categories={data.categories} empty="全部分类" />
-      <label className="search-field"><Search size={15} /><input aria-label="搜索智能体" placeholder="搜索智能体"
-        value={query} onChange={event => setQuery(event.target.value)} /></label>
+      <SearchField
+        aria-label="搜索智能体"
+        placeholder="搜索智能体"
+        value={query}
+        onValueChange={setQuery}
+      />
       <button className="button button--primary" onClick={() => setEdit("new")}><Plus size={15} />新建智能体</button>
       <button className="icon-button" aria-label="关闭团队管理" onClick={onClose}><X size={16} /></button>
     </header>

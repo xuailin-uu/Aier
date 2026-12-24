@@ -1,5 +1,7 @@
-import { CheckCheck, ChevronRight, Circle, CircleCheck, CircleX, ClipboardList, LoaderCircle, Search, X } from "lucide-react";
+import { CheckCheck, ChevronRight, Circle, CircleCheck, CircleX, ClipboardList, LoaderCircle, X } from "lucide-react";
 import { useState } from "react";
+
+import { SearchField } from "../../../components/ui/SearchField";
 import { MessageResponse } from "../../../components/ai-elements";
 import { ToggleGroup, ToggleGroupItem } from "../../../components/ui";
 import { TeamRunContext } from "../TeamRunContext";
@@ -148,9 +150,7 @@ export function TeamTasks({ turns, turn, jobId, onOpen, onClose }: {
     </header>
     <div className="team-task-panes">
       <section className="team-task-list">
-        <label className="search-field"><Search size={14} />
-          <input aria-label="搜索任务" placeholder="搜索任务" value={search} onChange={e => setSearch(e.target.value)} />
-        </label>
+        <SearchField aria-label="搜索任务" placeholder="搜索任务" value={search} onValueChange={setSearch} />
         <nav className="team-scroll" aria-label="历史任务">
           {!filtered.length && <p className="team-empty">没有匹配项</p>}
           {filtered.reverse().map(t => <button key={t.id} onClick={() => onOpen(t.id)} title={t.text} aria-current={t.id === turn.id}>
@@ -159,7 +159,7 @@ export function TeamTasks({ turns, turn, jobId, onOpen, onClose }: {
         </nav>
       </section>
       <div className="team-task-detail">
-        <ToggleGroup type="single" aria-label="任务详情" value={job ? "job:" + job.id : "all"}
+        <ToggleGroup variant="plain" type="single" aria-label="任务详情" value={job ? "job:" + job.id : "all"}
           onValueChange={id => { if (id) onOpen(turn.id, id === "all" ? undefined : id.slice(4)); }}>
           <ToggleGroupItem value="all">任务面板</ToggleGroupItem>
           {turn.jobs.map(j => {

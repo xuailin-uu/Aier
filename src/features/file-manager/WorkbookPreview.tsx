@@ -43,13 +43,13 @@ export function WorkbookPreview({
   const sheet = sheets?.[Number(index)];
   if (sheets === undefined)
     return (
-      <div className="file-preview-placeholder" role="status">
+      <div className="loading-state file-preview-placeholder" role="status">
         正在读取工作表…
       </div>
     );
   if (!sheet || !sheets)
     return (
-      <div className="file-preview-placeholder" role="alert">
+      <div className="empty-panel file-preview-placeholder" role="alert">
         无法读取工作表，请检查文件格式或加密状态
         <button type="button" className="button button--secondary" onClick={() => setAttempt(value => value + 1)}>
           重试预览
@@ -77,7 +77,7 @@ export function WorkbookPreview({
         </>}
       </div>
       <div className="file-office-table file-manager-scroll-surface" key={index}>
-        <Table aria-label={format === "csv" ? "CSV 表格" : sheet.name}>
+        <Table stickyHeader aria-label={format === "csv" ? "CSV 表格" : sheet.name}>
           <TableHeader>
             <TableRow>
               <TableHead />

@@ -278,7 +278,7 @@ export function RedisWorkbench({ connectionId, databases, initialDatabase, onSta
             {result.entries.length > 0 && <ul>{result.entries.map((entry, index) => <li key={`${entry.streamId ?? ""}:${index}`}><small>{entry.streamId ?? (entry.fieldBase64 ? decodeBase64(entry.fieldBase64) : `#${index + 1}`)}{entry.score !== null ? ` · ${entry.score}` : ""}</small><span>{entry.valueBase64 === null ? "" : decodeBase64(entry.valueBase64)}</span></li>)}</ul>}
             {result.nextCursor && <button className="button button--secondary" disabled={executing} onClick={() => { void execute(buildCommand(result.nextCursor!)); }}>读取下一批（游标 {result.nextCursor}）</button>}
           </section>}
-        </> : <div className="redis-workbench__empty"><p>选择一个键查看或编辑，或新建 String。</p><p>只允许 P0 定义的 Redis 命令；不提供自由命令、Lua 或阻塞操作。</p></div>}
+        </> : <div className="empty-panel empty-panel--fill"><p>选择一个键查看或编辑，或新建 String。</p><p>只允许 P0 定义的 Redis 命令；不提供自由命令、Lua 或阻塞操作。</p></div>}
       </section>
     </div>
     <ConfirmDialog open={pendingCommand !== null} title="确认删除 Redis 数据" description={`将对“${pendingCommand ? decodeBase64(pendingCommand.keyBase64) : commandKey}”执行 ${pendingCommand ? actionLabels[pendingCommand.kind] : "删除操作"}。该操作会立即作用于 Redis，无法撤销。`} confirmLabel="删除" confirmVariant="destructive" onOpenChange={(open) => { if (!open) setPendingCommand(null); }} onConfirm={async () => { if (!pendingCommand) return; const command = pendingCommand; setPendingCommand(null); await execute(command); }} />

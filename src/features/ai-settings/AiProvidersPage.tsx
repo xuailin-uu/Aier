@@ -1,3 +1,5 @@
+import { SearchField } from "../../components/ui/SearchField";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { Channel } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -16,10 +18,8 @@ import {
   LoaderCircle,
   Cpu,
   Plus,
-  Search,
   ServerCog,
   Trash2,
-  X,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
@@ -247,7 +247,7 @@ export function AiProvidersPage() {
       ) : providersQuery.isError ? (
         <div className="settings-state settings-state--error">{errorMessage(providersQuery.error)}</div>
       ) : providers.length === 0 ? (
-        <div className="settings-empty">
+        <div className="empty-panel settings-empty">
           <ServerCog size={28} aria-hidden="true" />
           <h3>尚未配置模型供应商</h3>
           <p>添加供应商并完成授权后，即可获取远端模型。</p>
@@ -255,18 +255,15 @@ export function AiProvidersPage() {
       ) : (
         <>
           <div className="settings-filters settings-filters--providers">
-            <label className="search-field">
-              <Search size={15} aria-hidden="true" />
-              <input
-                aria-label="搜索模型供应商"
-                placeholder="搜索供应商名称或 API 根地址"
-                value={search}
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  setCurrentPage(1);
-                }}
-              />
-            </label>
+            <SearchField
+              aria-label="搜索模型供应商"
+              placeholder="搜索供应商名称或 API 根地址"
+              value={search}
+              onValueChange={value => {
+                setSearch(value);
+                setCurrentPage(1);
+              }}
+            />
             <Select
               value={authFilter}
               onValueChange={(value) => {
@@ -667,14 +664,7 @@ function ProviderDialog({
                       : "系统按根地址和所选协议固定拼接模型列表与生成端点。"}
                 </Dialog.Description>
               </div>
-              <Dialog.Close
-                aria-label="关闭"
-                className="settings-dialog-close"
-                title="关闭"
-                disabled={submitting && (!oauth || metadataOnly)}
-              >
-                <X size={16} aria-hidden="true" />
-              </Dialog.Close>
+              <DialogCloseButton aria-label="关闭" title="关闭" disabled={submitting && (!oauth || metadataOnly)} />
             </div>
             <div className="provider-body settings-editor">
               <div className="settings-form-grid provider-fields">

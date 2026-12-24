@@ -52,10 +52,6 @@
   gap: var(--space-1);
   padding-bottom: var(--space-1);
 }
-.network-header-actions .network-icon-button:is(:active, [data-state="open"]) {
-  background: var(--split-pane-item-selected);
-  color: var(--foreground);
-}
 
 .network-section-toolbar p,
 .network-panel__heading p {
@@ -274,7 +270,7 @@
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  color: var(--primary);
+  color: var(--accent-foreground);
   background: var(--accent);
 }
 
@@ -338,11 +334,6 @@
   flex: 0 0 auto;
 }
 
-.network-icon-button.network-ipv6-toggle {
-  width: var(--space-6);
-  height: var(--space-6);
-  flex: 0 0 auto;
-}
 
 .network-panel {
   min-width: 0;
@@ -381,61 +372,6 @@
   gap: var(--space-3);
 }
 
-.network-chart-controls .network-range-toggle {
-  position: relative;
-  isolation: isolate;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: center;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--network-range-track);
-}
-
-.network-range-toggle::before {
-  position: absolute;
-  z-index: -1;
-  top: 2px;
-  bottom: 2px;
-  left: 2px;
-  width: calc((100% - 4px) / 3);
-  border-radius: calc(var(--radius-sm) - 2px);
-  background: var(--network-range-selected);
-  box-shadow: var(--network-range-selected-shadow);
-  transition: transform var(--duration-normal) var(--ease-standard);
-  content: "";
-}
-
-.network-range-toggle[data-range="300"]::before { transform: translateX(100%); }
-.network-range-toggle[data-range="600"]::before { transform: translateX(200%); }
-
-.network-range-toggle .ui-toggle-group__item {
-  height: calc(var(--control-height-sm) - 6px);
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: calc(var(--radius-sm) - 2px);
-  color: var(--muted-foreground);
-  background: transparent;
-  font-size: var(--text-xs);
-  cursor: pointer;
-  transition: color var(--duration-fast) var(--ease-standard);
-}
-
-.network-range-toggle .ui-toggle-group__item:hover:not(:disabled),
-.network-range-toggle .ui-toggle-group__item:active:not(:disabled),
-.network-range-toggle .ui-toggle-group__item[data-state="on"] {
-  color: var(--foreground);
-}
-
-.network-range-toggle .ui-toggle-group__item[data-state="on"] {
-  font-weight: var(--weight-semibold);
-}
-
-.network-range-toggle .ui-toggle-group__item:focus-visible {
-  outline: var(--focus-ring-width) solid var(--ring);
-  outline-offset: var(--focus-ring-inset-offset);
-}
 
 .network-chart-legend span::before {
   display: inline-block;
@@ -923,16 +859,7 @@
   gap: var(--space-2);
 }
 
-.network-proxy-section .network-section-actions > .network-icon-button,
-.network-speed-section .network-section-actions > .button,
-.network-speed-section .network-section-actions > .network-icon-button {
-  height: var(--network-speed-toolbar-control-height);
-}
-
-.network-proxy-section .network-section-actions > .network-icon-button,
-.network-speed-section .network-section-actions > .network-icon-button {
-  width: var(--network-speed-toolbar-control-height);
-}
+.network-speed-section .network-section-actions > .button { height: var(--network-speed-toolbar-control-height); }
 
 .network-speed-section .network-speed-list {
   display: grid;
@@ -1048,27 +975,6 @@
 .network-speed-section .network-speed-result.is-good { color: var(--network-speed-good-foreground); }
 .network-speed-section .network-speed-result.is-slow { color: var(--network-speed-slow-foreground); }
 .network-speed-section .network-speed-result.is-unavailable { color: var(--muted-foreground); }
-
-.network-page .network-icon-button:disabled {
-  opacity: var(--control-disabled-opacity);
-  cursor: not-allowed;
-}
-
-.network-speed-section .network-icon-button:hover:not(:disabled),
-.network-speed-section .network-icon-button:active:not(:disabled) {
-  color: var(--foreground);
-  background: var(--muted);
-}
-
-.network-speed-section .network-icon-button.network-icon-button--primary {
-  color: var(--primary-foreground);
-  background: var(--primary);
-}
-
-.network-speed-section .network-icon-button.network-icon-button--primary:is(:hover, :focus-visible, :active):not(:disabled) {
-  color: var(--primary-foreground);
-  background: var(--primary-hover);
-}
 
 .network-speed-tooltip {
   z-index: var(--z-popover);
@@ -1189,29 +1095,6 @@
   background: var(--muted);
 }
 
-.network-icon-button {
-  display: grid;
-  width: var(--control-height-sm);
-  height: var(--control-height-sm);
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--muted-foreground);
-  background: transparent;
-  cursor: pointer;
-}
-
-.network-icon-button:hover:not(:disabled),
-.network-icon-button:focus-visible {
-  color: var(--foreground);
-  background: var(--muted);
-}
-
-.network-icon-button.is-destructive {
-  color: var(--destructive);
-}
-
 .network-wifi-row {
   display: grid;
   position: absolute;
@@ -1281,54 +1164,22 @@
   box-shadow: none;
 }
 
-.network-icon-button:focus-visible,
 .network-tabs button:focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-offset);
 }
 
-.network-empty,
-.network-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  color: var(--muted-foreground);
-  text-align: center;
-}
-
 .network-empty {
   min-height: 10rem;
-  flex-direction: column;
   padding: var(--space-8);
-}
-
-.network-empty strong {
-  color: var(--foreground);
-  font-size: var(--text-sm);
-}
-
-.network-empty span {
-  font-size: var(--text-xs);
 }
 
 .network-state {
   min-height: 100%;
-  flex-direction: column;
   padding: var(--space-8);
 }
 
-.network-state h2 {
-  margin: var(--space-1) 0 0;
-  color: var(--foreground);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
-}
-
-.network-state > span {
-  max-width: 36rem;
-  font-size: var(--text-sm);
-}
+.network-state > span { max-width: 36rem; }
 
 @media (max-width: 75rem) {
   .network-metrics {
@@ -1378,9 +1229,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .network-speed-section .is-spinning { animation: none; }
   .network-adapter-live-dot::after { animation: none; display: none; }
-  .network-range-toggle::before,
   .network-speed-dot { transition: none; }
   .network-speed-history .network-speed-dot:hover,
   .network-speed-history .network-speed-dot:focus-visible { transform: none; }

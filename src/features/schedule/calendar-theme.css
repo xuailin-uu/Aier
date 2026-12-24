@@ -12,18 +12,19 @@
       .schedule-select,
       .ant-picker-dropdown button,
       .ant-input-number button,
+      .ui-segments > button,
       .ui-toggle-group__item
     )
   ) {
   border-radius: 6px;
 }
-.planner-scope button:enabled:active {
+.planner-scope button:enabled:active:where(:not(.ui-segments > button)) {
   filter: brightness(0.91);
 }
 .planner-scope button:disabled {
   pointer-events: none;
 }
-.planner-scope button:focus-visible,
+.planner-scope button:where(:not(.ui-segments > button)):focus-visible,
 .planner-scope input:where(:not(.ant-picker input, .ant-input-number input)):focus-visible {
   outline: 2px solid var(--link);
   outline-offset: -2px;
@@ -52,7 +53,7 @@
   box-shadow: none;
   border-color: var(--border);
 }
-.planner-scope .search:focus-within {
+.planner-scope .search:has(input:focus) {
   border-color: var(--link);
 }
 .planner-scope .search input:not([type='checkbox']) {
@@ -353,31 +354,6 @@
   white-space: nowrap;
   overflow: hidden;
 }
-.planner-scope :is(.switcher, .tabs) {
-  background: var(--side);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 2px;
-  gap: 2px;
-}
-.planner-scope :is(.switcher, .tabs) button {
-  height: 28px;
-  padding-inline: 15px;
-  border-radius: 5px;
-  font-size: 13px;
-}
-.planner-scope .tabs button {
-  padding-inline: 2px;
-  font-size: 12px;
-}
-.planner-scope .tabs button[aria-selected='true'],
-.planner-scope .switcher button[aria-pressed='true'] {
-  color: var(--ink);
-  background: var(--paper);
-  box-shadow:
-    0 1px 3px var(--shade),
-    inset 0 0 0 1px var(--line);
-}
 .planner-scope .topLeft .railToggle {
   display: none;
 }
@@ -660,9 +636,6 @@
     font-size: 16px;
     margin-right: 0;
   }
-  .planner-scope .switcher button {
-    padding-inline: 10px;
-  }
   .planner-scope .topRight .filterTag {
     max-width: 76px;
   }
@@ -679,9 +652,6 @@
     grid-column: 1/-1;
     grid-row: 2;
     justify-self: center;
-  }
-  .planner-scope .switcher button {
-    padding-inline: 16px;
   }
   .planner-scope .topbar .topRight {
     grid-column: 2;
@@ -715,10 +685,6 @@
   }
   .planner-scope .topbar .switcher {
     width: 100%;
-  }
-  .planner-scope .switcher button {
-    flex: 1;
-    padding-inline: 8px;
   }
   .planner-scope .month {
     grid-template-rows: 32px repeat(6, minmax(100px, 1fr));

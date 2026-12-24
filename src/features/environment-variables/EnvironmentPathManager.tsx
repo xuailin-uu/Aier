@@ -1,12 +1,13 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DragEndEvent } from "@dnd-kit/core";
-import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
+import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, GripVertical, ListMinus, LoaderCircle, Plus, Save, Search, X } from "lucide-react";
+import { FolderOpen, ListMinus, LoaderCircle, Plus, Save } from "lucide-react";
 import { toast } from "sonner";
 import { CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, showSaveSuccessToast } from "../../components/ui";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
@@ -95,28 +96,33 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
   const available = drafts.filter(draft => draft.source.state === "available" && draft.source.editable && draft.original?.editable !== false && draft.entries.length < 512 && (scope === "all" || scope === draft.source.scope));
   return <>
     <div className="environment-variables-toolbar"><div className="environment-toolbar-filter-row">
-      <label className="search-field environment-search"><Search size={16} aria-hidden="true" /><span className="sr-only">搜索 PATH 目录</span><input ref={searchInput} type="search" value={search} placeholder="搜索目录" onChange={event => setSearch(event.target.value)} />
-        {search && <button type="button" className="icon-button environment-search-clear" aria-label="清除搜索" title="清除搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} aria-hidden="true" /></button>}
-      </label>
+      <SearchField
+        className="environment-search"
+        aria-label="搜索 PATH 目录" inputRef={searchInput} type="search"
+        value={search}
+        placeholder="搜索目录"
+        onValueChange={setSearch}
+        clearLabel="清除搜索"
+      />
       <Select value={scope} onValueChange={value => { if (value === "all" || value === "windowsUser" || value === "windowsSystem") { setScope(value); setEditing(null); } }}><SelectTrigger className="environment-scope-select" aria-label="PATH 来源"><SelectValue /></SelectTrigger><SelectContent className="environment-scroll-surface"><SelectItem value="all">全部</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent></Select>
       <div className="environment-toolbar-actions">
-        <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button environment-toolbar-icon" title="新增 PATH 目录" aria-label="新增 PATH 目录" disabled={busy || !available.length}><Plus size={16} aria-hidden="true" /></button></DropdownMenuTrigger><DropdownMenuContent className="environment-scroll-surface" align="end">{available.map(draft => <DropdownMenuItem key={pathSourceKey(draft.source)} onSelect={() => add(draft)}>新增到{draft.source.scope === "windowsUser" ? "用户 PATH" : "系统 PATH"}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>
-        <button type="button" className="icon-button environment-toolbar-icon" title="保存 PATH" aria-label="保存 PATH" disabled={busy || !dirty} onClick={save}>{busy ? <LoaderCircle size={16} className="is-spinning" aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}</button>
+        <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button" title="新增 PATH 目录" aria-label="新增 PATH 目录" disabled={busy || !available.length}><Plus size={16} aria-hidden="true" /></button></DropdownMenuTrigger><DropdownMenuContent className="environment-scroll-surface" align="end">{available.map(draft => <DropdownMenuItem key={pathSourceKey(draft.source)} onSelect={() => add(draft)}>新增到{draft.source.scope === "windowsUser" ? "用户 PATH" : "系统 PATH"}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>
+        <button type="button" className="icon-button" title="保存 PATH" aria-label="保存 PATH" disabled={busy || !dirty} onClick={save}>{busy ? <LoaderCircle size={16} className="is-spinning" aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}</button>
       </div>
     </div></div>
     {(snapshot.truncated || snapshot.sources.some(source => source.state === "unavailable")) && <div className="environment-source-notices" role="status">{snapshot.sources.filter(source => source.state === "unavailable").map(source => <span key={pathSourceKey(source)}>{source.label}：{source.message ?? "不可用"}</span>)}{snapshot.truncated && <span>变量数量超过安全上限，当前结果已截断</span>}</div>}
     {error && <p className="environment-path-error" role="alert">{error}</p>}
     <DragDropContext onDragEnd={reorder} accessibility={{ screenReaderInstructions: { draggable: "按空格开始排序，使用上下方向键移动，再按空格确认，Escape 取消。仅可调整同一来源内的顺序。" } }}>
-      <div className="environment-table-region" ref={scroll}>
-        <Table className="environment-table environment-path-table" aria-label="PATH 目录" aria-rowcount={rows.length + 1}>
+      <div className="ui-list-scroll environment-table-region" ref={scroll}>
+        <Table variant="list" className="environment-table environment-path-table" aria-label="PATH 目录" aria-rowcount={rows.length + 1}>
           <colgroup><col className="environment-path-handle-column" /><col className="environment-table__index-column" /><col /><col className="environment-table__source-column" /><col className="environment-path-actions-column" /></colgroup>
           <TableHeader><TableRow><TableHead aria-label="拖动排序" /><TableHead>序号</TableHead><TableHead>目录</TableHead><TableHead>来源</TableHead><TableHead>操作</TableHead></TableRow></TableHeader>
           <TableBody><SortableContext items={rows.map(row => row.entry.id)} strategy={verticalListSortingStrategy}>
             {items.map((item, position) => { const row = rows[item.index]!; const gap = item.start - (items[position - 1]?.end ?? 0); return <Fragment key={item.key}>
-              {virtualized && gap > 0 && <tr className="environment-table__spacer" aria-hidden="true"><td colSpan={5} style={{ height: gap }} /></tr>}
+              {virtualized && gap > 0 && <tr aria-hidden="true"><td colSpan={5} style={{ height: gap }} /></tr>}
               <PathTableRow {...row} rowIndex={item.index + 2} busy={busy} editing={editing === row.entry.id} onEdit={() => setEditing(row.entry.id)} onFinish={() => setEditing(null)} onChange={value => update(pathSourceKey(row.draft.source), entries => entries.map(entry => entry.id === row.entry.id ? { ...entry, value } : entry))} onRemove={() => { update(pathSourceKey(row.draft.source), entries => entries.filter(entry => entry.id !== row.entry.id)); setEditing(null); }} onOpenDirectory={onOpenDirectory} />
             </Fragment>; })}
-            {virtualized && items.length > 0 && virtual.getTotalSize() > items[items.length - 1]!.end && <tr className="environment-table__spacer" aria-hidden="true"><td colSpan={5} style={{ height: virtual.getTotalSize() - items[items.length - 1]!.end }} /></tr>}
+            {virtualized && items.length > 0 && virtual.getTotalSize() > items[items.length - 1]!.end && <tr aria-hidden="true"><td colSpan={5} style={{ height: virtual.getTotalSize() - items[items.length - 1]!.end }} /></tr>}
           </SortableContext></TableBody>
         </Table>
         {!rows.length && <div className="environment-table-empty">{query ? "没有匹配的目录，可清除搜索或切换来源" : "当前来源没有 PATH 目录，可点击右上角新增"}</div>}
@@ -142,16 +148,16 @@ function PathTableRow({ draft, entry, index, rowIndex, busy, editing, onEdit, on
   const initialEdit = useRef(entry.value);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { if (editing) { initialEdit.current = entry.value; input.current?.scrollIntoView({ block: "nearest" }); input.current?.focus(); input.current?.select(); } }, [editing]);
-  return <TableRow ref={setNodeRef} style={style} data-drag-source={dragSource} aria-rowindex={rowIndex} data-state={editing ? "selected" : undefined} tabIndex={disabled ? undefined : 0}
+  return <TableRow className="drag-owner" ref={setNodeRef} style={style} data-drag-source={dragSource} aria-rowindex={rowIndex} data-state={editing ? "selected" : undefined} tabIndex={disabled ? undefined : 0}
     onDoubleClick={event => { if (!disabled && !(event.target as HTMLElement).closest("button, input")) onEdit(); }}
     onKeyDown={event => { if (event.key === "Enter" && event.target === event.currentTarget && !disabled) { event.preventDefault(); onEdit(); } }}>
-    <TableCell><button type="button" className="icon-button environment-drag-handle" ref={setActivatorNodeRef} title="拖动调整顺序；键盘按空格后使用方向键" aria-label={`调整目录 ${index + 1} 的顺序`} disabled={disabled || editing} {...attributes} {...listeners}><GripVertical size={16} aria-hidden="true" /></button></TableCell>
+    <TableCell><DragHandle ref={setActivatorNodeRef} title="拖动调整顺序；键盘按空格后使用方向键" aria-label={`调整目录 ${index + 1} 的顺序`} disabled={disabled || editing} {...attributes} {...listeners} /></TableCell>
     <TableCell className="environment-table__index">{index + 1}</TableCell>
     <TableCell>{editing ? <input ref={input} className="environment-path-input" aria-label={`编辑目录 ${index + 1}`} value={entry.value} disabled={disabled} spellCheck={false} onChange={event => onChange(event.target.value)} onBlur={onFinish} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); onFinish(); } if (event.key === "Escape") { event.preventDefault(); onChange(initialEdit.current); onFinish(); } }} /> : <code title={entry.value}>{entry.value || "（空目录，请双击编辑）"}</code>}</TableCell>
     <TableCell><span className="badge environment-source-tag" data-scope={draft.source.scope}>{draft.source.scope === "windowsUser" ? "用户变量" : "系统变量"}</span></TableCell>
     <TableCell><div className="environment-row-actions">
       <button type="button" className="icon-button environment-row-action" title={canOpen ? "打开目录" : "仅支持打开有效的绝对路径"} aria-label={`打开目录 ${index + 1}`} disabled={busy || !canOpen} onClick={() => { if (directory) void onOpenDirectory({ scope: draft.source.scope, distribution: draft.source.distribution, name: draft.original?.name ?? "Path" }, directory); }}><FolderOpen size={16} aria-hidden="true" /></button>
-      <CopyButton animated={false} className="environment-row-action environment-copy-icon" text={entry.value} title="复制目录" aria-label={`复制目录 ${index + 1}`} disabled={busy || !entry.value || draft.original?.redacted} />
+      <CopyButton animated={false} iconOnly className="environment-row-action" text={entry.value} title="复制目录" aria-label={`复制目录 ${index + 1}`} disabled={busy || !entry.value || draft.original?.redacted} />
       <button type="button" className="icon-button environment-row-action" title="从 PATH 移除" aria-label={`从 PATH 移除目录 ${index + 1}`} disabled={disabled} onClick={onRemove}><ListMinus size={16} aria-hidden="true" /></button>
     </div></TableCell>
   </TableRow>;

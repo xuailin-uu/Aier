@@ -9,6 +9,7 @@ const sortEntrypoints = [
   "../../features/environment-variables/EnvironmentPathManager.tsx",
   "../../features/database/TableDesignDialog.tsx",
   "../../features/prompts/PromptLibraryPage.tsx",
+  "../../features/overview/OverviewPage.tsx",
 ];
 
 const moveEntrypoints = [

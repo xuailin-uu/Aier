@@ -1,6 +1,7 @@
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { CopyButton } from "../../components/ui";
 import {
   formatDateTime,
@@ -43,9 +44,7 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
                 {active ? `${active.modelName} · ${formatDateTime(active.createdAt)}` : "请求诊断元数据与响应体"}
               </Dialog.Description>
             </div>
-            <Dialog.Close className="usage-icon-close" aria-label="关闭调用详情">
-              <X size={16} aria-hidden="true" />
-            </Dialog.Close>
+            <DialogCloseButton aria-label="关闭调用详情" />
           </header>
 
           {active && (

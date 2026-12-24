@@ -12,6 +12,7 @@ import {
   Wrench,
 } from "lucide-react";
 
+import { KpiCard } from "../../components/ui/KpiCard";
 import {
   ElementButton as Button,
   Select,
@@ -268,32 +269,5 @@ function UsageSummary({ data }: { data: AiUsageAnalyticsResponse }) {
         </article>
       </div>
     </>
-  );
-}
-
-function KpiCard({
-  tone,
-  icon,
-  label,
-  value,
-  meta,
-}: {
-  tone: "blue" | "green" | "purple" | "cyan" | "amber" | "rose";
-  icon: React.ReactNode;
-  label: string;
-  value: string;
-  meta: string;
-}) {
-  return (
-    <article className="usage-kpi-card">
-      <div className="usage-kpi-card__icon" data-tone={tone} aria-hidden="true">
-        {icon}
-      </div>
-      <div className="usage-kpi-card__body">
-        <span className="usage-kpi-card__label">{label}</span>
-        <strong className="usage-kpi-card__value">{value}</strong>
-        <span className="usage-kpi-card__meta">{meta}</span>
-      </div>
-    </article>
   );
 }

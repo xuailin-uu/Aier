@@ -198,13 +198,13 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
           ? <WorkbookPreview format="csv" content={revisionRef.current ? contentRef.current : textQuery.data.content} />
           : <FileMarkupPreview name={entry.name} content={revisionRef.current ? contentRef.current : textQuery.data.content} />)}
         {textQuery.isPending && (
-          <div className="file-preview-placeholder" role="status">
+          <div className="loading-state file-preview-placeholder" role="status">
             <LoaderCircle className="is-spinning" size={24} />
             <span>正在打开编辑器…</span>
           </div>
         )}
         {textQuery.isError && (
-          <div className="file-preview-placeholder file-preview-placeholder--error" role="alert">
+          <div className="empty-panel file-preview-placeholder file-preview-placeholder--error" role="alert">
             <strong>无法读取文本</strong>
             <span>{fileErrorMessage(textQuery.error)}</span>
             <button className="button button--secondary" type="button" disabled={textQuery.isFetching} onClick={() => void textQuery.refetch()}>重新读取</button>

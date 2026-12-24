@@ -1,9 +1,10 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, RadioGroup } from "radix-ui";
-import { FilePlus2, FolderOpen, LoaderCircle, Zap, X } from "lucide-react";
+import { FilePlus2, FolderOpen, LoaderCircle, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import { SecretField, ConfirmDialog, Table, TableHeader, TableBody, TableRow, TableHead, TableCell, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, showSaveSuccessToast } from "../../components/ui";
@@ -190,7 +191,7 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
           }}>
             <div className="dialog-heading">
               <Dialog.Title>{connection ? "编辑连接" : "新建连接"}</Dialog.Title>
-              <Dialog.Close className="icon-button" aria-label="关闭连接配置" disabled={pending !== null}><X size={16} /></Dialog.Close>
+              <DialogCloseButton aria-label="关闭连接配置" disabled={pending !== null} />
             </div>
             <Tabs.Root value={section} onValueChange={setSection} className="database-connection-dialog__tabs">
               <Tabs.List className="database-table-designer__navigation" aria-label="连接配置分类"><Tabs.Trigger value="general">常规</Tabs.Trigger><Tabs.Trigger value="advanced">高级</Tabs.Trigger><Tabs.Trigger value="databases">自定义数据库</Tabs.Trigger></Tabs.List>
@@ -284,7 +285,7 @@ export function ConnectionDialog({ connection, onClose, onSaved }: Props) {
               </fieldset></Tabs.Content>
               <Tabs.Content value="databases" forceMount hidden={section !== "databases"}>
                 {config.engine === "sqlite" ? <p className="database-muted">SQLite 使用所选数据库文件。</p> : <div ref={databaseScroll} className="database-connection-dialog__database-table" aria-busy={databasesLoading || pending === "test"}>
-                  <Table><TableHeader><TableRow><TableHead className="database-connection-dialog__check"><input type="checkbox" aria-label="选择全部数据库" checked={databases.length > 0 && databases.every((name) => !(config.databaseFilterEnabled ?? config.visibleDatabases.length > 0) || config.visibleDatabases.includes(name))} disabled={pending !== null || !databases.length} ref={(element) => { if (element) { const count = databases.filter((name) => !(config.databaseFilterEnabled ?? config.visibleDatabases.length > 0) || config.visibleDatabases.includes(name)).length; element.indeterminate = count > 0 && count < databases.length; } }} onChange={(event) => setConfig((current) => ({ ...current, databaseFilterEnabled: !event.target.checked, visibleDatabases: [] }))} /></TableHead><TableHead>数据库</TableHead></TableRow></TableHeader><TableBody>{databaseTop > 0 && <TableRow aria-hidden="true"><TableCell colSpan={2} style={{ height: databaseTop, padding: 0 }} /></TableRow>}{databaseRows.map(({ index }) => {
+                  <Table stickyHeader><TableHeader><TableRow><TableHead className="database-connection-dialog__check"><input type="checkbox" aria-label="选择全部数据库" checked={databases.length > 0 && databases.every((name) => !(config.databaseFilterEnabled ?? config.visibleDatabases.length > 0) || config.visibleDatabases.includes(name))} disabled={pending !== null || !databases.length} ref={(element) => { if (element) { const count = databases.filter((name) => !(config.databaseFilterEnabled ?? config.visibleDatabases.length > 0) || config.visibleDatabases.includes(name)).length; element.indeterminate = count > 0 && count < databases.length; } }} onChange={(event) => setConfig((current) => ({ ...current, databaseFilterEnabled: !event.target.checked, visibleDatabases: [] }))} /></TableHead><TableHead>数据库</TableHead></TableRow></TableHeader><TableBody>{databaseTop > 0 && <TableRow aria-hidden="true"><TableCell colSpan={2} style={{ height: databaseTop, padding: 0 }} /></TableRow>}{databaseRows.map(({ index }) => {
                     const name = databases[index]; if (name === undefined) return null;
                     const filterEnabled = config.databaseFilterEnabled ?? config.visibleDatabases.length > 0;
                     return <TableRow key={name}><TableCell className="database-connection-dialog__check"><input type="checkbox" aria-label={`显示数据库 ${name}`} checked={!filterEnabled || config.visibleDatabases.includes(name)} disabled={pending !== null} onChange={(event) => setConfig((current) => { const selected = (current.databaseFilterEnabled ?? current.visibleDatabases.length > 0) ? current.visibleDatabases : databases; return { ...current, databaseFilterEnabled: true, visibleDatabases: event.target.checked ? [...new Set([...selected, name])] : selected.filter((item) => item !== name) }; })} /></TableCell><TableCell>{config.engine === "redis" ? `逻辑库 ${name}` : name}</TableCell></TableRow>;

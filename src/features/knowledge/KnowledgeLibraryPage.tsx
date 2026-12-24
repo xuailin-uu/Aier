@@ -1,3 +1,5 @@
+import { SearchField } from "../../components/ui/SearchField";
+import { PageControls } from "../../components/ui/PageControls";
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import ConfigProvider from "antd/es/config-provider";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -5,7 +7,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { notificationKnowledgeBaseParam } from "../../lib/task-completion-navigation";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import {  BookOpen, ChevronLeft, ChevronRight, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
+import {  BookOpen, ChevronLeft, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, SlidersHorizontal, Star, Trash2 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 
@@ -140,7 +142,7 @@ export function KnowledgeLibraryPage() {
       {selected && managementPage === "documents" ? <KnowledgeDocumentsPage key={selected.id} base={selected} onBack={() => setSelectedId(null)} onConfigure={() => { setSection("general"); setManagementPage("configuration"); }} /> : selected ? (
         <div className="knowledge-detail">
           <aside className="knowledge-navigation" aria-label="知识库配置">
-            <button type="button" className="knowledge-icon-button knowledge-back" title="返回知识库" aria-label="返回知识库" disabled={pending} onClick={back}><ChevronLeft size={18} aria-hidden="true" /></button>
+            <button type="button" className="icon-button knowledge-back" title="返回知识库" aria-label="返回知识库" disabled={pending} onClick={back}><ChevronLeft size={18} aria-hidden="true" /></button>
             <strong className="knowledge-navigation-title" title={selected.name}>{selected.name}</strong>
             <div className="knowledge-navigation-group">
               <span>基础</span>
@@ -175,14 +177,20 @@ export function KnowledgeLibraryPage() {
           </aside>
           <div className="knowledge-library-content">
           <header className="knowledge-toolbar">
-            <label className="search-field knowledge-search"><Search size={16} aria-hidden="true" /><input aria-label="搜索知识库" placeholder="搜索知识库名称或描述" maxLength={200} value={search} onChange={(event) => { setSearch(event.target.value); setPage(0); }} /></label>
+            <SearchField
+              className="knowledge-search"
+              aria-label="搜索知识库"
+              placeholder="搜索知识库名称或描述" maxLength={200}
+              value={search}
+              onValueChange={value => { setSearch(value); setPage(0); }}
+            />
             <Button className="settings-action settings-action--primary" disabled={pending || query.isPending || query.isError || bases.length >= 256} onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />新建知识库</Button>
           </header>
           <div className="knowledge-list" aria-busy={query.isPending}><ConfigProvider theme={knowledgeSkeletonTheme}><AnimatePresence mode="wait">
             {query.isPending ? <motion.div key="loading" initial={false} exit={{ opacity: 0 }} transition={{ duration: 0 }}><KnowledgeCardSkeletons /></motion.div> : query.isError ? (
-              <motion.div key="error" className="knowledge-empty" role="alert" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></motion.div>
+              <motion.div key="error" className="empty-panel knowledge-empty" role="alert" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></motion.div>
             ) : visible.length === 0 ? (
-              <motion.div key="empty" className="knowledge-empty" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></motion.div>
+              <motion.div key="empty" className="empty-panel knowledge-empty" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></motion.div>
             ) : (
               <motion.div key={`cards:${safePage}`} className="knowledge-grid" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}>
                 {visible.map((base) => (
@@ -191,9 +199,9 @@ export function KnowledgeLibraryPage() {
                       <KnowledgeCover base={base} background><span className="knowledge-card-copy"><h3 title={base.name}>{base.name}</h3><p>{base.description || "暂无简介"}</p></span></KnowledgeCover>
                     </button>
                     <div className="knowledge-card-actions">
-                      {pinnedIds.includes(base.id) && <button type="button" className="knowledge-icon-button knowledge-pin" title="取消置顶" aria-label={`取消置顶：${base.name}`} disabled={pending} onClick={() => setPinnedIds(pinnedIds.filter((id) => id !== base.id))}><Pin size={14} aria-hidden="true" /></button>}
-                      <button type="button" className="knowledge-icon-button" disabled={pending || favoritePendingIds.includes(base.id)} aria-busy={favoritePendingIds.includes(base.id)} aria-label={base.favorite ? `取消收藏：${base.name}` : `收藏：${base.name}`} aria-pressed={base.favorite} onClick={() => favoriteMutation.mutate({ id: base.id, favorite: !base.favorite })}><Star size={16} fill={base.favorite ? "currentColor" : "none"} aria-hidden="true" /></button>
-                      <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="knowledge-icon-button" disabled={pending} aria-label={`更多操作：${base.name}`}><MoreHorizontal size={17} aria-hidden="true" /></button></DropdownMenuTrigger>
+                      {pinnedIds.includes(base.id) && <button type="button" className="icon-button knowledge-pin" title="取消置顶" aria-label={`取消置顶：${base.name}`} disabled={pending} onClick={() => setPinnedIds(pinnedIds.filter((id) => id !== base.id))}><Pin size={14} aria-hidden="true" /></button>}
+                      <button type="button" className="icon-button" disabled={pending || favoritePendingIds.includes(base.id)} aria-busy={favoritePendingIds.includes(base.id)} aria-label={base.favorite ? `取消收藏：${base.name}` : `收藏：${base.name}`} aria-pressed={base.favorite} onClick={() => favoriteMutation.mutate({ id: base.id, favorite: !base.favorite })}><Star size={16} fill={base.favorite ? "currentColor" : "none"} aria-hidden="true" /></button>
+                      <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button" disabled={pending} aria-label={`更多操作：${base.name}`}><MoreHorizontal size={17} aria-hidden="true" /></button></DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem disabled={pending} onSelect={() => setPinnedIds(pinnedIds.includes(base.id) ? pinnedIds.filter((id) => id !== base.id) : [...pinnedIds.filter((id) => bases.some((item) => item.id === id)), base.id])}>{pinnedIds.includes(base.id) ? <PinOff size={15} aria-hidden="true" /> : <Pin size={15} aria-hidden="true" />}{pinnedIds.includes(base.id) ? "取消置顶" : "置顶"}</DropdownMenuItem>
                           <DropdownMenuItem disabled={pending || bases.length >= 256} onSelect={() => void run({ kind: "duplicate", id: base.id, copyId: crypto.randomUUID() })}><Copy size={15} aria-hidden="true" />创建副本</DropdownMenuItem>
@@ -208,7 +216,12 @@ export function KnowledgeLibraryPage() {
               </motion.div>
             )}
           </AnimatePresence></ConfigProvider></div>
-          {!query.isPending && !query.isError && <nav className="knowledge-pagination" aria-label="知识库分页"><span>{filtered.length} 个知识库 · {safePage + 1} / {pages}</span><Button className="settings-action" aria-label="上一页" disabled={safePage === 0} onClick={() => setPage(safePage - 1)}><ChevronLeft size={15} aria-hidden="true" /></Button><Button className="settings-action" aria-label="下一页" disabled={safePage + 1 >= pages} onClick={() => setPage(safePage + 1)}><ChevronRight size={15} aria-hidden="true" /></Button></nav>}
+          {!query.isPending && !query.isError && <nav className="knowledge-pagination" aria-label="知识库分页"><span>{filtered.length} 个知识库 · {safePage + 1} / {pages}</span>
+            <PageControls
+              previous={{ disabled: safePage === 0, onClick: () => setPage(safePage - 1) }}
+              next={{ disabled: safePage + 1 >= pages, onClick: () => setPage(safePage + 1) }}
+            />
+          </nav>}
           </div>
         </div>
       )}

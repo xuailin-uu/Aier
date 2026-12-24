@@ -59,7 +59,7 @@
 .terminal-tools-panel .field-label input { min-width: 0; font-family: var(--font-mono); }
 .terminal-broadcast-list label { padding-inline: var(--space-2); border-radius: var(--radius-sm); }
 .terminal-broadcast-list label:has(input:checked) { background: var(--split-pane-item-selected); }
-.terminal-broadcast-list label:focus-within, .terminal-tools .icon-button:focus-visible,
+.terminal-broadcast-list input:focus-visible, .terminal-tools .icon-button:focus-visible,
 .terminal-pane-heading > button:focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-inset-offset);
@@ -91,27 +91,5 @@
   min-height: 0;
   overflow: auto;
   overflow-wrap: anywhere;
-}
-.terminal-transfer .ui-toggle-group {
-  padding: var(--space-1);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--muted);
-}
-.terminal-transfer .ui-toggle-group__item {
-  flex: 1;
-  height: var(--control-height-sm);
-  border-radius: var(--radius-sm);
-  color: var(--muted-foreground);
-}
-.terminal-transfer .ui-toggle-group__item:enabled:hover { color: var(--foreground); }
-.terminal-transfer .ui-toggle-group__item:enabled:active { background: var(--border); }
-.terminal-transfer .ui-toggle-group__item[data-state="on"] {
-  color: var(--foreground);
-  background: var(--popover);
-  font-weight: 600;
-}
-.terminal-transfer .ui-toggle-group__item:focus-visible {
-  outline: var(--focus-ring-width) solid var(--ring);
 }
 .terminal-transfer :is(.dialog-heading, .dialog-actions) { flex-shrink: 0; }

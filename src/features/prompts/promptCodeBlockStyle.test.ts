@@ -18,7 +18,6 @@ describe("prompt code block styles", () => {
   });
 
   it("keeps code block copy actions lightweight without the blue capsule", () => {
-    expect(appCss).toContain(".prompt-card__copy {");
     expect(appCss).toContain(".milkdown-code-block .tools-button-group > button");
     expect(appCss).toContain(".ai-markdown-code__header > .ant-actions");
     expect(appCss).toMatch(

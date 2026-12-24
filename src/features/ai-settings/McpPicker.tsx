@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, Cloud, Files, Hammer, Laptop, LayoutTemplate, MessageSquareQuote, Search } from "lucide-react";
+import { Check, Cloud, Files, Hammer, Laptop, LayoutTemplate, MessageSquareQuote } from "lucide-react";
 import { Checkbox } from "radix-ui";
 
+import { SearchField } from "../../components/ui/SearchField";
 import {
   ElementButton as Button,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -103,18 +104,19 @@ export function McpPicker({
   return (
     <section className="mcp-picker" aria-label="选择 MCP 服务">
       <header className="mcp-picker__header">
-        <label className="search-field model-pool-search mcp-picker__search">
-          <Search aria-hidden="true" size={15} />
-          <input ref={searchRef} type="search" aria-label="搜索已启用的 MCP 服务"
-            placeholder="搜索已启用的 MCP 服务…" maxLength={256} value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                focusRow(0);
-              }
-            }} />
-        </label>
+        <SearchField
+          className="model-pool-search mcp-picker__search" inputRef={searchRef} type="search"
+          aria-label="搜索已启用的 MCP 服务"
+          placeholder="搜索已启用的 MCP 服务…" maxLength={256}
+          value={query}
+          onValueChange={setQuery}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              focusRow(0);
+            }
+          }}
+        />
         <Select value={category} onValueChange={(value) => {
           if (value === "all" || value === "local" || value === "remote") setCategory(value);
         }}>

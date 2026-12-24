@@ -117,7 +117,7 @@ export function ProcessTable({ fields, widths, onResize, snapshot, trafficRate, 
     <tr aria-hidden="true" className="process-spacer"><td colSpan={fields.length} style={{ height }} /></tr>;
 
   return <div ref={scroll} className="process-scroll">
-    <Table className="process-table" style={{ width: tableWidth, "--process-name-width": `${widthOf("name")}px` } as CSSProperties} aria-label="进程与连接" aria-rowcount={items.length + 1}>
+    <Table stickyHeader className="process-table" style={{ width: tableWidth, "--process-name-width": `${widthOf("name")}px` } as CSSProperties} aria-label="进程与连接" aria-rowcount={items.length + 1}>
       <TableHeader><TableRow>
         {fields.map(key => {
           const label = labels.get(key);

@@ -246,7 +246,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
           </form>
           {configurationPanel}
         </>}
-      </Tabs.Content> : <div className="collection-empty collection-workspace-empty"><FolderTree size={24} aria-hidden="true" /><strong>尚未打开接口</strong><p>在左侧集合的“新建”菜单中创建 HTTP 或 WebSocket 接口</p></div>}
+      </Tabs.Content> : <div className="empty-panel capture-empty"><FolderTree size={24} aria-hidden="true" /><strong>尚未打开接口</strong><p>在左侧集合的“新建”菜单中创建 HTTP 或 WebSocket 接口</p></div>}
     </Tabs.Root>
     {leftSlot && (http.activeCount > 0 || pendingDeletion) && createPortal(<span>{http.activeCount > 0 ? `正在执行 ${http.activeCount} 个请求` : ""}{pendingDeletion ? `${http.activeCount > 0 ? " · " : ""}删除操作待完成` : ""}</span>, leftSlot)}
     {rightSlot && createPortal(<><span>{socket ? `${collectionWsLabels[socket.state]} · 发送 ${socket.sentMessages} · 接收 ${socket.receivedMessages}` : execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>{pendingDeletion && <button type="button" className="bottom-status-bar__toggle collection-cleanup-retry" title="重试删除与资源清理" aria-label="重试集合清理" disabled={busy || !!releasing} onClick={() => void mutate(pendingDeletion.node, pendingDeletion.request.action)}><RotateCcw size={14} /></button>}</>, rightSlot)}

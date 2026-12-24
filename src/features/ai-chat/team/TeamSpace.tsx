@@ -85,7 +85,7 @@ export default function TeamSpace({ view, onView, mount, models, projects, messa
   const { data, act, error, pending } = useTeam(true);
   const [roomId, setRoomId] = useState<string | null>(null);
   const [editor, setEditor] = useState<TeamRoom | "new" | null>(null);
-  if (!data) return <div className="team-loading" role="status">{error ? errorMessage(error) : "正在读取群组…"}</div>;
+  if (!data) return <div className="loading-state team-loading" role="status">{error ? errorMessage(error) : "正在读取群组…"}</div>;
   const controls = { data, act, pending };
   const selected = data.rooms.find(r => r.id === roomId);
   const openRoom = (id: string) => {

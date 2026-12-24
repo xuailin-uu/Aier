@@ -1,7 +1,8 @@
 import { lazy, Suspense } from "react";
-import { X } from "lucide-react";
+
 import { Dialog } from "radix-ui";
 
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import type { PromptEntry } from "../../lib/ipc/bindings";
 import { loadPromptMarkdownModule } from "./prompt-preload";
 
@@ -32,9 +33,7 @@ export function PromptPreviewDialog({
                 {prompt?.category?.name ?? "未分类"} · 只读 Markdown 预览
               </Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭预览">
-              <X size={16} aria-hidden="true" />
-            </Dialog.Close>
+            <DialogCloseButton aria-label="关闭预览" />
           </header>
 
           {prompt && (

@@ -15,7 +15,6 @@ import {
   PanelLeft,
   PanelTop,
   Puzzle,
-  Search,
   ScanText,
   ServerCog,
   Settings2,
@@ -25,6 +24,8 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
+
+import { SearchField } from "../components/ui/SearchField";
 import { locateSetting, matchSettingsPage, type SettingsMatch } from "./settings-search";
 import { beginUiNavigation } from "../lib/ui-performance";
 
@@ -188,24 +189,21 @@ export function SettingsPage() {
             role="search"
             onSubmit={(event) => event.preventDefault()}
           >
-            <label className="search-field settings-navigation__search-field">
-              <Search size={15} aria-hidden="true" />
-              <input
-                aria-label="搜索设置项和说明"
-                autoComplete="off"
-                placeholder="搜索设置"
-                spellCheck={false}
-                type="search"
-                value={menuSearch}
-                onChange={(event) => setMenuSearch(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat) return;
-                  event.preventDefault();
-                  const first = filteredNavigationGroups[0]?.items[0];
-                  if (first && menuSearch.trim()) openSetting(first.match);
-                }}
-              />
-            </label>
+            <SearchField
+              aria-label="搜索设置项和说明"
+              autoComplete="off"
+              placeholder="搜索设置"
+              spellCheck={false}
+              type="search"
+              value={menuSearch}
+              onValueChange={setMenuSearch}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat) return;
+                event.preventDefault();
+                const first = filteredNavigationGroups[0]?.items[0];
+                if (first && menuSearch.trim()) openSetting(first.match);
+              }}
+            />
             <DropdownMenu>
               <DropdownMenuTrigger
                 className="settings-icon"
@@ -297,6 +295,7 @@ export function AppearanceSettingsPage() {
           description={themeOptions.find((option) => option.value === theme)?.description}
         >
           <ToggleGroup
+            variant="plain"
             className="settings-thumbnails"
             type="single"
             value={theme}
@@ -326,6 +325,7 @@ export function AppearanceSettingsPage() {
           description={navigationLayoutOptions.find((option) => option.value === navigationLayout)?.description}
         >
           <ToggleGroup
+            variant="plain"
             className="settings-layout-options"
             type="single"
             value={navigationLayout}

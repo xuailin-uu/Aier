@@ -1,3 +1,4 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { skillDisplayName, stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import {
@@ -448,7 +449,7 @@ function MarketCapabilityCollection<T>({
           ))}
         </div>
       ) : (
-        <div className="mcp-market-detail__capability-empty" role="status">
+        <div className="empty-panel mcp-market-detail__capability-empty" role="status">
           <Inbox size={36} strokeWidth={1.25} aria-hidden="true" />
           <span>{emptyLabel}</span>
         </div>
@@ -1145,6 +1146,7 @@ export function McpMarketPage() {
                     <h3>服务类型</h3>
                     <ToggleGroup
                       type="single"
+                      variant="plain"
                       aria-label="MCP 服务类型"
                       value={serviceType}
                       disabled={controlsDisabled}
@@ -1172,17 +1174,15 @@ export function McpMarketPage() {
                 search();
               }}
             >
-              <label className="search-field model-pool-search">
-                <Search size={15} aria-hidden="true" />
-                <input
-                  aria-label="搜索 MCP 服务"
-                  placeholder="搜索 MCP 服务"
-                  maxLength={256}
-                  value={draft}
-                  disabled={controlsDisabled}
-                  onChange={(event) => setDraft(event.target.value)}
-                />
-              </label>
+              <SearchField
+                className="model-pool-search"
+                aria-label="搜索 MCP 服务"
+                placeholder="搜索 MCP 服务"
+                maxLength={256}
+                value={draft}
+                disabled={controlsDisabled}
+                onValueChange={setDraft}
+              />
               <Button
                 className="settings-action settings-action--primary"
                 size="small"
@@ -1231,7 +1231,7 @@ export function McpMarketPage() {
             </p>}
             {fetching && !error && pageQuery.data === undefined && <MarketCardSkeletons columns={columns} />}
             {error && (
-              <div className="settings-state model-pool-results__empty" role="alert">
+              <div className="settings-state empty-panel" role="alert">
                 <p>{errorMessage(error)}</p>
                 <Button
                   className="settings-action settings-action--quiet"
@@ -1249,7 +1249,7 @@ export function McpMarketPage() {
               </p>
             )}
             {!paused && !fetching && !error && pageQuery.data !== undefined && items.length === 0 && (
-              <div className="settings-state model-pool-results__empty" role="status">
+              <div className="settings-state empty-panel" role="status">
                 <Store size={24} aria-hidden="true" />
                 <h3>当前页未找到服务</h3>
                 <p>

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from "react";
 import { useDroppable, type CollisionDetection, type DragMoveEvent } from "@dnd-kit/core";
+
+import { PageControls } from "../../components/ui/PageControls";
 import { DragDropContext, useDraggableItem } from "../../components/ui/DragDrop";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
 import type { TreeDataNode } from "antd";
-import { ChevronLeft, ChevronRight, Copy, Folder, FolderOpen, FolderPlus, Link, Pencil, Plus, Radio, Send, Settings2, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, Folder, FolderOpen, FolderPlus, Link, Pencil, Plus, Radio, Send, Settings2, Trash2 } from "lucide-react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui";
 import { commands, type CollectionNode, type CollectionNodeKind, type CollectionPlacement } from "../../lib/ipc/bindings";
 import { collectionData, collectionError, collectionKeys, listCollectionPage } from "./api";
@@ -191,6 +193,13 @@ export function CollectionSidebar({ search, active, busy, selected, onOpen, onCr
       {failure && <p role="alert" className="collection-empty">{collectionError(failure)}<button type="button" className="collection-page-action" onClick={() => void (query ? matches.refetch() : roots.refetch())}>重试</button></p>}
     </div>
     {query && matches.hasNextPage && <div className="collection-pagination"><span>分段显示，最多保留 500 项</span><button type="button" className="collection-page-action" disabled={matches.isFetchingNextPage} onClick={() => void matches.fetchNextPage()}>{matches.isFetchingNextPage ? "搜索中…" : "继续搜索"}</button></div>}
-    {!query && roots.data && roots.data.total > 50 && <div className="collection-pagination"><button type="button" className="icon-button" aria-label="集合上一页" disabled={!offsets.root} onClick={() => setOffsets(value => ({ ...value, root: Math.max(0, (value.root ?? 0) - 50) }))}><ChevronLeft size={14} /></button><span>{(offsets.root ?? 0) + 1} / {roots.data.total}</span><button type="button" className="icon-button" aria-label="集合下一页" disabled={roots.data.nextOffset === null} onClick={() => setOffsets(value => ({ ...value, root: roots.data?.nextOffset ?? 0 }))}><ChevronRight size={14} /></button></div>}
+    {!query && roots.data && roots.data.total > 50 && <div className="collection-pagination">
+      <PageControls
+        previous={{ label: "集合上一页", disabled: !offsets.root, onClick: () => setOffsets(value => ({ ...value, root: Math.max(0, (value.root ?? 0) - 50) })) }}
+        next={{ label: "集合下一页", disabled: roots.data.nextOffset === null, onClick: () => setOffsets(value => ({ ...value, root: roots.data?.nextOffset ?? 0 })) }}
+      >
+        <span>{(offsets.root ?? 0) + 1} / {roots.data.total}</span>
+      </PageControls>
+    </div>}
   </div>;
 }

@@ -28,7 +28,7 @@ const DeveloperSettingsPage = lazy(() => traceModuleLoad("/settings/developer", 
 const CloudSyncSettingsPage = lazy(() => import("../features/cloud-documents/settings").then(module => ({ default: module.CloudSyncSettingsPage })));
 
 function SettingsRouteFallback() {
-  return <div className="route-loading">正在加载设置…</div>;
+  return <div className="route-loading loading-state loading-state--fill" role="status">正在加载设置…</div>;
 }
 
 function renderWorkspaceRoute(path: string) {

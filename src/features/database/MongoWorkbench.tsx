@@ -1,7 +1,9 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
+import { PageControls } from "../../components/ui/PageControls";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { LoaderCircle, Filter, Download, Pencil, ChevronLeft, ChevronRight, Eye, FilePlus2, ListPlus, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import { LoaderCircle, Filter, Download, Pencil, Eye, FilePlus2, ListPlus, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog } from "radix-ui";
 
@@ -327,7 +329,7 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content database-scroll-surface database-operation-dialog">
-          <div className="dialog-heading"><Dialog.Title>新建数据库</Dialog.Title><Dialog.Close className="icon-button" aria-label="关闭新建数据库窗口" disabled={pending}><X size={16} /></Dialog.Close></div>
+          <div className="dialog-heading"><Dialog.Title>新建数据库</Dialog.Title><DialogCloseButton aria-label="关闭新建数据库窗口" disabled={pending} /></div>
           <Dialog.Description>MongoDB 通过创建初始集合来建立数据库。</Dialog.Description>
           <form onSubmit={(event) => { void createDatabase(event); }}>
             <fieldset className="database-operation-dialog__fields" disabled={pending}>
@@ -342,7 +344,7 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
     </Dialog.Root>
 
 
-    {loadingCollections && <span className="database-loading-overlay" role="status" aria-label="正在读取集合"><LoaderCircle className="is-spinning" size={18} /></span>}
+    {loadingCollections && <span className="loading-state database-loading-overlay" role="status" aria-label="正在读取集合"><LoaderCircle className="is-spinning" size={18} /></span>}
     {database && collection && <>
       <Tabs.Root value={tab} onValueChange={value => {
         if (value === "documents") setTab("documents");
@@ -362,7 +364,7 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
           <button className="toolbar-button" title="导出当前页" aria-label="导出当前页" disabled={!page} onClick={downloadPage}><Download size={15} /></button>
           <button className="toolbar-button" title="刷新" aria-label="刷新" disabled={pending || loadingPage} onClick={() => { void loadPage(page?.skip ?? 0); }}><RefreshCw size={15} /></button>
         </div>
-        {showFilter && <div className="mongo-workbench__query-mode"><button type="button" aria-pressed={mode === "find"} onClick={() => setMode("find")}>Find</button><button type="button" aria-pressed={mode === "aggregate"} onClick={() => setMode("aggregate")}>Aggregate</button><span className="mongo-workbench__spacer" />
+        {showFilter && <div className="mongo-workbench__query-mode"><div className="ui-segments" role="group" aria-label="查询方式"><button type="button" aria-pressed={mode === "find"} onClick={() => setMode("find")}>Find</button><button type="button" aria-pressed={mode === "aggregate"} onClick={() => setMode("aggregate")}>Aggregate</button></div><span className="mongo-workbench__spacer" />
           <button className="button button--secondary" disabled={pending || loadingPage} onClick={() => { void loadPage(0); }}><RefreshCw size={15} />执行</button>
         </div>}
         {showFilter && (mode === "find" ? <div className="mongo-workbench__query-fields">
@@ -375,7 +377,12 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
           {new Set(documents.flatMap(Object.keys)).size > fields.length && <p className="mongo-workbench__message">字段超过 256 列，选择文档后可预览完整 JSON。</p>}
           {!loadingPage && page?.documentsJson.length === 0 && <p className="mongo-workbench__message">没有匹配的文档。</p>}
         </div>
-        <div className="mongo-workbench__pagebar"><span>{loadingPage ? "正在读取…" : page ? `${page.documentsJson.length} 条 · 第 ${pageNumber} 页${page.hasMore ? " · 有下一页" : ""}` : "尚无结果"}</span><span className="mongo-workbench__spacer" /><button className="button button--secondary" disabled={!page || page.skip === 0 || loadingPage} onClick={() => { void loadPage(Math.max(0, (page?.skip ?? 0) - PAGE_SIZE)); }}><ChevronLeft size={15} />上一页</button><button className="button button--secondary" disabled={!page?.hasMore || loadingPage} onClick={() => { void loadPage((page?.skip ?? 0) + PAGE_SIZE); }}>下一页<ChevronRight size={15} /></button></div>
+        <div className="mongo-workbench__pagebar"><span>{loadingPage ? "正在读取…" : page ? `${page.documentsJson.length} 条 · 第 ${pageNumber} 页${page.hasMore ? " · 有下一页" : ""}` : "尚无结果"}</span><span className="mongo-workbench__spacer" />
+          <PageControls
+            previous={{ disabled: !page || page.skip === 0 || loadingPage, onClick: () => { void loadPage(Math.max(0, (page?.skip ?? 0) - PAGE_SIZE)); } }}
+            next={{ disabled: !page?.hasMore || loadingPage, onClick: () => { void loadPage((page?.skip ?? 0) + PAGE_SIZE); } }}
+          />
+        </div>
         {editor && <section className="mongo-workbench__editor" aria-label={editor.kind === "preview" ? "预览 MongoDB 文档" : editor.kind === "edit" ? "编辑 MongoDB 文档" : "插入 MongoDB 文档"}>
           <div className="mongo-workbench__editor-heading"><strong>{editor.kind === "preview" ? "预览文档 JSON" : editor.kind === "edit" ? "编辑文档" : editor.kind === "insertMany" ? "批量插入文档" : "插入文档"}</strong><span className="mongo-workbench__spacer" /><button type="button" className="button button--secondary" disabled={pending} onClick={() => setEditor(null)}>{editor.kind === "preview" ? "关闭" : "取消"}</button>{editor.kind !== "preview" && <button type="button" className="button button--primary" disabled={pending} onClick={() => { void saveDocument(); }}><Save size={15} />{pending ? "保存中…" : "保存"}</button>}</div>
           <TextCodeEditor readOnly={editor.kind === "preview" || pending} maxLength={1024 * 1024} key={`mongo-editor:${editor.key}`} ariaLabel="MongoDB 文档 JSON" fileName="document.json" initialValue={draft} onChange={setDraft} onSave={() => { void saveDocument(); }} />

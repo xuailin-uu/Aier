@@ -163,7 +163,7 @@ export function TokenTrendChart({
   );
 
   if (data.length === 0) {
-    return <div className="usage-chart-empty">当前时间范围内暂无 Token 趋势数据</div>;
+    return <div className="empty-panel usage-chart-empty">当前时间范围内暂无 Token 趋势数据</div>;
   }
 
   return (
@@ -251,15 +251,14 @@ export function ModelShareChart({
   );
 
   if (data.length === 0) {
-    return <div className="usage-chart-empty">暂无模型调用分布数据</div>;
+    return <div className="empty-panel usage-chart-empty">暂无模型调用分布数据</div>;
   }
 
   return (
     <div className="usage-donut-panel">
-      <div className="usage-donut-panel__switch" role="group" aria-label="模型占比统计口径">
+      <div className="usage-donut-panel__switch ui-segments" role="group" aria-label="模型占比统计口径">
         <button
           type="button"
-          className={`usage-seg-btn${metric === "tokens" ? " is-active" : ""}`}
           aria-pressed={metric === "tokens"}
           onClick={() => setMetric("tokens")}
         >
@@ -267,7 +266,6 @@ export function ModelShareChart({
         </button>
         <button
           type="button"
-          className={`usage-seg-btn${metric === "calls" ? " is-active" : ""}`}
           aria-pressed={metric === "calls"}
           onClick={() => setMetric("calls")}
         >
@@ -277,7 +275,7 @@ export function ModelShareChart({
       <div className={`usage-donut-layout${compact ? " is-compact" : ""}`}>
         <div className="usage-donut-layout__chart">
           {metric === "tokens" && !data.some((item) => item.totalTokens) ? (
-            <div className="usage-chart-empty">暂无 Token 消耗</div>
+            <div className="empty-panel usage-chart-empty">暂无 Token 消耗</div>
           ) : (
             <EChartBox buildOption={buildOption} height={height} ariaLabel="模型使用占比环形图" />
           )}
@@ -369,7 +367,7 @@ export function ProjectShareChart({
   );
 
   if (data.length === 0) {
-    return <div className="usage-chart-empty">暂无项目会话数据</div>;
+    return <div className="empty-panel usage-chart-empty">暂无项目会话数据</div>;
   }
 
   return (
@@ -451,7 +449,7 @@ export function ToolRankingChart({
   );
 
   if (data.length === 0) {
-    return <div className="usage-chart-empty">暂无工具执行记录</div>;
+    return <div className="empty-panel usage-chart-empty">暂无工具执行记录</div>;
   }
 
   return (
@@ -540,7 +538,7 @@ export function LatencyTrendChart({
 
   if (!hasLatency) {
     return (
-      <div className="usage-chart-empty">
+      <div className="empty-panel usage-chart-empty">
         当前时间范围内暂无耗时记录
       </div>
     );

@@ -39,8 +39,8 @@ export function EnvironmentVariablesTable({ rows, busy, searching, onEdit, onDel
   });
   const items = virtualized ? virtual.getVirtualItems() : rows.map((row, index) => ({ index, key: row.rowId, start: index * 48, end: (index + 1) * 48 }));
   const setMenuOpen = (id: string, open: boolean) => setMenuRowId(current => open ? id : current === id ? null : current);
-  return <div className="environment-table-region" ref={scroll}>
-    <Table className="environment-table" aria-label="普通环境变量" aria-rowcount={rows.length + 1}>
+  return <div className="ui-list-scroll environment-table-region" ref={scroll}>
+    <Table variant="list" className="environment-table" aria-label="普通环境变量" aria-rowcount={rows.length + 1}>
       <colgroup><col className="environment-table__index-column" /><col className="environment-table__name-column" /><col /><col className="environment-table__source-column" /><col className="environment-table__actions-column" /></colgroup>
       <TableHeader><TableRow aria-rowindex={1}><TableHead scope="col">序号</TableHead><TableHead scope="col">变量</TableHead><TableHead scope="col">值</TableHead><TableHead scope="col">来源</TableHead><TableHead scope="col">操作</TableHead></TableRow></TableHeader>
       <TableBody>
@@ -50,7 +50,7 @@ export function EnvironmentVariablesTable({ rows, busy, searching, onEdit, onDel
           const gap = item.start - (items[position - 1]?.end ?? 0);
           const menuProps = { directory, busy, editable: row.editable, onOpenDirectory: () => { if (directory) void onOpenDirectory(row, directory); }, onEdit: () => onEdit(row), onDelete: () => onDelete(row) };
           return <Fragment key={item.key}>
-            {virtualized && gap > 0 && <tr className="environment-table__spacer" aria-hidden="true"><td colSpan={5} style={{ height: gap }} /></tr>}
+            {virtualized && gap > 0 && <tr aria-hidden="true"><td colSpan={5} style={{ height: gap }} /></tr>}
             <ContextMenu onOpenChange={open => setMenuOpen(row.rowId, open)}>
               <ContextMenuTrigger asChild>
                 <TableRow aria-rowindex={item.index + 2} data-row-id={row.rowId} data-state={menuRowId === row.rowId ? "selected" : undefined}
@@ -64,7 +64,7 @@ export function EnvironmentVariablesTable({ rows, busy, searching, onEdit, onDel
                   <TableCell><span className="badge environment-source-tag" data-scope={row.scope}>{row.scope === "windowsUser" ? "用户变量" : "系统变量"}</span></TableCell>
                   <TableCell><div className="environment-row-actions">
                     <button className="icon-button environment-row-action" type="button" title="打开目录" aria-label={`打开 ${row.name} 的目录`} disabled={busy || !directory} onClick={() => { if (directory) void onOpenDirectory(row, directory); }}><FolderOpen size={16} aria-hidden="true" /></button>
-                    <CopyButton animated={false} className="environment-row-action environment-copy-icon" text={`${row.name}=${row.value}`} title="复制 变量=值" aria-label={`复制 ${row.name}：变量=值`} disabled={busy || row.redacted} />
+                    <CopyButton animated={false} iconOnly className="environment-row-action" text={`${row.name}=${row.value}`} title="复制 变量=值" aria-label={`复制 ${row.name}：变量=值`} disabled={busy || row.redacted} />
                     <DropdownMenu onOpenChange={open => setMenuOpen(row.rowId, open)}>
                       <DropdownMenuTrigger asChild>
                         <button className="icon-button environment-row-more" type="button" title={`${row.name}：更多操作（也可右键此行）`} aria-label={`${row.name} 的更多操作`} disabled={busy} onFocus={event => onActionFocus(event.currentTarget)}>
@@ -80,7 +80,7 @@ export function EnvironmentVariablesTable({ rows, busy, searching, onEdit, onDel
             </ContextMenu>
           </Fragment>;
         })}
-        {virtualized && items.length > 0 && virtual.getTotalSize() > items[items.length - 1]!.end && <tr className="environment-table__spacer" aria-hidden="true"><td colSpan={5} style={{ height: virtual.getTotalSize() - items[items.length - 1]!.end }} /></tr>}
+        {virtualized && items.length > 0 && virtual.getTotalSize() > items[items.length - 1]!.end && <tr aria-hidden="true"><td colSpan={5} style={{ height: virtual.getTotalSize() - items[items.length - 1]!.end }} /></tr>}
       </TableBody>
     </Table>
     {rows.length === 0 && <div className="environment-table-empty">{searching ? "没有匹配的普通环境变量，可清除搜索或切换范围" : "当前范围没有普通环境变量，可新建变量或打开 Path 管理"}</div>}

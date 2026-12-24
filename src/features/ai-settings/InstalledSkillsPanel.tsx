@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpenText, LoaderCircle, RefreshCw, Search } from "lucide-react";
+import { BookOpenText, LoaderCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
+import { SearchField } from "../../components/ui/SearchField";
 import {
   CopyButton,
   ElementButton as Button,
@@ -46,15 +47,12 @@ export function InstalledSkillsPanel() {
   return (
     <>
       <div className="settings-filters mcp-plugins__filters">
-        <label className="search-field">
-          <Search size={15} aria-hidden="true" />
-          <input
-            aria-label="搜索已安装的技能"
-            placeholder="搜索技能名称、标识或描述"
-            value={search}
-            onChange={(event) => { setSearch(stripUserSkillPrefix(event.target.value)); setPage(1); }}
-          />
-        </label>
+        <SearchField
+          aria-label="搜索已安装的技能"
+          placeholder="搜索技能名称、标识或描述"
+          value={search}
+          onValueChange={value => { setSearch(stripUserSkillPrefix(value)); setPage(1); }}
+        />
         <Select
           value={groupId ?? "local"}
           onValueChange={(value) => { setGroupId(value === "local" ? null : value); setPage(1); }}

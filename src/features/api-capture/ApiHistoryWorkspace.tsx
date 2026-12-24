@@ -1,10 +1,11 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
 import { lazy, Suspense, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
-import { Activity, Globe, X, ChevronDown, ChevronRight, Copy, ExternalLink, ListChecks, Pencil, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Activity, Globe, X, ChevronDown, ChevronRight, Copy, ExternalLink, ListChecks, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { toast } from "sonner";
 import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, TextEntryDialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, showSaveSuccessToast } from "../../components/ui";
@@ -131,8 +132,8 @@ export function ApiHistoryWorkspace({ kind, sidebarSlot, active, onKindChange }:
         onSelect={tab => selectTab(tab.key)} />
       </div>
       {selected ? <Tabs.Content className="api-history-content" value={selected.key} key={selected.key} aria-label={selected.kind === "debug" ? "调试历史工作区" : "接口历史工作区"}>
-        {active && (selected.kind === "debug" ? <CaptureSessionDetail id={selected.value.id} /> : <Suspense fallback={<div className="capture-empty">正在加载历史接口…</div>}><CollectionHistoryDetail collectionId={selected.value.collectionId} id={selected.value.entry.id} /></Suspense>)}
-      </Tabs.Content> : <div className="capture-empty">{kind === "debug" ? <Activity size={24} aria-hidden="true" /> : <Globe size={24} aria-hidden="true" />}<strong>尚未选择历史记录</strong><p>选择一条历史记录，在标签页中查看调试或接口数据</p></div>}
+        {active && (selected.kind === "debug" ? <CaptureSessionDetail id={selected.value.id} /> : <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载历史接口…</div>}><CollectionHistoryDetail collectionId={selected.value.collectionId} id={selected.value.entry.id} /></Suspense>)}
+      </Tabs.Content> : <div className="empty-panel capture-empty">{kind === "debug" ? <Activity size={24} aria-hidden="true" /> : <Globe size={24} aria-hidden="true" />}<strong>尚未选择历史记录</strong><p>选择一条历史记录，在标签页中查看调试或接口数据</p></div>}
     </Tabs.Root>
     <TextEntryDialog open={!!renaming} title="重命名调试历史" label="名称" initialValue={renaming?.name ?? ""} maxLength={120} confirmLabel="保存" pending={pending} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => void rename(name)} />
     <ConfirmDialog open={!!deleting.length} title="删除历史记录" description={`确定删除 ${deleting.length} 条历史记录？删除后无法恢复。`} confirmLabel="删除" confirmVariant="destructive" pending={pending} onOpenChange={open => { if (!open) setDeleting([]); }} onConfirm={remove} />
@@ -149,14 +150,20 @@ function CaptureSessionDetail({ id }: { id: string }) {
   const pattern = useMemo(() => captureSearchPattern(search), [search]);
   const rows = useMemo(() => filterCaptures(session.data?.records.map(record => record.summary) ?? [], { ...initialFilters, search }), [session.data, search]);
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 10, getItemKey: index => rows[index]!.id });
-  return <><div className="api-history-detail-heading"><label className="search-field api-history-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索历史捕获请求" placeholder="搜索 URL、方法、状态码或应用…" value={search} onChange={event => setSearch(event.target.value)} /></label><span>{rows.length} / {records.length} 条请求</span></div>
-    {session.error ? <div className="capture-empty" role="alert">{captureError(session.error)}</div> : <div className="capture-results" ref={setContainer}><div className="capture-table-scroll" ref={scroll}>
-      <Table className="capture-table api-history-capture-table" aria-label="历史调试请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{captureColumns.map(column => <col key={column.key} style={{ width: column.width }} />)}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{captureColumns.map(column => <TableHead key={column.key}>{column.label}</TableHead>)}</TableRow></TableHeader><TableBody>
+  return <><div className="api-history-detail-heading"><SearchField
+    className="api-history-search" type="search"
+    aria-label="搜索历史捕获请求"
+    placeholder="搜索 URL、方法、状态码或应用…"
+    value={search}
+    onValueChange={setSearch}
+  /><span>{rows.length} / {records.length} 条请求</span></div>
+    {session.error ? <div className="empty-panel capture-empty" role="alert">{captureError(session.error)}</div> : <div className="capture-results" ref={setContainer}><div className="capture-table-scroll" ref={scroll}>
+      <Table stickyHeader className="capture-table api-history-capture-table" aria-label="历史调试请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{captureColumns.map(column => <col key={column.key} style={{ width: column.width }} />)}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{captureColumns.map(column => <TableHead key={column.key}>{column.label}</TableHead>)}</TableRow></TableHeader><TableBody>
         {!!virtual.getVirtualItems().length && <TableRow aria-hidden="true"><TableCell colSpan={captureColumns.length + 1} style={{ height: virtual.getVirtualItems()[0]!.start, padding: 0, border: 0 }} /></TableRow>}
         {virtual.getVirtualItems().map(item => { const row = rows[item.index]!; return <TableRow key={row.id} data-capture-row="true" data-highlight={row.highlight} data-stripe={item.index % 2 === 1} aria-selected={selected === row.id} aria-rowindex={item.index + 2} tabIndex={0} onClick={() => setSelected(row.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(row.id); } }}><TableCell><span className="capture-row-state" data-state={row.state} title={stateLabels[row.state] ?? row.state}>●</span></TableCell>{renderCaptureCells(row, pattern)}</TableRow>; })}
         {!!virtual.getVirtualItems().length && <TableRow aria-hidden="true"><TableCell colSpan={captureColumns.length + 1} style={{ height: Math.max(0, virtual.getTotalSize() - virtual.getVirtualItems().at(-1)!.end), padding: 0, border: 0 }} /></TableRow>}
       </TableBody></Table>
-      {!rows.length && <div className="capture-empty">{session.isPending ? "正在加载捕获会话…" : "没有匹配的历史请求"}</div>}
+      {!rows.length && <div className="empty-panel capture-empty">{session.isPending ? "正在加载捕获会话…" : "没有匹配的历史请求"}</div>}
     </div>{selectedRecord && <CaptureInspector id={selectedRecord.summary.id} archivedRecord={selectedRecord} container={container} onClose={() => setSelected(null)} onFavorite={() => undefined} />}</div>}
   </>;
 }

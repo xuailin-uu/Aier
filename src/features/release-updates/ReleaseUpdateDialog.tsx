@@ -1,7 +1,8 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import XMarkdown from "@ant-design/x-markdown";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { History, X } from "lucide-react";
+import { History } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState } from "react";
 import { commands, type ReleaseNote, type ReleaseUpdateStatus } from "../../lib/ipc/bindings";
@@ -100,12 +101,12 @@ export default function ReleaseUpdateDialog({ status, checkError, checking, chec
                 {candidate && "安装前会退出 Aier，完成后自动重新打开。"}
               </Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭" disabled={action.isPending}><X size={16} /></Dialog.Close>
+            <DialogCloseButton aria-label="关闭" disabled={action.isPending} />
           </div>
           <Tabs.Root value={section} onValueChange={setSection}>
             <Tabs.List className="release-update-tabs" aria-label="更新面板">
-              <Tabs.Trigger value="update" className="button button--secondary">检查更新</Tabs.Trigger>
-              <Tabs.Trigger value="history" className="button button--secondary"><History size={15} aria-hidden="true" />更新日志</Tabs.Trigger>
+              <Tabs.Trigger value="update">检查更新</Tabs.Trigger>
+              <Tabs.Trigger value="history"><History size={15} aria-hidden="true" />更新日志</Tabs.Trigger>
             </Tabs.List>
             <Tabs.Content value="update" className="release-update-pane" tabIndex={0}>
               {activeMessage && <p role="status">{activeMessage}</p>}

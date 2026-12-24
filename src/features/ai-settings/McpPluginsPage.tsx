@@ -1,3 +1,5 @@
+import { SearchField } from "../../components/ui/SearchField";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { Channel } from "@tauri-apps/api/core";
 import { InstalledSkillsPanel } from "./InstalledSkillsPanel";
@@ -14,12 +16,10 @@ import {
   ListChecks,
   LoaderCircle,
   Package,
-  Search,
   Settings2,
   Store,
   TestTube2,
   Trash2,
-  X,
 } from "lucide-react";
 import { AlertDialog, Dialog, ScrollArea } from "radix-ui";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -297,18 +297,15 @@ export function McpPluginsPage() {
       </Dialog.Root>
 
       <div className="settings-filters mcp-plugins__filters">
-        <label className="search-field">
-          <Search size={15} aria-hidden="true" />
-          <input
-            aria-label="搜索已安装插件"
-            placeholder="搜索插件名称或服务标识"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setPage(1);
-            }}
-          />
-        </label>
+        <SearchField
+          aria-label="搜索已安装插件"
+          placeholder="搜索插件名称或服务标识"
+          value={query}
+          onValueChange={value => {
+            setQuery(value);
+            setPage(1);
+          }}
+        />
         <Select
           value={filter}
           onValueChange={(value) => {
@@ -344,7 +341,7 @@ export function McpPluginsPage() {
         </div>
       )}
       {data && data.items.length === 0 && (
-        <div className="settings-state mcp-plugins__empty" role="status">
+        <div className="empty-panel settings-empty" role="status">
           <Boxes size={28} aria-hidden="true" />
           <h3>
             {data.totalCount === 0 && !query && filter === "all" ? "还没有安装 MCP 服务" : "没有符合条件的 MCP 服务"}
@@ -897,13 +894,7 @@ function PluginEditorDialog({
               </Button>
             )}
           </div>
-          <Dialog.Close
-            aria-label="关闭"
-            className="settings-dialog-close mcp-plugin-editor__close"
-            title="关闭"
-          >
-            <X size={16} />
-          </Dialog.Close>
+          <DialogCloseButton aria-label="关闭" className="mcp-plugin-editor__close" title="关闭" />
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

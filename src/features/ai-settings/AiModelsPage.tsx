@@ -1,3 +1,5 @@
+import { SearchField } from "../../components/ui/SearchField";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import {
   useEffect,
@@ -16,7 +18,7 @@ import {
   type DragEndEvent,
   type Modifier,
 } from "@dnd-kit/core";
-import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
+import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
 import {
   SortableContext,
   verticalListSortingStrategy,
@@ -31,16 +33,13 @@ import {
   Download,
   FileText,
   GitBranchPlus,
-  GripVertical,
   LoaderCircle,
   Minus,
   Pencil,
   Plus,
   RotateCcw,
-  Search,
   Star,
   Trash2,
-  X,
   Zap,
 } from "lucide-react";
 import { AlertDialog, Dialog } from "radix-ui";
@@ -437,6 +436,7 @@ export function AiModelsPage() {
       <div className="settings-list-toolbar">
         <ToggleGroup
           aria-label="按模型分类筛选"
+          variant="plain"
           className="model-filter-pills settings-facets"
           type="single"
           value={unavailableOnly ? "unavailable" : [...categoryFilters][0] ?? "all"}
@@ -459,15 +459,13 @@ export function AiModelsPage() {
           })}
           <FilterPill value="unavailable" label="不可用" count={unavailableCount} />
         </ToggleGroup>
-        <label className="search-field model-pool-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            aria-label="搜索模型"
-            placeholder="搜索模型或供应商"
-            value={search}
-            onChange={(event) => changeSearch(event.target.value)}
-          />
-        </label>
+        <SearchField
+          className="model-pool-search"
+          aria-label="搜索模型"
+          placeholder="搜索模型或供应商"
+          value={search}
+          onValueChange={changeSearch}
+        />
         <ModelFilterPopover filters={{ ...filters, filteredModels, resetFilters, hasActiveFilters: filters.hasActiveFilters || unavailableOnly }}>
           <FacetFilterSection title="供应商">
             <ToggleGroup
@@ -500,7 +498,7 @@ export function AiModelsPage() {
           {errorMessage(modelsQuery.error ?? providersQuery.error)}
         </div>
       ) : models.length === 0 ? (
-        <div className="settings-empty">
+        <div className="empty-panel settings-empty">
           <Cpu size={28} aria-hidden="true" />
           <h3>模型池为空</h3>
           <p>
@@ -508,7 +506,7 @@ export function AiModelsPage() {
           </p>
         </div>
       ) : filteredModels.length === 0 ? (
-        <div className="settings-state model-pool-results__empty">
+        <div className="settings-state empty-panel">
           <span>没有符合当前筛选条件的模型。</span>
           <Button className="settings-action settings-action--quiet" size="small" onClick={resetFilters}>
             <RotateCcw size={13} aria-hidden="true" />
@@ -671,7 +669,7 @@ function SortableModelRow({
   const style: CSSProperties = { ...dragStyle, position: "relative" };
 
   return (
-    <div ref={setNodeRef} style={style} data-drag-source={dragSource}>
+    <div className="drag-owner" ref={setNodeRef} style={style} data-drag-source={dragSource}>
       <SettingsEntry
         name={model.displayName}
         disabled={disabled}
@@ -703,18 +701,14 @@ function SortableModelRow({
           { label: "删除", icon: Trash2, destructive: true, run: onDelete },
         ]}
         handle={
-          <button
+          <DragHandle
             ref={setActivatorNodeRef}
-            className="model-sort-handle"
-            type="button"
             disabled={disabled}
             aria-label={`拖拽调整 ${model.displayName} 排序，当前第 ${model.sortOrder + 1} 位`}
             title="拖动调整模型顺序"
             {...attributes}
             {...listeners}
-          >
-            <GripVertical size={15} aria-hidden="true" />
-          </button>
+          />
         }
       >
         {failure && !testing && <span className="settings-entry__status" title={failure}>不可用</span>}
@@ -875,13 +869,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
           <form noValidate onSubmit={(event) => void submit(event)}>
             <div className="dialog-heading">
               <div><Dialog.Title>{existing ? "编辑模型" : "新增模型"}</Dialog.Title><Dialog.Description>模型 ID 用于真实请求，显示名称用于前台切换。</Dialog.Description></div>
-              <Dialog.Close
-                aria-label="关闭"
-                className="settings-dialog-close"
-                title="关闭"
-              >
-                <X size={16} aria-hidden="true" />
-              </Dialog.Close>
+              <DialogCloseButton aria-label="关闭" title="关闭" />
             </div>
             <div className="model-dialog__body">
               <section className="model-form-section">
@@ -1205,13 +1193,7 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
               <Dialog.Title>模型测试成功</Dialog.Title>
               <Dialog.Description>{resultCopy?.description}</Dialog.Description>
             </div>
-            <Dialog.Close
-              aria-label="关闭"
-              className="settings-dialog-close"
-              title="关闭"
-            >
-              <X size={16} aria-hidden="true" />
-            </Dialog.Close>
+            <DialogCloseButton aria-label="关闭" title="关闭" />
           </div>
           <div className="test-result">
             <Check size={22} aria-hidden="true" />

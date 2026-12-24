@@ -1,7 +1,9 @@
-import { Ellipsis, Settings2, Star, X, type LucideIcon } from "lucide-react";
+import { Ellipsis, Settings2, Star, type LucideIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+import { DialogCloseButton } from "./DialogCloseButton";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ContextMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./DropdownMenu";
 import { ElementButton } from "./Element";
@@ -217,9 +219,7 @@ export function SettingsEditor({
         >
           <header>
             <Dialog.Title className="settings-editor__title">{icon}{title}</Dialog.Title>
-            <Dialog.Close disabled={busy} aria-label="关闭" className="settings-icon">
-              <X size={18} />
-            </Dialog.Close>
+            <DialogCloseButton disabled={busy} aria-label="关闭" />
           </header>
           <Dialog.Description className={description ? "" : "sr-only"}>
             {description || "编辑配置后保存，关闭将放弃本次修改。"}

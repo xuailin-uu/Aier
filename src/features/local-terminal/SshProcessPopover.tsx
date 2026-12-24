@@ -187,7 +187,7 @@ export function SshProcessPopover({ sessionId }: { sessionId: string }) {
                 <span>没有可显示的用户进程</span>
               </div>
             ) : (
-              <Table className="ssh-process-popover__table" aria-label="SSH 进程">
+              <Table stickyHeader className="ssh-process-popover__table" aria-label="SSH 进程">
                 <TableHeader>
                   <TableRow>
                     <TableHead>进程</TableHead>

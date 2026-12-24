@@ -163,15 +163,15 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
   );
 
   return (
-    <section className="prompt-metadata" aria-label={`${label}管理`}>
-      <header className="prompt-library-heading">
-        <div className="prompt-library-title">
+    <section className="ui-list-page prompt-metadata" aria-label={`${label}管理`}>
+      <header className="ui-list-toolbar prompt-library-heading">
+        <div className="ui-list-toolbar prompt-library-title">
           <h1>{label}管理</h1>
           <span aria-live="polite">{keyword ? `筛选结果 ${rows.length} / ${items.length} 项` : `共 ${items.length} 项`}</span>
         </div>
         <button
           type="button"
-          className="button button--primary"
+          className="button button--primary ui-list-action"
           ref={createButton}
           disabled={actionsDisabled}
           onClick={() => {
@@ -182,8 +182,8 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
           <Plus size={15} aria-hidden="true" />新建{label}
         </button>
       </header>
-      <div className="prompt-metadata-scroll" ref={scroll}>
-        <Table aria-label={`${label}列表`} aria-busy={busy}>
+      <div className="ui-list-scroll prompt-metadata-scroll" ref={scroll}>
+        <Table variant="list" aria-label={`${label}列表`} aria-busy={busy}>
           <colgroup>
             <col />
             <col className="prompt-metadata-count" />

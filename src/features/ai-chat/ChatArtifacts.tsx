@@ -1,7 +1,8 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { artifactDrag } from "./chat-drop-files";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Download, File, FileArchive, FileText, Film, Image, Search } from "lucide-react";
+import { Download, File, FileArchive, FileText, Film, Image } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ToggleGroup, ToggleGroupItem } from "../../components/ui/ToggleGroup";
@@ -246,11 +247,14 @@ export default function ChatArtifacts({ pages, pending, failed, retry, messages,
     />
     {activeSection === "artifacts" ? (
       <>
-        <label className="search-field">
-          <Search size={15} aria-hidden="true" />
-          <input type="search" autoFocus placeholder="搜索产物名称或路径" aria-label="搜索产物" value={search}
-            onChange={event => setSearch(event.target.value)} />
-        </label>
+        <SearchField
+          type="search"
+          autoFocus
+          placeholder="搜索产物名称或路径"
+          aria-label="搜索产物"
+          value={search}
+          onValueChange={setSearch}
+        />
         <ToggleGroup type="single" aria-label="产物类型" value={active} onValueChange={value => value && setType(value)}>
           {types.map(value => <ToggleGroupItem key={value} value={value}>{value}</ToggleGroupItem>)}
         </ToggleGroup>

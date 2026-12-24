@@ -1,10 +1,11 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { databaseEngines } from "./database-engines";
 import { filterConnectionDatabases } from "./database-filter";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
-import { Cable, Braces, Eye, PanelsTopLeft, ListTree, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, FolderOpen, Link2, Palette, Pencil, Play, Plug, Plus, RefreshCw, Search, Star, X, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
+import { Cable, Braces, Eye, PanelsTopLeft, ListTree, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, FolderOpen, Link2, Palette, Pencil, Play, Plug, Plus, RefreshCw, Star, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuTrigger } from "../../components/ui";
 import { commands, type DatabaseConnectionView, type DatabaseObjectKind, type DatabaseObjectPage } from "../../lib/ipc/bindings";
@@ -407,7 +408,15 @@ export function ObjectBrowser(props: Props) {
   }
   return <div className="database-objects">
     <header className="database-navigation__header"><strong>数据库</strong></header>
-    <label className="search-field feature-sidebar-search database-tree__search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索连接、数据库和已加载对象" placeholder="搜索连接或对象" title="搜索连接、数据库及已加载对象" value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }} />{search && <button type="button" className="icon-button feature-sidebar-search__clear database-tree__search-clear" aria-label="清空连接搜索" title="清空搜索" onClick={(event) => { setSearch(""); event.currentTarget.closest("label")?.querySelector("input")?.focus(); }}><X size={14} /></button>}</label>
+    <SearchField
+      className="feature-sidebar-search database-tree__search" type="search"
+      aria-label="搜索连接、数据库和已加载对象"
+      placeholder="搜索连接或对象" title="搜索连接、数据库及已加载对象"
+      value={search}
+      onValueChange={setSearch}
+      onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }}
+      clearLabel="清空连接搜索"
+    />
     <nav className="database-navigation__menus" aria-label="数据库功能"><button type="button" className="database-navigation__menu feature-sidebar-menu" disabled={pending || !selectedConnectionId} onClick={() => { if (selectedConnectionId) props.onCommandLine(selectedConnectionId); }}><TerminalSquare size={16} />命令行界面</button></nav>
 
     <ConfigProvider theme={{ token: { motion: false, fontSize: 13, fontFamily: "var(--font-sans)", colorText: "var(--foreground)", colorBgContainer: "var(--background)" }, components: { Tree: { titleHeight: 36, indentSize: 16, nodeHoverBg: "var(--database-tree-hover)", nodeSelectedBg: "var(--database-tree-selected)", nodeSelectedColor: "var(--foreground)" } } }}>

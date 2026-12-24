@@ -100,7 +100,7 @@
   --process-row-height: 2.25rem;
   --process-header-height: 3.75rem;
   --process-column-panel-width: 15rem;
-  --process-selection: color-mix(in oklab, var(--primary) 15%, var(--split-pane-content-background));
+  --process-selection: var(--split-pane-item-selected);
   --process-heat: var(--decorative-amber);
   --process-heat-1: color-mix(in oklab, var(--process-heat) 5%, transparent);
   --process-heat-2: color-mix(in oklab, var(--process-heat) 12%, transparent);
@@ -146,10 +146,7 @@
   --ai-chat-dot-duration: 1.2s;
   --ai-chat-scroll-surface: #fff;
   --ai-chat-scroll-ink: #24292f;
-  --ai-chat-highlight: color-mix(in oklab, var(--primary) 12%, var(--card));
-  --ai-chat-highlight-ink: color-mix(in oklab, var(--primary) 68%, var(--foreground));
 
-  --ai-chat-search-font-size: var(--text-sm);
   --ai-chat-compact-progress-gap: var(--space-1);
   --ai-chat-activity-icon-size: var(--space-4);
   --ai-chat-image-generation-cycle: 8.462s;
@@ -172,10 +169,7 @@
   --mcp-market-installed-foreground: var(--success-foreground);
   --provider-form-width: 54rem;
   --provider-catalog-width: 22.5rem;
-  --provider-option-active: color-mix(in oklab, var(--settings-primary) 8%, var(--card));
   --provider-option-ink: color-mix(in oklab, var(--settings-primary) 76%, var(--foreground));
-  --settings-mineru-mode-track: var(--split-pane-sidebar-background);
-  --settings-mineru-mode-selected: var(--split-pane-item-selected);
   --settings-mineru-brand-size: 1.5rem;
   --settings-mineru-brand-scale: 1.5;
   --settings-editor-hint: color-mix(in oklab, var(--muted-foreground) 96%, var(--card));
@@ -207,7 +201,6 @@
   --ai-chat-diff-removed-surface: var(--code-line-removed-bg);
   --ai-chat-diff-added-text-surface: color-mix(in oklab, var(--ai-chat-diff-added) 26%, var(--split-pane-content-background));
   --ai-chat-diff-removed-text-surface: color-mix(in oklab, var(--ai-chat-diff-removed) 26%, var(--split-pane-content-background));
-  --ai-chat-search-icon-size: var(--space-4);
   --ai-chat-conversation-title-inset: var(--space-3);
   --ai-chat-show-more-foreground: var(--sidebar-muted);
   --ai-chat-row-action-size: calc(var(--space-4) + var(--space-2));
@@ -266,8 +259,6 @@
   --ai-chat-project-search-row-height: 48px;
   --editor-pane-divider: var(--border);
   --editor-pane-focus: var(--ring);
-  --cloud-search-font-size: var(--feature-sidebar-search-font-size);
-  --cloud-search-icon-size: var(--feature-sidebar-search-icon-size);
   --cloud-list-row-height: 36px;
   --cloud-list-row-gap: 2px;
   --terminal-asset-action-size: calc(var(--control-height-sm) - var(--space-1));
@@ -294,12 +285,9 @@
   --cloud-home-meta-column-width: 6rem;
   --cloud-home-date-column-width: 10rem;
   --cloud-home-actions-column-width: 3rem;
-  --cloud-search-clear-size: var(--feature-sidebar-search-clear-size);
   --cloud-breadcrumb-control-height: var(--control-height-sm);
   --api-ui-font-size: var(--text-sm);
   --api-navigation-font-size: var(--text-base);
-  --api-search-font-size: var(--text-sm);
-  --api-search-icon-size: var(--space-4);
   --api-action-icon-size: var(--space-4);
   --api-empty-icon-size: var(--space-6);
   --capture-search-match: color-mix(in oklab, var(--decorative-amber) 55%, var(--split-pane-content-background));
@@ -334,7 +322,6 @@
   --collection-body-selector-width: 10rem;
   --collection-body-editor-height: 22rem;
   --collection-send-min-width: 5rem;
-  --collection-config-tab-gap: var(--space-3);
   --collection-environment-table-min-width: 24rem;
   /* API capture reuses the document split surfaces in both resolved themes. */
   --capture-navigation-width: var(--feature-list-width);
@@ -392,8 +379,8 @@
   --muted: oklch(0.965 0.005 248);
   --muted-foreground: oklch(0.531 0.017 251);
   --input-placeholder-foreground: var(--muted-foreground);
-  --accent: oklch(0.954 0.028 228);
-  --accent-foreground: oklch(0.451 0.164 258);
+  --accent: #f0f0f1;
+  --accent-foreground: #000000;
   --database-row-selected: #cbe5f8;
   --menu-background: var(--popover);
   --menu-foreground: var(--popover-foreground);
@@ -422,8 +409,8 @@
   --dialog-delete-background: #e7594a;
   --delete-action-background: #fae8ea;
   --delete-action-foreground: oklch(0.48 0.18 25);
-  --edit-action-background: #e0f6ff;
-  --edit-action-foreground: oklch(0.451 0.164 258);
+  --edit-action-background: var(--accent);
+  --edit-action-foreground: var(--accent-foreground);
   --test-action-background: color-mix(in oklab, var(--success) 12%, var(--card));
   --test-action-foreground: var(--success);
   --favorite-action-background: color-mix(in oklab, var(--warning) 18%, var(--card));
@@ -459,9 +446,10 @@
   --network-speed-pending: var(--border);
   --network-speed-dot-size: 0.5rem;
   --network-speed-dot-gap: 3px;
-  --network-range-track: var(--muted);
-  --network-range-selected: var(--card);
-  --network-range-selected-shadow: 0 2px 5px oklch(0.08 0.01 264 / 0.2);
+  --segment-inset: 2px;
+  --segment-track: var(--muted);
+  --segment-selected: var(--card);
+  --segment-selected-shadow: 0 2px 5px oklch(0.08 0.01 264 / 0.2);
   --network-adapter-row-height: 2.5rem;
   --network-adapter-active: var(--success);
   --network-egress-source-width: 15rem;
@@ -533,8 +521,8 @@
   --settings-primary-hover: var(--primary-hover);
   --settings-primary-foreground: var(--primary-foreground);
   --table-header: var(--secondary);
-  --table-row-hover: var(--muted);
-  --table-row-selected: var(--chat-composer-control-hover);
+  --table-row-hover: var(--split-pane-item-hover);
+  --table-row-selected: var(--split-pane-item-selected);
   --table-fixed-column-shadow: #e3e5e7;
   --draft-list-background: var(--split-pane-sidebar-background);
   --draft-list-row-active: var(--split-pane-item-selected);
@@ -638,7 +626,7 @@
   --secondary-foreground: var(--foreground);
   --muted: oklch(0.267 0.015 257);
   --muted-foreground: oklch(0.666 0.018 251);
-  --accent: oklch(0.3 0.05 255);
+  --accent: var(--split-pane-item-selected);
   --accent-foreground: var(--foreground);
   --database-row-selected: color-mix(in oklab, #cbe5f8 22%, var(--background));
   --menu-background: #30363d;
@@ -668,8 +656,8 @@
   --dialog-delete-background: #e7594a;
   --delete-action-background: color-mix(in oklab, var(--destructive) 18%, var(--card));
   --delete-action-foreground: color-mix(in oklab, var(--destructive) 58%, var(--foreground));
-  --edit-action-background: color-mix(in oklab, var(--primary) 18%, var(--card));
-  --edit-action-foreground: color-mix(in oklab, var(--primary) 54%, var(--foreground));
+  --edit-action-background: var(--accent);
+  --edit-action-foreground: var(--accent-foreground);
   --test-action-background: color-mix(in oklab, var(--success) 18%, var(--card));
   --test-action-foreground: color-mix(in oklab, var(--success) 76%, var(--foreground));
   --favorite-action-background: color-mix(in oklab, var(--warning) 18%, var(--card));
@@ -695,8 +683,8 @@
   --network-speed-slow: #f6c654;
   --network-speed-slow-foreground: var(--network-speed-slow);
   --network-speed-unavailable: #77868c;
-  --network-range-selected: var(--border);
-  --network-range-selected-shadow: 0 2px 5px oklch(0.08 0.01 264 / 0.45);
+  --segment-selected: var(--border);
+  --segment-selected-shadow: 0 2px 5px oklch(0.08 0.01 264 / 0.45);
   --success: oklch(0.622 0.166 146);
   --success-foreground: oklch(0.16 0.03 146);
   --warning: oklch(0.72 0.14 80);
@@ -750,8 +738,8 @@
   --settings-primary-hover: var(--primary-hover);
   --settings-primary-foreground: var(--primary-foreground);
   --table-header: var(--card);
-  --table-row-hover: var(--muted);
-  --table-row-selected: var(--chat-composer-control-hover);
+  --table-row-hover: var(--split-pane-item-hover);
+  --table-row-selected: var(--split-pane-item-selected);
   --table-fixed-column-shadow: oklch(0.02 0.01 264 / 0.48);
   --draft-list-background: var(--split-pane-sidebar-background);
   --draft-list-row-active: var(--split-pane-item-selected);

@@ -298,7 +298,7 @@ export function LocalTerminalPage() {
 
   if (profilesQuery.isError) {
     return (
-      <div className="terminal-fatal">
+      <div className="terminal-fatal empty-panel empty-panel--fill">
         <TerminalSquare size={28} />
         <h1>无法读取本地 Shell</h1>
         <p>{errorMessage(profilesQuery.error)}</p>
@@ -309,7 +309,7 @@ export function LocalTerminalPage() {
     );
   }
   if (profilesQuery.isPending || !hydrated) {
-    return <div className="terminal-loading"><TerminalSquare size={22} />正在初始化终端…</div>;
+    return <div className="terminal-loading loading-state loading-state--fill" role="status"><TerminalSquare size={22} />正在初始化终端…</div>;
   }
 
   return (
@@ -731,7 +731,7 @@ const TerminalTabView = memo(function TerminalTabView({
               <button type="button" className="icon-button" title="关闭分屏" onClick={() => dispatch({ type: "closePane", tabId: tab.id, paneId: pane.id })}><X size={14} /></button>
             </div>
           )}
-          <Suspense fallback={<div className="terminal-loading">正在加载终端…</div>}>
+          <Suspense fallback={<div className="terminal-loading loading-state loading-state--fill" role="status">正在加载终端…</div>}>
           <TerminalPane
             key={`${pane.id}:${paneGenerations[pane.id] ?? 0}`}
             pane={pane}

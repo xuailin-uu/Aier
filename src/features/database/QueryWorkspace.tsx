@@ -437,7 +437,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
             <button type="button" className="icon-button" title="重做" aria-label="重做 SQL 编辑" disabled={!editorHistory.redo} onClick={() => editor.current?.redo()}><Redo2 size={16} /></button>
             <button type="button" className="icon-button" title="SQL 美化" aria-label="SQL 美化" aria-busy={formatting} disabled={formatting || !tab.sql.trim()} onClick={() => { void beautifySql(); }}>{formatting ? <LoaderCircle className="is-spinning" size={16} /> : <WandSparkles size={16} />}</button>
             <button type="button" className="icon-button" title={searchOpen ? "关闭搜索" : "搜索 SQL"} aria-label={searchOpen ? "关闭搜索" : "搜索 SQL"} aria-expanded={searchOpen} onClick={() => editor.current?.openSearch()}>{searchOpen ? <X size={16} /> : <Search size={16} />}</button>
-            <CopyButton text={tab.sql} className="icon-button database-query-editor__copy" aria-label="复制 SQL" title="复制 SQL" idleLabel="复制 SQL" doneLabel="SQL 已复制" onCopyError={() => toast.error("无法复制 SQL")} />
+            <CopyButton text={tab.sql} iconOnly aria-label="复制 SQL" title="复制 SQL" idleLabel="复制 SQL" doneLabel="SQL 已复制" onCopyError={() => toast.error("无法复制 SQL")} />
           </div>
 
         </div>}
@@ -448,7 +448,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
             const query = tabs.find(item => item.id === id);
             if (!query) return null;
             const focused = id === tab.id;
-            return <Suspense fallback={<span className="database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}>
+            return <Suspense fallback={<span className="loading-state database-loading-overlay" role="status" aria-label="正在加载 SQL 编辑器"><LoaderCircle className="is-spinning" size={18} /></span>}>
               <SqlEditor ref={focused ? editor : null} key={id} ariaLabel="SQL 编辑器" fileName="query.sql" initialValue={query.sql}
                 onSearchOpenChange={searchOpen => patchTab(id, { searchOpen })} appearance="document" showHistoryInMenu={false}
                 onHistoryChange={(undo, redo) => patchTab(id, { history: { undo, redo } })}

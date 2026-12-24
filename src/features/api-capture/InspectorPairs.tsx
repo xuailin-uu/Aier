@@ -5,7 +5,7 @@ export function InspectorPairs({ pairs, search }: { pairs: CaptureHeader[]; sear
   const query = search.toLowerCase();
   const values = query ? pairs.filter(h => `${h.name} ${h.value}`.toLowerCase().includes(query)) : pairs;
   return <div className="capture-pairs">
-    <Table>
+    <Table stickyHeader>
       <TableHeader><TableRow><TableHead>名称</TableHead><TableHead>值</TableHead></TableRow></TableHeader>
       <TableBody>{values.map((header, index) =>
         <TableRow key={`${index}-${header.name}`}>
@@ -13,6 +13,6 @@ export function InspectorPairs({ pairs, search }: { pairs: CaptureHeader[]; sear
         </TableRow>
       )}</TableBody>
     </Table>
-    {!values.length && <p className="capture-empty">没有匹配的数据</p>}
+    {!values.length && <p className="empty-panel capture-empty">没有匹配的数据</p>}
   </div>;
 }

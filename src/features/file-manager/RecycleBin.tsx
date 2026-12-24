@@ -152,7 +152,7 @@ export function RecycleBin() {
         </div>
       </header>
       {bin.isError ? (
-        <div className="file-entry-state file-entry-state--error" role="alert">
+        <div className="empty-panel file-entry-state file-entry-state--error" role="alert">
           <CircleAlert size={24} />
           <strong>无法读取回收站</strong>
           <span>{fileErrorMessage(bin.error)}</span>
@@ -161,13 +161,13 @@ export function RecycleBin() {
           </button>
         </div>
       ) : !bin.isPending && !items.length ? (
-        <div className="file-entry-state">
+        <div className="empty-panel file-entry-state">
           <Trash2 size={24} />
           <strong>回收站为空</strong>
         </div>
       ) : (
         <div className="fm-bin-scroll" ref={scroll}>
-          <Table className="fm-bin-table" aria-label="回收站项目">
+          <Table stickyHeader className="fm-bin-table" aria-label="回收站项目">
             <TableHeader>
               <TableRow>
                 {columns.map(([key, title]) => (

@@ -17,8 +17,6 @@ import {
   CircleGauge,
   Copy,
   Globe2,
-  Search,
-  X,
   LoaderCircle,
   MapPin,
   Network,
@@ -32,6 +30,7 @@ import {
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
 
+import { SearchField } from "../../components/ui/SearchField";
 import { commands } from "../../lib/ipc/bindings";
 import type {
   NetworkDetailsSnapshot,
@@ -154,12 +153,12 @@ export function NetworkPage() {
           ))}
         </nav>
         <div className="network-header-actions">
-          <button className="network-icon-button" type="button" aria-label="刷新网络信息" title="刷新网络信息" aria-busy={manualRefreshing} disabled={manualRefreshing} onClick={() => void refresh()}>
+          <button className="icon-button" type="button" aria-label="刷新网络信息" title="刷新网络信息" aria-busy={manualRefreshing} disabled={manualRefreshing} onClick={() => void refresh()}>
             <RefreshCw size={16} aria-hidden="true" />
           </button>
           <Dialog.Root>
             <Dialog.Trigger asChild>
-              <button type="button" className="network-icon-button" title="已保存的 Wi-Fi" aria-label="已保存的 Wi-Fi">
+              <button type="button" className="icon-button" title="已保存的 Wi-Fi" aria-label="已保存的 Wi-Fi">
                 <Wifi size={16} aria-hidden="true" />
               </button>
             </Dialog.Trigger>
@@ -321,7 +320,6 @@ function TrafficChart({
             className="network-range-toggle"
             type="single"
             value={String(range)}
-            data-range={range}
             aria-label="实时流量时间范围"
             onValueChange={(value) => {
               if (value === "60" || value === "300" || value === "600") onRangeChange(Number(value) as 60 | 300 | 600);
@@ -458,7 +456,7 @@ function AdapterPanel({ snapshot }: { snapshot: NetworkTrafficSnapshot }) {
               value={visibleIpv6[0] || "—"}
               mono
               action={addresses.ipv6.length > 1 ? (
-                <button className="network-icon-button network-ipv6-toggle" type="button" aria-expanded={ipv6Expanded} aria-label={ipv6Expanded ? "收起 IPv6 地址" : `展开全部 ${addresses.ipv6.length} 个 IPv6 地址`} title={ipv6Expanded ? "收起 IPv6 地址" : "展开 IPv6 地址"} onClick={() => setIpv6Expanded((expanded) => !expanded)}>
+                <button className="icon-button" type="button" aria-expanded={ipv6Expanded} aria-label={ipv6Expanded ? "收起 IPv6 地址" : `展开全部 ${addresses.ipv6.length} 个 IPv6 地址`} title={ipv6Expanded ? "收起 IPv6 地址" : "展开 IPv6 地址"} onClick={() => setIpv6Expanded((expanded) => !expanded)}>
                   {ipv6Expanded ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
                 </button>
               ) : undefined}
@@ -487,7 +485,7 @@ function AdapterPanel({ snapshot }: { snapshot: NetworkTrafficSnapshot }) {
           </dl>
         </>
       ) : (
-        <div className="network-empty">
+        <div className="empty-panel network-empty">
           <Router size={22} />
           <strong>没有可显示的物理网卡</strong>
           <span>请检查 Wi-Fi 或以太网适配器是否已启用。</span>
@@ -544,7 +542,7 @@ function ProxyPanel({ active, source, onSourceChange, details, loading, error, r
               {([ ["automatic", "自动 · 多源补全"], ["ipPure", "IPPure + RIPE NCC"], ["cloudflare", "Cloudflare + RIPE NCC"], ["ipwhois", "ipwho.is + RIPE NCC"] ] satisfies [NetworkEgressSource, string][]).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
             </SelectContent>
           </Select>
-          <button className="network-icon-button" type="button" aria-label="重新检测公网出口" title="重新检测公网出口" aria-busy={refreshing || loading} disabled={refreshing || loading} onClick={onRefresh}>
+          <button className="icon-button" type="button" aria-label="重新检测公网出口" title="重新检测公网出口" aria-busy={refreshing || loading} disabled={refreshing || loading} onClick={onRefresh}>
             <RefreshCw size={16} aria-hidden="true" />
           </button>
         </div>
@@ -610,17 +608,17 @@ function LatencyTestPanel({ active }: { active: boolean }) {
     <div className="network-section-toolbar">
       <h2>外网延迟</h2>
       <div className="network-section-actions">
-        <button className="network-icon-button" type="button" aria-label="新增延迟检测站点" title="新增延迟检测站点" disabled={running.size > 0} onClick={() => setEditing("new")}><Plus size={16} aria-hidden="true" /></button>
-        <button className="network-icon-button network-icon-button--primary" type="button" aria-label="重新测试外网延迟" title={running.size > 0 ? `正在测试 ${running.size} 个站点` : "重新测试外网延迟"} aria-busy={running.size > 0} disabled={running.size > 0 || !sites.data?.length} onClick={() => run((sites.data ?? []).map((site) => site.id))}><CircleGauge size={16} aria-hidden="true" /></button>
+        <button className="icon-button" type="button" aria-label="新增延迟检测站点" title="新增延迟检测站点" disabled={running.size > 0} onClick={() => setEditing("new")}><Plus size={16} aria-hidden="true" /></button>
+        <button className="icon-button icon-button--primary" type="button" aria-label="重新测试外网延迟" title={running.size > 0 ? `正在测试 ${running.size} 个站点` : "重新测试外网延迟"} aria-busy={running.size > 0} disabled={running.size > 0 || !sites.data?.length} onClick={() => run((sites.data ?? []).map((site) => site.id))}><CircleGauge size={16} aria-hidden="true" /></button>
       </div>
     </div>
     <div className="network-speed-meta"><p>进入后自动测试全部站点 · 每站连续 8 次 · HTTP 响应头延迟</p><NetworkTestLegend /></div>
     {sites.isPending && <p className="network-source-note" role="status">正在读取检测站点…</p>}
-    {sites.isError && <div className="network-state"><span>{networkErrorMessage(sites.error)}</span><button className="button button--secondary" type="button" onClick={() => void sites.refetch()}>重试</button></div>}
+    {sites.isError && <div className="empty-panel network-state"><span>{networkErrorMessage(sites.error)}</span><button className="button button--secondary" type="button" onClick={() => void sites.refetch()}>重试</button></div>}
     <NetworkTestCards sites={sites.data ?? []} results={results} running={running} run={run}
       onEdit={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setEditing(site); }}
       onRemove={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setDeleting(site); }} />
-    {sites.data?.length === 0 && <div className="network-empty"><Globe2 size={22} aria-hidden="true" /><strong>暂无外网检测站点</strong><span>点击右上角加号添加 HTTPS 站点。</span></div>}
+    {sites.data?.length === 0 && <div className="empty-panel network-empty"><Globe2 size={22} aria-hidden="true" /><strong>暂无外网检测站点</strong><span>点击右上角加号添加 HTTPS 站点。</span></div>}
     {editing && <LatencySiteDialog site={editing === "new" ? null : editing} onOpenChange={(open) => !open && setEditing(null)} onSaved={(value) => { update(value); setEditing(null); }} />}
     <DeleteLatencySiteDialog site={deleting} onOpenChange={(open) => !open && setDeleting(null)} onDeleted={(value) => { update(value); setDeleting(null); }} />
   </section>;
@@ -693,7 +691,7 @@ function SpeedTestPanel({ active }: { active: boolean }) {
       <div className="network-section-toolbar">
         <h2>网络测速</h2>
         <div className="network-section-actions">
-          <button className="network-icon-button" type="button" aria-label="新增测速站点" title="新增测速站点" disabled={running.size > 0} onClick={() => setEditing("new")}>
+          <button className="icon-button" type="button" aria-label="新增测速站点" title="新增测速站点" disabled={running.size > 0} onClick={() => setEditing("new")}>
             <Plus size={16} aria-hidden="true" />
           </button>
           <button
@@ -717,7 +715,7 @@ function SpeedTestPanel({ active }: { active: boolean }) {
         onRemove={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setDeleting(site); }}
       />
 
-      {sites.data?.length === 0 && <div className="network-empty"><Globe2 size={22} aria-hidden="true" /><strong>暂无测速站点</strong><span>点击右上角加号添加站点。</span></div>}
+      {sites.data?.length === 0 && <div className="empty-panel network-empty"><Globe2 size={22} aria-hidden="true" /><strong>暂无测速站点</strong><span>点击右上角加号添加站点。</span></div>}
 
       {editing && (
         <SpeedSiteDialog
@@ -1002,13 +1000,13 @@ function WifiPanel() {
     </div>
     <Dialog.Description className="network-wifi-description">密码仅复制到剪贴板，Windows 可能会要求授权。</Dialog.Description>
     <div className="network-wifi-toolbar">
-      <label className="search-field feature-sidebar-search">
-        <Search size={16} aria-hidden="true" />
-        <input ref={input} type="search" aria-label="搜索已保存的 Wi-Fi" placeholder="搜索网络名称或网卡"
-          value={search} onChange={event => filter(event.target.value)} />
-        {search && <button type="button" className="icon-button feature-sidebar-search__clear" aria-label="清空搜索"
-          onClick={() => { filter(""); input.current?.focus(); }}><X size={14} /></button>}
-      </label>
+      <SearchField
+        className="feature-sidebar-search" inputRef={input} type="search"
+        aria-label="搜索已保存的 Wi-Fi"
+        placeholder="搜索网络名称或网卡"
+        value={search}
+        onValueChange={filter}
+      />
       <button className="icon-button" type="button" aria-label="刷新 Wi-Fi 列表" title="刷新"
         disabled={wifi.isFetching || !!copying} onClick={() => void wifi.refetch()}>
         <RefreshCw className={wifi.isFetching ? "is-spinning" : undefined} size={16} />
@@ -1018,9 +1016,9 @@ function WifiPanel() {
       <button type="button" className="button button--secondary" onClick={() => void wifi.refetch()}>重试</button>
     </div>}
     {(!wifi.isError || profiles.length > 0) && <div className="network-wifi-list" role="list" aria-label="已保存 Wi-Fi 列表" ref={list}>
-      {wifi.isPending && <div className="network-empty" role="status">正在读取已保存的 Wi-Fi…</div>}
+      {wifi.isPending && <div className="loading-state network-empty" role="status">正在读取已保存的 Wi-Fi…</div>}
       {!wifi.isError && !wifi.isPending && profiles.length === 0 &&
-        <div className="network-empty" role="status">{keyword ? "没有匹配的网络" : "没有已保存的 Wi-Fi"}</div>}
+        <div className="empty-panel network-empty" role="status">{keyword ? "没有匹配的网络" : "没有已保存的 Wi-Fi"}</div>}
       <div style={{ height: virtual.getTotalSize(), position: "relative" }}>
         {virtual.getVirtualItems().map(item => {
           const profile = profiles[item.index]!;
@@ -1050,7 +1048,7 @@ function NetworkState({
   children: ReactNode;
 }) {
   return (
-    <div className="network-state">
+    <div className="empty-panel network-state">
       {icon}
       {title && <h2>{title}</h2>}
       {children}

@@ -18,6 +18,7 @@ type CopyButtonProps = Omit<ComponentPropsWithoutRef<"button">, "children"> & {
   doneLabel?: string;
   errorLabel?: string;
   resetDelay?: number;
+  iconOnly?: boolean;
   animated?: boolean;
   onCopySuccess?: (text: string) => void;
   onCopyError?: (error: Error) => void;
@@ -34,6 +35,7 @@ export function CopyButton({
   doneLabel = "已复制",
   errorLabel = "重试",
   resetDelay = 1_500,
+  iconOnly = false,
   animated = true,
   onCopySuccess,
   onCopyError,
@@ -94,7 +96,7 @@ export function CopyButton({
   return (
     <button
       {...buttonProps}
-      className={cn("button button--secondary copy-button", className)}
+      className={cn(iconOnly ? "icon-button" : "button button--secondary", "copy-button", className)}
       data-copy-state={state}
       disabled={disabled}
       type={type}
@@ -116,7 +118,7 @@ export function CopyButton({
           </motion.span>
         </AnimatePresence> : icon}
       </span>
-      <span className="copy-button__label" aria-live="polite">{label}</span>
+      <span className={iconOnly ? "sr-only" : "copy-button__label"} aria-live="polite">{label}</span>
     </button>
   );
 }

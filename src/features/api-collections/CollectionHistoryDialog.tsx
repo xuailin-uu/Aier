@@ -1,8 +1,10 @@
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
+import { PageControls } from "../../components/ui/PageControls";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { Clock, RefreshCw, X } from "lucide-react";
+import { Clock, RefreshCw } from "lucide-react";
 import { CopyButton, Select, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type CollectionHistoryDetail, type CollectionHttpHeader } from "../../lib/ipc/bindings";
 import { collectionData, collectionError } from "./api";
@@ -18,14 +20,19 @@ function HistoryContent({ collectionId }: { collectionId: string }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState("");
   const page = useQuery({ queryKey: ["api-collections", "history", collectionId, offset], queryFn: () => collectionData(commands.listApiCollectionHistory({ collectionId, offset, limit: 25 })), gcTime: 0, retry: false });
-  return <><div className="collection-history-tools"><span>{page.data?.total ?? 0} 条记录</span><button type="button" className="icon-button" aria-label="刷新历史" disabled={page.isFetching} onClick={() => void page.refetch()}><RefreshCw size={16} /></button><span className="collection-spacer" /><button type="button" className="button button--secondary" disabled={offset === 0 || page.isFetching} onClick={() => { setSelected(""); setOffset(value => Math.max(0, value - 25)); }}>上一页</button><button type="button" className="button button--secondary" disabled={page.data?.nextOffset == null || page.isFetching} onClick={() => { if (page.data?.nextOffset != null) { setSelected(""); setOffset(page.data.nextOffset); } }}>下一页</button></div>
+  return <><div className="collection-history-tools"><span>{page.data?.total ?? 0} 条记录</span><button type="button" className="icon-button" aria-label="刷新历史" disabled={page.isFetching} onClick={() => void page.refetch()}><RefreshCw size={16} /></button><span className="collection-spacer" />
+    <PageControls
+      previous={{ disabled: offset === 0 || page.isFetching, onClick: () => { setSelected(""); setOffset(value => Math.max(0, value - 25)); } }}
+      next={{ disabled: page.data?.nextOffset == null || page.isFetching, onClick: () => { if (page.data?.nextOffset != null) { setSelected(""); setOffset(page.data.nextOffset); } } }}
+    />
+  </div>
     {page.error ? <p role="status">{collectionError(page.error)}</p> : <div className="collection-history-list"><Table aria-label="集合请求历史"><TableHeader><TableRow><TableHead>接口</TableHead><TableHead>结果</TableHead><TableHead>时间 / 耗时</TableHead></TableRow></TableHeader><TableBody>{page.data?.items.map(item => <TableRow key={item.id} data-selected={item.id === selected}><TableCell><button type="button" className="collection-history-open" aria-label={`查看历史 ${item.name}`} onClick={() => setSelected(item.id)}><span className="collection-method" data-method={item.method}>{item.method}</span> {item.name}<small>{item.target}</small></button></TableCell><TableCell>{item.status ?? collectionHttpLabels[item.state]}</TableCell><TableCell>{new Date(item.startedAt).toLocaleString()}<small>{item.durationMs} ms</small></TableCell></TableRow>)}</TableBody></Table>{!page.isPending && !page.data?.total && <p>暂无历史记录</p>}</div>}
     <CollectionHistoryDetailView collectionId={collectionId} id={selected} />
   </>;
 }
 export function CollectionHistoryDialog({ collectionId }: { collectionId: string }) {
   const [open, setOpen] = useState(false);
-  return <Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Trigger asChild><button type="button" className="icon-button" title="集合请求历史" aria-label="集合请求历史"><Clock size={16} /></button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content collection-history-dialog"><div className="collection-history-tools"><Dialog.Title>集合请求历史</Dialog.Title><span className="collection-spacer" /><Dialog.Close asChild><button type="button" className="icon-button" aria-label="关闭历史"><X size={16} /></button></Dialog.Close></div><Dialog.Description>按集合保存终态记录，凭据字段隐藏，正文按上限预览。</Dialog.Description>{open && <HistoryContent key={collectionId} collectionId={collectionId} />}</Dialog.Content></Dialog.Portal></Dialog.Root>;
+  return <Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Trigger asChild><button type="button" className="icon-button" title="集合请求历史" aria-label="集合请求历史"><Clock size={16} /></button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content collection-history-dialog"><div className="collection-history-tools"><Dialog.Title>集合请求历史</Dialog.Title><span className="collection-spacer" /><DialogCloseButton aria-label="关闭历史" /></div><Dialog.Description>按集合保存终态记录，凭据字段隐藏，正文按上限预览。</Dialog.Description>{open && <HistoryContent key={collectionId} collectionId={collectionId} />}</Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 
 export function CollectionHistoryDetailView({ collectionId, id }: { collectionId: string; id: string }) {
@@ -48,7 +55,7 @@ function ArchivedHttpRequest({ detail }: { detail: CollectionHistoryDetail }) {
     address={<>
       <Select value={entry.method} disabled><SelectTrigger aria-label="请求方法"><SelectValue><span className="collection-method" data-method={entry.method}>{entry.method}</span></SelectValue></SelectTrigger></Select>
       <label className="field-label collection-url-label"><span className="sr-only">URL</span><input aria-label="URL" readOnly value={requestUrl} /></label>
-      <CopyButton className="icon-button" text={requestUrl} idleLabel="复制历史接口 URL" />
+      <CopyButton iconOnly text={requestUrl} idleLabel="复制历史接口 URL" />
     </>}
     request={<ArchivedRequestConfiguration detail={detail} />}
     response={<CollectionHttpResponseView value={{

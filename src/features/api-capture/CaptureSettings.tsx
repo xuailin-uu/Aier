@@ -31,7 +31,7 @@ export function CaptureSettings({ active = true }: { active?: boolean }) {
       {certificate.error && <p role="alert" className="capture-settings__error">{captureError(certificate.error)}</p>}
       <div className="capture-settings__row"><span>证书名称</span><span className="capture-settings__value">{certificate.data?.subject ?? "Aier Local Capture CA"}</span></div>
       <div className="capture-settings__row"><span>信任范围</span><span className="capture-settings__value">当前用户</span></div>
-      {certificate.data?.fingerprint && <div className="capture-settings__row"><span>SHA-256</span><code>{certificate.data.fingerprint}</code><CopyButton className="icon-button capture-icon-copy" title="复制证书指纹" text={certificate.data.fingerprint} idleLabel="复制证书指纹" /></div>}
+      {certificate.data?.fingerprint && <div className="capture-settings__row"><span>SHA-256</span><code>{certificate.data.fingerprint}</code><CopyButton iconOnly title="复制证书指纹" text={certificate.data.fingerprint} idleLabel="复制证书指纹" /></div>}
       <div className="capture-settings__actions">
         <ElementButton type="primary" disabled={!certificate.data?.available || certificate.data.installed || pending} onClick={() => setConfirmation("install")}><ShieldCheck size={16} />安装证书</ElementButton>
         <ElementButton className="capture-settings__remove" disabled={!certificate.data?.installed || pending} onClick={() => setConfirmation("remove")}><ShieldOff size={16} />移除证书</ElementButton>

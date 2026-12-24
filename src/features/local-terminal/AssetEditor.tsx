@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, RadioGroup } from "radix-ui";
-import { Circle, CircleSlash, LockKeyhole, ShieldOff, FolderOpen, KeyRound, LoaderCircle, PlugZap, Server, Terminal, X } from "lucide-react";
+import { Circle, CircleSlash, LockKeyhole, ShieldOff, FolderOpen, KeyRound, LoaderCircle, PlugZap, Server, Terminal } from "lucide-react";
 import { toast } from "sonner";
+
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { SecretField, ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { commands, type ShellKind, type ShellProfile, type SshAuthentication, type TerminalAsset, type TerminalAssetIconColor, type TerminalAssetInput, type TerminalAssetLibrary } from "../../lib/ipc/bindings";
 import { assetKindLabels, type AssetKind } from "./asset-model";
@@ -102,7 +104,7 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
         <form ref={formRef} onSubmit={submit} onChange={() => setTestError(null)}>
           <div className="dialog-heading">
             <div><Dialog.Title><Icon style={{ color: assetIconColor(iconColor) }} size={18} aria-hidden="true" />{title}</Dialog.Title><Dialog.Description>{request.kind === "ssh" ? "配置远程主机与认证方式，测试连接后保存。" : request.kind === "localTerminal" ? "选择本机 Shell，设置工作路径与终端名称。" : "资产保存在当前目录，可在资产树中拖拽移动。"}</Dialog.Description></div>
-            <Dialog.Close className="icon-button" aria-label="关闭资产编辑" disabled={pending}><X size={16} /></Dialog.Close>
+            <DialogCloseButton aria-label="关闭资产编辑" disabled={pending} />
           </div>
           <fieldset disabled={pending || testing}>
             <label className="field-label">名称<input autoFocus required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="资产名称" /></label>

@@ -1,9 +1,11 @@
 import DatePicker from "antd/es/date-picker";
 import zhCN from "antd/es/date-picker/locale/zh_CN";
 import dayjs from "dayjs";
-import { X } from "lucide-react";
+
 import { Dialog } from "radix-ui";
 import { useState } from "react";
+
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, ToggleGroup, ToggleGroupItem,
 } from "../../components/ui";
@@ -83,7 +85,7 @@ export function ScheduleDialog({ task, model, models, parameters, onSave, onClos
             <div><Dialog.Title>{task ? "编辑定时任务" : "添加定时任务"}</Dialog.Title>
               <Dialog.Description>按本机时间执行，结果保存在独立的 Agent 会话中。</Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" disabled={pending} aria-label="关闭"><X size={16} /></Dialog.Close>
+            <DialogCloseButton disabled={pending} aria-label="关闭" />
           </div>
           <label className="field-label">任务描述
             <textarea required rows={3} maxLength={4000} value={prompt} onChange={e => setPrompt(e.target.value)}

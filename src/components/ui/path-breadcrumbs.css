@@ -1,8 +1,9 @@
 .path-breadcrumbs { display: flex; min-width: 0; flex: 1; align-items: center; overflow-x: auto; overflow-y: hidden; scrollbar-color: var(--border) transparent; scrollbar-width: thin; }
 .path-breadcrumb { display: flex; width: max-content; flex: 0 0 auto; align-items: center; color: var(--muted-foreground); }
-:where(.path-breadcrumb) button { width: max-content; min-width: max-content; height: var(--control-height-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--muted-foreground); background: transparent; font: inherit; font-size: var(--text-sm); white-space: nowrap; cursor: pointer; }
+:where(.path-breadcrumb) button { display: inline-flex; align-items: center; gap: var(--space-1); width: max-content; min-width: max-content; height: var(--control-height-sm); padding: 0 var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--muted-foreground); background: transparent; font: inherit; font-size: var(--text-sm); white-space: nowrap; cursor: pointer; }
 :where(.path-breadcrumb) button:hover:enabled { color: var(--foreground); background: var(--split-pane-button-hover); }
 :where(.path-breadcrumb) button:active:enabled { color: var(--foreground); background: var(--split-pane-item-selected); }
 :where(.path-breadcrumb) button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
-:where(.path-breadcrumb) button[aria-current=page] { color: var(--foreground); font-weight: var(--weight-medium); }
+.path-breadcrumb > span[aria-current=page] { padding-inline: var(--space-2); }
+.path-breadcrumb > [aria-current=page] { color: var(--foreground); font-weight: var(--weight-medium); }
 :where(.path-breadcrumb) button:disabled { cursor: default; opacity: var(--control-disabled-opacity); }

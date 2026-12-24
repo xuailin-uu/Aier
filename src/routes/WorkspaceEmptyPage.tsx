@@ -6,7 +6,7 @@ export function WorkspaceEmptyPage() {
   const tabsEnabled = useUiStore((state) => state.workspaceTabsEnabled);
   return (
     <div className="page">
-      <section className="empty-panel" aria-labelledby="workspace-empty-title">
+      <section className="empty-panel empty-panel--card" aria-labelledby="workspace-empty-title">
         <span className="empty-panel__icon" aria-hidden="true">
           <PanelsTopLeft size={22} />
         </span>

@@ -30,7 +30,7 @@ function ResultTable({ result }: { result: QueryResultSet }) {
   const items = virtual.getVirtualItems();
   const top = items[0]?.start ?? 0;
   const bottom = items.length ? virtual.getTotalSize() - (items.at(-1)?.end ?? 0) : 0;
-  return <div ref={scroll} className="database-results__scroll"><Table style={{ width: Math.max(result.columns.length * 200, 400) }}><TableHeader><TableRow>{result.columns.map((column, index) => <TableHead key={index}>{column.name}<small>{column.nativeType}</small></TableHead>)}</TableRow></TableHeader><TableBody>
+  return <div ref={scroll} className="database-results__scroll"><Table stickyHeader style={{ width: Math.max(result.columns.length * 200, 400) }}><TableHeader><TableRow>{result.columns.map((column, index) => <TableHead key={index}>{column.name}<small>{column.nativeType}</small></TableHead>)}</TableRow></TableHeader><TableBody>
     {top > 0 && <TableRow aria-hidden="true"><TableCell colSpan={result.columns.length} style={{ height: top, padding: 0 }} /></TableRow>}
     {items.map(({ index }) => <TableRow key={index}>{(result.rows[index] ?? []).map((value, column) => { const text = databaseValueText(value); return <TableCell key={column}><span className="database-results__cell" data-null={isNullDatabaseValue(value) || undefined} title={text}>{text.slice(0, 300)}{text.length > 300 ? "…" : ""}</span></TableCell>; })}</TableRow>)}
     {bottom > 0 && <TableRow aria-hidden="true"><TableCell colSpan={result.columns.length} style={{ height: bottom, padding: 0 }} /></TableRow>}

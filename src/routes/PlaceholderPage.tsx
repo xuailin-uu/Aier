@@ -46,7 +46,7 @@ export function PlaceholderPage({ routeKey }: PlaceholderPageProps) {
 
   return (
     <div className="page">
-      <section className="empty-panel" aria-labelledby="empty-title">
+      <section className="empty-panel empty-panel--card" aria-labelledby="empty-title">
         <span className="empty-panel__icon" aria-hidden="true">
           <meta.icon size={22} />
         </span>

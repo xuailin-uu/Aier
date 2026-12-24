@@ -53,36 +53,8 @@
   outline-offset: var(--focus-ring-inset-offset);
 }
 
-.prompt-library-content {
-  container: prompt-content / inline-size;
-  padding: var(--space-5);
-}
-
-.prompt-library-home,
-.prompt-metadata {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-
-.prompt-library-heading,
-.prompt-library-title,
-.prompt-library-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.prompt-library-heading {
-  justify-content: space-between;
-}
-
-.prompt-library-title h1 {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-semibold);
-}
+.prompt-library-content { container: prompt-content / inline-size; }
+.prompt-library-heading { justify-content: space-between; }
 
 .prompt-library-title span {
   color: var(--muted-foreground);
@@ -114,47 +86,7 @@
   background: var(--primary-hover);
 }
 
-.prompt-library-results,
-.prompt-metadata-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  scrollbar-gutter: stable;
-}
-
-.prompt-metadata-scroll table {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-}
-
-.prompt-metadata-scroll thead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--split-pane-content-background);
-}
-
-.prompt-metadata-scroll [data-slot="table-row"] {
-  border-bottom: var(--table-row-divider-width) solid var(--border-subtle);
-  background: transparent;
-}
-
-.prompt-metadata-scroll tbody [data-slot="table-row"]:hover {
-  background: var(--split-pane-item-hover);
-}
-
-.prompt-metadata-scroll th {
-  padding: var(--space-3) var(--space-2);
-  font-weight: var(--weight-normal);
-  color: var(--muted-foreground);
-}
-
-.prompt-metadata-scroll [data-slot="table-cell"] {
-  padding: var(--space-2);
-  font-variant-numeric: tabular-nums;
-}
+.prompt-metadata-scroll [data-slot="table-cell"] { font-variant-numeric: tabular-nums; }
 
 .prompt-metadata-name {
   display: flex;
@@ -275,7 +207,7 @@
 }
 
 @container prompt-content (max-width: 22rem) {
-  .prompt-library-create {
+  .button.ui-list-action.prompt-library-create {
     width: var(--control-height);
     padding: 0;
   }

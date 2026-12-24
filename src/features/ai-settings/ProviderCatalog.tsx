@@ -1,7 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, Plus, Search } from "lucide-react";
+import { Check, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { SearchField } from "../../components/ui/SearchField";
 import {
   commands,
   type AiIcon,
@@ -131,22 +132,19 @@ export function ProviderCatalog({
         <strong>模型列表</strong>
         <small>共 {catalog?.models.length} 个</small>
       </div>
-      <label className="search-field">
-        <Search size={15} />
-        <input
-          type="search"
-          aria-label="搜索远端模型"
-          placeholder="搜索模型名称或 ID"
-          value={search}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.preventDefault();
-          }}
-          onChange={(event) => {
-            setSearch(event.target.value);
-            scroll?.scrollTo(0, 0);
-          }}
-        />
-      </label>
+      <SearchField
+        type="search"
+        aria-label="搜索远端模型"
+        placeholder="搜索模型名称或 ID"
+        value={search}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.preventDefault();
+        }}
+        onValueChange={value => {
+          setSearch(value);
+          scroll?.scrollTo(0, 0);
+        }}
+      />
       <div>
         <label>
           <input

@@ -223,7 +223,7 @@ describe("quick draft integration", () => {
     expect(pageStyles).toContain("var(--decorative-blue) 38%");
     expect(wangMarkdownStyles).toContain('.quick-draft-wang-editor__content [data-slate-editor] *::selection');
     expect(wangMarkdownStyles).toContain("background-color: var(--selection) !important");
-    expect(pageStyles).toContain("border-radius: var(--radius-sm)");
+    expect(appStyles).toMatch(/\.search-field \{[^}]*border-radius: var\(--radius-sm\)/);
     expect(textEditorStyles).toContain(".cm-selectionBackground");
     expect(searchStyles).toContain("border-color: var(--ring)");
     expect(pageStyles).not.toMatch(/#[0-9a-f]{3,8}/i);
@@ -234,8 +234,8 @@ describe("quick draft integration", () => {
     expect(pageStyles).toContain(
       '.quick-draft-editor[data-kind="text"] { --code-background: var(--background); background: var(--background); }',
     );
-    expect(pageStyles).toMatch(
-      /\.quick-draft-search:focus-within\s*\{[^}]*border-color: var\(--ring\);[^}]*outline: 0;/s,
+    expect(appStyles).toMatch(
+      /\.search-field:has\(input:focus\)\s*\{[^}]*border-color: var\(--ring\);[^}]*outline: 0;/s,
     );
     expect(pageStyles).toContain(
       ".quick-draft-page .text-code-editor .cm-search input:focus-visible { border-color: var(--decorative-blue); outline: 0; }",

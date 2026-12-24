@@ -2841,7 +2841,7 @@ export function AiChatPage() {
                     <AttachmentPreview />
                     <AttachmentInfo />
                     {attachment.uploading ? (
-                      <LoaderCircle className="ai-element-attachment__loading" size={13} />
+                      <LoaderCircle className="ai-element-attachment__loading is-spinning" size={13} />
                     ) : (
                       <AttachmentRemove label={`移除 ${attachment.file.name}`} />
                     )}
@@ -3446,7 +3446,7 @@ export function AiChatPage() {
             />
           </aside>
           {selected && messagesQuery.isPending ? (
-            <div className="ai-chat-conversation ai-chat-conversation--loading" role="status">
+            <div className="ai-chat-conversation loading-state" role="status">
               <LoaderCircle className="is-spinning" size={18} aria-hidden="true" />
               正在加载最新消息…
             </div>

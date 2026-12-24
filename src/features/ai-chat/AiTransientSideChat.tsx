@@ -509,7 +509,7 @@ export function AiTransientSideChat({
     <section className="ai-chat-side-chat" aria-label="临时侧边聊天" data-reply-menu-boundary>
       <div className="ai-chat-side-chat__messages" data-reply-preview-boundary ref={viewportRef} aria-live="polite">
         {messages.length === 0 ? (
-          <div className="ai-chat-side-chat__empty">
+          <div className="empty-panel empty-panel--fill">
             <Bot size={28} aria-hidden="true" />
             <strong>开始临时对话</strong>
             <span>此标签默认为空，关闭后不会保存聊天内容。</span>
@@ -598,7 +598,7 @@ export function AiTransientSideChat({
                   <AttachmentPreview />
                   <AttachmentInfo />
                   {attachment.uploading ? (
-                    <LoaderCircle className="ai-element-attachment__loading" size={13} />
+                    <LoaderCircle className="ai-element-attachment__loading is-spinning" size={13} />
                   ) : (
                     <AttachmentRemove label={`移除 ${attachment.fileName}`} />
                   )}

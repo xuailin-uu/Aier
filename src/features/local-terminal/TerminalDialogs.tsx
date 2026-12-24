@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertTriangle, ClipboardPaste, X } from "lucide-react";
+import { AlertTriangle, ClipboardPaste } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import type {
   ShellKind,
   ShellProfile,
@@ -41,9 +42,7 @@ export function PastePreviewDialog({
                 {shellLabel(shellKind)} · {draft.split("\n").length} 行
               </Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭">
-              <X size={16} />
-            </Dialog.Close>
+            <DialogCloseButton aria-label="关闭" />
           </div>
           {decision.warning && (
             <div className="inline-warning" role="status">

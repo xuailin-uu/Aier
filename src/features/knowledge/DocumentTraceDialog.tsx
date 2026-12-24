@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { Circle, RefreshCw, X } from "lucide-react";
+import { Circle, RefreshCw } from "lucide-react";
+
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import { Trace, TraceLine, TraceIcon, TraceTitle, TraceDescription, TraceCollapsible, TraceCollapsibleTrigger, TraceCollapsibleContent } from "../../components/ui/Trace";
 import { commands, type KnowledgeDocument, type KnowledgeTraceStage, type KnowledgeTraceStatus } from "../../lib/ipc/bindings";
@@ -19,7 +21,7 @@ export function DocumentTraceDialog({ baseId, documentId, document, onClose, onR
   const total = Math.max(trace?.durationMs ?? 0, 1);
   const busy = pending || document?.status === "waiting" || document?.status === "processing";
   return <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content workspace-dialog knowledge-trace-dialog">
-    <header><div><Dialog.Title>{document?.name ?? "文档处理 Trace"}</Dialog.Title><Dialog.Description>处理流水线 · {trace ? `总耗时 ${duration(trace.durationMs)} · 第 ${trace.attempt} 次尝试 · ${documentStatuses[trace.status]}` : "从解析到向量入库的完整处理记录"}</Dialog.Description></div><button type="button" className="knowledge-icon-button" title="刷新 Trace" aria-label="刷新 Trace" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw size={15} aria-hidden="true" /></button><Button className="settings-action settings-action--primary" disabled={busy} onClick={() => { setAttempt("latest"); onRetry(); }}>重新解析</Button><Dialog.Close asChild><button type="button" className="knowledge-icon-button" title="关闭 Trace" aria-label="关闭 Trace"><X size={17} aria-hidden="true" /></button></Dialog.Close></header>
+    <header><div><Dialog.Title>{document?.name ?? "文档处理 Trace"}</Dialog.Title><Dialog.Description>处理流水线 · {trace ? `总耗时 ${duration(trace.durationMs)} · 第 ${trace.attempt} 次尝试 · ${documentStatuses[trace.status]}` : "从解析到向量入库的完整处理记录"}</Dialog.Description></div><button type="button" className="icon-button" title="刷新 Trace" aria-label="刷新 Trace" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw size={15} aria-hidden="true" /></button><Button className="settings-action settings-action--primary" disabled={busy} onClick={() => { setAttempt("latest"); onRetry(); }}>重新解析</Button><DialogCloseButton title="关闭 Trace" aria-label="关闭 Trace" /></header>
     {query.isPending ? <p role="status">正在读取 Trace…</p> : query.isError ? <p className="knowledge-error" role="alert">{knowledgeErrorMessage(query.error)}</p> : !trace ? <p>该文档尚无处理记录。重新解析后会记录完整 Trace。</p> : <>
       <div className="knowledge-trace-meta"><Select value={attempt} onValueChange={setAttempt}><SelectTrigger aria-label="处理尝试"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="latest">最新尝试</SelectItem>{query.data?.map((entry) => <SelectItem key={entry.id} value={entry.id}>第 {entry.attempt} 次 · {documentStatuses[entry.status]}</SelectItem>)}</SelectContent></Select><small>开始于 {new Date(trace.startedAt).toLocaleString("zh-CN")} · Trace ID: {trace.id}</small></div>
       {trace.errorCode && <div className="knowledge-trace-error" role="alert"><strong>{trace.errorCode}</strong><p>{trace.errorMessage}</p>{trace.requestId && <small>请求 ID: {trace.requestId}</small>}</div>}

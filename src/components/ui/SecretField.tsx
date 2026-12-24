@@ -140,7 +140,7 @@ export function SecretField({
           {reading ? <LoaderCircle className="is-spinning" size={16} /> : visible ? <EyeOff size={16} /> : <Eye size={16} />}
         </button>
         {!password && (
-          <CopyButton className="settings-password-field__toggle" animated={false}
+          <CopyButton iconOnly className="settings-password-field__toggle" animated={false}
             aria-label={copyLabel} title={copyLabel}
             text={copyValue} disabled={disabled || (!saved && !hasValue)}
             onCopyError={() => { if (draft.current) toast.error("无法复制" + label); }}

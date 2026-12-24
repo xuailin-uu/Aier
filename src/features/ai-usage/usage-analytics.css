@@ -44,38 +44,6 @@
   gap: var(--space-2);
 }
 
-.usage-range-group {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--secondary);
-}
-
-.usage-range-group [data-state] {
-  height: 28px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  color: var(--muted-foreground);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.usage-range-group [data-state]:hover:not([data-state="on"]) {
-  color: var(--foreground);
-  background: var(--split-pane-button-hover);
-}
-
-.usage-range-group [data-state="on"] {
-  color: var(--foreground);
-  background: var(--usage-panel-background);
-  box-shadow: var(--network-range-selected-shadow);
-}
-
 .usage-filter-select {
   height: 32px;
   min-width: 8.5rem;
@@ -120,87 +88,6 @@
   .usage-kpi-grid {
     grid-template-columns: 1fr;
   }
-}
-
-.usage-kpi-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--usage-panel-background);
-  min-width: 0;
-  transition: border-color 140ms ease;
-}
-
-.usage-kpi-card:hover {
-  border-color: color-mix(in oklab, var(--border-strong) 62%, var(--border));
-}
-
-.usage-kpi-card__icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-}
-
-.usage-kpi-card__icon[data-tone="blue"] {
-  background: color-mix(in oklab, var(--decorative-blue) 14%, var(--card));
-  color: var(--decorative-blue);
-}
-.usage-kpi-card__icon[data-tone="green"] {
-  background: color-mix(in oklab, var(--decorative-green) 14%, var(--card));
-  color: var(--decorative-green);
-}
-.usage-kpi-card__icon[data-tone="purple"] {
-  background: color-mix(in oklab, var(--decorative-purple) 14%, var(--card));
-  color: var(--decorative-purple);
-}
-.usage-kpi-card__icon[data-tone="cyan"] {
-  background: color-mix(in oklab, var(--decorative-cyan) 14%, var(--card));
-  color: var(--decorative-cyan);
-}
-.usage-kpi-card__icon[data-tone="amber"] {
-  background: color-mix(in oklab, var(--decorative-amber) 14%, var(--card));
-  color: var(--decorative-amber);
-}
-.usage-kpi-card__icon[data-tone="rose"] {
-  background: color-mix(in oklab, var(--decorative-rose) 14%, var(--card));
-  color: var(--decorative-rose);
-}
-
-.usage-kpi-card__body {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.usage-kpi-card__label {
-  font-size: var(--text-xs);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.usage-kpi-card__value {
-  font-size: 1.25rem;
-  line-height: 1.25;
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  color: var(--foreground);
-}
-
-.usage-kpi-card__meta {
-  font-size: var(--text-xs);
-  color: var(--muted-foreground);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .usage-charts-grid {
@@ -248,15 +135,10 @@
 }
 
 .usage-chart-empty {
-  display: grid;
-  place-items: center;
   min-height: 160px;
   padding: var(--space-4);
   border-radius: var(--radius-md);
   border: 1px dashed var(--border);
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  text-align: center;
 }
 
 /* Interactive legend pills for Token trend */
@@ -323,37 +205,7 @@
   min-width: 0;
 }
 
-.usage-donut-panel__switch {
-  display: inline-flex;
-  align-self: flex-end;
-  padding: 2px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--secondary);
-}
-
-.usage-seg-btn {
-  height: 24px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  cursor: pointer;
-}
-
-.usage-seg-btn.is-active {
-  background: var(--usage-panel-background);
-  color: var(--foreground);
-}
-
-.usage-seg-btn:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
+.usage-donut-panel__switch { align-self: flex-end; }
 .usage-donut-layout,
 .usage-project-share {
   display: grid;
@@ -488,8 +340,8 @@
   font-size: var(--text-xs);
   padding: 1px 5px;
   border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--primary) 12%, var(--card));
-  color: var(--primary);
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 
 .usage-log-section {
@@ -541,8 +393,6 @@
 
 .usage-log-search {
   width: 15rem;
-  height: 32px;
-  font-size: var(--text-xs);
 }
 
 .usage-log-table-wrap {
@@ -658,8 +508,8 @@
 }
 
 .usage-pill[data-tone="primary"] {
-  background: color-mix(in oklab, var(--primary) 12%, var(--card));
-  color: var(--primary);
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 .usage-pill[data-tone="neutral"] {
   background: var(--secondary);
@@ -837,26 +687,6 @@
   color: var(--muted-foreground);
 }
 
-.usage-icon-close {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.usage-icon-close:hover {
-  background: var(--split-pane-button-hover);
-  color: var(--foreground);
-}
-.usage-icon-close:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
 .usage-log-dialog__body {
   display: flex;
   flex-direction: column;
@@ -1000,16 +830,10 @@
   margin-top: 0;
 }
 
-.usage-seg-btn:not(.is-active):hover,
 .usage-legend-pill:hover:not(.is-active) {
   background: var(--split-pane-button-hover);
 }
 
-.usage-range-group [data-state]:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
-:is(.usage-detail-link, .usage-icon-close, .usage-sort-btn, .usage-legend-pill, .usage-seg-btn):active:not(:disabled) {
+:is(.usage-detail-link, .usage-sort-btn, .usage-legend-pill):active:not(:disabled) {
   background: var(--split-pane-item-selected);
 }

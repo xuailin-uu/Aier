@@ -1,3 +1,4 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -872,10 +873,8 @@ export function FileManagerPage() {
               {searchOpen ? (
                 <section className="file-manager-search" aria-label="快速文件检索">
                   <form id="file-manager-search-form" className="file-manager-search__form" onSubmit={submitSearch}>
-                    <div className="navigation-path-input">
-                      <Search size={16} aria-hidden="true" />
-                      <input
-                        ref={searchInputRef}
+                    <SearchField
+                        inputRef={searchInputRef}
                         onKeyDown={(event) => {
                           if (event.key === "Escape") closeSearch();
                         }}
@@ -893,33 +892,23 @@ export function FileManagerPage() {
                         }
                         aria-label="文件名"
                         disabled={!canSearch}
-                        onChange={(event) => {
-                          setSearchDraft(event.target.value);
+                        onValueChange={value => {
+                          setSearchDraft(value);
                           setSearchError(null);
-                          if (!event.target.value) {
+                          if (!value) {
                             searchRequestSequenceRef.current += 1;
                             setSearchResponse(null);
                             setSearchLoading(false);
                           }
                         }}
+                        onClear={() => {
+                          setSearchDraft("");
+                          searchRequestSequenceRef.current += 1;
+                          setSearchResponse(null);
+                          setSearchError(null);
+                          setSearchLoading(false);
+                        }}
                       />
-                      {searchDraft && (
-                        <button
-                          className="file-search-clear"
-                          type="button"
-                          aria-label="清空搜索"
-                          onClick={() => {
-                            setSearchDraft("");
-                            searchRequestSequenceRef.current += 1;
-                            setSearchResponse(null);
-                            setSearchError(null);
-                            setSearchLoading(false);
-                          }}
-                        >
-                          <X size={14} />
-                        </button>
-                      )}
-                    </div>
                     <Select
                       value={searchFolder ? "folder" : searchScope}
                       onValueChange={(value) => {
@@ -1038,9 +1027,9 @@ export function FileManagerPage() {
                   >
                     <ArrowUp size={16} />
                   </button>
-                  <PathBreadcrumbs ref={breadcrumbsRef} className="file-path-breadcrumbs" aria-label="当前目录路径">
+                  <PathBreadcrumbs ref={breadcrumbsRef} aria-label="当前目录路径">
                     {section !== "directory" && (
-                      <PathBreadcrumb className="file-path-breadcrumb" separator={false}>
+                      <PathBreadcrumb>
                         <button type="button" aria-current="page" onClick={refreshLocations}>
                           {sectionTitles[section]}
                         </button>
@@ -1048,13 +1037,13 @@ export function FileManagerPage() {
                     )}
                     {location && selectedDriveId && (
                       <>
-                        <PathBreadcrumb className="file-path-breadcrumb" separator={false}>
+                        <PathBreadcrumb>
                           <button type="button" onClick={() => show("computer")}>
                             此电脑
                           </button>
                         </PathBreadcrumb>
                         {pathBreadcrumbs(location.displayPath).map((breadcrumb, index, breadcrumbs) => (
-                          <PathBreadcrumb className="file-path-breadcrumb" key={breadcrumb.path} separator>
+                          <PathBreadcrumb key={breadcrumb.path} separator>
                             <button
                               type="button"
                               title={breadcrumb.path}
@@ -1258,11 +1247,11 @@ export function FileManagerPage() {
                     )}
                   </ResizablePanelGroup>
                 ) : drivesQuery.isPending ? (
-                  <div className="file-manager-state" role="status">
+                  <div className="loading-state file-manager-state" role="status">
                     正在读取本机位置…
                   </div>
                 ) : drivesQuery.isError || !drives.length ? (
-                  <div className="file-manager-state file-manager-state--error" role="alert">
+                  <div className="empty-panel file-manager-state file-manager-state--error" role="alert">
                     <FolderSearch2 size={30} />
                     <strong>无法读取本机位置</strong>
                     {drivesQuery.isError && <span>{fileErrorMessage(drivesQuery.error)}</span>}

@@ -12,7 +12,8 @@ import {
 } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { useState, type ReactNode } from "react";
+import { GripVertical } from "lucide-react";
+import { useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { dragActivationDistance } from "../../lib/drag-input";
 
@@ -23,6 +24,14 @@ const keyboardInstructions = {
 };
 
 type DragPreviewData = { label: string; icon?: ReactNode };
+
+export function DragHandle(props: Omit<ComponentPropsWithRef<"button">, "className" | "children" | "type">) {
+  return (
+    <button type="button" className="icon-button drag-handle" {...props}>
+      <GripVertical size={16} aria-hidden="true" />
+    </button>
+  );
+}
 
 export function DragDropContext({
   children,

@@ -1,0 +1,50 @@
+:where(.ui-table-sticky) > thead {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: var(--split-pane-content-background);
+}
+
+:where(.ui-list-table) {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  border-inline: 0;
+  font-size: var(--text-sm);
+}
+
+.ui-list-table > thead > tr:hover { background: transparent; }
+
+.ui-list-table > :is(thead, tbody) > tr {
+  border-bottom: var(--table-row-divider-width) solid var(--border-subtle);
+}
+
+:where(.ui-list-table) > :is(thead, tbody) > tr > :is(th, td) {
+  overflow: hidden;
+  padding: var(--space-2);
+  border-inline: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:where(.ui-list-table) > thead > tr > th {
+  padding-block: var(--space-3);
+  color: var(--muted-foreground);
+  font-weight: var(--weight-normal);
+}
+
+.ui-list-table > tbody > tr:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.ui-list-table > tbody > tr[aria-hidden="true"] {
+  pointer-events: none;
+  border: 0;
+  background: transparent;
+}
+
+.ui-list-table > tbody > tr[aria-hidden="true"] > td {
+  padding: 0;
+  border: 0;
+}

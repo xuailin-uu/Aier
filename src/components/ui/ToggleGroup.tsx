@@ -5,11 +5,13 @@ import { cn } from "../../lib/cn";
 
 export function ToggleGroup({
   className,
+  variant = "segmented",
   ...props
-}: ComponentProps<typeof ToggleGroupPrimitive.Root>) {
+}: ComponentProps<typeof ToggleGroupPrimitive.Root> & { variant?: "plain" | "segmented" }) {
+  const segmented = variant === "segmented" && props.type === "single" && props.orientation !== "vertical";
   return (
     <ToggleGroupPrimitive.Root
-      className={cn("ui-toggle-group", className)}
+      className={cn("ui-toggle-group", segmented && "ui-segments", className)}
       data-slot="toggle-group"
       {...props}
     />

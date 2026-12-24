@@ -1,7 +1,9 @@
 import { Channel } from "@tauri-apps/api/core";
-import { X } from "lucide-react";
+
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
+
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { ToggleGroup, ToggleGroupItem } from "../../components/ui";
 import { commands, type TerminalTransferProtocol } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "./ipc";
@@ -89,7 +91,7 @@ export function TerminalTransferDialog({ sessionId, onClose, onSent }: {
                 请先在对端运行 <code>{receive ? (batch ? "sb 文件名" : "sx 文件名") : (batch ? "rb" : "rx 文件名")}</code>，再点“开始”选择{receive ? "本地保存目录" : "要发送的本地文件"}。
               </Dialog.Description>
             </div>
-            <Dialog.Close className="icon-button" aria-label="关闭" disabled={busy}><X size={16} /></Dialog.Close>
+            <DialogCloseButton aria-label="关闭" disabled={busy} />
           </div>
           <div className="terminal-transfer__body">
             协议

@@ -97,7 +97,7 @@ export function PromptPicker({ listId, onSelect }: PromptPickerProps) {
   return (
     <section className="prompt-picker" aria-label="选择提示词">
       <header className="prompt-picker__header">
-        <label className="prompt-picker__search">
+        <label className="search-field prompt-picker__search">
           <Search aria-hidden="true" size={15} />
           <span className="sr-only">搜索提示词</span>
           <input
@@ -158,7 +158,7 @@ export function PromptPicker({ listId, onSelect }: PromptPickerProps) {
 
       {libraryQuery.isPending ? (
         <div className="prompt-picker__status" role="status">
-          <LoaderCircle aria-hidden="true" className="prompt-picker__spinner" size={16} />
+          <LoaderCircle aria-hidden="true" className="is-spinning" size={16} />
           正在加载提示词…
         </div>
       ) : libraryQuery.isError ? (

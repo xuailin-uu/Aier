@@ -3,6 +3,7 @@ import {
   type ComponentProps, type ReactElement, type ReactNode,
 } from "react";
 import { Tabs } from "radix-ui";
+import { cn } from "../../lib/cn";
 import { MoreTabs } from "./TabOverflow";
 
 const TabSelection = createContext<{ value: string; select: (value: string) => void } | null>(null);
@@ -47,7 +48,8 @@ export function List({ children, ...props }: ComponentProps<typeof Tabs.List>) {
       if (!parent.clientWidth) return;
       const css = getComputedStyle(element);
       const gap = parseFloat(css.columnGap) || 0;
-      const available = parent.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+      const available = parent.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+        - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
       const entries = triggers.map(button => ({ value: button.dataset.tabValue!, width: button.getBoundingClientRect().width + gap }));
       const width = entries.reduce((sum, entry) => sum + entry.width, -gap);
       const overflow = width > available || entries.length > 8;
@@ -74,9 +76,10 @@ export function List({ children, ...props }: ComponentProps<typeof Tabs.List>) {
     return () => observer.disconnect();
   }, [children, active]);
 
-  if (!selection) return <Tabs.List {...props}>{children}</Tabs.List>;
+  const className = cn("ui-segments", props.className);
+  if (!selection) return <Tabs.List {...props} className={className}>{children}</Tabs.List>;
   return <div ref={strip} className="tab-strip tab-strip--intrinsic">
-    <Tabs.List {...props} ref={list}>{tabs.map(tab => cloneElement<TriggerProps>(tab, {
+    <Tabs.List {...props} className={className} ref={list}>{tabs.map(tab => cloneElement<TriggerProps>(tab, {
       key: tab.props.value,
       "data-tab-value": tab.props.value,
       "data-tab-overflow": hidden.includes(tab.props.value),

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, Check, Search, Server, X } from "lucide-react";
+import { Bot, Check, Server } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { SearchField } from "../../components/ui/SearchField";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import {
   ElementButton as Button,
   Select,
@@ -323,24 +325,16 @@ function LobeIconPickerDialog({
                 已读取当前安装版本中的全部 {lobeIconOptions.length} 个彩色品牌图标。
               </Dialog.Description>
             </div>
-            <Dialog.Close
-              aria-label="关闭"
-              className="settings-dialog-close"
-              title="关闭"
-            >
-              <X size={16} aria-hidden="true" />
-            </Dialog.Close>
+            <DialogCloseButton aria-label="关闭" title="关闭" />
           </div>
-          <label className="search-field lobe-icon-dialog__search">
-            <Search size={15} aria-hidden="true" />
-            <input
-              aria-label="搜索 LobeHub 图标"
-              autoFocus
-              placeholder="搜索图标名称"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
+          <SearchField
+            className="lobe-icon-dialog__search"
+            aria-label="搜索 LobeHub 图标"
+            autoFocus
+            placeholder="搜索图标名称"
+            value={search}
+            onValueChange={setSearch}
+          />
           <div className="lobe-icon-list" ref={setScrollElement}>
             {filteredIcons.length === 0 ? (
               <div className="settings-state">没有匹配的图标。</div>

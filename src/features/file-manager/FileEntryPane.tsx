@@ -385,11 +385,11 @@ export function FileEntryPane({
           >
             {drag && <div className="file-entry-marquee" style={drag.box} aria-hidden="true" />}
             {loading ? (
-              <div className="file-entry-state" role="status">
+              <div className="loading-state file-entry-state" role="status">
                 正在加载目录…
               </div>
             ) : error ? (
-              <div className="file-entry-state file-entry-state--error" role="alert">
+              <div className="empty-panel file-entry-state file-entry-state--error" role="alert">
                 <CircleAlert size={24} aria-hidden="true" />
                 <strong>无法读取目录</strong>
                 <span>{error}</span>
@@ -398,7 +398,7 @@ export function FileEntryPane({
                 </button>
               </div>
             ) : entries.length === 0 ? (
-              <div className="file-entry-state">
+              <div className="empty-panel file-entry-state">
                 <FolderPlus size={24} aria-hidden="true" />
                 <strong>此目录为空</strong>
                 <button

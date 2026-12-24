@@ -1,8 +1,9 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { fileDrag } from "../../lib/chat-drag";
 import { scopedFile } from "./chat-drop-files";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { File, Folder, FolderOpen, Ellipsis, FileSearch, RefreshCw, Search, X } from "lucide-react";
+import { File, Folder, FolderOpen, Ellipsis, FileSearch, RefreshCw, Search } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useEditorPanes } from "../../components/editors/EditorPanes";
 import { EditorTabs, type EditorStatus } from "../../components/editors/EditorTabs";
@@ -182,18 +183,19 @@ export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, s
           </DropdownMenu>
         </header>
         {mode && <div className="project-search">
-          <label className="search-field feature-sidebar-search"><Search size={15} aria-hidden="true" />
-            <input ref={input} type="search" aria-label={placeholder} placeholder={placeholder}
-              onKeyDown={event => {
-                if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                event.stopPropagation();
-                setSearch(""); setMode(null); setCursor(0);
-              }}
-              value={search} onChange={event => { setSearch(event.target.value); setCursor(0); }} />
-            {search && <button type="button" className="icon-button feature-sidebar-search__clear" aria-label="清空搜索"
-              onClick={() => { setSearch(""); setCursor(0); input.current?.focus(); }}><X size={14} /></button>}
-          </label>
+          <SearchField
+            className="feature-sidebar-search" inputRef={input} type="search"
+            aria-label={placeholder}
+            placeholder={placeholder}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setSearch(""); setMode(null); setCursor(0);
+            }}
+            value={search}
+            onValueChange={value => { setSearch(value); setCursor(0); }}
+          />
           {searching && <small role="status">
             {loading ? "正在查找…" : results.isError ? errorMessage(results.error) : rows.length + " 个匹配文件"}
             {!!results.data?.skipped && " · 已跳过 " + results.data.skipped + " 个不可读、非文本或超限项"}

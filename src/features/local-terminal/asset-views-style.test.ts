@@ -35,13 +35,16 @@ describe("资产列表选择与菜单交互", () => {
     expect(assetViews).toContain('colorBgContainer: "var(--split-pane-sidebar-background)"');
     expect(assetViews).toContain('nodeHoverBg: "transparent", nodeSelectedBg: "transparent"');
     expect(assetStyles).toMatch(/\.terminal-asset-sidebar \{[^}]*background: var\(--split-pane-sidebar-background\);/s);
-    expect(assetStyles).toMatch(/\.terminal-asset-list \{[^}]*padding: var\(--space-5\);[^}]*background: var\(--split-pane-content-background\);/s);
+    const listStyles = readFileSync(new URL("../../styles/list-page.css", import.meta.url), "utf8");
+    expect(assetViews).toContain('className="ui-list-page terminal-asset-list"');
+    expect(listStyles).toMatch(/\.ui-list-page \{[^}]*padding: var\(--space-5\);/s);
+    expect(assetStyles).toMatch(/\.terminal-asset-list \{[^}]*background: var\(--split-pane-content-background\);/s);
     expect(assetStyles).toContain(".ant-tree-treenode:is(:hover, :focus-within) { background: var(--split-pane-item-hover); }");
     expect(assetStyles).toContain(":has(> .ant-tree-node-selected)) { background: var(--split-pane-item-selected); }");
     expect(assetStyles).toContain(".terminal-asset-table tbody tr:hover { background: var(--split-pane-item-hover); }");
     expect(assetStyles).toContain('tr:is(:active, [aria-selected="true"]) { background: var(--split-pane-item-selected); }');
     expect(assetStyles).not.toContain(".terminal-asset-table tbody tr:nth-child(even)");
-    expect(assetStyles).toMatch(/\.terminal-asset-host__copy\.copy-button:focus-visible \{[^}]*background: transparent;/s);
+    expect(assetStyles).not.toContain(".copy-button__label");
   });
 
   it("树行间距和表格行高与两个虚拟列表的估算一致", () => {
@@ -148,12 +151,13 @@ describe("资产列表选择与菜单交互", () => {
   });
 
   it("统一搜索框焦点和顶部图标按钮并同时脱敏名称与 Host", () => {
-    const toolbarStart = assetViews.indexOf('<header className="terminal-asset-list__toolbar">');
+    const toolbarStart = assetViews.indexOf('<header className="ui-list-toolbar terminal-asset-list__toolbar">');
     const toolbarEnd = assetViews.indexOf("</header>", toolbarStart);
     const toolbar = assetViews.slice(toolbarStart, toolbarEnd);
 
-    expect(assetViews.match(/className="search-field feature-sidebar-search/g)).toHaveLength(2);
-    expect(assetViews.match(/className="icon-button feature-sidebar-search__clear"/g)).toHaveLength(2);
+    expect(assetViews.match(/<SearchField\b/g)).toHaveLength(2);
+    expect(assetViews).toContain('clearLabel="清空资产树搜索"');
+    expect(assetViews).toContain('clearLabel="清空资产列表搜索"');
     expect(assetViews).not.toContain("searchOpen");
     expect(assetStyles).toContain(".terminal-assets-workspace .feature-sidebar-search");
     expect(toolbar).toContain('<CreateAssetMenu compact onCreate={onCreate}');
@@ -191,9 +195,11 @@ describe("资产列表选择与菜单交互", () => {
   });
 
   it("固定表头和可见资产行仅使用水平分隔线，虚拟占位行不加边框", () => {
-    expect(assetStyles).toMatch(/\.terminal-asset-table thead \{[^}]*position: sticky;[^}]*background: var\(--split-pane-content-background\);/s);
-    expect(assetStyles).toContain("border-bottom: var(--table-row-divider-width) solid var(--border-subtle);");
-    expect(assetStyles).toContain(".terminal-asset-table .terminal-asset-table-spacer { border: 0;");
+    const tableStyles = readFileSync(new URL("../../components/ui/table.css", import.meta.url), "utf8");
+    expect(assetViews).toContain('<Table variant="list" className="terminal-asset-table"');
+    expect(tableStyles).toMatch(/\.ui-table-sticky\) > thead \{[^}]*position: sticky;[^}]*background: var\(--split-pane-content-background\);/s);
+    expect(tableStyles).toContain("border-bottom: var(--table-row-divider-width) solid var(--border-subtle);");
+    expect(tableStyles).toMatch(/\.ui-list-table > tbody > tr\[aria-hidden="true"\] \{[^}]*border: 0;/s);
   });
 
   it("仅在资产列表可见时每五秒探测 SSH 延迟并清理后台任务", () => {
@@ -210,11 +216,8 @@ describe("资产列表选择与菜单交互", () => {
   });
 
   it("Host 右侧复用 CopyButton 图标按钮且不触发行双击打开", () => {
-    expect(assetViews).toContain('<CopyButton className="terminal-asset-host__copy" text={target.host}');
+    expect(assetViews).toContain('<CopyButton iconOnly text={target.host}');
     expect(assetViews).toContain('aria-label="复制主机"');
     expect(assetViews).toContain("onDoubleClick={(event) => event.stopPropagation()}");
-    expect(assetStyles).toMatch(
-      /\.terminal-asset-host__copy\.copy-button \{[^}]*width: 1\.5rem;[^}]*background: transparent;/s,
-    );
   });
 });

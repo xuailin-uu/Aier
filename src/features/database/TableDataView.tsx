@@ -2,8 +2,10 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import ConfigProvider from "antd/es/config-provider";
 import Pagination from "antd/es/pagination";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { AlertCircle, ChevronLeft, ChevronRight, Columns3, Copy, ClipboardPaste, FileX2, ListFilter, LoaderCircle, Minus, Plus, Play, Search, X, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
+import { AlertCircle, ChevronLeft, ChevronRight, Columns3, Copy, ClipboardPaste, FileX2, ListFilter, LoaderCircle, Minus, Plus, Play, Search, RefreshCw, Save, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
+
+import { SearchField } from "../../components/ui/SearchField";
 import { Popover, PopoverAnchor, PopoverContent, ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import type { DatabaseEditValue, DatabaseTableColumn, DatabaseValue } from "../../lib/ipc/bindings";
 import { editableValue, TableDrafts, tableRowIdentity, type TableRowIdentity, type TableRowDraft, type TableRowPlacement } from "./table-drafts";
@@ -208,7 +210,17 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
       {canNewQuery && <button type="button" className="toolbar-button database-table-data__new-query" aria-label="新建查询" title="新建查询" onClick={onNewQuery}><Play size={16} />新建查询</button>}
       <span className="database-table-data__toolbar-spacer" />
       <div className="database-table-data__search" data-open={searchOpen}>
-        {searchOpen && <label className="search-field"><Search size={16} aria-hidden="true" /><input ref={searchInput} autoFocus aria-label="搜索当前已加载页" placeholder="搜索当前已加载页" maxLength={256} value={search} onChange={(event) => { setSearch(event.target.value); if (scroll.current) scroll.current.scrollTop = 0; }} onKeyDown={(event) => { if (event.key === "Escape") { setSearch(""); setSearchOpen(false); searchButton.current?.focus(); } }} />{search && <button type="button" className="icon-button" aria-label="清空表数据搜索" title="清空搜索" onClick={() => { setSearch(""); searchInput.current?.focus(); }}><X size={14} /></button>}</label>}
+        {searchOpen && <SearchField
+          inputRef={searchInput}
+          autoFocus
+          aria-label="搜索当前已加载页"
+          placeholder="搜索当前已加载页" maxLength={256}
+          value={search}
+          onValueChange={value => { setSearch(value); if (scroll.current) scroll.current.scrollTop = 0; }}
+          onKeyDown={(event) => { if (event.key === "Escape") { setSearch(""); setSearchOpen(false); searchButton.current?.focus(); } }}
+          clearLabel="清空表数据搜索"
+          onClear={() => setSearch("")}
+        />}
         <button ref={searchButton} type="button" className="toolbar-button" aria-label="搜索表数据" title="搜索当前已加载页" aria-expanded={searchOpen} onClick={() => { setSearchOpen(!searchOpen); if (searchOpen) setSearch(""); }}><Search size={16} /></button>
       </div>
       <button type="button" className="toolbar-button" aria-label="新增行" title="新增行" disabled={!editable} onClick={() => insertRow()}><Plus size={15} /></button>
@@ -222,7 +234,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
       {onRollback && <button type="button" className="button button--secondary" disabled={disabled} onClick={onRollback}>回滚</button>}
       <Select value={refreshSeconds} onValueChange={setRefreshSeconds}><SelectTrigger size="sm" aria-label="自动刷新间隔"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="0">自动刷新：关闭</SelectItem>{[5, 10, 30, 60].map((seconds) => <SelectItem key={seconds} value={String(seconds)}>每 {seconds} 秒刷新</SelectItem>)}</SelectContent></Select>
     </div>
-    <div ref={scroll} className="database-results__scroll" data-empty={rowCount === 0 || undefined}><Table style={{ width: columns.length ? tableWidth : "100%", tableLayout: "fixed" }}><colgroup><col style={{ width: 40 }} />{columns.map((column) => <col key={column.name} style={{ width: width(column.name) }} />)}</colgroup><TableHeader><TableRow><TableHead className="database-table-data__check"><input type="checkbox" aria-label="选择当前筛选全部数据行" checked={allChecked} disabled={disabled || !rowCount} ref={(element) => { if (element) element.indeterminate = checked.length > 0 && !allChecked; }} onChange={(event) => setCheckedRows((current) => { const next = new Set(current); for (const row of displayedRows) { if (event.target.checked) next.add(row.key); else next.delete(row.key); } return next; })} /></TableHead>{columns.map((column) => <TableHead className="database-table-data__column" key={column.name}><div className="database-table-data__column-size" data-column={column.name} ref={(element) => { if (element) columnHeaders.current.set(column.name, element); else columnHeaders.current.delete(column.name); }} style={{ width: width(column.name) }} tabIndex={0} aria-label={`${column.name} 列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={(event) => {
+    <div ref={scroll} className="database-results__scroll" data-empty={rowCount === 0 || undefined}><Table stickyHeader style={{ width: columns.length ? tableWidth : "100%", tableLayout: "fixed" }}><colgroup><col style={{ width: 40 }} />{columns.map((column) => <col key={column.name} style={{ width: width(column.name) }} />)}</colgroup><TableHeader><TableRow><TableHead className="database-table-data__check"><input type="checkbox" aria-label="选择当前筛选全部数据行" checked={allChecked} disabled={disabled || !rowCount} ref={(element) => { if (element) element.indeterminate = checked.length > 0 && !allChecked; }} onChange={(event) => setCheckedRows((current) => { const next = new Set(current); for (const row of displayedRows) { if (event.target.checked) next.add(row.key); else next.delete(row.key); } return next; })} /></TableHead>{columns.map((column) => <TableHead className="database-table-data__column" key={column.name}><div className="database-table-data__column-size" data-column={column.name} ref={(element) => { if (element) columnHeaders.current.set(column.name, element); else columnHeaders.current.delete(column.name); }} style={{ width: width(column.name) }} tabIndex={0} aria-label={`${column.name} 列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault(); const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 40 : 10);
       setColumnWidths((previous) => ({ ...previous, [column.name]: Math.max(80, Math.min(1200, (previous[column.name] ?? 200) + delta)) }));
@@ -263,7 +275,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
         </ContextMenuContent></ContextMenu>;
       })}
       {bottom > 0 && <TableRow aria-hidden="true"><TableCell colSpan={Math.max(1, columns.length + 1)} style={{ height: bottom, padding: 0 }} /></TableRow>}
-      {rowCount === 0 && <TableRow><TableCell colSpan={Math.max(1, columns.length + 1)}>{result?.busy ? <span className="database-table-data__loading" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在打开表…</span> : <div className="database-table-data__empty" role="status"><FileX2 size={40} strokeWidth={1.5} aria-hidden="true" /><strong>{searchTerm ? "没有匹配的数据" : "暂无数据"}</strong><span>{searchTerm ? "仅搜索当前已加载页，请调整关键词或翻页后搜索" : "当前数据表没有数据行"}</span></div>}</TableCell></TableRow>}
+      {rowCount === 0 && <TableRow><TableCell colSpan={Math.max(1, columns.length + 1)}>{result?.busy ? <span className="loading-state database-table-data__loading" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在打开表…</span> : <div className="empty-panel database-table-data__empty" role="status"><FileX2 size={40} strokeWidth={1.5} aria-hidden="true" /><strong>{searchTerm ? "没有匹配的数据" : "暂无数据"}</strong><span>{searchTerm ? "仅搜索当前已加载页，请调整关键词或翻页后搜索" : "当前数据表没有数据行"}</span></div>}</TableCell></TableRow>}
     </TableBody></Table></div>
     <div className="database-table-data__paging">
       <span className="database-table-data__selection" role="status">{checked.length > 0 ? `已选 ${checked.length} 行` : ""}{searchOpen ? `${checked.length ? " · " : ""}当前已加载页：${rowCount} / ${rows.length} 行` : ""}</span>

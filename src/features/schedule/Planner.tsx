@@ -517,7 +517,7 @@ function PlannerSource({ source }: { source: Source }) {
     .filter((o) => o.slot.task)
     .sort((a, b) => Number(b.slot.all) - Number(a.slot.all) || a.slot.from.localeCompare(b.slot.from));
   const switcher = (
-    <nav className="switcher" aria-label="切换视图">
+    <nav className="switcher ui-segments" aria-label="切换视图">
       {views.map((v) => (
         <button
           key={v}

@@ -1,3 +1,4 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import {
   lazy,
@@ -446,10 +447,13 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
-        <label className="search-field quick-draft-search">
-          <Search size={14} aria-hidden="true" />
-          <input value={search} placeholder="搜索文件名或路径" onChange={(event) => setSearch(event.target.value)} />
-        </label>
+        <SearchField
+          className="quick-draft-search"
+          aria-label="搜索文件名或路径"
+          value={search}
+          placeholder="搜索文件名或路径"
+          onValueChange={setSearch}
+        />
         <div className="quick-draft-table-header" role="row">
           <span role="columnheader">文件名</span>
           <span role="columnheader">扩展名</span>
@@ -533,7 +537,7 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
             >
               {markdown ? (
                 <MarkdownContextMenu editorRef={markdownEditorRef}>
-                  <Suspense fallback={<div className="quick-draft-loading"><LoaderCircle className="is-spinning" size={22} />正在加载 Markdown 编辑器…</div>}>
+                  <Suspense fallback={<div className="loading-state loading-state--fill" role="status"><LoaderCircle className="is-spinning" size={22} />正在加载 Markdown 编辑器…</div>}>
                     <WangMarkdownEditor
                       ref={markdownEditorRef}
                       key={activeDraft.id}
@@ -559,7 +563,7 @@ export function QuickDraftPage({ registerFlush }: { registerFlush?: (flush: (() 
             </div>
           </>
         ) : (
-          <div className="quick-draft-empty">
+          <div className="empty-panel quick-draft-empty">
             <FilePlus2 size={30} aria-hidden="true" />
             <strong>从一张空白草稿开始</strong>
             <span>选择 TXT 或 Markdown 文件，内容会自动恢复。</span>

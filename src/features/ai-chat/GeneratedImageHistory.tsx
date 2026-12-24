@@ -1,3 +1,4 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { useSaveGeneratedImage } from "./save-generated-image";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import DatePicker from "antd/es/date-picker";
@@ -8,7 +9,6 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import AntImage from "antd/es/image";
 import Skeleton from "antd/es/skeleton";
 import {
-  Search,
   ChevronRight,
   Download,
   ImageOff,
@@ -555,10 +555,13 @@ export function GeneratedImageHistory({
               ))}
             </SelectContent>
           </Select>
-          <label className="search-field"><Search size={15} />
-            <input type="search" placeholder="搜索提示词或会话" aria-label="搜索提示词或会话"
-              value={text} onChange={e => setText(e.target.value)} />
-          </label>
+          <SearchField
+            type="search"
+            placeholder="搜索提示词或会话"
+            aria-label="搜索提示词或会话"
+            value={text}
+            onValueChange={setText}
+          />
           {filtersActive && (
             <button className="icon-button" aria-label="清除筛选" title="清除筛选" onClick={resetFilters} type="button">
               <RotateCcw aria-hidden="true" size={15} />

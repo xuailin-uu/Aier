@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../../components/ui";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useEffect, useRef, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { Dialog } from "radix-ui";
-import { Download, FileUp, X } from "lucide-react";
+import { Download, FileUp } from "lucide-react";
 
 import { commands, type DatabaseFileTaskFrame } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
@@ -155,7 +157,7 @@ export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props
       <Dialog.Content className="dialog-content database-scroll-surface database-file-task-dialog" aria-describedby="database-file-task-description">
         <div className="dialog-heading">
           <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close className="icon-button" aria-label="关闭文件操作窗口" disabled={isActive}><X size={16} /></Dialog.Close>
+          <DialogCloseButton aria-label="关闭文件操作窗口" disabled={isActive} />
         </div>
         <Dialog.Description id="database-file-task-description">
           {operation.kind === "import"

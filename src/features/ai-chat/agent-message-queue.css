@@ -20,8 +20,6 @@
 .agent-queue .agent-queue__actions { width: calc(3 * var(--ai-chat-row-action-size) + 2em + var(--space-2)); text-align: right; }
 .agent-queue .icon-button { display: inline-flex; align-items: center; justify-content: center; width: var(--ai-chat-row-action-size); height: var(--ai-chat-row-action-size); vertical-align: middle; }
 .agent-queue .agent-queue__send { display: inline-flex; width: auto; gap: var(--space-1); padding-inline: var(--space-1); }
-.agent-queue .agent-queue__handle button { touch-action: none; cursor: grab; }
-.agent-queue .agent-queue__handle button:active { cursor: grabbing; }
 .agent-queue .agent-queue__text {
   display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: var(--space-1); border: 0; background: transparent; text-align: start; color: inherit; font: inherit; cursor: text;

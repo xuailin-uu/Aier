@@ -28,7 +28,7 @@ export function SystemWorkspace() {
     if (primary) setLastSection(primary);
   }, [primary]);
 
-  const loading = <div className="route-loading">正在加载系统工具…</div>;
+  const loading = <div className="route-loading loading-state loading-state--fill" role="status">正在加载系统工具…</div>;
   return <div className="system-workspace split-pane-page">
     <ResizablePanelGroup orientation="horizontal">
       <ResizablePanel defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size">

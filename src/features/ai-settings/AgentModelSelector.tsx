@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, RotateCcw } from "lucide-react";
+
+import { PageControls } from "../../components/ui/PageControls";
 import {
   ModelSelector, ModelSelectorContent, ModelSelectorInput, ModelSelectorItem, ModelSelectorList,
   ModelSelectorName, ModelSelectorTrigger,
@@ -123,12 +125,12 @@ function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = t
           沿用主模型{value === null && <Check size={15} aria-hidden="true" />}
         </button>}
         <span role="status">{filteredModels.length} 个模型{pageCount > 1 && " · " + currentPage + " / " + pageCount}</span>
-        {pageCount > 1 && <>
-          <button type="button" className="settings-icon" aria-label="上一页" disabled={currentPage === 1}
-            onClick={() => setPage(currentPage - 1)}><ChevronLeft size={16} /></button>
-          <button type="button" className="settings-icon" aria-label="下一页" disabled={currentPage === pageCount}
-            onClick={() => setPage(currentPage + 1)}><ChevronRight size={16} /></button>
-        </>}
+        {pageCount > 1 && (
+          <PageControls
+            previous={{ disabled: currentPage === 1, onClick: () => setPage(currentPage - 1) }}
+            next={{ disabled: currentPage === pageCount, onClick: () => setPage(currentPage + 1) }}
+          />
+        )}
       </div>
     </>
   );

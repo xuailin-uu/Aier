@@ -1,8 +1,10 @@
 import { useMemo, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { LoaderCircle, Plus, Search, Trash2, X } from "lucide-react";
+import { LoaderCircle, Plus, Trash2, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { SearchField } from "../../components/ui/SearchField";
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import {
   ElementButton as Button,
 } from "../../components/ui";
@@ -116,18 +118,14 @@ export function RemoteModelDialog({
                 添加时先按文本模型进入模型池，可在模型池继续配置与测试。
               </Dialog.Description>
             </div>
-            <Dialog.Close
-              aria-label="关闭"
-              className="settings-dialog-close"
-              title="关闭"
-            >
-              <X size={16} aria-hidden="true" />
-            </Dialog.Close>
+            <DialogCloseButton aria-label="关闭" title="关闭" />
           </div>
-          <label className="search-field">
-            <Search size={15} aria-hidden="true" />
-            <input aria-label="搜索远端模型" placeholder="搜索模型 ID" value={search} onChange={(event) => setSearch(event.target.value)} />
-          </label>
+          <SearchField
+            aria-label="搜索远端模型"
+            placeholder="搜索模型 ID"
+            value={search}
+            onValueChange={setSearch}
+          />
           {actionError && (
             <div className="settings-notice-row remote-model-dialog__notice" role="alert">
               <p className="settings-notice settings-notice--error" key={actionError}>{actionError}</p>

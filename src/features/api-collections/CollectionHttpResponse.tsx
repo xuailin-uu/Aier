@@ -49,7 +49,7 @@ export function CollectionHttpResponseView({ value, empty }: { value?: ResponseV
         </div>
       </div>
       <ResponseContent key={value.execution.executionId + tab} value={value} tab={tab} mode={mode} setMode={setMode} />
-    </Tabs.Root> : <div className="collection-empty collection-response-empty" role="status">
+    </Tabs.Root> : <div className="empty-panel empty-panel--fill collection-empty" role="status">
       {empty}
     </div>}
   </section>;
@@ -87,7 +87,7 @@ function ResponseContent({ value, tab, mode, setMode }: {
 
   return <>
     <div className="capture-inspector__tools">
-      {tab === "body" && <ToggleGroup.Root className="capture-body-modes" type="single" value={view}
+      {tab === "body" && <ToggleGroup.Root className="capture-body-modes ui-segments" type="single" value={view}
         onValueChange={next => { if (next) { clearSearch(); setMode(next); } }} aria-label="响应正文视图">
         <ToggleGroup.Item value="text">{value.encoding === "hex" ? "Hex" : "Text"}</ToggleGroup.Item>
         <ToggleGroup.Item value="json" disabled={!info?.tree}>JSON</ToggleGroup.Item>
@@ -115,7 +115,7 @@ function ResponseContent({ value, tab, mode, setMode }: {
         }}>
         {searching ? <X size={16} /> : <Search size={16} />}
       </button>
-      <CopyButton className="icon-button capture-icon-copy" aria-label="复制响应内容" title="复制响应内容" text={text} idleLabel="复制响应内容" />
+      <CopyButton iconOnly aria-label="复制响应内容" title="复制响应内容" text={text} idleLabel="复制响应内容" />
     </div>
     {notice && <div className="capture-inspector__notice" role="status">{notice}</div>}
     <Tabs.Content className="capture-inspector__content" value={tab} onKeyDown={event => {

@@ -1,3 +1,4 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { hasDragDistance } from "../../lib/drag-input";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
@@ -260,15 +261,17 @@ export function ApiCapturePage() {
       </div>
       <div className="capture-navigation__menus" hidden={historyNavigation}>
         <button type="button" className="split-pane-list-item" aria-current={page === "debug" ? "page" : undefined} onClick={() => showPage("debug")}><Activity size={16} />调试</button>
-        <label className="search-field capture-collection-search">
-          <Search size={16} aria-hidden="true" />
-          <input type="search" value={collectionSearch} maxLength={256} aria-label="搜索集合名称或 URL" placeholder="搜索名称或 URL"
-            onChange={event => { setCollectionSearch(event.target.value); showPage("collections"); }}
-            onKeyDown={event => {
-              if (event.key === "Escape") setCollectionSearch("");
-              if (event.key === "Enter") showPage("collections");
-            }} />
-        </label>
+        <SearchField
+          className="capture-collection-search" type="search"
+          value={collectionSearch} maxLength={256}
+          aria-label="搜索集合名称或 URL"
+          placeholder="搜索名称或 URL"
+          onValueChange={value => { setCollectionSearch(value); showPage("collections"); }}
+          onKeyDown={event => {
+            if (event.key === "Escape") setCollectionSearch("");
+            if (event.key === "Enter") showPage("collections");
+          }}
+        />
         <Collapsible.Root className="capture-navigation-group" open={collectionsExpanded} onOpenChange={open => { if (open) showPage("collections"); else setNavigationBranch(null); }}>
           <div className="split-pane-list-item capture-navigation-row" aria-current={page === "collections" ? "page" : undefined}>
             <Collapsible.Trigger className="capture-navigation-label" aria-label={collectionsExpanded ? "收起集合" : "展开集合"}>
@@ -292,10 +295,10 @@ export function ApiCapturePage() {
     <ResizableHandle aria-label="调整接口侧栏宽度" />
     <ResizablePanel id="capture-content" minSize="320px">
     <section className="capture-workspace" aria-label="接口工作区">
-      {collectionsOpened && <Suspense fallback={<div className="capture-empty">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status}
+      {collectionsOpened && <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status}
         search={collectionSearch} newCollectionId={newCollectionId} onNewCollectionClose={() => setNewCollectionId(null)} onBusyChange={setCollectionBusy} /></Suspense>}
-      {historyOpened && <Suspense fallback={page === "history" ? <div className="capture-empty">正在加载历史…</div> : null}><ApiHistoryWorkspace active={page === "history" && visible} kind={historyKind} onKindChange={setHistoryKind} sidebarSlot={historySidebar} /></Suspense>}
-      {settingsOpened && <Suspense fallback={<div className="capture-empty">正在加载配置…</div>}><CaptureSettings active={page === "settings"} /></Suspense>}
+      {historyOpened && <Suspense fallback={page === "history" ? <div className="loading-state capture-empty" role="status">正在加载历史…</div> : null}><ApiHistoryWorkspace active={page === "history" && visible} kind={historyKind} onKindChange={setHistoryKind} sidebarSlot={historySidebar} /></Suspense>}
+      {settingsOpened && <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载配置…</div>}><CaptureSettings active={page === "settings"} /></Suspense>}
       {page !== "debug" ? null : <>
         <div className="capture-proxy-bar"><span className="capture-running-dot" data-running={status.running} title={status.running ? status.paused ? "捕获已暂停，代理仍在运行" : "捕获运行中" : "捕获未启动"} aria-hidden="true" /><span className="capture-proxy-label">代理</span>
           <Select value={ip} onValueChange={setIp} disabled={status.running || pending || !addresses.length}><SelectTrigger className="capture-address-select" aria-label="本机 IPv4 地址"><SelectValue placeholder={interfaces.isPending ? "读取 IPv4…" : "无可用 IPv4"} /></SelectTrigger><SelectContent>{addresses.map(address => <SelectItem key={address.ip} value={address.ip}>{address.ip} · {address.name}</SelectItem>)}</SelectContent></Select><span>:</span><input aria-label="代理端口" className="capture-proxy-port" inputMode="numeric" value={port} disabled={status.running || pending} onChange={e => setPort(e.target.value)} />
@@ -311,7 +314,13 @@ export function ApiCapturePage() {
         <div className="capture-filter-bar">
           <div className="capture-filters"><button type="button" aria-pressed={allResources} data-state={allResources ? "on" : "off"} title="重置全部筛选" onClick={() => { setFilters(initialFilters); setSearchOpen(false); }}>All</button>{filterGroups.filter(group => group.key === "transport" || group.key === "status").map(group => <ToggleGroup.Root className="capture-filter-group" key={group.key} type="single" value={filters[group.key] === "all" ? "" : filters[group.key]} aria-label={group.label} onValueChange={value => setFilters(f => ({ ...f, [group.key]: value || "all" }))}>{group.values.map(([value, label]) => <ToggleGroup.Item key={value} value={value}>{label}</ToggleGroup.Item>)}</ToggleGroup.Root>)}</div>
           <div className="capture-filter-actions">
-            <Popover open={searchOpen} onOpenChange={setSearchOpen}><PopoverTrigger asChild><button type="button" className="icon-button capture-search-trigger" aria-label="搜索捕获" title="搜索捕获" data-filtered={!!filters.search}><Search size={16} /></button></PopoverTrigger><PopoverContent align="end" className="capture-search-popover"><label className="capture-search"><Search size={16} aria-hidden="true" /><input type="search" aria-label="搜索捕获" placeholder="搜索 URL、方法、状态码、服务器或应用…" value={filters.search} onChange={event => setFilters(f => ({ ...f, search: event.target.value }))} /></label></PopoverContent></Popover>
+            <Popover open={searchOpen} onOpenChange={setSearchOpen}><PopoverTrigger asChild><button type="button" className="icon-button capture-search-trigger" aria-label="搜索捕获" title="搜索捕获" data-filtered={!!filters.search}><Search size={16} /></button></PopoverTrigger><PopoverContent align="end" className="capture-search-popover"><SearchField
+              type="search"
+              aria-label="搜索捕获"
+              placeholder="搜索 URL、方法、状态码、服务器或应用…"
+              value={filters.search}
+              onValueChange={value => setFilters(f => ({ ...f, search: value }))}
+            /></PopoverContent></Popover>
             <button type="button" className="icon-button capture-favorite" aria-label="我的收藏" title="我的收藏" aria-pressed={filters.favorites} onClick={() => setFilters(f => ({ ...f, favorites: !f.favorites }))}><Star size={16} /></button>
             <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="icon-button capture-more-filters" aria-label="更多筛选" title="更多筛选" data-filtered={!!filters.resources.length || filters.protocol !== "all" || filters.content !== "all"}><Ellipsis size={16} /></button></DropdownMenuTrigger><DropdownMenuContent className="capture-filter-menu" align="end" aria-label="更多筛选">
               {filterGroups.filter(group => group.key === "protocol" || group.key === "content").map(group => <DropdownMenuSub key={group.key}><DropdownMenuSubTrigger>{group.label}{filters[group.key] !== "all" && <Check size={14} aria-label="已筛选" />}</DropdownMenuSubTrigger><DropdownMenuSubContent className="capture-filter-menu"><DropdownMenuRadioGroup value={filters[group.key]} onValueChange={value => setFilters(f => ({ ...f, [group.key]: value, ...(group.key === "content" ? { resources: [] } : {}) }))}><DropdownMenuRadioItem value="all">不限</DropdownMenuRadioItem>{group.values.map(([value, label]) => <DropdownMenuRadioItem key={value} value={value}>{label}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup></DropdownMenuSubContent></DropdownMenuSub>)}
@@ -334,7 +343,7 @@ export function ApiCapturePage() {
             cancelDrag(); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           }} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
           onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); selectGroup("all"); } }}
-        ><Table className="capture-table" style={{ width: layout.tableWidth }} aria-label="捕获请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{columns.map(column => <col key={column.key} style={{ width: columnWidth(column) }} />)}{layout.trailingWidth > 0 && <col style={{ width: layout.trailingWidth }} />}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{columns.map(column => <TableHead key={column.key}><div className="capture-column-size" data-column={column.key} style={{ width: columnWidth(column) - 3 }} ref={element => { if (element) columnHeaders.current.set(column.key, element); else columnHeaders.current.delete(column.key); }} tabIndex={0} aria-label={`${column.label}列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={event => {
+        ><Table stickyHeader className="capture-table" style={{ width: layout.tableWidth }} aria-label="捕获请求列表" aria-rowcount={rows.length + 1}><colgroup><col style={{ width: 26 }} />{columns.map(column => <col key={column.key} style={{ width: columnWidth(column) }} />)}{layout.trailingWidth > 0 && <col style={{ width: layout.trailingWidth }} />}</colgroup><TableHeader><TableRow><TableHead aria-label="状态" />{columns.map(column => <TableHead key={column.key}><div className="capture-column-size" data-column={column.key} style={{ width: columnWidth(column) - 3 }} ref={element => { if (element) columnHeaders.current.set(column.key, element); else columnHeaders.current.delete(column.key); }} tabIndex={0} aria-label={`${column.label}列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={event => {
           if (event.target !== event.currentTarget || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
           event.preventDefault();
           const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 40 : 10);
@@ -365,7 +374,7 @@ export function ApiCapturePage() {
             {renderCaptureCells(row, pattern)}{layout.trailingWidth > 0 && <TableCell className="capture-table-fill" aria-hidden="true" />}</TableRow>; })}
           {items.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={tableColumnCount} style={{ height: virtualizer.getTotalSize() - (items.at(-1)?.end ?? 0), padding: 0, border: 0 }} /></TableRow>}
         </TableBody></Table>
-        {rows.length === 0 && <div className="capture-empty"><Activity size={28} /><strong>{list.error ? "捕获列表加载失败" : filters.favorites ? "没有收藏的捕获" : (list.data?.length ?? 0) > 0 ? "没有匹配的捕获" : "等待捕获请求"}</strong><p>{list.error ? captureError(list.error) : status.running ? status.systemProxy ? "系统代理已接管，等待应用发送请求。" : `代理地址 ${status.address}` : interfaces.error ? captureError(interfaces.error) : "启动捕获以查看请求"}</p></div>}
+        {rows.length === 0 && <div className="empty-panel capture-empty"><Activity size={28} /><strong>{list.error ? "捕获列表加载失败" : filters.favorites ? "没有收藏的捕获" : (list.data?.length ?? 0) > 0 ? "没有匹配的捕获" : "等待捕获请求"}</strong><p>{list.error ? captureError(list.error) : status.running ? status.systemProxy ? "系统代理已接管，等待应用发送请求。" : `代理地址 ${status.address}` : interfaces.error ? captureError(interfaces.error) : "启动捕获以查看请求"}</p></div>}
         </div></ContextMenuTrigger><ContextMenuContent className="capture-context-menu" aria-label="捕获记录操作" onCloseAutoFocus={event => { if (openingReplay.current) { event.preventDefault(); openingReplay.current = false; } }}>
           <ContextMenuItem disabled={pending || replaying || !contextIds.length} onSelect={() => void copyRows("curl")}><Copy size={14} />复制 cURL</ContextMenuItem>
           <ContextMenuSub><ContextMenuSubTrigger disabled={!contextIds.length}><Copy size={14} />复制</ContextMenuSubTrigger><ContextMenuSubContent className="capture-context-menu">{([["url", "URL"], ["domain", "域名"], ["path", "路径"], ["row", "行"]] as const).map(([kind, label]) => <ContextMenuItem key={kind} onSelect={() => void copyRows(kind)}>{label}</ContextMenuItem>)}</ContextMenuSubContent></ContextMenuSub>

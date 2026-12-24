@@ -1,8 +1,9 @@
+import { SearchField } from "../../components/ui/SearchField";
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Check, Columns3, ChevronDown, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Columns3, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -155,13 +156,13 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
         disabled={busy || query.isFetching} onClick={() => void run(refresh)}><RefreshCw size={16} className={busy ? "is-spinning" : undefined}/></button>
     </header>
     <div className="process-filters">
-      <label className="search-field feature-sidebar-search">
-        <Search size={16} aria-hidden="true"/>
-        <input ref={input} type="search" aria-label="搜索进程与连接" placeholder="搜索名称、PID、端口、地址或路径"
-          value={search} onChange={event => setSearch(event.target.value)} />
-        {search && <button type="button" className="icon-button feature-sidebar-search__clear" aria-label="清空搜索"
-          onClick={() => { setSearch(""); input.current?.focus(); }}><X size={14}/></button>}
-      </label>
+      <SearchField
+        className="feature-sidebar-search" inputRef={input} type="search"
+        aria-label="搜索进程与连接"
+        placeholder="搜索名称、PID、端口、地址或路径"
+        value={search}
+        onValueChange={setSearch}
+      />
       <Select value={category} onValueChange={value => {
         const current = categories.find(([key]) => key === value);
         if (current) setCategory(current[0]);

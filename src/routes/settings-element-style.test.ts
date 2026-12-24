@@ -289,18 +289,17 @@ describe("设置页 Element 组件与视觉规范", () => {
       /\.settings-page \.settings-field-control:focus,[^}]*border-color:\s*var\(--ring\);[^}]*outline:\s*0;/s,
     );
     expect(appStyles).toMatch(
-      /\.search-field:focus-within\s*\{[^}]*border-color:\s*var\(--ring\);[^}]*outline:\s*0;/s,
+      /\.search-field:has\(input:focus\)\s*\{[^}]*border-color:\s*var\(--ring\);[^}]*outline:\s*0;/s,
     );
     expect(appStyles).not.toMatch(/settings-field-control:hover/);
   });
 
   it("设置弹窗右上角统一使用无边框 SVG 关闭按钮", () => {
     for (const source of [providersSource, modelsSource, remoteModelsSource, entityIconSource]) {
-      expect(source).toContain('className="settings-dialog-close"');
+      expect(source).toContain('<DialogCloseButton');
       expect(source).toContain('aria-label="关闭"');
-      expect(source).toContain("<X size={16}");
     }
-    expect(appStyles).toMatch(/\.settings-dialog-close\s*\{[\s\S]*border:\s*0;/);
+    expect(appStyles).toMatch(/\.icon-button\s*\{[^}]*border:\s*0;/);
   });
 
   it("设置弹窗底部按钮遵循全局确认、取消和删除语义", () => {
@@ -357,8 +356,8 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(modelFiltersSource).toContain('aria-label="筛选模型"');
     expect(settingsControls).toContain("menu(ContextMenuItem, [editAction, ...actions])");
     expect(settingsControls).toContain("menu(DropdownMenuItem)");
-    expect(settingsStyles).toContain(".settings-entry:hover .model-sort-handle");
-    expect(settingsStyles).toContain(".model-sort-handle:focus-visible");
+    expect(modelsSource).toContain("<DragHandle");
+    expect(appStyles).toContain(".icon-button:focus-visible");
     expect(settingsStyles).toContain("text-overflow: ellipsis");
   });
 

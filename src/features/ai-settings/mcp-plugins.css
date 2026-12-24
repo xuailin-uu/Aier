@@ -66,15 +66,6 @@
   background: var(--mcp-plugin-warning);
 }
 
-.mcp-plugins__empty {
-  min-height: 15rem;
-}
-
-.mcp-plugins__empty h3,
-.mcp-plugins__empty p {
-  margin: 0;
-}
-
 .mcp-plugin-editor__layout {
   display: grid;
   min-width: 0;

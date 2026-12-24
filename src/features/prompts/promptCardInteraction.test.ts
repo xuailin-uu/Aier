@@ -25,8 +25,7 @@ describe("prompt card interactions and preloading", () => {
 
     expect(copyButton).toBeGreaterThan(headerStart);
     expect(copyButton).toBeLessThan(headerEnd);
-    expect(appCss).toMatch(/\.prompt-card__copy \{[\s\S]*?width: 1\.75rem;[\s\S]*?background: transparent;/);
-    expect(appCss).toContain(".prompt-card__copy .copy-button__label");
+    expect(pageSource.slice(copyButton, headerEnd)).toMatch(/<CopyButton\s+iconOnly\b/);
   });
 
   it("uses a faded preview edge and preloads content plus the editor asynchronously", () => {
@@ -44,7 +43,7 @@ describe("提示词分栏与表格", () => {
   const css = readFileSync(new URL("./prompt-library.css", import.meta.url), "utf8");
 
   it("沿用云文档侧栏、分隔条和中性选中态", () => {
-    expect(pageSource).toContain('className="search-field feature-sidebar-search"');
+    expect(pageSource).toContain('className="feature-sidebar-search"');
     expect(pageSource).toContain('className="feature-sidebar-menu split-pane-list-item"');
     expect(pageSource).toContain('<ResizableHandle aria-label="调整提示词侧栏宽度"');
     expect(css).toContain("var(--split-pane-sidebar-background)");
@@ -53,8 +52,9 @@ describe("提示词分栏与表格", () => {
   });
 
   it("卡片拖动柄只在移入、键盘聚焦和拖拽时显示", () => {
-    expect(appCss).toMatch(/\.prompt-card__drag-handle \{[^}]*opacity: 0;[^}]*pointer-events: none;/);
-    expect(appCss).toMatch(/\.prompt-card-sortable:is\(:hover, :has\(:focus-visible\), \[data-drag-source\]\) \.prompt-card__drag-handle:not\(:disabled\) \{[^}]*opacity: 1;/);
+    expect(pageSource).toContain('className="prompt-card-sortable drag-owner"');
+    expect(appCss).toMatch(/\.drag-owner:not\(:hover, :has\(:focus-visible\), \[data-drag-source\], \.is-editing\) \.drag-handle \{[^}]*opacity: 0;[^}]*pointer-events: none;/);
+    expect(pageSource).toContain("<DragHandle");
     expect(pageSource).toContain("ref={setActivatorNodeRef}");
   });
 

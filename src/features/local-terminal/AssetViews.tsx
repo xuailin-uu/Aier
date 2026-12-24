@@ -1,14 +1,16 @@
 import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+
+import { SearchField } from "../../components/ui/SearchField";
 import { assetIconColor } from "./ShellIcon";
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { closestCenter, MeasuringStrategy, pointerWithin, useDroppable, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
-import { DragDropContext, useDraggableItem, useSortableDrag } from "../../components/ui/DragDrop";
+import { DragDropContext, DragHandle, useDraggableItem, useSortableDrag } from "../../components/ui/DragDrop";
 import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, Columns3, GripVertical, PanelLeftClose, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, ChevronLeft, List, LocateFixed, Minimize2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2, X } from "lucide-react";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, CopyButton, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { ArrowDown, ArrowUp, Columns3, PanelLeftClose, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, ChevronLeft, List, LocateFixed, Minimize2, MoreHorizontal, Pencil, Plus, RefreshCw, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2 } from "lucide-react";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, CopyButton, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, PathBreadcrumb, PathBreadcrumbs, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type TerminalAsset, type TerminalAssetLatency } from "../../lib/ipc/bindings";
 import { assetAncestors, assetDescendants, assetKindLabels, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset, type AssetKind } from "./asset-model";
 import { commandData } from "./ipc";
@@ -210,11 +212,15 @@ export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, o
         <button className="icon-button" type="button" title="折叠终端资产" aria-label="折叠终端资产" onClick={onCollapse}><PanelLeftClose size={16} /></button>
       </div>
     </header>
-    <label className="search-field feature-sidebar-search">
-      <Search size={16} aria-hidden="true" />
-      <input ref={searchRef} aria-label="筛选资产树" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索名称、Host、User" onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }} />
-      {search && <button className="icon-button feature-sidebar-search__clear" type="button" aria-label="清空资产树搜索" title="清空搜索" onClick={() => { setSearch(""); searchRef.current?.focus(); }}><X size={14} /></button>}
-    </label>
+    <SearchField
+      className="feature-sidebar-search" inputRef={searchRef}
+      aria-label="筛选资产树"
+      value={search}
+      onValueChange={setSearch}
+      placeholder="搜索名称、Host、User"
+      onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }}
+      clearLabel="清空资产树搜索"
+    />
     <div className="terminal-asset-sidebar__tree" ref={containerRef}>
       <DragDropContext collisionDetection={assetCollisionDetection} measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} onDragStart={({ active }) => { const assetId = active.data.current?.assetId; setDraggedId(typeof assetId === "string" ? assetId : null); }} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void finishDrag(event)}>
         <AssetRootDrop visible={Boolean(draggedAsset?.input.parentId)} disabled={dragDisabled} />
@@ -247,12 +253,11 @@ function AssetColumnOption({ column, checked, disabled, onToggle, onMove }: {
 }) {
   const { label } = assetColumns[column];
   const drag = useSortableDrag({ id: column, preview: { label } });
-  return <div ref={drag.setNodeRef} style={drag.style} data-drag-source={drag.dragSource} className="flex items-center">
-    <span ref={drag.setActivatorNodeRef} {...drag.listeners}
+  return <div ref={drag.setNodeRef} style={drag.style} data-drag-source={drag.dragSource} className="drag-owner flex items-center">
+    <DragHandle ref={drag.setActivatorNodeRef} {...drag.listeners} tabIndex={-1}
       onPointerDownCapture={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
-      className="cursor-grab touch-none p-1 active:cursor-grabbing" title="拖动调整顺序">
-      <GripVertical size={14} />
-    </span>
+      onMouseDown={(event) => event.preventDefault()}
+      aria-label={`拖动调整${label}列顺序`} title="拖动调整顺序" />
     <DropdownMenuCheckboxItem className="flex-1" checked={checked} disabled={disabled}
       onSelect={(event) => event.preventDefault()} onCheckedChange={onToggle}
       aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Alt + ↑ / ↓ 调整顺序"
@@ -344,15 +349,24 @@ export function AssetTable({ preferences, assets, directoryId, selectedId, onSel
   useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [search, directoryId, sort]);
   const changeSort = (key: SortKey) => setSort((value) => ({ key, descending: value.key === key ? !value.descending : false }));
   const heading = (key: SortKey, label: string) => <TableHead key={key} aria-sort={sort.key === key ? sort.descending ? "descending" : "ascending" : "none"}><button type="button" onClick={() => changeSort(key)}>{label}{sort.key === key ? sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} /> : null}</button></TableHead>;
-  return <section ref={listRef} className="terminal-asset-list" aria-label="资产列表" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); } }}>
-    <header className="terminal-asset-list__toolbar">
-      <nav className="terminal-asset-breadcrumbs" aria-label="资产目录"><button type="button" onClick={() => { setSearch(""); onDirectory(null); }}><List size={16} />资产列表</button>{[...ancestors, ...(directory ? [directory] : [])].map((asset) => <span key={asset.id}><ChevronRight size={12} /><button type="button" title={asset.input.name} onClick={() => { setSearch(""); onDirectory(asset.id); }}>{asset.input.name}</button></span>)}</nav>
+  return <section ref={listRef} className="ui-list-page terminal-asset-list" aria-label="资产列表" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); } }}>
+    <header className="ui-list-toolbar terminal-asset-list__toolbar">
+      <PathBreadcrumbs aria-label="资产目录">
+        <PathBreadcrumb><button type="button" aria-current={!directory ? "page" : undefined} onClick={() => { setSearch(""); onDirectory(null); }}><List size={16} aria-hidden="true" />资产列表</button></PathBreadcrumb>
+        {[...ancestors, ...(directory ? [directory] : [])].map((asset) => <PathBreadcrumb key={asset.id} separator>
+          <button type="button" title={asset.input.name} aria-current={asset.id === directoryId ? "page" : undefined} onClick={() => { setSearch(""); onDirectory(asset.id); }}>{asset.input.name}</button>
+        </PathBreadcrumb>)}
+      </PathBreadcrumbs>
       <div className="terminal-asset-tools">
-        <label className="search-field feature-sidebar-search terminal-asset-search">
-          <Search size={16} aria-hidden="true" />
-          <input ref={searchRef} aria-label="搜索资产列表" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、Host、User" title="搜索资产列表 (Ctrl+F)" aria-keyshortcuts="Control+f" onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }} />
-          {search && <button className="icon-button feature-sidebar-search__clear" type="button" aria-label="清空资产列表搜索" title="清空搜索" onClick={() => { setSearch(""); searchRef.current?.focus(); }}><X size={14} /></button>}
-        </label>
+        <SearchField
+          className="feature-sidebar-search terminal-asset-search" inputRef={searchRef}
+          aria-label="搜索资产列表"
+          value={search}
+          onValueChange={setSearch}
+          placeholder="名称、Host、User" title="搜索资产列表 (Ctrl+F)" aria-keyshortcuts="Control+f"
+          onKeyDown={(event) => { if (event.key === "Escape") setSearch(""); }}
+          clearLabel="清空资产列表搜索"
+        />
         <button className="icon-button" type="button" title="返回主目录资产列表" aria-label="返回主目录资产列表" disabled={directoryId === null && !search.trim()} onClick={() => { setSearch(""); onDirectory(null); }}><ChevronLeft size={16} aria-hidden="true" /></button>
         <button className="icon-button" type="button" title={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-label={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-pressed={sensitiveFieldsMasked} onClick={() => setSensitiveFieldsMasked((value) => !value)}>{sensitiveFieldsMasked ? <Eye size={16} /> : <EyeOff size={16} />}</button>
         <button className="icon-button" type="button" title="刷新资产" aria-label="刷新资产" disabled={loading || actions.pending} onClick={actions.onRefresh}><RefreshCw size={16} /></button>
@@ -375,13 +389,13 @@ export function AssetTable({ preferences, assets, directoryId, selectedId, onSel
       </div>
     </header>
     {error && <div className="terminal-asset-error" role="alert">{error}<button type="button" className="button button--secondary" onClick={actions.onRefresh}>重试</button></div>}
-    <div className="terminal-asset-table-scroll" ref={scrollRef} aria-busy={loading}>
-      <Table className="terminal-asset-table" aria-label="终端资产表格" aria-rowcount={rows.length + 1}>
+    <div className="ui-list-scroll terminal-asset-table-scroll" ref={scrollRef} aria-busy={loading}>
+      <Table variant="list" className="terminal-asset-table" aria-label="终端资产表格" aria-rowcount={rows.length + 1}>
         <colgroup>{columns.map((key) => <col key={key} style={{ width: `${assetColumns[key].width / totalWidth * 100}%` }} />)}</colgroup>
         <TableHeader><TableRow>{columns.map((key) => key === "latency" || key === "notes"
           ? <TableHead key={key}>{assetColumns[key].label}</TableHead> : heading(key, assetColumns[key].label))}</TableRow></TableHeader>
         <TableBody>
-          {virtualRows[0] && virtualRows[0].start > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={columns.length} style={{ height: virtualRows[0].start }} /></TableRow>}
+          {virtualRows[0] && virtualRows[0].start > 0 && <TableRow aria-hidden="true"><TableCell colSpan={columns.length} style={{ height: virtualRows[0].start }} /></TableRow>}
           {virtualRows.map((virtualRow) => {
             const asset = rows[virtualRow.index]; if (!asset) return null;
             const target = asset.input.target;
@@ -393,7 +407,7 @@ export function AssetTable({ preferences, assets, directoryId, selectedId, onSel
                 switch (key) {
                   case "name": return <TableCell key={key}><span className="terminal-asset-name" title={`${displayedName} · ${assetKindLabels[target.kind]}`}><AssetIcon asset={asset} /><span>{displayedName}</span></span></TableCell>;
                   case "latency": return <TableCell key={key}>{target.kind !== "ssh" ? "—" : latency === undefined ? <span className="terminal-asset-latency is-pending" title="正在检测 SSH 端点">…</span> : latency.latencyMs === null ? <span className="terminal-asset-latency is-timeout" title="SSH 端点无法连接">timeout</span> : <span className="terminal-asset-latency is-reachable" title="SSH 端点可连接">{latency.latencyMs} ms</span>}</TableCell>;
-                  case "host": return <TableCell key={key} title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{target.kind === "ssh" && displayedHost ? <span className="terminal-asset-host"><span className="terminal-asset-host__value">{displayedHost}</span><CopyButton className="terminal-asset-host__copy" text={target.host} idleLabel="复制主机" doneLabel="已复制" errorLabel="重试复制" aria-label="复制主机" title="复制主机" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} /></span> : "—"}</TableCell>;
+                  case "host": return <TableCell key={key} title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{target.kind === "ssh" && displayedHost ? <span className="terminal-asset-host"><span className="terminal-asset-host__value">{displayedHost}</span><CopyButton iconOnly text={target.host} idleLabel="复制主机" doneLabel="已复制" errorLabel="重试复制" aria-label="复制主机" title="复制主机" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} /></span> : "—"}</TableCell>;
                   case "user": return <TableCell key={key}>{target.kind === "ssh" ? target.username : "—"}</TableCell>;
                   case "createdAt": return <TableCell key={key}>{formatDate(asset.createdAt)}</TableCell>;
                   case "expiresAt": return <TableCell key={key}>{formatDate(asset.input.expiresAt)}</TableCell>;
@@ -402,10 +416,10 @@ export function AssetTable({ preferences, assets, directoryId, selectedId, onSel
               })}
             </TableRow></AssetMenu>;
           })}
-          {virtualRows.length > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={columns.length} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0)) }} /></TableRow>}
+          {virtualRows.length > 0 && <TableRow aria-hidden="true"><TableCell colSpan={columns.length} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0)) }} /></TableRow>}
         </TableBody>
       </Table>
-      {rows.length === 0 && <div className="terminal-asset-list__empty"><FolderOpen size={24} /><strong>{loading ? "正在读取资产…" : search ? "没有匹配的资产" : "当前目录还没有资产"}</strong><span>{search ? "试试其他名称、主机或用户名。" : "创建目录、本地终端或 SSH，开始管理你的连接。"}</span>{!search && !loading && <CreateAssetMenu onCreate={onCreate} disabled={actions.pending} />}</div>}
+      {rows.length === 0 && <div className="empty-panel terminal-asset-list__empty"><FolderOpen size={24} /><strong>{loading ? "正在读取资产…" : search ? "没有匹配的资产" : "当前目录还没有资产"}</strong><span>{search ? "试试其他名称、主机或用户名。" : "创建目录、本地终端或 SSH，开始管理你的连接。"}</span>{!search && !loading && <CreateAssetMenu onCreate={onCreate} disabled={actions.pending} />}</div>}
     </div>
   </section>;
 }

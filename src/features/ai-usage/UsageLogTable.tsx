@@ -1,5 +1,6 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
+import { SearchField } from "../../components/ui/SearchField";
 import {
   ElementPagination,
   Select,
@@ -73,16 +74,13 @@ export function UsageLogTable({
           {!error && !loading && <span className="usage-count-badge">{total.toLocaleString()} 条</span>}
         </div>
         <div className="usage-log-toolbar__filters">
-          <label className="search-field usage-log-search">
-            <Search size={14} aria-hidden="true" />
-            <input
-              type="search"
-              aria-label="搜索调用记录"
-              placeholder="搜索模型、端点、请求 ID…"
-              value={query.search ?? ""}
-              onChange={(event) => onQueryChange({ search: event.target.value || null, page: 1 })}
-            />
-          </label>
+          <SearchField
+            className="usage-log-search" type="search"
+            aria-label="搜索调用记录"
+            placeholder="搜索模型、端点、请求 ID…"
+            value={query.search ?? ""}
+            onValueChange={value => onQueryChange({ search: value || null, page: 1 })}
+          />
           <Select
             value={query.model ?? "__all__"}
             onValueChange={(value) => onQueryChange({ model: value === "__all__" ? null : value, page: 1 })}

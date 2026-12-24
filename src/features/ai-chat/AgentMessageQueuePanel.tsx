@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
-import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
+import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Check, CornerDownRight, GripVertical, LoaderCircle, Pencil, Trash2, X } from "lucide-react";
+import { Check, CornerDownRight, LoaderCircle, Pencil, Trash2, X } from "lucide-react";
 import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { Table, TableBody, TableCell, TableRow } from "../../components/ui";
 import { agentMessageQueue as queue, canSteerQueuedMessage, type QueuedMessage } from "./agent-message-queue";
@@ -29,13 +29,11 @@ function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeMo
   };
   const cancel = () => queue.update(item.id, { draft: undefined });
   const edit = () => queue.update(item.id, { draft: item.content });
-  return <TableRow ref={sortable.setNodeRef} style={sortable.style}
+  return <TableRow className="drag-owner" ref={sortable.setNodeRef} style={sortable.style}
     data-drag-source={sortable.dragSource} data-editing={editing || undefined}>
     <TableCell className="agent-queue__handle">
-      <button type="button" className="icon-button" ref={sortable.setActivatorNodeRef} disabled={editing || sending}
-        {...sortable.attributes} {...sortable.listeners} aria-label="调整消息顺序" title="拖动排序，或按空格后使用方向键">
-        <GripVertical size={14} />
-      </button>
+      <DragHandle ref={sortable.setActivatorNodeRef} disabled={editing || sending}
+        {...sortable.attributes} {...sortable.listeners} aria-label="调整消息顺序" title="拖动排序，或按空格后使用方向键" />
     </TableCell>
     <TableCell>
       {editing

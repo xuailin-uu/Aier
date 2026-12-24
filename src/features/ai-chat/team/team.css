@@ -19,7 +19,7 @@
   font-size: var(--text-xs);
 }
 :is(.team-stage, .team-editor, .team-navigation) :is(button, summary):not(:disabled) { cursor: pointer; }
-:is(.team-stage, .team-editor, .team-navigation) :is(button, summary, textarea):focus-visible {
+:is(.team-stage, .team-editor, .team-navigation) :is(button:not([data-slot="select-trigger"]), summary, textarea:where(:not(.team-composer *))):focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-inset-offset);
 }
@@ -187,8 +187,8 @@
   padding: var(--space-2);
   background: var(--card);
 }
-.team-composer:focus-within { border-color: var(--ring); }
-.team-composer textarea { display: block; width: 100%; font: inherit; padding: var(--space-1); border: 0; resize: none; background: transparent; }
+.team-composer:has(textarea:focus) { border-color: var(--ring); }
+.team-composer textarea { outline: 0; display: block; width: 100%; font: inherit; padding: var(--space-1); border: 0; resize: none; background: transparent; }
 .team-composer .button { padding: var(--space-2); min-width: 0; }
 .team-chips { flex-wrap: wrap; max-height: 20vh; overflow: auto; }
 .team-chips button { min-width: 0; max-width: 100%; background: var(--muted); }

@@ -60,21 +60,21 @@ export function FileSearchResults({
   return (
     <section className="file-search-results" aria-label="文件搜索结果">
       {loading && results.length === 0 ? (
-        <div className="file-search-state" role="status">
+        <div className="loading-state file-search-state" role="status">
           <LoaderCircle className="is-spinning" size={18} /> {wsl ? "正在搜索 WSL 发行版…" : scoped ? "正在搜索此文件夹…"  : native ? "正在检索本地索引…" : "正在由 Everything 检索…"}
         </div>
       ) : error && results.length === 0 ? (
-        <div className="file-search-state file-search-state--error" role="alert">
+        <div className="empty-panel file-search-state file-search-state--error" role="alert">
           <FileSearch size={20} />
           <span>{error}</span>
           <button className="button button--secondary" type="button" onClick={onRetry}>重试搜索</button>
         </div>
       ) : !response ? (
-        <div className="file-search-state" role="status">
+        <div className="loading-state file-search-state" role="status">
           <LoaderCircle className="is-spinning" size={18} /> 正在准备检索…
         </div>
       ) : results.length === 0 ? (
-        <div className="file-search-state">
+        <div className="empty-panel file-search-state">
           <FileSearch size={24} aria-hidden="true" /><strong>{response.partial ? "当前可检索范围内暂无匹配" : "没有匹配项目"}</strong>
           <span>{native && building ? "后台构建完成后将自动刷新。" : "调整关键词或过滤条件后重试。"}</span><button className="button button--secondary" type="button" onClick={onClear}>清空搜索</button>
         </div>

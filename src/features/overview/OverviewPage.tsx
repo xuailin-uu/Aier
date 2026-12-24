@@ -2,23 +2,12 @@ import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { isTauri } from "@tauri-apps/api/core";
 import { useNavigate } from "react-router-dom";
-import {
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  closestCenter,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  SortableContext,
-  arrayMove,
-  rectSortingStrategy,
-  sortableKeyboardCoordinates,
-  useSortable,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
+import type { DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, arrayMove, rectSortingStrategy } from "@dnd-kit/sortable";
+
+import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
+import { KpiCard } from "../../components/ui/KpiCard";
+import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
 import { Dialog } from "radix-ui";
 import {
   Activity,
@@ -31,7 +20,6 @@ import {
   Cpu,
   Database,
   FileText,
-  GripVertical,
   LayoutGrid,
   MessageSquare,
   Plus,
@@ -42,7 +30,6 @@ import {
   Terminal,
   Trash2,
   Wrench,
-  X,
 } from "lucide-react";
 
 import {
@@ -118,11 +105,6 @@ export function OverviewPage() {
 
   const data = analyticsQuery.data;
   const recentLogs = logsQuery.data?.items ?? [];
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
 
   const persistLayout = (next: OverviewWidgetInstance[]) => {
     if (!saveOverviewLayout(next)) {
@@ -302,7 +284,7 @@ export function OverviewPage() {
     switch (instance.type) {
       case "kpi-agent-runs":
         return (
-          <KpiBody
+          <KpiCard
             tone="blue"
             icon={<Bot size={20} aria-hidden="true" />}
             value={formatExactCount(s.agentRuns)}
@@ -312,7 +294,7 @@ export function OverviewPage() {
         );
       case "kpi-model-calls":
         return (
-          <KpiBody
+          <KpiCard
             tone="purple"
             icon={<Cpu size={20} aria-hidden="true" />}
             value={formatExactCount(s.modelCalls)}
@@ -322,7 +304,7 @@ export function OverviewPage() {
         );
       case "kpi-tool-calls":
         return (
-          <KpiBody
+          <KpiCard
             tone="cyan"
             icon={<Wrench size={20} aria-hidden="true" />}
             value={formatExactCount(s.toolCalls)}
@@ -332,7 +314,7 @@ export function OverviewPage() {
         );
       case "kpi-tokens":
         return (
-          <KpiBody
+          <KpiCard
             tone="amber"
             icon={<Activity size={20} aria-hidden="true" />}
             value={formatTokenTotal(s.totalInputTokens, s.totalOutputTokens)}
@@ -342,7 +324,7 @@ export function OverviewPage() {
         );
       case "kpi-ttft":
         return (
-          <KpiBody
+          <KpiCard
             tone="rose"
             icon={<Clock size={20} aria-hidden="true" />}
             value={formatLatencyMs(s.avgFirstTokenMs)}
@@ -453,7 +435,7 @@ export function OverviewPage() {
       )}
 
       {layout.length === 0 ? (
-        <section className="ov-empty-board">
+        <section className="empty-panel ov-empty-board">
           <LayoutGrid size={28} aria-hidden="true" />
           <h2>概览画布为空</h2>
           <p>添加指标、图表、今日待办或快捷入口。</p>
@@ -468,7 +450,7 @@ export function OverviewPage() {
           </div>
         </section>
       ) : (
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <DragDropContext onDragEnd={handleDragEnd}>
           <SortableContext items={layout.map((i) => i.id)} strategy={rectSortingStrategy}>
             <div className={`overview-grid${editing ? " is-editing" : ""}`}>
               {layout.map((instance) => {
@@ -490,7 +472,7 @@ export function OverviewPage() {
               })}
             </div>
           </SortableContext>
-        </DndContext>
+        </DragDropContext>
       )}
 
       <Dialog.Root open={addOpen} onOpenChange={setAddOpen}>
@@ -502,9 +484,7 @@ export function OverviewPage() {
                 <Dialog.Title>添加概览组件</Dialog.Title>
                 <Dialog.Description>选择要添加到首页的组件，添加后可拖拽排序并调整列宽。</Dialog.Description>
               </div>
-              <Dialog.Close className="usage-icon-close" aria-label="关闭组件库">
-                <X size={16} aria-hidden="true" />
-              </Dialog.Close>
+              <DialogCloseButton aria-label="关闭组件库" />
             </header>
             <div className="ov-catalog-body">
               {categories.map(([cat, items]) => (
@@ -569,42 +549,37 @@ function SortableWidgetCard({
   onRemove: () => void;
   children: ReactNode;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, style, dragSource } = useSortableDrag({
     id: instance.id,
+    preview: { label: title },
   });
 
   return (
     <article
       ref={setNodeRef}
-      className={`ov-widget${isDragging ? " is-dragging" : ""}${editing ? " is-editing" : ""}`}
+      className={`ov-widget drag-owner${editing ? " is-editing" : ""}`}
       data-span={instance.span}
-      style={{
-        transform: CSS.Transform.toString(transform),
-        transition,
-      }}
+      data-drag-source={dragSource}
+      style={style}
     >
       <header className="ov-widget__header">
         <div className="ov-widget__title-wrap">
-          <button
-            type="button"
-            className="ov-drag-handle"
+          <DragHandle
+            ref={setActivatorNodeRef}
             aria-label={`拖拽移动 ${title}`}
             title="拖拽排序"
             {...attributes}
             {...listeners}
-          >
-            <GripVertical size={14} aria-hidden="true" />
-          </button>
+          />
           <h2>{title}</h2>
         </div>
         {editing && (
           <div className="ov-widget__controls">
-            <div className="ov-span-picker" role="group" aria-label={`${title} 宽度`}>
+            <div className="ui-segments" role="group" aria-label={`${title} 宽度`}>
               {allowedSpans.map((span) => (
                 <button
                   key={span}
                   type="button"
-                  className={instance.span === span ? "is-active" : undefined}
                   aria-pressed={instance.span === span}
                   onClick={() => onResize(span)}
                 >
@@ -626,35 +601,6 @@ function SortableWidgetCard({
       </header>
       <div className="ov-widget__body">{children}</div>
     </article>
-  );
-}
-
-function KpiBody({
-  tone,
-  icon,
-  value,
-  badge,
-  meta,
-}: {
-  tone: "blue" | "green" | "purple" | "cyan" | "amber" | "rose";
-  icon: ReactNode;
-  value: string;
-  badge?: string | undefined;
-  meta: string;
-}) {
-  return (
-    <div className="ov-kpi-body">
-      <div className="usage-kpi-card__icon" data-tone={tone} aria-hidden="true">
-        {icon}
-      </div>
-      <div className="ov-kpi-content">
-        <div className="ov-kpi-row">
-          <strong>{value}</strong>
-          {badge && <span className="ov-kpi-badge">{badge}</span>}
-        </div>
-        <span className="ov-kpi-meta">{meta}</span>
-      </div>
-    </div>
   );
 }
 

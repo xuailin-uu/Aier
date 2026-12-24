@@ -117,7 +117,7 @@ export function DatabasePage() {
     <ResizablePanelGroup orientation="horizontal" className="database-page__layout">
     <ResizablePanel id="database-navigation" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size" className="database-page__sidebar-panel">
     <aside className="database-page__sidebar" aria-label="连接与对象">
-      {query.isPending && <span className="database-loading-overlay" role="status" aria-label="正在读取连接"><LoaderCircle className="is-spinning" size={18} /></span>}
+      {query.isPending && <span className="loading-state database-loading-overlay" role="status" aria-label="正在读取连接"><LoaderCircle className="is-spinning" size={18} /></span>}
       <ObjectBrowser overviewActive={overviewActive && !nativeWorkspace} onOverview={() => { setSelectedDatabase(null); setCreateMongoDatabase(null); setMongoObject(null); workspace.current?.showOverview(); }} onObject={manageObject} revision={objectRevision} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} pending={pending}
         onSelectConnection={(connectionId, database) => { setSelectedId(connectionId); setSelectedDatabase(database ? { connectionId, database } : null); }}
         onCreateConnection={() => setDialog({ connection: null })}

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+
+import { PageControls } from "../../components/ui/PageControls";
 import {
   ConfirmDialog,
   ElementButton as Button,
@@ -110,8 +112,10 @@ export function MemorySettings() {
           {expanded && (page > 0 || data.total > pageSize) && (
             <SettingsFooter>
               <SettingsRow title={`第 ${page + 1} 页，共 ${Math.ceil(data.total / pageSize)} 页`}>
-                <Button className="settings-action" size="small" disabled={!page || busy} onClick={() => setPage(page - 1)}>上一页</Button>
-                <Button className="settings-action" size="small" disabled={(page + 1) * pageSize >= data.total || busy} onClick={() => setPage(page + 1)}>下一页</Button>
+                <PageControls
+                  previous={{ disabled: !page || busy, onClick: () => setPage(page - 1) }}
+                  next={{ disabled: (page + 1) * pageSize >= data.total || busy, onClick: () => setPage(page + 1) }}
+                />
               </SettingsRow>
             </SettingsFooter>
           )}

@@ -1,6 +1,7 @@
+import { DialogCloseButton } from "../ui/DialogCloseButton";
 import { Command } from "cmdk";
 import { clsx } from "clsx";
-import { Search, X } from "lucide-react";
+import { Search } from "lucide-react";
 import { Dialog } from "radix-ui";
 import type { ComponentProps, ReactNode } from "react";
 
@@ -43,9 +44,7 @@ export function ModelSelectorContent({
           defaultValue={initialModelId ?? ""} shouldFilter={shouldFilter}>
           {children}
         </Command>
-        <Dialog.Close className="ai-element-model-selector__close" aria-label="关闭模型选择器">
-          <X size={16} />
-        </Dialog.Close>
+        <DialogCloseButton className="ai-element-model-selector__close" aria-label="关闭模型选择器" />
       </Dialog.Content>
     </Dialog.Portal>
   );

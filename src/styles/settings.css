@@ -26,9 +26,6 @@
 }
 .settings-navigation .search-field {
   flex: 1;
-  min-width: 0;
-  border-radius: var(--radius-full);
-  background: var(--card);
 }
 .settings-navigation .settings-navigation__menu {
   display: block;
@@ -220,7 +217,7 @@
 .settings-entry:hover:not([data-drag-source="placeholder"] *) { background: color-mix(in oklab, var(--muted) 44%, transparent); }
 .settings-entry__label:active, .settings-icon:active:not(:disabled),
 .settings-page .settings-entry__edit.el-button:active:not(:disabled) { background: var(--settings-navigation-active); }
-:is(.settings-page, .settings-editor) :is(button, a):focus-visible {
+:is(.settings-page, .settings-editor) :is(button:not([data-slot="select-trigger"]), a):focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-inset-offset);
 }
@@ -251,29 +248,7 @@
   flex-wrap: wrap;
 }
 
-.mineru-settings-editor .mineru-settings-editor__mode {
-  width: fit-content;
-  padding: var(--space-1);
-  gap: var(--space-1);
-  border-radius: var(--radius-md);
-  background: var(--settings-mineru-mode-track);
-}
-.mineru-settings-editor .mineru-settings-editor__mode > button {
-  min-height: var(--control-height-sm);
-  padding-inline: var(--space-3);
-  border: 0;
-  border-radius: var(--radius-sm);
-  color: var(--muted-foreground);
-  background: transparent;
-}
-.mineru-settings-editor .mineru-settings-editor__mode > button:is(:hover, :active):not(:disabled, [data-state="on"]) {
-  color: var(--foreground);
-  background: var(--split-pane-button-hover);
-}
-.mineru-settings-editor .mineru-settings-editor__mode > button[data-state="on"] {
-  color: var(--foreground);
-  background: var(--settings-mineru-mode-selected);
-}
+.mineru-settings-editor .mineru-settings-editor__mode { width: fit-content; }
 .mineru-settings-editor :is(.mineru-settings-editor__fields, .mineru-settings-editor__options) {
   display: grid;
   gap: var(--space-3);
@@ -512,7 +487,6 @@
   width: 11rem;
   flex: 0 1 11rem;
   margin: 0;
-  height: var(--control-height-sm);
 }
 .settings-column .settings-list-toolbar .settings-facets {
   margin-right: auto;
@@ -535,21 +509,7 @@
   color: var(--foreground);
 }
 .settings-facets .model-filter-pill.ui-toggle-group__item .model-filter-pill__count { min-width: auto; min-height: 0; color: var(--muted-foreground); padding: 0; background: transparent; }
-.settings-entry .model-sort-handle {
-  position: absolute;
-  left: -25px;
-  width: 24px;
-  min-width: 0;
-  height: 34px;
-  border: none;
-  background: transparent;
-  opacity: 0;
-  padding: 0;
-  cursor: grab;
-  transition: opacity var(--duration-fast);
-}
-.settings-entry:hover .model-sort-handle, .settings-entry .model-sort-handle:focus-visible,
-[data-drag-source="placeholder"] .settings-entry .model-sort-handle { opacity: 1; }
+.settings-entry .drag-handle { position: absolute; left: -25px; }
 .settings-entry__copy svg { display: inline; vertical-align: -2px; }
 .settings-entry .model-capabilities { display: flex; gap: 6px; }
 .settings-entry .model-capabilities > span[data-model-capability] {
@@ -584,11 +544,10 @@
 @container (max-width: 26rem) {
   .settings-entry { flex-wrap: wrap; }
   .settings-entry__label { min-width: 100%; }
-  .settings-entry .model-sort-handle { left: -20px; top: 12px; }
+  .settings-entry .drag-handle { left: -20px; top: 12px; }
 }
 .settings-page .settings-column .settings-entry .settings-entry__status { white-space: nowrap; }
 .settings-column .settings-list-toolbar .model-pool-search { margin: 0; min-width: 0; }
-.settings-column .settings-entry .model-sort-handle { min-height: 0; }
 @container (max-width: 43rem) {
   .settings-column .settings-list-toolbar .settings-facets { flex-basis: 100%; padding-bottom: var(--space-2); }
 }
@@ -600,12 +559,6 @@
 .settings-editor .web-search-field { align-content: start; }
 .settings-editor .web-search-field-grid { align-items: start; }
 .settings-entry__copy > span:not(.settings-entry__title) { margin-top: 4px; }
-.settings-editor.dialog-content .dialog-actions .settings-action.el-button {
-  height: 32px;
-  line-height: 22px;
-  min-width: 80px;
-  padding: 4px 11px;
-}
 .settings-page .ui-switch[data-state="unchecked"] {
   background: color-mix(in oklab, var(--foreground) 24%, var(--card));
   border-color: transparent;
@@ -613,7 +566,6 @@
 .settings-page .ui-switch__thumb[data-state="unchecked"] { background: var(--settings-primary-foreground); }
 .settings-page .ui-switch[data-state="unchecked"]:hover:not(:disabled) { border-color: var(--muted-foreground); }
 .settings-page .settings-layout .settings-column .settings-filters .search-field { flex: 1; min-width: min(100%, 13rem); }
-.settings-editor .dialog-actions .el-button + .el-button { margin: 0; }
 .settings-editor .settings-editor__title,
 .settings-service-label,
 .settings-service-icon {

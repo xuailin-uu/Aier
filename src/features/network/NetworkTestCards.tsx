@@ -56,7 +56,7 @@ export function NetworkTestCards({ sites, results, running, run, onEdit, onRemov
                     <span className={`network-speed-result${result ? ` is-${speedQuality(result)}` : ""}`} aria-live="polite" title={result ? speedSampleDescription(result) : undefined}>
                       {result === null ? "失败" : result ? speedResultLabel(result) : isRunning ? "测试中…" : "待测试"}
                     </span>
-                    <button className="network-icon-button" type="button" aria-label={`测试 ${site.name}`} title={`${site.name}：${completed.length}/8 次，点击重新测速`} disabled={running.size > 0} onClick={() => run([site.id])}>
+                    <button className="icon-button" type="button" aria-label={`测试 ${site.name}`} title={`${site.name}：${completed.length}/8 次，点击重新测速`} disabled={running.size > 0} onClick={() => run([site.id])}>
                       {isRunning ? <LoaderCircle className="is-spinning" size={14} /> : <Gauge size={14} />}
                     </button>
                   </div>

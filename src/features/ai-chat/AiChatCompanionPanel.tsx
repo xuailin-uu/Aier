@@ -460,13 +460,13 @@ function BrowserTab({
       {tab.browser.currentUrl ? (
         <WebPreviewBody ref={browser.host} aria-label={`${tab.title}网页预览`}>
           {browser.error && <p className="ai-chat-browser__error" role="alert">{browser.error}</p>}
-          {!browser.desktop && <div className="ai-chat-browser__empty">
+          {!browser.desktop && <div className="empty-panel empty-panel--fill">
             <a href={tab.browser.currentUrl} target="_blank" rel="noreferrer">在浏览器中打开 {tab.title}</a>
           </div>}
         </WebPreviewBody>
       ) : (
         <div className="ai-chat-browser__viewport">
-          <div className="ai-chat-browser__empty">
+          <div className="empty-panel empty-panel--fill">
             <Globe2 size={32} aria-hidden="true" />
             <strong>开始浏览</strong>
             <span>输入 URL 以打开页面</span>

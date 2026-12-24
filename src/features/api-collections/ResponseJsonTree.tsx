@@ -20,7 +20,7 @@ export function matchingTree(value: object, query: string): object | undefined {
 
 export default function ResponseJsonTree({ value, search }: { value: object; search: string }) {
   const tree = useMemo(() => matchingTree(value, search.toLowerCase()), [value, search]);
-  if (!tree) return <div className="capture-empty">没有匹配的数据</div>;
+  if (!tree) return <div className="empty-panel capture-empty">没有匹配的数据</div>;
   return <div className="capture-json-tree collection-response-tree">
     <JsonView key={search} value={tree} collapsed={search ? false : 1}
       style={{ fontSize: "var(--api-ui-font-size)" }}

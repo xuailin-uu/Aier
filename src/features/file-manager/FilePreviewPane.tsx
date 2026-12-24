@@ -52,7 +52,7 @@ export function FilePreviewPane({
           <strong>文件预览</strong>
         </header>
         <div className="file-preview-content">
-          <div className="file-preview-placeholder">
+          <div className="empty-panel file-preview-placeholder">
             <FileQuestion size={24} aria-hidden="true" />
             <strong>选择文件以预览</strong>
             <span>支持代码、CSV、Office 文档、图片、PDF、音频和视频。</span>
@@ -108,17 +108,17 @@ export function FilePreviewPane({
       </header>}
       <div className="file-preview-content">
         {entry.isDirectory ? (
-          <div className="file-preview-placeholder">
+          <div className="empty-panel file-preview-placeholder">
             <FolderOpen size={24} aria-hidden="true" />
             <span>文件夹已就绪，可在左侧继续浏览。</span>
           </div>
         ) : previewQuery.isPending ? (
-          <div className="file-preview-placeholder" role="status">
+          <div className="loading-state file-preview-placeholder" role="status">
             <LoaderCircle className="is-spinning" size={24} aria-hidden="true" />
             <span>正在加载预览…</span>
           </div>
         ) : previewQuery.isError ? (
-          <div className="file-preview-placeholder file-preview-placeholder--error" role="alert">
+          <div className="empty-panel file-preview-placeholder file-preview-placeholder--error" role="alert">
             <CircleAlert size={24} aria-hidden="true" />
             <strong>无法加载预览</strong>
             <span>{fileErrorMessage(previewQuery.error)}</span>
@@ -210,7 +210,7 @@ function PreviewBody({
     case "directory":
     case "unsupported":
       return (
-        <div className="file-preview-placeholder">
+        <div className="empty-panel file-preview-placeholder">
           <FileQuestion size={28} aria-hidden="true" />
           <span>此格式暂不支持内置预览，可使用右上角按钮在资源管理器中定位。</span>
         </div>

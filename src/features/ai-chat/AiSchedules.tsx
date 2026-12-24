@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { CalendarClock, Ellipsis, ListFilter, LoaderCircle, Pause, Pencil, Play, Plus, Search, Trash2, X } from "lucide-react";
+import { CalendarClock, Ellipsis, ListFilter, LoaderCircle, Pause, Pencil, Play, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+
+import { SearchField } from "../../components/ui/SearchField";
 import {
   ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   showSaveSuccessToast, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -97,14 +99,18 @@ export function AiSchedules({ schedules, onOpen, onClose, ...defaults }: Schedul
       </label>
       <button type="button" className="icon-button" aria-pressed={pendingOnly} title="只看待办和运行中的任务"
         aria-label="只看待办和运行中的任务" onClick={() => setPendingOnly(!pendingOnly)}><ListFilter size={16} /></button>
-      <label className="search-field"><Search size={15} />
-        <input type="search" value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索定时任务" placeholder="搜索" />
-      </label>
+      <SearchField
+        type="search"
+        value={query}
+        onValueChange={setQuery}
+        aria-label="搜索定时任务"
+        placeholder="搜索"
+      />
       <button className="button button--primary" type="button" disabled={!schedules.data || isPending} onClick={() => setEditing("new")}><Plus size={16} />添加</button>
       <button type="button" className="icon-button" aria-label="关闭定时任务" title="关闭" onClick={onClose}><X size={16} /></button>
     </header>
     <div className="ai-schedules-list">
-      <Table>
+      <Table stickyHeader>
         <TableHeader><TableRow>
           <TableHead>任务</TableHead><TableHead>下次运行</TableHead><TableHead>已安排</TableHead><TableHead aria-label="操作" />
         </TableRow></TableHeader>
@@ -125,7 +131,7 @@ export function AiSchedules({ schedules, onOpen, onClose, ...defaults }: Schedul
                 <DropdownMenuTrigger asChild><button type="button" className="icon-button" disabled={isPending} aria-label="任务操作"><Ellipsis size={16} /></button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   {task.conversationId && <DropdownMenuItem onSelect={() => task.conversationId && onOpen(task.conversationId)}><CalendarClock size={14} />查看执行会话</DropdownMenuItem>}
-                  <DropdownMenuItem disabled={task.running} className="ai-schedule-edit" onSelect={() => setEditing(task)}><Pencil size={14} />编辑</DropdownMenuItem>
+                  <DropdownMenuItem disabled={task.running} onSelect={() => setEditing(task)}><Pencil size={14} />编辑</DropdownMenuItem>
                   {(task.nextRun || task.paused) && <DropdownMenuItem onSelect={() => mutate({ action: "pause", id: task.id, paused: !task.paused })}>
                     {task.paused ? <Play size={14} /> : <Pause size={14} />}{task.paused ? "恢复" : "暂停后续执行"}
                   </DropdownMenuItem>}
