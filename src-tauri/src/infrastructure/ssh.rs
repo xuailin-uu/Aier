@@ -876,6 +876,7 @@ impl<'a> SftpReader<'a> {
 struct SftpClient<S> {
     stream: S,
     next_request_id: u32,
+    awaiting_response: bool,
 }
 
 impl<S> SftpClient<S>
@@ -886,6 +887,7 @@ where
         Self {
             stream,
             next_request_id: 1,
+            awaiting_response: false,
         }
     }
 
@@ -912,13 +914,20 @@ where
         kind: u8,
         fields: impl FnOnce(&mut Vec<u8>) -> Result<(), SftpError>,
     ) -> Result<(u32, Vec<u8>), SftpError> {
+        // A timeout can drop this future halfway through a frame. Never interpret
+        // the trailing bytes as another request's response on this stream.
+        if self.awaiting_response {
+            return Err(SftpError::Protocol);
+        }
         let id = self.next_id();
         let mut payload = Vec::with_capacity(128);
         payload.push(kind);
         put_u32(&mut payload, id);
         fields(&mut payload)?;
+        self.awaiting_response = true;
         self.send_packet(&payload).await?;
         let response = self.read_packet().await?;
+        self.awaiting_response = false;
         Ok((id, response))
     }
 
@@ -1255,7 +1264,7 @@ impl RemoteTransferBudget {
 }
 
 impl SshRemoteFiles {
-    async fn connect(session: &mut client::Handle<HostVerifier>) -> AppResult<Self> {
+    pub(crate) async fn connect(session: &client::Handle<HostVerifier>) -> AppResult<Self> {
         let channel = session.channel_open_session().await.map_err(|_| {
             AppErrorDto::new("ssh.sftp_unavailable", "SSH 服务器拒绝创建远程文件通道")
         })?;
@@ -3522,7 +3531,10 @@ PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
     )
 }
 
+pub mod modem;
+
 pub struct SshShell {
+    pending_output: Vec<u8>,
     session: SharedSshSession,
     channel: russh::Channel<client::Msg>,
     remote_files: Option<SharedSshRemoteFiles>,
@@ -3622,6 +3634,9 @@ impl SshShell {
     }
 
     pub async fn next_event(&mut self) -> SshShellEvent {
+        if !self.pending_output.is_empty() {
+            return SshShellEvent::Output(std::mem::take(&mut self.pending_output));
+        }
         loop {
             match self.channel.wait().await {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
@@ -3779,8 +3794,7 @@ pub async fn open_ssh_shell(
             ));
         }
         let mut remote_files =
-            match tokio::time::timeout(SFTP_START_TIMEOUT, SshRemoteFiles::connect(&mut session))
-                .await
+            match tokio::time::timeout(SFTP_START_TIMEOUT, SshRemoteFiles::connect(&session)).await
             {
                 Ok(Ok(remote_files)) => Some(remote_files),
                 Ok(Err(error)) => {
@@ -3878,6 +3892,7 @@ pub async fn open_ssh_shell(
     match result {
         Ok((session, channel, remote_files, initial_cwd, integration_nonce, integration_file)) => {
             Ok(SshShell {
+                pending_output: Vec::new(),
                 session: Arc::new(session),
                 channel,
                 remote_files,
@@ -4955,6 +4970,20 @@ ps() {
         assert!(script.contains("PROMPT_COMMAND"));
         assert!(script.contains("builtin cd -- '/home/a'\\''b'"));
         assert!(script.starts_with("rm -f"));
+    }
+
+    #[tokio::test]
+    async fn sftp_cancelled_request_cannot_consume_a_stale_response() {
+        let (stream, mut server) = tokio::io::duplex(256);
+        let mut client = SftpClient::new(stream);
+        tokio::select! {
+            _ = client.real_path(".") => panic!("server sent no reply"),
+            length = server.read_u32() => assert!(length.unwrap() > 0),
+        }
+        assert!(matches!(
+            client.real_path(".").await,
+            Err(SftpError::Protocol)
+        ));
     }
 
     #[tokio::test]

@@ -31,7 +31,7 @@ function cssRule(selector: string) {
 
 describe("本地终端分割线与滚动条样式", () => {
   it("隐藏分割器的空闲直线，同时保留拖拽命中区和交互反馈", () => {
-    expect(localTerminalPageSource).toContain('data-resize-divider="quiet"');
+    expect(localTerminalPageSource).toContain('data-resize-divider={style ? "line" : "quiet"}');
     expect(cssRule('[data-resize-divider="quiet"]')).toContain("--resize-divider-line: transparent;");
     expect(cssRule(".terminal-workspace__body > .panel-resizer")).toContain("width: 1px;");
     expect(appStyles).toMatch(/\[data-resize-divider\]::after \{\s*width: var\(--drag-divider-hit-size\);/u);
@@ -85,9 +85,9 @@ describe("本地终端分割线与滚动条样式", () => {
     expect(appStyles).toContain("var(--document-editor-active-line-number-foreground)");
   });
 
-  it("活动窗格把历史命令入口放进工具栏，嵌入模式仍使用浮动入口", () => {
-    expect(localTerminalPageSource).toContain('ref={setHistoryTarget} className="terminal-toolbar__history"');
-    expect(terminalPaneSource).toContain("createPortal(historyMenu, historyTarget)");
+  it("活动窗格把历史命令入口放进侧栏，嵌入模式仍使用浮动入口", () => {
+    expect(localTerminalPageSource).toContain('className="terminal-history-body" ref={setHistoryTarget}');
+    expect(terminalPaneSource).toContain("createPortal(historyList, historyTarget)");
     expect(cssRule(".terminal-pane__history-float")).toContain("z-index: 12;");
     expect(cssRule(".terminal-pane__history-float > .icon-button")).toContain(
       "background: var(--card);",
@@ -156,18 +156,12 @@ describe("本地终端分割线与滚动条样式", () => {
     );
   });
 
-  it("移除新建标签按钮，并在标签较多时提供完整标签下拉列表", () => {
+  it("移除新建标签按钮，并将超出空间或数量的标签放入下拉列表", () => {
     expect(localTerminalPageSource).not.toContain("terminal-tabs__new");
     expect(localTerminalPageSource).not.toContain("NewSessionDialog");
     expect(localTerminalPageSource).toContain("const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;");
-    expect(localTerminalPageSource).toContain(
-      "workspace.tabs.length > TERMINAL_TAB_OVERFLOW_THRESHOLD",
-    );
-    expect(localTerminalPageSource).toContain('aria-label="打开终端标签列表"');
-    expect(localTerminalPageSource).toMatch(
-      /<DropdownMenuContent[\s\S]*workspace\.tabs\.map\(\(tab\) =>/,
-    );
+    expect(localTerminalPageSource).toContain("tab => tab.id, TERMINAL_TAB_OVERFLOW_THRESHOLD");
+    expect(localTerminalPageSource).toContain('<MoreTabs tabs={hidden} getKey={tab => tab.id} label="更多终端标签"');
     expect(appStyles).not.toContain(".terminal-tabs__new");
-    expect(cssRule(".terminal-tabs__overflow")).toContain("width: 2rem;");
   });
 });

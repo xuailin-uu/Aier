@@ -307,6 +307,8 @@ permissions = [
   "allow-resolve-directory-path",
   "allow-resolve-remote-directory-path",
   "allow-download-remote-entry",
+  "allow-transfer-terminal-file",
+  "allow-cancel-terminal-transfer",
   "allow-upload-remote-files",
   "allow-upload-remote-directory",
   "allow-scp-download-remote-entry",

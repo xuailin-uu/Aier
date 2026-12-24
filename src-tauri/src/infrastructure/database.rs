@@ -259,6 +259,7 @@ impl Persistence {
             .app_error("storage.decompress_failed", "无法解压终端工作台")?;
         let snapshot = serde_json::from_slice(&json)
             .app_error("storage.invalid_data", "终端工作台数据无效")?;
+        validate_workspace(&snapshot)?;
         Ok(Some(snapshot))
     }
 
@@ -614,6 +615,30 @@ impl Persistence {
     }
 }
 
+fn valid_splits(tab: &crate::contracts::TerminalTabSnapshot) -> bool {
+    let Some(splits) = &tab.splits else {
+        return tab.panes.len() <= 2;
+    };
+    if splits.len() + 1 != tab.panes.len() {
+        return false;
+    }
+    let mut ids = std::collections::HashSet::new();
+    if let Some(first) = splits.first() {
+        ids.insert(&first.source_id);
+    } else {
+        return true;
+    }
+    for split in splits {
+        if !ids.contains(&split.source_id)
+            || !ids.insert(&split.pane_id)
+            || !(25..=75).contains(&split.ratio)
+        {
+            return false;
+        }
+    }
+    tab.panes.iter().all(|pane| ids.remove(&pane.id))
+}
+
 fn validate_workspace(snapshot: &TerminalWorkspaceSnapshot) -> AppResult<()> {
     if snapshot.schema_version != 1 {
         return Err(AppErrorDto::new(
@@ -631,7 +656,8 @@ fn validate_workspace(snapshot: &TerminalWorkspaceSnapshot) -> AppResult<()> {
         if tab.id.len() > 80
             || tab.title.chars().count() > 80
             || tab.panes.is_empty()
-            || tab.panes.len() > 2
+            || tab.panes.len() > 8
+            || !valid_splits(tab)
         {
             return Err(AppErrorDto::new(
                 "terminal.workspace_invalid",
@@ -796,11 +822,13 @@ mod tests {
                 custom_title: false,
                 color: SessionColor::None,
                 active_pane_id: "pane-1".into(),
+                splits: None,
                 split_ratio: 50,
                 panes: vec![TerminalPaneSnapshot {
                     id: "pane-1".into(),
                     shell_kind: ShellKind::PowerShell7,
                     last_known_cwd: None,
+                    local_asset_id: None,
                     terminal_asset_id: None,
                 }],
             }],
@@ -815,6 +843,43 @@ mod tests {
             .expect("restore workspace")
             .expect("workspace exists");
         assert_eq!(restored.active_tab_id, "tab-1");
+
+        let mut mixed = restored;
+        let tab = &mut mixed.tabs[0];
+        for id in ["pane-2", "pane-3"] {
+            tab.panes.push(TerminalPaneSnapshot {
+                id: id.into(),
+                ..tab.panes[0].clone()
+            });
+        }
+        tab.splits = Some(vec![
+            crate::contracts::TerminalSplit {
+                source_id: "pane-1".into(),
+                pane_id: "pane-2".into(),
+                down: false,
+                ratio: 40,
+            },
+            crate::contracts::TerminalSplit {
+                source_id: "pane-2".into(),
+                pane_id: "pane-3".into(),
+                down: true,
+                ratio: 65,
+            },
+        ]);
+        persistence
+            .save_workspace(&mixed)
+            .await
+            .expect("save mixed");
+        let saved = persistence
+            .restore_workspace()
+            .await
+            .expect("restore mixed")
+            .expect("mixed layout");
+        let splits = saved.tabs[0].splits.as_ref().expect("two dividers");
+        assert_eq!(splits[0].ratio, 40);
+        assert!(splits[1].down);
+        mixed.tabs[0].splits.as_mut().unwrap()[1].source_id = "missing".into();
+        assert!(persistence.save_workspace(&mixed).await.is_err());
 
         let block = CommandBlock {
             id: "block-1".into(),

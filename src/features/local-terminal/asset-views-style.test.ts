@@ -11,6 +11,23 @@ const terminalAssets = readFileSync(new URL("./TerminalAssets.tsx", import.meta.
 const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
 
 describe("资产列表选择与菜单交互", () => {
+  it("树行与搜索框右侧对齐并在折叠时保留树状态", () => {
+    expect(assetStyles).toContain("margin-inline-end: calc(-1 * var(--terminal-scrollbar-width))");
+    expect(assetStyles).toContain("padding-inline-end: var(--terminal-scrollbar-width)");
+    expect(terminalAssets).toContain("hidden={collapsed}");
+    expect(terminalAssets).toContain("sidebar.current?.collapse()");
+    expect(terminalAssets).toContain("sidebar.current?.expand()");
+  });
+
+  it("列菜单替换独立目录按钮，表头、行和虚拟占位使用同一列顺序", () => {
+    expect(assetViews).not.toContain('title="添加目录"');
+    expect(assetViews).toContain('aria-label="调整列"');
+    expect(assetViews).toContain("arrayMove(order, from, to)");
+    expect(assetViews).toContain('columns.length === 1 && columns[0] === key');
+    expect(assetViews.match(/columns\.map\(/g)).toHaveLength(3);
+    expect(assetViews.match(/colSpan=\{columns.length\}/g)).toHaveLength(2);
+  });
+
   it("按云文档分栏布局区分左栏与内容，选中反馈由整行提供", () => {
     expect(terminalAssets).toContain("terminal-assets-workspace split-pane-page");
     expect(terminalAssets).toContain('defaultSize="18rem" minSize="14rem" maxSize="45%"');

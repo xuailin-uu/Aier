@@ -1,5 +1,30 @@
 # 终端渲染与 Tab 生命周期验证
 
+## 侧栏历史按钮与终端页 Codex CLI 联调
+
+依据下节的前端约束和宿主分工，两个入口共用 [TerminalPane](../src/features/local-terminal/TerminalPane.tsx)。本地 WSL 窗格统一请求独立编辑行并处理 Shell 输入阶段，Rust 继续按 ConPTY 特征判断是否启用。SSH 与数据库命令行不参与。侧栏移除为历史按钮预留的 40px，终端页保留工具栏入口。
+
+[浏览器回归](../scripts/verify-terminal-scroll.mjs)在修改前测得网格顶边为 96px，按窗格位置和内边距应为 56px。修改后浅色、深色和跟随系统的两种配色下均符合预期，按钮可命中，悬停、按下和键盘聚焦不挤占网格。按钮没有独立的选中和禁用状态。浏览器回归 26 项、终端单测 115 项和类型检查通过。
+
+将真实终端页连接至隔离的 Windows portable-pty 0.9.0、独立 ConPTY 和 WSL Codex CLI 0.180.0。161 列、31 行时执行 6 组本地命令。首次固定上滚 45 次只到第二组，增加滚动距离后确认首组可见，继续上滚未出现此前的 Shell 标记。向下回到第六组，退出后重新看到 Shell 标记。4 项通过，页面异常 0 个。另用系统及独立 ConPTY 的真实输出在终端页回放，两组符合下表。使用 Chromium 和测试桥，未操作运行中的桌面 WebView2，未请求外部模型。
+
+## Codex CLI 全屏会话滚动
+
+Windows 10 19045 的系统 ConPTY 把 Codex CLI 0.180.0 的全屏绘制转成普通屏幕重绘。xterm 没收到切换备用屏幕和启用鼠标报告的指令。向上滚动会露出之前的 Shell 输出。
+
+[Mostty 的 ConPTY 加载顺序](https://github.com/missdeer/mostty/blob/master/ARCHITECTURE.md)优先使用独立版本。项目锁定的 portable-pty 0.9.0 已支持从程序旁加载 conpty.dll。[开发入口](../scripts/windows/tauri-dev.ps1)和[发行构建](../scripts/windows/prepare-agent.ps1)用[同一脚本](../scripts/windows/prepare-conpty.ps1)准备微软 x64 ConPTY 1.25.261218001 和 OpenConsole.exe。首次准备从 NuGet 下载，离线构建复用已校验的文件或缓存。包或文件哈希不符会中止准备。升级两个文件后需重启宿主。
+
+[前端约束 §1](ts-agent/基于DeepAgent-typescript版本本地编程智能体前端约束.md)、[技术参考 §15](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)和[生产实践 §5](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)区分模型消息与宿主事件。这里由 Rust 管理 PTY，xterm 解析终端字节并转发滚轮。保留原有输入队列和输出回执，不从聊天记录重建终端内容。
+
+在隔离的 WSL 会话中用 Codex 的本地命令输出多屏数据，未请求模型。将两次真实 PTY 输出回放至 Chromium 中的 React 项目侧栏，IPC 使用模拟实现。上滚时检查活动缓冲区、鼠标跟踪、是否发送滚轮报告，以及能否看到预先写入的 Shell 标记。
+
+| ConPTY | 活动缓冲区 | 鼠标跟踪 | 发送滚轮报告 | 看到 Shell 标记 |
+| --- | --- | --- | --- | --- |
+| 系统版本 | normal | none | 否 | 是 |
+| 独立版本 | alternate | any | 是 | 否 |
+
+独立版本上滚后显示早先的命令输出和返回底部提示。退出 Codex 后普通缓冲区恢复，可再次查看 Shell 标记。两组回放和现有 25 项浏览器回归通过。未验证安装程序、运行中的 WebView2 或显式关闭备用屏幕的 Codex 配置。
+
 ## Agent 侧栏终端的输入与尺寸顺序
 
 [Motty 的发送队列](https://github.com/t8y2/motty/blob/2cd1657be866edd11a78fac15ccc7e89e58f50e4/internal/sshconn/shell.go#L359-L409)把键盘输入和尺寸调整交给同一个消费者。[技术参考 §8、§15](ts-agent/typescript版本DeepAgent与Langchain框架开发技术参考文档.md)和[生产实践 §3–5](ts-agent/typescript版本DeepAgent框架开发常见生产实践.md)也要求执行资源由宿主拥有、增量有序送达、终态单独处理、可能产生副作用的输入不得盲目重试。Deep Agents 的工具执行后端和模型流式接口面向 Agent 任务。侧栏是用户直接操作的项目终端，由现有 Rust 终端服务拥有 PTY、进程和输出背压。

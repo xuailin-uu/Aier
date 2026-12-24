@@ -47,7 +47,6 @@ function ProjectTerminal({ paneId, path, shellKind, visible }: { paneId: string;
     <TerminalPane
       key={attempt}
       pane={pane}
-      separateWslPrompt={pane.shellKind === "wslDefault"}
       active={visible}
       visible={visible}
       onActivate={ignore}

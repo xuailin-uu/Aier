@@ -352,6 +352,8 @@ export const commands = {
 	changedEntries: number,
 	outputPath: string | null,
 } | null, AppErrorDto>(__TAURI_INVOKE("download_remote_entry", { request })),
+	transferTerminalFile: (sessionId: string, protocol: TerminalTransferProtocol, receive: boolean, onProgress: Channel<number | null>) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("transfer_terminal_file", { sessionId, protocol, receive, onProgress })),
+	cancelTerminalTransfer: (sessionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_terminal_transfer", { sessionId })),
 	uploadRemoteFiles: (request: RemoteUploadRequest) => typedError<{
 	changedEntries: number,
 	outputPath: string | null,
@@ -5050,7 +5052,10 @@ export type TerminalAsset = {
 	input: TerminalAssetInput,
 };
 
+export type TerminalAssetIconColor = "blue" | "cyan" | "green" | "amber" | "yellow" | "purple" | "rose";
+
 export type TerminalAssetInput = {
+	iconColor?: TerminalAssetIconColor | null,
 	parentId: string | null,
 	name: string,
 	notes: string,
@@ -5075,6 +5080,7 @@ export type TerminalAssetMutation = { type: "create"; input: TerminalAssetInput 
 export type TerminalAssetTarget = { kind: "directory" } | { kind: "localTerminal"; shellKind: ShellKind; startingDirectory: string | null } | { kind: "ssh"; host: string; port: number; username: string; authentication?: SshAuthentication; hostKeyFingerprint?: string | null };
 
 export type TerminalPaneSnapshot = {
+	localAssetId?: string | null,
 	id: string,
 	shellKind: ShellKind,
 	lastKnownCwd: string | null,
@@ -5090,6 +5096,13 @@ export type TerminalSessionRequest = {
 	sessionId: string,
 };
 
+export type TerminalSplit = {
+	sourceId: string,
+	paneId: string,
+	down: boolean,
+	ratio: number,
+};
+
 export type TerminalStreamEvent = {
 	taskId: string,
 	sessionId: string,
@@ -5099,6 +5112,7 @@ export type TerminalStreamEvent = {
 export type TerminalStreamPayload = { type: "started"; cwd: string | null; rendererTraits: TerminalRendererTraits } | { type: "output"; data: string } | { type: "shellState"; phase: ShellPhase; command: string | null; cwd: string | null; exitCode: number | null } | { type: "exited"; exitCode: number | null } | { type: "failed"; error: AppErrorDto };
 
 export type TerminalTabSnapshot = {
+	splits?: TerminalSplit[] | null,
 	id: string,
 	title: string,
 	customTitle: boolean,
@@ -5107,6 +5121,8 @@ export type TerminalTabSnapshot = {
 	splitRatio: number,
 	panes: TerminalPaneSnapshot[],
 };
+
+export type TerminalTransferProtocol = "Xmodem" | "Xmodem1K" | "Ymodem";
 
 export type TerminalWorkspaceSnapshot = {
 	schemaVersion: number,

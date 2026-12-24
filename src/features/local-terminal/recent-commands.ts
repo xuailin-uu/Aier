@@ -1,4 +1,4 @@
-import type { RecentTerminalCommand, ShellKind } from "../../lib/ipc/bindings";
+import type { RecentTerminalCommand, ShellKind, TerminalStreamPayload } from "../../lib/ipc/bindings";
 
 export type TerminalHistoryGroup = "powershell" | "cmd" | "wsl" | "bash";
 
@@ -66,4 +66,26 @@ export function encodeCommandInsertion(command: string, bracketedPaste: boolean)
   if (!normalized.includes("\n")) return normalized;
   if (bracketedPaste) return `\u001b[200~${normalized}\u001b[201~`;
   return normalized.replace(/\n+/g, " ");
+}
+
+// PowerShell reports the edited command on completion. Some hosts only
+// return a prompt or exit, so keep the host-captured line until then.
+export function commandHistoryRecorder(shellKind: ShellKind, save: (command: string) => void) {
+  const powerShell = terminalHistoryGroup(shellKind) === "powershell";
+  let pending: string | null = null;
+  return (event: TerminalStreamPayload) => {
+    if (event.type === "shellState") {
+      if (event.phase === "running") {
+        if (powerShell) pending = event.command;
+        else if (event.command) save(event.command);
+        return;
+      }
+      if (!powerShell) return;
+      if (event.phase === "finished" && event.command) pending = event.command;
+    } else if (event.type !== "exited") {
+      return;
+    }
+    if (pending) save(pending);
+    pending = null;
+  };
 }

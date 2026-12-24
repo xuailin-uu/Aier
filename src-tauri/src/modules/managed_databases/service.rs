@@ -1647,6 +1647,7 @@ mod tests {
                 expected_revision: 0,
                 mutation: TerminalAssetMutation::Create {
                     input: TerminalAssetInput {
+                        icon_color: None,
                         parent_id: None,
                         name: "P8 isolated SSH".into(),
                         notes: String::new(),

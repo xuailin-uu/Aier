@@ -56,7 +56,19 @@ pub enum SessionColor {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct TerminalSplit {
+    pub source_id: String,
+    pub pane_id: String,
+    pub down: bool,
+    pub ratio: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct TerminalPaneSnapshot {
+    #[serde(default)]
+    #[specta(optional)]
+    pub local_asset_id: Option<String>,
     pub id: String,
     pub shell_kind: ShellKind,
     pub last_known_cwd: Option<String>,
@@ -67,6 +79,9 @@ pub struct TerminalPaneSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalTabSnapshot {
+    #[serde(default)]
+    #[specta(optional)]
+    pub splits: Option<Vec<TerminalSplit>>,
     pub id: String,
     pub title: String,
     pub custom_title: bool,

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RecentTerminalCommand } from "../../lib/ipc/bindings";
 import {
+  commandHistoryRecorder,
   encodeCommandInsertion,
   recentCommandsForShell,
   updateRecentCommands,
@@ -51,5 +52,33 @@ describe("最近命令 LRU", () => {
       "\u001b[200~Get-Date\nGet-Item\u001b[201~",
     );
     expect(encodeCommandInsertion("echo one\necho two", false)).toBe("echo one echo two");
+  });
+});
+
+describe("命令历史事件", () => {
+  const state = (phase: "running" | "finished" | "prompt", command: string | null = null) =>
+    ({ type: "shellState", phase, command, cwd: null, exitCode: null } as const);
+
+  it("优先使用 PowerShell 最终命令，缺少完成文本时用宿主捕获的输入，每次只保存一条", () => {
+    const commands: string[] = [];
+    const record = commandHistoryRecorder("powerShell7", (command) => commands.push(command));
+    record(state("running", "Get-D"));
+    record(state("finished", "Get-Date"));
+    record(state("prompt"));
+    record(state("running", "pwd"));
+    record(state("prompt"));
+    record(state("running", "exit"));
+    record({ type: "exited", exitCode: 0 });
+    expect(commands).toEqual(["Get-Date", "pwd", "exit"]);
+  });
+
+  it.each(["bash", "wslDefault", "cmd"] as const)("%s 只记录宿主确认的命令，不采集交互输出", (shell) => {
+    const commands: string[] = [];
+    const record = commandHistoryRecorder(shell, (command) => commands.push(command));
+    record(state("running", "ls"));
+    record({ type: "output", data: "output" });
+    record(state("prompt"));
+    record(state("running", "pwd"));
+    expect(commands).toEqual(["ls", "pwd"]);
   });
 });

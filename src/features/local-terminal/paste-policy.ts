@@ -53,3 +53,13 @@ export function encodePaste(decision: PasteDecision): string {
   const windowsLines = decision.normalized.replace(/\n/g, "\r");
   return windowsLines.endsWith("\r") ? windowsLines : `${windowsLines}\r`;
 }
+
+export function terminalClipboardAction(
+  event: Pick<KeyboardEvent, "ctrlKey" | "altKey" | "metaKey" | "isComposing" | "key">,
+  hasSelection: boolean,
+): "copy" | "paste" | null {
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return null;
+  const key = event.key.toLowerCase();
+  if (key === "c" && hasSelection) return "copy";
+  return key === "v" ? "paste" : null;
+}

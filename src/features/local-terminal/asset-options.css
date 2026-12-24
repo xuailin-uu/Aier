@@ -1,0 +1,33 @@
+.terminal-asset-editor .terminal-asset-options {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.terminal-asset-editor .terminal-asset-options [role="radio"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  flex: 1;
+  height: var(--control-height);
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--input);
+  background: var(--card);
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.terminal-asset-editor .terminal-asset-options [role="radio"]:hover:enabled {
+  background: var(--split-pane-button-hover);
+}
+
+.terminal-asset-editor .terminal-asset-options [role="radio"]:is(:active:enabled, [data-state="checked"]) {
+  background: var(--split-pane-item-selected);
+  border-color: var(--primary);
+}
+
+.terminal-asset-editor .terminal-asset-options [role="radio"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}

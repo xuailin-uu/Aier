@@ -260,8 +260,11 @@
   --cloud-list-row-height: 36px;
   --cloud-list-row-gap: 2px;
   --terminal-asset-action-size: calc(var(--control-height-sm) - var(--space-1));
+  --terminal-tools-width-limit: 45%;
+  --terminal-history-inset: var(--space-2);
   --terminal-asset-row-height: 52px;
   --terminal-asset-table-min-width: 57.5rem;
+  --terminal-transfer-width: 40rem;
   --terminal-file-row-height: 32px;
   --terminal-scrollbar-width: calc(var(--ui-scrollbar-size) + var(--ui-scrollbar-content-gap));
   --ui-scrollbar-size: 8px;
@@ -288,7 +291,6 @@
   --api-search-icon-size: var(--space-4);
   --api-action-icon-size: var(--space-4);
   --api-empty-icon-size: var(--space-6);
-  --api-history-method-foreground: var(--decorative-amber);
   --capture-search-match: color-mix(in oklab, var(--decorative-amber) 55%, var(--split-pane-content-background));
   --folder-icon-foreground: var(--decorative-amber);
   --collection-folder-color: var(--folder-icon-foreground);

@@ -75,3 +75,10 @@ pub struct SelectedPrivateKeyFile {
     pub token: String,
     pub file_name: String,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+pub enum TerminalTransferProtocol {
+    Xmodem,
+    Xmodem1K,
+    Ymodem,
+}

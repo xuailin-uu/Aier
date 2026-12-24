@@ -1,3 +1,5 @@
+import { usePanelRef } from "react-resizable-panels";
+import { PanelLeftOpen } from "lucide-react";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -13,7 +15,7 @@ import {
 } from "../../components/ui";
 import { commands, type ShellProfile, type TerminalAsset, type TerminalAssetInput, type TerminalAssetLibrary, type TerminalAssetMutation } from "../../lib/ipc/bindings";
 import { AssetEditor, type AssetEditorRequest } from "./AssetEditor";
-import { AssetSidebar, AssetTable, type AssetActions } from "./AssetViews";
+import { AssetSidebar, AssetTable, useAssetColumns, type AssetActions } from "./AssetViews";
 import { assetDescendants, assetKindLabels, canMoveAsset, type AssetKind } from "./asset-model";
 import { AppCommandError, commandData, errorMessage } from "./ipc";
 import "./terminal-assets.css";
@@ -27,10 +29,12 @@ const assetRevisionKey = (assets: readonly TerminalAsset[]) => assets
 
 export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset, children }: {
   profiles: ShellProfile[]; listVisible: boolean; onShowList: () => void;
-  onOpenAsset: (asset: TerminalAsset) => string | null; children: (list: ReactNode) => ReactNode;
+  onOpenAsset: (asset: TerminalAsset) => string | null; children: (list: ReactNode, assets: TerminalAsset[]) => ReactNode;
 }) {
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey, queryFn: () => commandData(commands.listTerminalAssets()), retry: false });
+  const sidebar = usePanelRef();
+  const [collapsed, setCollapsed] = useState(false);
   const assets = query.data?.assets ?? emptyAssets;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [directoryId, setDirectoryId] = useState<string | null>(null);
@@ -143,12 +147,20 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
     }); },
   };
   const onSelect = (asset: TerminalAsset) => setSelectedId(asset.id);
-  const list = <AssetTable assets={assets} directoryId={directoryId} selectedId={selectedId} onSelect={onSelect} onDirectory={(id) => { setDirectoryId(id); setSelectedId(id); }} onCreate={onCreate} actions={actions} error={message ?? (query.isError ? errorMessage(query.error) : null)} loading={query.isFetching} />;
+  const preferences = useAssetColumns();
+  const list = <AssetTable preferences={preferences} assets={assets} directoryId={directoryId} selectedId={selectedId} onSelect={onSelect} onDirectory={(id) => { setDirectoryId(id); setSelectedId(id); }} onCreate={onCreate} actions={actions} error={message ?? (query.isError ? errorMessage(query.error) : null)} loading={query.isFetching} />;
   return <div className="terminal-assets-workspace split-pane-page terminal-scroll-surface">
-    <ResizablePanelGroup orientation="horizontal">
-      <ResizablePanel id="terminal-assets" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size"><AssetSidebar assets={assets} selectedId={selectedId} onSelect={(asset) => { onSelect(asset); if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); } }} onCreate={onCreate} onRoot={() => { setDirectoryId(null); setSelectedId(null); onShowList(); }} actions={actions} /></ResizablePanel>
+    <ResizablePanelGroup orientation="horizontal" onLayoutChanged={() => setCollapsed(sidebar.current?.isCollapsed() ?? false)}>
+      <ResizablePanel id="terminal-assets" panelRef={sidebar} collapsible collapsedSize="3rem" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size">
+        {collapsed && <div className="terminal-asset-sidebar">
+          <button className="icon-button" type="button" title="展开终端资产" aria-label="展开终端资产" onClick={() => sidebar.current?.expand()}><PanelLeftOpen size={16} /></button>
+        </div>}
+        <div hidden={collapsed} className="h-full">
+          <AssetSidebar onCollapse={() => sidebar.current?.collapse()} assets={assets} selectedId={selectedId} onSelect={(asset) => { onSelect(asset); if (asset.input.target.kind === "directory") { setDirectoryId(asset.id); onShowList(); } }} onCreate={onCreate} onRoot={() => { setDirectoryId(null); setSelectedId(null); onShowList(); }} actions={actions} />
+        </div>
+      </ResizablePanel>
       <ResizableHandle aria-label="调整终端资产侧栏宽度" />
-      <ResizablePanel id="terminal-content" minSize="400px">{children(list)}</ResizablePanel>
+      <ResizablePanel id="terminal-content" minSize="400px">{children(list, assets)}</ResizablePanel>
     </ResizablePanelGroup>
     {editor && query.data && <AssetEditor key={`${editor.asset?.id ?? "new"}-${editor.kind}-${Boolean(editor.renameOnly)}`} request={editor} profiles={profiles} library={query.data} onLibraryChange={onLibraryChange} pending={mutationPending} error={message} onClose={() => { setEditor(null); setMessage(null); }} onSave={onSave} />}
     <ConfirmDialog open={Boolean(deleting)} contentClassName="terminal-dialog" title={`删除“${deleting?.input.name ?? ""}”？`} description={<>{deleting?.input.target.kind === "directory" ? `将删除此目录及其中 ${assetDescendants(assets, deleting.id).size - 1} 个子项。` : "将删除此资产配置。"}此操作无法撤销，已打开的终端会话不受影响。{message && <span className="terminal-asset-error" role="alert">{message}</span>}</>} pending={mutationPending} onOpenChange={(open) => !open && setDeleting(null)} onConfirm={async () => { if (deleting && await run({ type: "delete", id: deleting.id }, deleteRevisionRef.current)) setDeleting(null); }} />

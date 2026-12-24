@@ -6402,6 +6402,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   background: var(--terminal-background);
 }
 
+.terminal-workspace > .terminal-tabs { gap: var(--tab-strip-gap); }
+
 .terminal-tabs {
   display: flex;
   min-width: 0;
@@ -6434,7 +6436,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   --session-accent: var(--border);
   position: relative;
   display: flex;
-  min-width: 7rem;
+  min-width: min(100%, var(--tab-strip-min-width));
   max-width: 12rem;
   height: 2rem;
   flex: 0 1 10rem;
@@ -6506,7 +6508,6 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .terminal-tab__close,
-.terminal-tabs__overflow,
 .terminal-tabs__overview {
   display: grid;
   width: 1.75rem;
@@ -6532,34 +6533,10 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 }
 
 .terminal-tab__close:hover,
-.terminal-tabs__overflow:hover,
-.terminal-tabs__overflow[data-state="open"],
 .terminal-tabs__overview:hover,
 .terminal-tabs__overview.is-active {
   color: var(--foreground);
   background: var(--secondary);
-}
-
-.terminal-tabs__overflow {
-  width: 2rem;
-  height: 2rem;
-  margin-left: var(--space-1);
-}
-
-.terminal-tabs-menu {
-  width: min(18rem, calc(100vw - var(--space-6)));
-}
-
-.terminal-tabs-menu__item.is-active {
-  color: var(--menu-item-hover-foreground);
-  background: var(--menu-item-hover-background);
-}
-
-.terminal-tabs-menu__title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .terminal-tabs__overview {
@@ -6808,8 +6785,8 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   position: absolute;
   /* xterm 6 gives its custom scrollbar z-index: 11. */
   z-index: 12;
-  top: var(--space-2);
-  right: var(--space-2);
+  top: var(--terminal-history-inset);
+  right: var(--terminal-history-inset);
 }
 
 .terminal-pane__history-float > .icon-button {
@@ -7084,7 +7061,7 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 
 .file-tree__navigation {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto auto;
   min-width: 0;
   flex-shrink: 0;
   align-items: center;
@@ -7655,6 +7632,24 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
 .settings-dialog-close:focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-offset);
+}
+
+.dialog-content.text-entry-dialog {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.text-entry-dialog > form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-width: 0;
+}
+
+.text-entry-dialog .field-label {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: var(--space-1);
 }
 
 .text-entry-dialog input {

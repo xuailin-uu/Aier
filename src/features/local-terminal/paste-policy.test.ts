@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decidePaste, encodePaste, isMultilinePaste, normalizePaste } from "./paste-policy";
+import { decidePaste, encodePaste, isMultilinePaste, normalizePaste, terminalClipboardAction } from "./paste-policy";
 
 describe("多行粘贴策略", () => {
   it("统一 CRLF 并识别多行内容", () => {
@@ -37,4 +37,13 @@ describe("多行粘贴策略", () => {
     expect(decision.warning).toContain("CMD");
     expect(encodePaste(decision)).toBe("echo one\recho two\r");
   });
+});
+
+it("只在存在选区时接管 Ctrl+C，粘贴使用预览流程，保留 AltGr 与输入法", () => {
+  const ctrl = { key: "c", ctrlKey: true, altKey: false, metaKey: false, isComposing: false };
+  expect(terminalClipboardAction(ctrl, true)).toBe("copy");
+  expect(terminalClipboardAction(ctrl, false)).toBeNull();
+  expect(terminalClipboardAction({ ...ctrl, key: "V" }, false)).toBe("paste");
+  expect(terminalClipboardAction({ ...ctrl, key: "v", altKey: true }, true)).toBeNull();
+  expect(terminalClipboardAction({ ...ctrl, isComposing: true }, true)).toBeNull();
 });

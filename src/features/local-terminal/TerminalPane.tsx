@@ -12,7 +12,7 @@ import {
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
-import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, History, RotateCw, Search, SquarePlus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, History, FolderInput, Columns2, Rows2, Unplug, RotateCw, Search, SquarePlus, X } from "lucide-react";
 import { HoverCard } from "radix-ui";
 import { toast } from "sonner";
 
@@ -32,8 +32,8 @@ import type {
 } from "../../lib/ipc/bindings";
 import { terminalTheme } from "./CommandBlockList";
 import { AppCommandError, commandData, errorMessage } from "./ipc";
-import { encodePaste, isMultilinePaste } from "./paste-policy";
-import { encodeCommandInsertion, recentCommandsForShell } from "./recent-commands";
+import { encodePaste, isMultilinePaste, terminalClipboardAction } from "./paste-policy";
+import { commandHistoryRecorder, encodeCommandInsertion, recentCommandsForShell } from "./recent-commands";
 import { trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
 import { PastePreviewDialog } from "./TerminalDialogs";
 import { TerminalInputQueue } from "./terminal-input-queue";
@@ -45,16 +45,20 @@ import { findTerminalText } from "./terminal-search";
 import { shellLabel } from "./workspace-model";
 
 type TerminalPaneProps = {
+  registerInput?: (paneId: string, insert: ((value: string) => void) | null) => void;
+  onSplitRight?: () => void;
+  onSplitDown?: () => void;
+  onFileTransfer?: () => void;
   historyTarget?: HTMLDivElement | null;
   databaseConnectionId?: string;
   database?: string | null;
   pane: TerminalPaneSnapshot;
-  separateWslPrompt?: boolean;
   active: boolean;
   visible: boolean;
   onActivate: () => void;
   onNewTerminal: () => void;
   canCreateTerminal: boolean;
+  canSplit?: boolean;
   onReconnect: () => void;
   onCwdChange: (cwd: string | null) => void;
   onSessionReady: (
@@ -101,20 +105,25 @@ function ensureTerminalFontLoaded(): Promise<void> {
 }
 
 export const TerminalPane = memo(function TerminalPane({
+  registerInput,
+  onSplitRight,
+  onSplitDown,
+  onFileTransfer,
   historyTarget,
   databaseConnectionId,
   database,
   pane,
-  separateWslPrompt = false,
   active,
   visible,
   onActivate,
   onNewTerminal,
   canCreateTerminal,
+  canSplit = canCreateTerminal,
   onReconnect,
   onCwdChange,
   onSessionReady,
 }: TerminalPaneProps) {
+  const separateWslPrompt = pane.shellKind === "wslDefault" && !pane.terminalAssetId && !databaseConnectionId;
   const hostRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<TerminalRuntime | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -140,7 +149,7 @@ export const TerminalPane = memo(function TerminalPane({
   const history = useQuery({
     queryKey: RECENT_COMMANDS_KEY,
     queryFn: () => commandData(commands.listRecentTerminalCommands()),
-    enabled: active && visible && historyOpen && !databaseConnectionId,
+    enabled: active && visible && (historyTarget !== undefined ? !!historyTarget : historyOpen) && !databaseConnectionId,
     staleTime: 0,
     retry: false,
   });
@@ -160,6 +169,12 @@ export const TerminalPane = memo(function TerminalPane({
   const queueInput = useCallback((value: string) => {
     inputRef.current?.write(value);
   }, []);
+
+  useLayoutEffect(() => {
+    if (!connected || reconnecting || !registerInput) return;
+    registerInput(pane.id, queueInput);
+    return () => registerInput(pane.id, null);
+  }, [connected, reconnecting, registerInput, pane.id, queueInput]);
 
   const insertText = useCallback(
     (value: string) => {
@@ -201,14 +216,6 @@ export const TerminalPane = memo(function TerminalPane({
             latestCwdRef.current = event.cwd;
             onCwdChange(event.cwd);
           }
-          if (event.phase === "running" && pane.shellKind !== "powerShell7" && pane.shellKind !== "windowsPowerShell") {
-            recordCommand(event.command);
-          } else if (
-            event.phase === "finished" &&
-            (pane.shellKind === "powerShell7" || pane.shellKind === "windowsPowerShell")
-          ) {
-            recordCommand(event.command);
-          }
           break;
         case "exited":
           runtimeRef.current?.writeSystemMessage(
@@ -224,7 +231,7 @@ export const TerminalPane = memo(function TerminalPane({
           break;
       }
     },
-    [onCwdChange, pane.shellKind, recordCommand],
+    [onCwdChange],
   );
 
   useLayoutEffect(() => {
@@ -250,7 +257,6 @@ export const TerminalPane = memo(function TerminalPane({
       );
       return closePromise;
     };
-    releaseSessionRef.current = releaseSession;
 
     const endSession = () => {
       if (ended) return;
@@ -259,6 +265,10 @@ export const TerminalPane = memo(function TerminalPane({
       sessionIdRef.current = null;
       setConnected(false);
       onSessionReady(pane.id, null, null);
+    };
+    releaseSessionRef.current = async () => {
+      await releaseSession();
+      if (!cancelled) endSession();
     };
     const input: TerminalInputQueue = new TerminalInputQueue({
       write: (sessionId, data) => commandData(commands.writeTerminalInput({ sessionId, data })),
@@ -324,6 +334,7 @@ export const TerminalPane = memo(function TerminalPane({
       attributes: true,
       attributeFilter: ["data-theme"],
     });
+    const recordHistory = commandHistoryRecorder(pane.shellKind, recordCommand);
     const channel = new Channel<TerminalStreamEvent>();
     channel.onmessage = (event) => {
       if (cancelled || event.sequence <= lastSequence) return;
@@ -334,6 +345,7 @@ export const TerminalPane = memo(function TerminalPane({
       // xterm queues the exit text behind output already handed to its parser.
       if (event.type === "exited" || event.type === "failed") endSession();
       if (separateWslPrompt && event.type === "shellState") runtime.handleWslPhase(event.phase);
+      if (!databaseConnectionId) recordHistory(event);
       handleStreamEvent(event);
     };
 
@@ -432,8 +444,7 @@ export const TerminalPane = memo(function TerminalPane({
 
   const paneClasses = `terminal-pane${active ? " is-active" : ""}${visible ? "" : " is-hidden"}`;
 
-  const copySelection = async () => {
-    const value = menuSelectionRef.current;
+  const copySelection = async (value = menuSelectionRef.current) => {
     if (!value) return;
     try {
       await navigator.clipboard.writeText(value);
@@ -460,7 +471,7 @@ export const TerminalPane = memo(function TerminalPane({
     }
   };
 
-  const reconnect = async () => {
+  const closeSession = async (restart: boolean) => {
     if (starting || reconnectingRef.current) return;
     reconnectingRef.current = true;
     setReconnecting(true);
@@ -470,13 +481,20 @@ export const TerminalPane = memo(function TerminalPane({
     try {
       // Closing retires the entire PTY. A replacement starts a fresh shell.
       await releaseSessionRef.current?.();
-      if (runtimeRef.current === runtime) onReconnect();
+      if (runtimeRef.current !== runtime) return;
+      if (restart) {
+        onReconnect();
+        return;
+      }
+      runtime?.writelnSystemMessage("\r\n已断开连接。可从右键菜单重新连接。");
+      reconnectingRef.current = false;
+      setReconnecting(false);
     } catch (error) {
       if (runtimeRef.current !== runtime) return;
       reconnectingRef.current = false;
       setReconnecting(false);
       input?.setPaused(false);
-      toast.error("重新连接失败", { description: errorMessage(error) });
+      toast.error(restart ? "重新连接失败" : "断开连接失败", { description: errorMessage(error) });
     }
   };
 
@@ -506,8 +524,32 @@ export const TerminalPane = memo(function TerminalPane({
     setSearchMessage(match ? "" : "没有匹配的终端输出");
     if (match) { terminal.select(match.column, match.row, match.length); terminal.scrollToLine(match.row); }
   }
-  // Keep insertion bound to the active pane, even when its control lives in the toolbar.
-  const historyMenu = active && !databaseConnectionId ? (
+  const historyList = active && !databaseConnectionId && (historyTarget || historyOpen) ? (
+    <div className="terminal-history-popover__list">
+      {visibleRecentCommands.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          disabled={!connected || reconnecting}
+          title={item.command}
+          onClick={() => {
+            insertText(encodeCommandInsertion(item.command, capabilities.bracketedPaste));
+            setHistoryOpen(false);
+          }}
+        >
+          <code>{item.command}</code>
+        </button>
+      ))}
+      {history.isError ? (
+        <div className="empty-compact" role="alert">历史命令读取失败，请重新打开重试</div>
+      ) : visibleRecentCommands.length === 0 && (
+        <div className="empty-compact" role="status">
+          {history.isPending ? "正在读取历史命令…" : "当前 Shell 暂无历史命令"}
+        </div>
+      )}
+    </div>
+  ) : null;
+  const historyMenu = active && !databaseConnectionId && historyTarget === undefined ? (
     <HoverCard.Root
       open={historyOpen}
       openDelay={180}
@@ -534,28 +576,7 @@ export const TerminalPane = memo(function TerminalPane({
             <strong>最近历史命令</strong>
             <span>{visibleRecentCommands.length} / 20</span>
           </div>
-          <div className="terminal-history-popover__list">
-            {visibleRecentCommands.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                title={item.command}
-                onClick={() => {
-                  insertText(encodeCommandInsertion(item.command, capabilities.bracketedPaste));
-                  setHistoryOpen(false);
-                }}
-              >
-                <code>{item.command}</code>
-              </button>
-            ))}
-            {history.isError ? (
-              <div className="empty-compact" role="alert">历史命令读取失败，请重新打开重试</div>
-            ) : visibleRecentCommands.length === 0 && (
-              <div className="empty-compact" role="status">
-                {history.isPending ? "正在读取历史命令…" : "当前 Shell 暂无历史命令"}
-              </div>
-            )}
-          </div>
+          {historyList}
         </HoverCard.Content>
       </HoverCard.Portal>
     </HoverCard.Root>
@@ -577,9 +598,8 @@ export const TerminalPane = memo(function TerminalPane({
           <Popover><PopoverTrigger asChild><button type="button" className="icon-button" title="历史记录" aria-label="数据库命令历史"><History size={16} /></button></PopoverTrigger><PopoverContent align="end" className="database-terminal-history database-scroll-surface"><strong>历史记录</strong><p>使用数据库客户端自身的命令历史。</p><div><button type="button" className="button button--secondary" disabled={!connected} onClick={() => { insertText("\x1b[A"); runtimeRef.current?.focus(); }}><ArrowUp size={16} />上一条</button><button type="button" className="button button--secondary" disabled={!connected} onClick={() => { insertText("\x1b[B"); runtimeRef.current?.focus(); }}><ArrowDown size={16} />下一条</button></div></PopoverContent></Popover>
         </div>}
 
-        {historyMenu && (historyTarget
-          ? createPortal(historyMenu, historyTarget)
-          : <div className="terminal-pane__history-float">{historyMenu}</div>)}
+        {historyList && historyTarget && createPortal(historyList, historyTarget)}
+        {historyMenu && <div className="terminal-pane__history-float">{historyMenu}</div>}
         <ContextMenu onOpenChange={(open) => {
           contextMenuOpenRef.current = open;
           if (open) {
@@ -592,6 +612,17 @@ export const TerminalPane = memo(function TerminalPane({
             <div
               className="terminal-pane__xterm"
               ref={hostRef}
+              onKeyDownCapture={(event) => {
+                const terminal = runtimeRef.current?.terminal;
+                if (!terminal) return;
+                const action = terminalClipboardAction(event.nativeEvent, terminal.hasSelection());
+                if (!action) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.repeat) return;
+                if (action === "copy") void copySelection(terminal.getSelection());
+                else void pasteClipboard();
+              }}
               onPaste={(event) => {
                 const value = event.clipboardData.getData("text");
                 if (!isMultilinePaste(value)) return;
@@ -616,12 +647,24 @@ export const TerminalPane = memo(function TerminalPane({
             <ContextMenuItem disabled={!canCreateTerminal} onSelect={onNewTerminal}>
               <SquarePlus size={14} aria-hidden="true" />新终端窗口
             </ContextMenuItem>
+            {onSplitRight && <ContextMenuItem disabled={!canSplit} onSelect={onSplitRight}>
+              <Columns2 size={14} aria-hidden="true" />向右分屏
+            </ContextMenuItem>}
+            {onSplitDown && <ContextMenuItem disabled={!canSplit} onSelect={onSplitDown}>
+              <Rows2 size={14} aria-hidden="true" />向下分屏
+            </ContextMenuItem>}
+            {onFileTransfer && <ContextMenuItem disabled={!connected || reconnecting} onSelect={onFileTransfer}>
+              <FolderInput size={14} aria-hidden="true" />文件传输
+            </ContextMenuItem>}
             <ContextMenuItem disabled={!fontReady || reconnecting} onSelect={() => runtimeRef.current?.terminal.clear()}>
               <Eraser size={14} aria-hidden="true" />清屏
             </ContextMenuItem>
-            <ContextMenuItem disabled={starting || reconnecting} onSelect={() => void reconnect()}>
+            <ContextMenuItem disabled={starting || reconnecting} onSelect={() => void closeSession(true)}>
               <RotateCw size={14} aria-hidden="true" />{reconnecting ? "正在重新连接…" : "重新连接"}
             </ContextMenuItem>
+            {!databaseConnectionId && <ContextMenuItem disabled={!connected || reconnecting} onSelect={() => void closeSession(false)}>
+              <Unplug size={14} aria-hidden="true" />断开连接
+            </ContextMenuItem>}
           </ContextMenuContent>
         </ContextMenu>
       </div>

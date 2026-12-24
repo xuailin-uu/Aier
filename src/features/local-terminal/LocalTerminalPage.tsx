@@ -1,3 +1,4 @@
+import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
 import { useWorkspaceLease } from "../../lib/workspace-resources";
 import {
   lazy,
@@ -10,15 +11,14 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Check,
-  ChevronDown,
-  Files,
+  Files, RefreshCw,
   List,
   PanelRightClose,
   PanelRightOpen,
-  Server,
+  History, Radio, SplitSquareVertical,
   SplitSquareHorizontal,
   TerminalSquare,
   X,
@@ -34,10 +34,6 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
   ContextMenuTrigger,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
 } from "../../components/ui";
 import { commands } from "../../lib/ipc/bindings";
 import type {
@@ -46,6 +42,7 @@ import type {
   ShellKind,
   ShellProfile,
   TerminalTabSnapshot,
+  TerminalPaneSnapshot,
   TerminalAsset,
 } from "../../lib/ipc/bindings";
 import { trackLayoutDrag } from "../../lib/layout-drag";
@@ -54,10 +51,13 @@ import { commandData, errorMessage } from "./ipc";
 import { ShellIcon } from "./ShellIcon";
 import { SshSessionStatus } from "./SshSessionStatus";
 import type { TextEditorOpenRequest } from "./TextEditorDialog";
+import { TerminalTransferDialog } from "./TerminalTransferDialog";
 import { TextPromptDialog } from "./TerminalDialogs";
 import type { PaneSessionState } from "./TerminalPane";
 import { useTerminalWorkspaceStore } from "./terminal-store";
-import { type WorkspaceAction } from "./workspace-model";
+import { paneLayout } from "./pane-layout";
+import "./terminal-tools.css";
+import { shellLabel, type WorkspaceAction } from "./workspace-model";
 import { TerminalAssets } from "./TerminalAssets";
 
 import { menuColorOptions } from "../../lib/menu-colors";
@@ -85,9 +85,24 @@ export function LocalTerminalPage() {
   const [temporaryMode, setTemporaryMode] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(true);
   const [renameTab, setRenameTab] = useState<TerminalTabSnapshot | null>(null);
-  const [fileTreeVisible, setFileTreeVisible] = useState(true);
+  type Tool = "history" | "files" | "broadcast";
+  const [tool, setTool] = useState<Tool | null>(null);
+  const lastTool = useRef<Tool>("files");
+  const toggle = (next: Tool) => {
+    lastTool.current = next;
+    setTool(tool === next ? null : next);
+  };
+  const fileTreeVisible = tool === "files";
+  const inputs = useRef(new Map<string, (value: string) => void>());
+  const registerInput = useCallback((id: string, insert: ((value: string) => void) | null) => {
+    if (insert) inputs.current.set(id, insert);
+    else inputs.current.delete(id);
+  }, []);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [command, setCommand] = useState("");
   const [historyTarget, setHistoryTarget] = useState<HTMLDivElement | null>(null);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
+  const [transfer, setTransfer] = useState<{ paneId: string; sessionId: string } | null>(null);
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
   useWorkspaceLease("/terminal/local", startedTabs.size > 0 || sessions.size > 0 || !overviewOpen);
   const sessionsRef = useRef(sessions);
@@ -106,9 +121,23 @@ export function LocalTerminalPage() {
 
   const profiles = profilesQuery.data ?? [];
   const fallbackShell = useMemo(() => preferredShell(profiles), [profiles]);
+  const { strip, visible, hidden } = useTabOverflow(workspace.tabs,
+    overviewOpen ? null : workspace.activeTabId, tab => tab.id, TERMINAL_TAB_OVERFLOW_THRESHOLD);
   const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? workspace.tabs[0];
   const activePane = activeTab?.panes.find((pane) => pane.id === activeTab.activePaneId) ?? activeTab?.panes[0];
   const currentSession = activePane ? sessions.get(activePane.id) ?? null : null;
+  const targets = workspace.tabs.flatMap((tab, i) => tab.panes.flatMap((pane, j) => {
+    const session = sessions.get(pane.id);
+    return session ? [{
+      id: pane.id, sessionId: session.sessionId,
+      label: `${i + 1}.${j + 1}  ${tab.title} · ${pane.lastKnownCwd || shellLabel(pane.shellKind)}`,
+    }] : [];
+  }));
+  const recipients = targets.filter(t => selected.includes(t.sessionId));
+  const split = (tab: TerminalTabSnapshot, pane: TerminalPaneSnapshot, down: boolean) => {
+    dispatch({ type: "splitTab", tabId: tab.id, sourceId: pane.id, down,
+      shellKind: pane.shellKind, cwd: pane.lastKnownCwd, terminalAssetId: pane.terminalAssetId ?? null });
+  };
   const activePaneIsRemote = Boolean(activePane?.terminalAssetId);
   const panesById = useMemo(
     () => new Map(workspace.tabs.flatMap((tab) => tab.panes.map((pane) => [pane.id, pane] as const))),
@@ -118,11 +147,11 @@ export function LocalTerminalPage() {
     const paneIds = [...openedFileTreePanes].filter(
       (paneId) => sessions.has(paneId) && panesById.has(paneId),
     );
-    if (activePane && currentSession && !paneIds.includes(activePane.id)) {
+    if (fileTreeVisible && activePane && currentSession && !paneIds.includes(activePane.id)) {
       paneIds.push(activePane.id);
     }
     return paneIds;
-  }, [activePane, currentSession, openedFileTreePanes, panesById, sessions]);
+  }, [activePane, currentSession, fileTreeVisible, openedFileTreePanes, panesById, sessions]);
 
   useEffect(() => {
     if (hydrated || profilesQuery.isPending || restoreQuery.isPending) return;
@@ -171,12 +200,12 @@ export function LocalTerminalPage() {
   }, [workspace.tabs]);
 
   useEffect(() => {
-    if (!activePane || !currentSession) return;
+    if (!fileTreeVisible || !activePane || !currentSession) return;
     setOpenedFileTreePanes((current) => {
       if (current.has(activePane.id)) return current;
       return new Set(current).add(activePane.id);
     });
-  }, [activePane, currentSession]);
+  }, [activePane, currentSession, fileTreeVisible]);
 
   const clearSessionQueries = useCallback(
     (sessionId: string) => {
@@ -199,14 +228,16 @@ export function LocalTerminalPage() {
   const onSessionReady = useCallback(
     (paneId: string, sessionId: string | null, capabilities: ShellCapabilities | null) => {
       const previous = sessionsRef.current.get(paneId);
+      if (previous && previous.sessionId !== sessionId) {
+        setSelected(ids => ids.filter(id => id !== previous.sessionId));
+        clearSessionQueries(previous.sessionId);
+      }
       const next = new Map(sessionsRef.current);
       if (sessionId && capabilities) next.set(paneId, { sessionId, capabilities });
       else next.delete(paneId);
       sessionsRef.current = next;
       setSessions(next);
-      if (previous && previous.sessionId !== sessionId) {
-        clearSessionQueries(previous.sessionId);
-      }
+
       if (!sessionId) {
         setOpenedFileTreePanes((current) => {
           if (!current.has(paneId)) return current;
@@ -257,7 +288,7 @@ export function LocalTerminalPage() {
     if (target.kind === "directory") return null;
     if (target.kind === "localTerminal") {
       if (!profiles.some((profile) => profile.kind === target.shellKind && profile.available)) return "该资产的 Shell 当前不可用，请编辑资产并选择本机可用的 Shell。";
-      dispatch({ type: "addTab", shellKind: target.shellKind, cwd: target.startingDirectory, title: asset.input.name });
+      dispatch({ type: "addTab", shellKind: target.shellKind, cwd: target.startingDirectory, localAssetId: asset.id, title: asset.input.name });
     } else {
       dispatch({ type: "addTab", shellKind: "bash", title: asset.input.name, terminalAssetId: asset.id });
     }
@@ -283,10 +314,9 @@ export function LocalTerminalPage() {
 
   return (
     <TerminalAssets profiles={profiles} listVisible={overviewOpen} onShowList={() => setOverviewOpen(true)} onOpenAsset={openAsset}>
-      {(assetList) => (
+      {(assetList, assets) => (
     <div className="terminal-workspace">
       <header className="terminal-tabs" aria-label="终端会话标签">
-        <div className="terminal-tabs__list">
           <button
             className={overviewOpen ? "terminal-tabs__overview is-active" : "terminal-tabs__overview"}
             type="button"
@@ -297,7 +327,9 @@ export function LocalTerminalPage() {
           >
             <List size={16} /><span>资产列表</span>
           </button>
-          {workspace.tabs.map((tab) => {
+          <div ref={strip} className="tab-strip">
+          <div className="terminal-tabs__list">
+          {visible.map((tab) => {
             const tabPane = tab.panes.find((pane) => pane.id === tab.activePaneId) ?? tab.panes[0];
             const tabClasses = [
               "terminal-tab",
@@ -323,7 +355,7 @@ export function LocalTerminalPage() {
                         setOverviewOpen(false);
                       }}
                     >
-                      {tabPane && (tabPane.terminalAssetId ? <Server size={15} /> : <ShellIcon kind={tabPane.shellKind} />)}
+                      {tabPane && paneIcon(tabPane, assets)}
                       <span>{tab.title}</span>
                     </button>
                     <button
@@ -337,19 +369,11 @@ export function LocalTerminalPage() {
                   </div>
                 </ContextMenuTrigger>
                   <ContextMenuContent className="terminal-scroll-surface">
-                    <ContextMenuItem
-                      disabled={tab.panes.length >= 2 || !tabPane}
-                      onSelect={() =>
-                        tabPane && dispatch({
-                          type: "splitTab",
-                          tabId: tab.id,
-                          shellKind: tabPane.shellKind,
-                          cwd: tabPane.lastKnownCwd,
-                          terminalAssetId: tabPane.terminalAssetId ?? null,
-                        })
-                      }
-                    >
-                      <SplitSquareHorizontal size={14} />分屏
+                    <ContextMenuItem disabled={tab.panes.length >= 8} onSelect={() => tabPane && split(tab, tabPane, false)}>
+                      <SplitSquareHorizontal size={14} />向右分屏
+                    </ContextMenuItem>
+                    <ContextMenuItem disabled={tab.panes.length >= 8} onSelect={() => tabPane && split(tab, tabPane, true)}>
+                      <SplitSquareVertical size={14} />向下分屏
                     </ContextMenuItem>
                     {tab.panes.length > 1 && tabPane && (
                       <ContextMenuItem
@@ -390,59 +414,18 @@ export function LocalTerminalPage() {
             );
           })}
         </div>
-        {workspace.tabs.length > TERMINAL_TAB_OVERFLOW_THRESHOLD && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                className="terminal-tabs__overflow"
-                type="button"
-                title={`显示全部 ${workspace.tabs.length} 个终端标签`}
-                aria-label="打开终端标签列表"
-              >
-                <ChevronDown size={15} aria-hidden="true" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              className="terminal-tabs-menu terminal-scroll-surface"
-              align="end"
-              sideOffset={6}
-            >
-              {workspace.tabs.map((tab) => {
-                const tabPane = tab.panes.find((pane) => pane.id === tab.activePaneId)
-                  ?? tab.panes[0];
-                const isActive = !overviewOpen && tab.id === workspace.activeTabId;
-                return (
-                  <DropdownMenuItem
-                    className={
-                      isActive
-                        ? "terminal-tabs-menu__item is-active"
-                        : "terminal-tabs-menu__item"
-                    }
-                    key={tab.id}
-                    onSelect={() => {
-                      dispatch({ type: "activateTab", tabId: tab.id });
-                      setOverviewOpen(false);
-                    }}
-                  >
-                    {tabPane && (
-                      tabPane.terminalAssetId
-                        ? <Server size={15} aria-hidden="true" />
-                        : <ShellIcon kind={tabPane.shellKind} />
-                    )}
-                    <span className="terminal-tabs-menu__title">{tab.title}</span>
-                    {isActive && <Check className="ml-auto" size={14} aria-hidden="true" />}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+        <MoreTabs tabs={hidden} getKey={tab => tab.id} label="更多终端标签"
+          render={tab => {
+            const pane = tab.panes.find(item => item.id === tab.activePaneId) ?? tab.panes[0];
+            return <>{pane && paneIcon(pane, assets)}<span>{tab.title}</span></>;
+          }}
+          onSelect={tab => {
+            dispatch({ type: "activateTab", tabId: tab.id });
+            setOverviewOpen(false);
+          }} />
+        </div>
         <div className="terminal-toolbar">
           {temporaryMode && <span className="badge badge--warning">临时模式</span>}
-          <div ref={setHistoryTarget} className="terminal-toolbar__history" />
-          <button className="icon-button" type="button" aria-pressed={fileTreeVisible} title={fileTreeVisible ? "隐藏文件树" : "显示文件树"} onClick={() => setFileTreeVisible((value) => !value)}>
-            {fileTreeVisible ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          </button>
         </div>
       </header>
 
@@ -459,6 +442,18 @@ export function LocalTerminalPage() {
                 tab={tab}
                 visible={visible}
                 dispatch={dispatch}
+                assets={assets}
+                registerInput={registerInput}
+                onSplit={split}
+                onFiles={(pane) => {
+                  if (!pane.terminalAssetId) {
+                    lastTool.current = "files";
+                    setTool("files");
+                    return;
+                  }
+                  const session = sessionsRef.current.get(pane.id);
+                  if (session) setTransfer({ paneId: pane.id, sessionId: session.sessionId });
+                }}
                 historyTarget={historyTarget}
                 canCreateTerminal={workspace.tabs.length < 64}
                 onSessionReady={onSessionReady}
@@ -467,14 +462,14 @@ export function LocalTerminalPage() {
             );
           })}
         </main>
-        {fileTreeVisible && !overviewOpen && (
+        {tool && !overviewOpen && (
           <PanelResizer
-            label="调整文件树宽度"
+            label="调整终端面板宽度"
             onMove={(delta) => dispatch({ type: "setFileTreeWidth", width: workspace.fileTreeWidth - delta })}
           />
         )}
         <div
-          className="file-tree-panel"
+          className="file-tree-panel terminal-slide"
           hidden={!fileTreeVisible || overviewOpen}
           style={{ width: workspace.fileTreeWidth }}
         >
@@ -504,6 +499,53 @@ export function LocalTerminalPage() {
             </div>
           )}
         </div>
+        {!overviewOpen && tool === "history" && (
+          <aside className="terminal-slide terminal-tools-panel" style={{ width: workspace.fileTreeWidth }}>
+            <strong>历史命令</strong>
+            <div className="terminal-history-body" ref={setHistoryTarget} />
+          </aside>
+        )}
+        {!overviewOpen && tool === "broadcast" && (
+          <form className="terminal-slide terminal-tools-panel" style={{ width: workspace.fileTreeWidth }}
+            onSubmit={event => {
+              event.preventDefault();
+              if (!command.trim() || !recipients.length) return;
+              if (recipients.some(target => !inputs.current.has(target.id))) {
+                toast.warning("连接状态已变化，请核对广播目标后重试");
+                return;
+              }
+              for (const target of recipients) inputs.current.get(target.id)!(command + "\r");
+              setCommand("");
+            }}>
+            <strong>广播输入 · 已选 {recipients.length} / {targets.length}</strong>
+            <label><input type="checkbox" checked={targets.length > 0 && recipients.length === targets.length}
+              onChange={e => setSelected(e.target.checked ? targets.map(t => t.sessionId) : [])} />全选已连接终端</label>
+            <div className="terminal-broadcast-list terminal-scroll-surface">
+              {targets.map(t => <label key={t.sessionId} title={t.label}>
+                <input type="checkbox" checked={selected.includes(t.sessionId)}
+                  onChange={e => setSelected(e.target.checked ? [...selected, t.sessionId] : selected.filter(id => id !== t.sessionId))} />
+                <span>{t.label}</span>
+              </label>)}
+            </div>
+            <label className="field-label">广播命令
+              <input placeholder="输入要执行的命令" spellCheck={false} autoComplete="off"
+                value={command} onChange={e => setCommand(e.target.value)} />
+            </label>
+            <button className="button button--primary" type="submit" disabled={!command.trim() || !recipients.length}>发送并执行（{recipients.length}）</button>
+          </form>
+        )}
+        {!overviewOpen && activeTab && activePane && (
+          <nav className="terminal-tools" aria-label="终端工具">
+            <button type="button" className="icon-button" title="历史命令" aria-pressed={tool === "history"} onClick={() => toggle("history")}><History size={17} /></button>
+            <button type="button" className="icon-button" title={activePaneIsRemote ? "远程文件" : "本地文件"} aria-pressed={fileTreeVisible} onClick={() => toggle("files")}><Files size={17} /></button>
+            <button type="button" className="icon-button" title="上下分屏" disabled={activeTab.panes.length >= 8} onClick={() => split(activeTab, activePane, true)}><SplitSquareVertical size={17} /></button>
+            <button type="button" className="icon-button" title="左右分屏" disabled={activeTab.panes.length >= 8} onClick={() => split(activeTab, activePane, false)}><SplitSquareHorizontal size={17} /></button>
+            <button type="button" className="icon-button" title="广播输入" aria-pressed={tool === "broadcast"} onClick={() => toggle("broadcast")}><Radio size={17} /></button>
+            <button type="button" className="icon-button" title={tool ? "折叠面板" : "展开面板"} onClick={() => setTool(tool ? null : lastTool.current)}>
+              {tool ? <PanelRightClose size={17} /> : <PanelRightOpen size={17} />}
+            </button>
+          </nav>
+        )}
       </div>
 
       <TextPromptDialog
@@ -520,6 +562,14 @@ export function LocalTerminalPage() {
       />
       {!overviewOpen && activePaneIsRemote && currentSession && (
         <SshSessionStatus sessionId={currentSession.sessionId} />
+      )}
+      {transfer && sessions.get(transfer.paneId)?.sessionId === transfer.sessionId && (
+        <TerminalTransferDialog
+          sessionId={transfer.sessionId}
+          onClose={() => setTransfer(null)}
+          onSent={() => setFileTreeRevisions((current) =>
+            new Map(current).set(transfer.paneId, (current.get(transfer.paneId) ?? 0) + 1))}
+        />
       )}
       {editorRequest && (
         <Suspense fallback={null}>
@@ -590,6 +640,8 @@ const SessionFileTree = memo(function SessionFileTree({
         <FileTree
           key={`${scopeQuery.data.id}:${scopeQuery.data.initialRef}`}
           scope={scopeQuery.data}
+          scopeError={scopeQuery.isRefetchError ? errorMessage(scopeQuery.error) : undefined}
+          onRetryScope={() => void refetchScope()}
           sessionId={session.sessionId}
           capabilities={session.capabilities}
           refreshRevision={refreshRevision}
@@ -604,6 +656,9 @@ const SessionFileTree = memo(function SessionFileTree({
           <Files size={20} />
           <strong>{remote ? "远程目录不可用" : "目录不可用"}</strong>
           <span>{errorMessage(scopeQuery.error)}</span>
+          <button type="button" className="button button--secondary" disabled={scopeQuery.isFetching} onClick={() => void refetchScope()}>
+            <RefreshCw size={15} />刷新
+          </button>
         </div>
       )}
     </div>
@@ -611,7 +666,22 @@ const SessionFileTree = memo(function SessionFileTree({
 });
 
 
+function connectionLabel(pane: TerminalPaneSnapshot, assets: TerminalAsset[]) {
+  const target = assets.find(asset => asset.id === pane.terminalAssetId)?.input.target;
+  const endpoint = target?.kind === "ssh" ? `${target.username}@${target.host}:${target.port}` : shellLabel(pane.shellKind);
+  return pane.lastKnownCwd ? `${endpoint} · ${pane.lastKnownCwd}` : endpoint;
+}
+
+function paneIcon(pane: TerminalPaneSnapshot, assets: TerminalAsset[]) {
+  const asset = assets.find(item => item.id === (pane.terminalAssetId ?? pane.localAssetId));
+  return <ShellIcon kind={pane.shellKind} remote={Boolean(pane.terminalAssetId)} iconColor={asset?.input.iconColor} />;
+}
+
 type TerminalTabViewProps = {
+  assets: TerminalAsset[];
+  registerInput: (id: string, insert: ((value: string) => void) | null) => void;
+  onSplit: (tab: TerminalTabSnapshot, pane: TerminalPaneSnapshot, down: boolean) => void;
+  onFiles: (pane: TerminalPaneSnapshot) => void;
   tab: TerminalTabSnapshot;
   visible: boolean;
   dispatch: (action: WorkspaceAction) => void;
@@ -626,7 +696,7 @@ type TerminalTabViewProps = {
 };
 
 const TerminalTabView = memo(function TerminalTabView({
-  tab,
+  tab, assets, registerInput, onSplit, onFiles,
   visible,
   dispatch,
   historyTarget,
@@ -634,6 +704,7 @@ const TerminalTabView = memo(function TerminalTabView({
   onSessionReady,
   onCwdChange,
 }: TerminalTabViewProps) {
+  const { boxes, dividers } = paneLayout(tab);
   const [paneGenerations, setPaneGenerations] = useState<Record<string, number>>({});
   useEffect(() => {
     setPaneGenerations((current) => Object.fromEntries(
@@ -642,12 +713,24 @@ const TerminalTabView = memo(function TerminalTabView({
   }, [tab.panes]);
   return (
     <div className={visible ? "terminal-tab-view" : "terminal-tab-view is-hidden"} aria-hidden={!visible}>
-      {tab.panes.map((pane, index) => (
+      {tab.panes.map((pane, index) => {
+        const { x, y, w, h } = boxes.get(pane.id)!;
+        const connection = connectionLabel(pane, assets);
+        return (
         <div
           className="terminal-pane-slot"
           key={pane.id}
-          style={{ flexBasis: tab.panes.length === 1 ? "100%" : `${index === 0 ? tab.splitRatio : 100 - tab.splitRatio}%` }}
+          style={{ left: `${x}%`, top: `${y}%`, width: `${w}%`, height: `${h}%` }}
         >
+          {tab.panes.length > 1 && (
+            <div className="terminal-pane-heading" data-active={tab.activePaneId === pane.id}>
+              <button type="button" onClick={() => dispatch({ type: "activatePane", tabId: tab.id, paneId: pane.id })}>
+                {paneIcon(pane, assets)}
+                <span title={connection}>{index + 1} · {connection}</span>
+              </button>
+              <button type="button" className="icon-button" title="关闭分屏" onClick={() => dispatch({ type: "closePane", tabId: tab.id, paneId: pane.id })}><X size={14} /></button>
+            </div>
+          )}
           <Suspense fallback={<div className="terminal-loading">正在加载终端…</div>}>
           <TerminalPane
             key={`${pane.id}:${paneGenerations[pane.id] ?? 0}`}
@@ -656,11 +739,17 @@ const TerminalTabView = memo(function TerminalTabView({
             visible={visible}
             historyTarget={historyTarget}
             canCreateTerminal={canCreateTerminal}
+            registerInput={registerInput}
+            onSplitRight={() => onSplit(tab, pane, false)}
+            onSplitDown={() => onSplit(tab, pane, true)}
+            canSplit={tab.panes.length < 8}
+            onFileTransfer={() => { dispatch({ type: "activatePane", tabId: tab.id, paneId: pane.id }); onFiles(pane); }}
             onNewTerminal={() => dispatch({
               type: "addTab",
               shellKind: pane.shellKind,
               cwd: pane.lastKnownCwd,
               terminalAssetId: pane.terminalAssetId ?? null,
+              localAssetId: pane.localAssetId ?? null,
               title: tab.title,
             })}
             onReconnect={() => setPaneGenerations((current) => ({
@@ -672,28 +761,31 @@ const TerminalTabView = memo(function TerminalTabView({
             onSessionReady={onSessionReady}
           />
           </Suspense>
-          {index === 0 && tab.panes.length === 2 && (
-            <PanelResizer
-              label="调整终端分屏比例"
-              onMove={(delta, originWidth) =>
-                dispatch({
-                  type: "setSplitRatio",
-                  tabId: tab.id,
-                  ratio: tab.splitRatio + (delta / originWidth) * 100,
-                })
-              }
-            />
-          )}
         </div>
+        );
+      })}
+      {dividers.map(({ box, size, down, ratio, paneId }, index) => (
+        <PanelResizer key={paneId} label="调整终端分屏比例" down={down}
+          style={{
+            position: "absolute", left: `${box.x + (down ? 0 : size)}%`, top: `${box.y + (down ? size : 0)}%`,
+            width: down ? `${box.w}%` : "1px", height: down ? "1px" : `${box.h}%`,
+          }}
+          onMove={(delta, extent) => dispatch({
+            type: "setSplitRatio", tabId: tab.id, index,
+            ratio: ratio + delta * 10000 / (extent * (down ? box.h : box.w)),
+          })}
+        />
       ))}
     </div>
   );
 });
 
 function PanelResizer({
-  label,
+  label, down = false, style,
   onMove,
 }: {
+  down?: boolean;
+  style?: React.CSSProperties;
   label: string;
   onMove: (delta: number, originWidth: number) => void;
 }) {
@@ -704,13 +796,13 @@ function PanelResizer({
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary || event.button !== 0) return;
     cleanupRef.current();
-    const start = event.clientX;
-    const originWidth = event.currentTarget.parentElement?.getBoundingClientRect().width ?? 1;
+    const start = down ? event.clientY : event.clientX;
+    const originWidth = event.currentTarget.parentElement?.getBoundingClientRect()[down ? "height" : "width"] ?? 1;
     cleanupRef.current = trackLayoutDrag(event.currentTarget, event.pointerId, {
-      onMove: moveEvent => onMove(moveEvent.clientX - start, originWidth),
+      onMove: moveEvent => onMove((down ? moveEvent.clientY : moveEvent.clientX) - start, originWidth),
     });
   };
-  return <div className="panel-resizer" role="separator" aria-orientation="vertical" data-resize-divider="quiet" aria-label={label} onPointerDown={onPointerDown} />;
+  return <div className="panel-resizer" role="separator" style={style} aria-orientation={down ? "horizontal" : "vertical"} data-resize-divider={style ? "line" : "quiet"} aria-label={label} onPointerDown={onPointerDown} />;
 }
 
 function preferredShell(profiles: ShellProfile[]): ShellKind {

@@ -18,6 +18,7 @@
   min-height: 0;
   gap: var(--space-1);
   padding: var(--space-2);
+  padding-inline-end: var(--terminal-scrollbar-width);
   overflow: hidden;
   background: var(--split-pane-sidebar-background);
 }
@@ -87,6 +88,7 @@
 }
 
 .terminal-asset-sidebar__tree {
+  margin-inline-end: calc(-1 * var(--terminal-scrollbar-width));
   position: relative;
   flex: 1;
   min-height: 0;
@@ -521,7 +523,6 @@
 
 .terminal-assets-workspace .terminal-tabs__overflow:hover { background: var(--split-pane-button-hover); }
 .terminal-assets-workspace .terminal-tabs__overflow:is(:active, [data-state="open"]) { background: var(--split-pane-item-selected); }
-.terminal-toolbar__history:empty { display: none; }
 
 /* xterm 6.1 sets the track width through its API and writes the slider geometry inline. */
 .terminal-assets-workspace .terminal-pane__xterm .xterm-scrollbar.xterm-vertical {
@@ -545,7 +546,7 @@
 }
 
 @container (max-width: 20rem) {
-  .file-tree__navigation { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .file-tree__navigation { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .file-tree__path-form { grid-area: 1 / 1 / 2 / -1; }
   .file-tree__summary { font-size: var(--text-xs); }
   .file-tree__summary > span { gap: 0; }

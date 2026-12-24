@@ -553,7 +553,9 @@ impl TerminalService {
             } else {
                 None
             };
-        if executes && command.is_some() && session.idle.swap(false, Ordering::AcqRel) {
+        // An arrow-key recall may submit a command without any captured text.
+        // Disarm before accepting further input even in that case.
+        if executes && session.idle.swap(false, Ordering::AcqRel) && command.is_some() {
             let _ = session.enqueue(TerminalStreamPayload::ShellState {
                 phase: ShellPhase::Running,
                 command,
@@ -1285,6 +1287,27 @@ fn join_thread(worker: JoinHandle<()>, deadline: Instant, worker_name: &str) -> 
     true
 }
 
+// Only a nonce-validated prompt can arm capture. A shell without integration
+// cannot reliably distinguish a command line from input to a running program.
+#[derive(Default)]
+pub(crate) struct RemoteCommandCapture(Option<Mutex<CapturedInput>>);
+
+impl RemoteCommandCapture {
+    pub(crate) fn prompt(&mut self) {
+        self.0 = Some(Mutex::default());
+    }
+
+    pub(crate) fn input(&mut self, data: &str) -> Option<String> {
+        let buffer = self.0.as_ref()?;
+        let executes = contains_execution_boundary(data);
+        let command = capture_input(buffer, data, executes);
+        if executes {
+            self.0 = None;
+        }
+        command
+    }
+}
+
 fn contains_execution_boundary(data: &str) -> bool {
     let bracketed = data.starts_with("\u{1b}[200~") && data.ends_with("\u{1b}[201~");
     !bracketed && (data.contains('\r') || data.contains('\n'))
@@ -1312,7 +1335,9 @@ fn capture_input(buffer: &Mutex<CapturedInput>, data: &str, executes: bool) -> O
     let normalized = data.replace("\r\n", "\n").replace('\r', "\n");
     for character in normalized.chars() {
         match character {
-            '\n' => append_captured(&mut buffer, "\n"),
+            // A batched write can include a password for the program we just
+            // started. Bracketed paste above is the only multiline edit.
+            '\n' => break,
             '\u{8}' | '\u{7f}' => {
                 if !buffer.overflowed {
                     buffer.text.pop();
@@ -1372,6 +1397,21 @@ mod tests {
     use super::{MAX_SESSIONS, TerminalService, capture_input, contains_execution_boundary};
     use crate::contracts::AcknowledgeTerminalOutputRequest;
     use crate::tasks::TaskRegistry;
+
+    #[test]
+    fn ssh_history_captures_only_one_command_per_confirmed_prompt() {
+        let mut capture = super::RemoteCommandCapture::default();
+        assert_eq!(capture.input("before integration\r"), None);
+        capture.prompt();
+        assert_eq!(capture.input("su"), None);
+        assert_eq!(capture.input("do whoami\r").as_deref(), Some("sudo whoami"));
+        assert_eq!(capture.input("private input\r"), None);
+        capture.prompt();
+        assert_eq!(capture.input("\x1b[A\r"), None);
+        assert_eq!(capture.input("private input\r"), None);
+        capture.prompt();
+        assert_eq!(capture.input("pwd\r").as_deref(), Some("pwd"));
+    }
 
     #[test]
     fn only_opted_in_legacy_wsl_uses_readline_cursor_repaint() {
@@ -1458,6 +1498,19 @@ mod tests {
                 .expect("pane released"),
         );
         service.shutdown();
+    }
+
+    #[test]
+    fn history_stops_at_the_first_execution_in_a_batched_write() {
+        let buffer = Mutex::new(super::CapturedInput::default());
+        assert_eq!(
+            capture_input(&buffer, "sudo whoami\rprivate input\r", true).as_deref(),
+            Some("sudo whoami")
+        );
+        assert_eq!(
+            capture_input(&buffer, "pwd\r", true).as_deref(),
+            Some("pwd")
+        );
     }
 
     #[test]

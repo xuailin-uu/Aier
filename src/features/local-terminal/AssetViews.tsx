@@ -1,12 +1,14 @@
+import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { assetIconColor } from "./ShellIcon";
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import { closestCenter, MeasuringStrategy, pointerWithin, useDroppable, type CollisionDetection, type DragEndEvent } from "@dnd-kit/core";
-import { DragDropContext, useDraggableItem } from "../../components/ui/DragDrop";
+import { DragDropContext, useDraggableItem, useSortableDrag } from "../../components/ui/DragDrop";
 import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, ChevronLeft, List, LocateFixed, Minimize2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2, X } from "lucide-react";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
+import { ArrowDown, ArrowUp, Columns3, GripVertical, PanelLeftClose, ChevronRight, Copy, Eye, EyeOff, Folder, FolderOpen, FolderPlus, ChevronLeft, List, LocateFixed, Minimize2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Server, SquareArrowOutUpRight, TerminalSquare, TextCursorInput, Trash2, X } from "lucide-react";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, CopyButton, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { commands, type TerminalAsset, type TerminalAssetLatency } from "../../lib/ipc/bindings";
 import { assetAncestors, assetDescendants, assetKindLabels, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset, type AssetKind } from "./asset-model";
 import { commandData } from "./ipc";
@@ -26,7 +28,7 @@ type AssetCreateAction = (kind: AssetKind, parentId?: string | null) => void;
 export function AssetIcon({ asset, expanded = false }: { asset: TerminalAsset; expanded?: boolean }) {
   const kind = asset.input.target.kind;
   const Icon = kind === "directory" ? expanded ? FolderOpen : Folder : kind === "ssh" ? Server : TerminalSquare;
-  return <Icon size={18} className={`terminal-asset-icon terminal-asset-icon--${kind}`} aria-hidden="true" />;
+  return <Icon size={18} style={{ color: assetIconColor(asset.input.iconColor) }} className={`terminal-asset-icon terminal-asset-icon--${kind}`} aria-hidden="true" />;
 }
 
 type AssetMenuProps = { asset: TerminalAsset; actions: AssetActions; onCreate: AssetCreateAction };
@@ -136,9 +138,9 @@ function AssetRootDrop({ visible, disabled }: { visible: boolean; disabled: bool
   return <div ref={droppable.setNodeRef} className={`terminal-asset-root-drop${droppable.isOver ? " is-drop-target" : ""}`} data-visible={visible ? "true" : "false"} aria-hidden={!visible}>{droppable.isOver ? "释放以移到根目录" : "拖到这里移出目录"}</div>;
 }
 
-export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, actions }: {
+export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, onCollapse, actions }: {
   assets: TerminalAsset[]; selectedId: string | null; onSelect: (asset: TerminalAsset) => void;
-  onCreate: AssetCreateAction; onRoot: () => void; actions: AssetActions;
+  onCreate: AssetCreateAction; onRoot: () => void; onCollapse: () => void; actions: AssetActions;
 }) {
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -205,6 +207,7 @@ export function AssetSidebar({ assets, selectedId, onSelect, onCreate, onRoot, a
         <button className="icon-button" type="button" title="定位到选中项" aria-label="定位到选中项" disabled={!selectedId} onClick={locate}><LocateFixed size={16} /></button>
         <button className="icon-button" type="button" title="全部收缩" aria-label="全部收缩" onClick={() => { setSearch(""); setExpanded([]); }}><Minimize2 size={16} /></button>
         <CreateAssetMenu compact onCreate={onCreate} disabled={actions.pending} />
+        <button className="icon-button" type="button" title="折叠终端资产" aria-label="折叠终端资产" onClick={onCollapse}><PanelLeftClose size={16} /></button>
       </div>
     </header>
     <label className="search-field feature-sidebar-search">
@@ -227,12 +230,59 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2
 function formatDate(value: string | null) { return value ? dateFormat.format(new Date(value)) : "—"; }
 type SortKey = "name" | "host" | "user" | "createdAt" | "expiresAt";
 
-export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirectory, onCreate, actions, error, loading }: {
+const assetColumns = {
+  name: { label: "名称", width: 22 },
+  latency: { label: "延迟", width: 7 },
+  host: { label: "Host", width: 17 },
+  user: { label: "User", width: 10 },
+  createdAt: { label: "创建时间", width: 15 },
+  expiresAt: { label: "到期时间", width: 15 },
+  notes: { label: "备注", width: 14 },
+};
+type AssetColumn = keyof typeof assetColumns;
+const initialColumns = Object.keys(assetColumns) as AssetColumn[];
+
+function AssetColumnOption({ column, checked, disabled, onToggle, onMove }: {
+  column: AssetColumn; checked: boolean; disabled: boolean; onToggle: () => void; onMove: (offset: number) => void;
+}) {
+  const { label } = assetColumns[column];
+  const drag = useSortableDrag({ id: column, preview: { label } });
+  return <div ref={drag.setNodeRef} style={drag.style} data-drag-source={drag.dragSource} className="flex items-center">
+    <span ref={drag.setActivatorNodeRef} {...drag.listeners}
+      onPointerDownCapture={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+      className="cursor-grab touch-none p-1 active:cursor-grabbing" title="拖动调整顺序">
+      <GripVertical size={14} />
+    </span>
+    <DropdownMenuCheckboxItem className="flex-1" checked={checked} disabled={disabled}
+      onSelect={(event) => event.preventDefault()} onCheckedChange={onToggle}
+      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Alt + ↑ / ↓ 调整顺序"
+      onKeyDown={(event) => {
+        if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+        event.preventDefault();
+        onMove(event.key === "ArrowUp" ? -1 : 1);
+      }}>{label}</DropdownMenuCheckboxItem>
+  </div>;
+}
+
+export function useAssetColumns() {
+  const [order, setOrder] = useState(initialColumns);
+  const [hidden, setHidden] = useState<AssetColumn[]>([]);
+  return { order, setOrder, hidden, setHidden };
+}
+
+export function AssetTable({ preferences, assets, directoryId, selectedId, onSelect, onDirectory, onCreate, actions, error, loading }: {
+  preferences: ReturnType<typeof useAssetColumns>;
   assets: TerminalAsset[]; directoryId: string | null; selectedId: string | null;
   onSelect: (asset: TerminalAsset) => void; onDirectory: (id: string | null) => void;
   onCreate: AssetCreateAction; actions: AssetActions; error: string | null; loading: boolean;
 }) {
   const [search, setSearch] = useState("");
+  const { order, setOrder, hidden, setHidden } = preferences;
+  const columns = order.filter((column) => !hidden.includes(column));
+  const totalWidth = columns.reduce((sum, column) => sum + assetColumns[column].width, 0);
+  const move = (from: number, to: number) => {
+    if (from >= 0 && to >= 0 && to < order.length && from !== to) setOrder(arrayMove(order, from, to));
+  };
   const [sensitiveFieldsMasked, setSensitiveFieldsMasked] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: "name", descending: false });
   const listRef = useRef<HTMLElement>(null);
@@ -242,7 +292,7 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
   const latencyWasEnabledRef = useRef(false);
   const [visible, setVisible] = useState(false);
   const hasSshAssets = useMemo(() => assets.some((asset) => asset.input.target.kind === "ssh"), [assets]);
-  const latencyEnabled = visible && hasSshAssets;
+  const latencyEnabled = visible && hasSshAssets && columns.includes("latency");
   const latencyQuery = useQuery({
     queryKey: ["terminal-asset-latencies", latencyOwnerRef.current],
     queryFn: () => commandData(commands.probeTerminalAssetLatencies({ ownerId: latencyOwnerRef.current })),
@@ -293,7 +343,7 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
   }, []);
   useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }); }, [search, directoryId, sort]);
   const changeSort = (key: SortKey) => setSort((value) => ({ key, descending: value.key === key ? !value.descending : false }));
-  const heading = (key: SortKey, label: string) => <TableHead aria-sort={sort.key === key ? sort.descending ? "descending" : "ascending" : "none"}><button type="button" onClick={() => changeSort(key)}>{label}{sort.key === key ? sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} /> : null}</button></TableHead>;
+  const heading = (key: SortKey, label: string) => <TableHead key={key} aria-sort={sort.key === key ? sort.descending ? "descending" : "ascending" : "none"}><button type="button" onClick={() => changeSort(key)}>{label}{sort.key === key ? sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} /> : null}</button></TableHead>;
   return <section ref={listRef} className="terminal-asset-list" aria-label="资产列表" onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") { event.preventDefault(); searchRef.current?.focus(); } }}>
     <header className="terminal-asset-list__toolbar">
       <nav className="terminal-asset-breadcrumbs" aria-label="资产目录"><button type="button" onClick={() => { setSearch(""); onDirectory(null); }}><List size={16} />资产列表</button>{[...ancestors, ...(directory ? [directory] : [])].map((asset) => <span key={asset.id}><ChevronRight size={12} /><button type="button" title={asset.input.name} onClick={() => { setSearch(""); onDirectory(asset.id); }}>{asset.input.name}</button></span>)}</nav>
@@ -307,16 +357,31 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
         <button className="icon-button" type="button" title={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-label={sensitiveFieldsMasked ? "显示完整名称和 Host" : "脱敏名称和 Host"} aria-pressed={sensitiveFieldsMasked} onClick={() => setSensitiveFieldsMasked((value) => !value)}>{sensitiveFieldsMasked ? <Eye size={16} /> : <EyeOff size={16} />}</button>
         <button className="icon-button" type="button" title="刷新资产" aria-label="刷新资产" disabled={loading || actions.pending} onClick={actions.onRefresh}><RefreshCw size={16} /></button>
         <CreateAssetMenu compact onCreate={onCreate} disabled={actions.pending} />
-        <button className="icon-button" type="button" title="添加目录" aria-label="添加目录" disabled={actions.pending} onClick={() => onCreate("directory")}><FolderPlus size={16} /></button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><button className="icon-button" type="button" title="调整列" aria-label="调整列"><Columns3 size={16} /></button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end" aria-label="调整资产列">
+            <DragDropContext keyboard={false} onDragEnd={({ active, over }) => {
+              if (over) move(order.findIndex((key) => key === active.id), order.findIndex((key) => key === over.id));
+            }}>
+              <SortableContext items={order} strategy={verticalListSortingStrategy}>
+                {order.map((key, index) => <AssetColumnOption key={key} column={key}
+                  checked={!hidden.includes(key)} disabled={columns.length === 1 && columns[0] === key}
+                  onToggle={() => setHidden((previous) => previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key])}
+                  onMove={(offset) => move(index, index + offset)} />)}
+              </SortableContext>
+            </DragDropContext>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
     {error && <div className="terminal-asset-error" role="alert">{error}<button type="button" className="button button--secondary" onClick={actions.onRefresh}>重试</button></div>}
     <div className="terminal-asset-table-scroll" ref={scrollRef} aria-busy={loading}>
       <Table className="terminal-asset-table" aria-label="终端资产表格" aria-rowcount={rows.length + 1}>
-        <colgroup>{["22%", "7%", "17%", "10%", "15%", "15%", "14%"].map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
-        <TableHeader><TableRow>{heading("name", "名称")}<TableHead>延迟</TableHead>{heading("host", "Host")}{heading("user", "User")}{heading("createdAt", "创建时间")}{heading("expiresAt", "到期时间")}<TableHead>备注</TableHead></TableRow></TableHeader>
+        <colgroup>{columns.map((key) => <col key={key} style={{ width: `${assetColumns[key].width / totalWidth * 100}%` }} />)}</colgroup>
+        <TableHeader><TableRow>{columns.map((key) => key === "latency" || key === "notes"
+          ? <TableHead key={key}>{assetColumns[key].label}</TableHead> : heading(key, assetColumns[key].label))}</TableRow></TableHeader>
         <TableBody>
-          {virtualRows[0] && virtualRows[0].start > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={7} style={{ height: virtualRows[0].start }} /></TableRow>}
+          {virtualRows[0] && virtualRows[0].start > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={columns.length} style={{ height: virtualRows[0].start }} /></TableRow>}
           {virtualRows.map((virtualRow) => {
             const asset = rows[virtualRow.index]; if (!asset) return null;
             const target = asset.input.target;
@@ -324,12 +389,20 @@ export function AssetTable({ assets, directoryId, selectedId, onSelect, onDirect
             const displayedHost = target.kind === "ssh" ? sensitiveFieldsMasked ? maskAssetValue(target.host) : target.host : null;
             const latency = target.kind === "ssh" ? latencyByAssetId.get(asset.id) : undefined;
             return <AssetMenu key={asset.id} asset={asset} actions={actions} onCreate={onCreate}><TableRow className="split-pane-list-item" aria-rowindex={virtualRow.index + 2} aria-selected={asset.id === selectedId} data-state={asset.id === selectedId ? "selected" : undefined} tabIndex={0} onClick={() => onSelect(asset)} onContextMenu={() => onSelect(asset)} onDoubleClick={() => actions.onOpen(asset)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); actions.onOpen(asset); } else if (event.key === " ") { event.preventDefault(); onSelect(asset); } else if (event.key === "F2") { event.preventDefault(); actions.onEdit(asset, true); } }}>
-              <TableCell><span className="terminal-asset-name" title={`${displayedName} · ${assetKindLabels[target.kind]}`}><AssetIcon asset={asset} /><span>{displayedName}</span></span></TableCell>
-              <TableCell>{target.kind !== "ssh" ? "—" : latency === undefined ? <span className="terminal-asset-latency is-pending" title="正在检测 SSH 端点">…</span> : latency.latencyMs === null ? <span className="terminal-asset-latency is-timeout" title="SSH 端点无法连接">timeout</span> : <span className="terminal-asset-latency is-reachable" title="SSH 端点可连接">{latency.latencyMs} ms</span>}</TableCell>
-              <TableCell title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{target.kind === "ssh" && displayedHost ? <span className="terminal-asset-host"><span className="terminal-asset-host__value">{displayedHost}</span><CopyButton className="terminal-asset-host__copy" text={target.host} idleLabel="复制主机" doneLabel="已复制" errorLabel="重试复制" aria-label="复制主机" title="复制主机" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} /></span> : "—"}</TableCell><TableCell>{target.kind === "ssh" ? target.username : "—"}</TableCell><TableCell>{formatDate(asset.createdAt)}</TableCell><TableCell>{formatDate(asset.input.expiresAt)}</TableCell><TableCell title={asset.input.notes}>{asset.input.notes || "—"}</TableCell>
+              {columns.map((key) => {
+                switch (key) {
+                  case "name": return <TableCell key={key}><span className="terminal-asset-name" title={`${displayedName} · ${assetKindLabels[target.kind]}`}><AssetIcon asset={asset} /><span>{displayedName}</span></span></TableCell>;
+                  case "latency": return <TableCell key={key}>{target.kind !== "ssh" ? "—" : latency === undefined ? <span className="terminal-asset-latency is-pending" title="正在检测 SSH 端点">…</span> : latency.latencyMs === null ? <span className="terminal-asset-latency is-timeout" title="SSH 端点无法连接">timeout</span> : <span className="terminal-asset-latency is-reachable" title="SSH 端点可连接">{latency.latencyMs} ms</span>}</TableCell>;
+                  case "host": return <TableCell key={key} title={target.kind === "ssh" ? `${displayedHost}:${target.port}` : undefined}>{target.kind === "ssh" && displayedHost ? <span className="terminal-asset-host"><span className="terminal-asset-host__value">{displayedHost}</span><CopyButton className="terminal-asset-host__copy" text={target.host} idleLabel="复制主机" doneLabel="已复制" errorLabel="重试复制" aria-label="复制主机" title="复制主机" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} /></span> : "—"}</TableCell>;
+                  case "user": return <TableCell key={key}>{target.kind === "ssh" ? target.username : "—"}</TableCell>;
+                  case "createdAt": return <TableCell key={key}>{formatDate(asset.createdAt)}</TableCell>;
+                  case "expiresAt": return <TableCell key={key}>{formatDate(asset.input.expiresAt)}</TableCell>;
+                  case "notes": return <TableCell key={key} title={asset.input.notes}>{asset.input.notes || "—"}</TableCell>;
+                }
+              })}
             </TableRow></AssetMenu>;
           })}
-          {virtualRows.length > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={7} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0)) }} /></TableRow>}
+          {virtualRows.length > 0 && <TableRow aria-hidden="true" className="terminal-asset-table-spacer"><TableCell colSpan={columns.length} style={{ height: Math.max(0, virtualizer.getTotalSize() - (virtualRows.at(-1)?.end ?? 0)) }} /></TableRow>}
         </TableBody>
       </Table>
       {rows.length === 0 && <div className="terminal-asset-list__empty"><FolderOpen size={24} /><strong>{loading ? "正在读取资产…" : search ? "没有匹配的资产" : "当前目录还没有资产"}</strong><span>{search ? "试试其他名称、主机或用户名。" : "创建目录、本地终端或 SSH，开始管理你的连接。"}</span>{!search && !loading && <CreateAssetMenu onCreate={onCreate} disabled={actions.pending} />}</div>}

@@ -402,7 +402,7 @@ fn storage_error() -> AppErrorDto {
 mod tests {
     use super::*;
     use crate::modules::terminal_assets::{
-        TerminalAssetInput, TerminalAssetMutation, TerminalAssetTarget,
+        TerminalAssetIconColor, TerminalAssetInput, TerminalAssetMutation, TerminalAssetTarget,
     };
 
     fn create(
@@ -415,6 +415,7 @@ mod tests {
             expected_revision: revision,
             mutation: TerminalAssetMutation::Create {
                 input: TerminalAssetInput {
+                    icon_color: Some(TerminalAssetIconColor::Purple),
                     parent_id: None,
                     name: name.into(),
                     notes: String::new(),
@@ -443,6 +444,10 @@ mod tests {
         let recovered = repository.list().unwrap();
         assert_eq!(recovered.revision, 1);
         assert_eq!(recovered.assets.len(), 1);
+        assert_eq!(
+            recovered.assets[0].input.icon_color,
+            Some(TerminalAssetIconColor::Purple)
+        );
         create(&repository, 1, "recovered").unwrap();
         assert_eq!(repository.list().unwrap().assets.len(), 2);
     }
@@ -504,6 +509,7 @@ mod tests {
                     expected_revision: revision,
                     mutation: TerminalAssetMutation::Create {
                         input: TerminalAssetInput {
+                            icon_color: None,
                             parent_id: None,
                             name: name.into(),
                             notes: String::new(),

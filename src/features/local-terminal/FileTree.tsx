@@ -58,7 +58,6 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -106,6 +105,8 @@ type FileTableColumn = {
 
 type FileTreeProps = {
   scope: DirectoryScope;
+  scopeError?: string | undefined;
+  onRetryScope?: () => void;
   sessionId: string;
   capabilities: ShellCapabilities;
   refreshRevision: number;
@@ -222,6 +223,8 @@ export function FileTreeLoadingPlaceholder() {
 
 export function FileTree({
   scope,
+  scopeError,
+  onRetryScope,
   sessionId,
   capabilities,
   refreshRevision,
@@ -444,8 +447,11 @@ export function FileTree({
   }, [loading, sizeLoadingRef]);
 
   const refreshCurrent = useCallback(
-    () => loadLocation(currentLocation),
-    [currentLocation, loadLocation],
+    () => {
+      if (scopeError && onRetryScope) onRetryScope();
+      return loadLocation(currentLocation);
+    },
+    [currentLocation, loadLocation, onRetryScope, scopeError],
   );
 
   useEffect(() => {
@@ -968,6 +974,10 @@ export function FileTree({
               })}
             </DropdownMenuContent>
         </DropdownMenu>
+        <button className="icon-button" type="button" title="刷新" aria-label="刷新"
+          disabled={loading || Boolean(remoteOperation)} onClick={() => void refreshCurrent()}>
+          <RefreshCw size={16} className={loading ? "is-spinning" : undefined} />
+        </button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="icon-button" type="button" title="更多操作" aria-label="更多操作">
@@ -975,10 +985,6 @@ export function FileTree({
             </button>
           </DropdownMenuTrigger>
             <DropdownMenuContent className="terminal-scroll-surface" align="end">
-              <DropdownItem icon={<RefreshCw size={14} />} onSelect={() => void refreshCurrent()}>
-                刷新
-              </DropdownItem>
-              <DropdownMenuSeparator />
               <DropdownMenuCheckboxItem
                 checked={showHiddenFiles}
                 className="file-tree__visibility-option"
@@ -1033,7 +1039,7 @@ export function FileTree({
             : "当前 Shell 为原始模式，文件浏览目录未自动同步"}
         </div>
       )}
-      {message && <div className="file-tree__error" role="status">{message}</div>}
+      {(scopeError || message) && <div className="file-tree__error" role="status">{scopeError || message}</div>}
       {clipboard && (
         <div className="file-tree__clipboard">
           {clipboard.mode === "cut" ? "已剪切" : "已复制"} {clipboard.entries.length} 个项目

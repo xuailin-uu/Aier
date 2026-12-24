@@ -682,3 +682,26 @@ fn finish_file_failure<T>(
     state.tasks.remove(&task_id);
     Err(error)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn transfer_terminal_file(
+    state: State<'_, AppState>,
+    session_id: String,
+    protocol: crate::modules::terminal_connections::TerminalTransferProtocol,
+    receive: bool,
+    on_progress: Channel<f64>,
+) -> AppResult<Option<String>> {
+    state
+        .terminal_connections
+        .transfer_terminal_file(&session_id, protocol, receive, on_progress)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_terminal_transfer(state: State<'_, AppState>, session_id: String) -> AppResult<()> {
+    state
+        .terminal_connections
+        .cancel_terminal_transfer(&session_id)
+}

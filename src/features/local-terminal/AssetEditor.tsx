@@ -1,12 +1,27 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Dialog } from "radix-ui";
-import { FolderOpen, KeyRound, LoaderCircle, PlugZap, Server, Terminal, X } from "lucide-react";
+import { Dialog, RadioGroup } from "radix-ui";
+import { Circle, CircleSlash, LockKeyhole, ShieldOff, FolderOpen, KeyRound, LoaderCircle, PlugZap, Server, Terminal, X } from "lucide-react";
 import { toast } from "sonner";
 import { SecretField, ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
-import { commands, type ShellKind, type ShellProfile, type SshAuthentication, type TerminalAsset, type TerminalAssetInput, type TerminalAssetLibrary } from "../../lib/ipc/bindings";
+import { commands, type ShellKind, type ShellProfile, type SshAuthentication, type TerminalAsset, type TerminalAssetIconColor, type TerminalAssetInput, type TerminalAssetLibrary } from "../../lib/ipc/bindings";
 import { assetKindLabels, type AssetKind } from "./asset-model";
 import { PrivateKeyPicker } from "./PrivateKeyPicker";
 import { commandData, errorMessage } from "./ipc";
+import { assetIconColor } from "./ShellIcon";
+import "./asset-options.css";
+
+const iconColors = {
+  blue: "蓝色", cyan: "青色", green: "绿色", amber: "琥珀色",
+  yellow: "黄色", purple: "紫色", rose: "玫红色",
+} satisfies Record<TerminalAssetIconColor, string>;
+
+const colorKeys = Object.keys(iconColors) as TerminalAssetIconColor[];
+
+const authMethods = [
+  { value: "password", label: "密码", Icon: LockKeyhole },
+  { value: "privateKey", label: "私钥", Icon: KeyRound },
+  { value: "none", label: "不验证", Icon: ShieldOff },
+] as const;
 
 export type AssetEditorRequest = { kind: AssetKind; parentId: string | null; asset?: TerminalAsset; renameOnly?: boolean };
 
@@ -19,6 +34,7 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
   const ssh = initial?.target.kind === "ssh" ? initial.target : null;
   const initialAuthentication = ssh?.authentication;
   const [name, setName] = useState(initial?.name ?? "");
+  const [iconColor, setIconColor] = useState(initial?.iconColor ?? undefined);
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [shellKind, setShellKind] = useState<ShellKind>(initial?.target.kind === "localTerminal" ? initial.target.shellKind : profiles.find((profile) => profile.available)?.kind ?? "cmd");
   const [cwd, setCwd] = useState(initial?.target.kind === "localTerminal" ? initial.target.startingDirectory ?? "" : "");
@@ -43,7 +59,7 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
   const credentialId = initialAuthentication?.method === "password" ? initialAuthentication.credentialId : null;
   const selectedKey = library.privateKeys?.find((key) => key.id === keyId);
   const input = (fingerprint = hostFingerprint): TerminalAssetInput => ({
-    parentId, name: name.trim(), notes, expiresAt: initial?.expiresAt ?? null,
+    parentId, name: name.trim(), notes, ...(iconColor && { iconColor }), expiresAt: initial?.expiresAt ?? null,
     target: request.kind === "directory" ? { kind: "directory" } : request.kind === "localTerminal" ? { kind: "localTerminal", shellKind, startingDirectory: cwd.trim() || null } : {
       kind: "ssh", host: host.trim(), port: Number(port), username: username.trim(), hostKeyFingerprint: fingerprint,
       authentication: method === "password" ? { method, credentialId } : method === "privateKey" ? { method, keyId } : { method },
@@ -85,12 +101,24 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
       <Dialog.Content className="dialog-content terminal-asset-editor terminal-dialog" onEscapeKeyDown={(event) => pending && event.preventDefault()} onPointerDownOutside={(event) => event.preventDefault()}>
         <form ref={formRef} onSubmit={submit} onChange={() => setTestError(null)}>
           <div className="dialog-heading">
-            <div><Dialog.Title><Icon size={18} aria-hidden="true" />{title}</Dialog.Title><Dialog.Description>{request.kind === "ssh" ? "配置远程主机与认证方式，测试连接后保存。" : request.kind === "localTerminal" ? "选择本机 Shell，设置工作路径与终端名称。" : "资产保存在当前目录，可在资产树中拖拽移动。"}</Dialog.Description></div>
+            <div><Dialog.Title><Icon style={{ color: assetIconColor(iconColor) }} size={18} aria-hidden="true" />{title}</Dialog.Title><Dialog.Description>{request.kind === "ssh" ? "配置远程主机与认证方式，测试连接后保存。" : request.kind === "localTerminal" ? "选择本机 Shell，设置工作路径与终端名称。" : "资产保存在当前目录，可在资产树中拖拽移动。"}</Dialog.Description></div>
             <Dialog.Close className="icon-button" aria-label="关闭资产编辑" disabled={pending}><X size={16} /></Dialog.Close>
           </div>
           <fieldset disabled={pending || testing}>
             <label className="field-label">名称<input autoFocus required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="资产名称" /></label>
             {!request.renameOnly && <>
+              <div className="field-label">图标颜色
+                <RadioGroup.Root className="terminal-asset-options" aria-label="图标颜色" orientation="horizontal"
+                  value={iconColor ?? "default"} disabled={pending || testing}
+                  onValueChange={(value) => setIconColor(colorKeys.find((key) => key === value))}>
+                  <RadioGroup.Item value="default" aria-label="默认" title="默认"><CircleSlash size={16} /></RadioGroup.Item>
+                  {colorKeys.map((color) => (
+                    <RadioGroup.Item key={color} value={color} title={iconColors[color]} aria-label={iconColors[color]}>
+                      <Circle size={16} fill="currentColor" style={{ color: assetIconColor(color) }} />
+                    </RadioGroup.Item>
+                  ))}
+                </RadioGroup.Root>
+              </div>
               {request.kind === "localTerminal" && <>
                 <label className="field-label">Shell<Select value={shellKind} onValueChange={(value) => { setShellKind(value as ShellKind); setTestError(null); }} disabled={pending || testing}>
                   <SelectTrigger aria-label="本地 Shell"><SelectValue /></SelectTrigger><SelectContent className="terminal-scroll-surface">{["cmd", "bash", "powerShell7", "windowsPowerShell", "wslDefault"].map((kind) => {
@@ -107,9 +135,19 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
                   <label className="field-label">端口 Port<input required type="number" min={1} max={65535} step={1} value={port} onChange={(event) => { setPort(event.target.value); resetHost(); }} /></label>
                 </div>
                 <label className="field-label">用户名 User<input required maxLength={128} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" spellCheck={false} /></label>
-                <label className="field-label">校验方式<Select value={method} onValueChange={(value) => { if (passwordRef.current) passwordRef.current.value = ""; setMethod(value as SshAuthentication["method"]); setTestError(null); if (value === "privateKey") setPickerOpen(true); }} disabled={pending || testing}>
-                  <SelectTrigger aria-label="SSH 校验方式"><SelectValue /></SelectTrigger><SelectContent className="terminal-scroll-surface"><SelectItem value="password">密码</SelectItem><SelectItem value="privateKey">私钥</SelectItem><SelectItem value="none">不验证</SelectItem></SelectContent>
-                </Select></label>
+                <div className="field-label">校验方式
+                  <RadioGroup.Root className="terminal-asset-options" aria-label="SSH 校验方式" orientation="horizontal"
+                    value={method} disabled={pending || testing} onValueChange={(value) => {
+                      if (passwordRef.current) passwordRef.current.value = "";
+                      setMethod(value as SshAuthentication["method"]);
+                      setTestError(null);
+                      if (value === "privateKey") setPickerOpen(true);
+                    }}>
+                    {authMethods.map(({ value, label, Icon: MethodIcon }) => (
+                      <RadioGroup.Item key={value} value={value}><MethodIcon size={16} aria-hidden="true" />{label}</RadioGroup.Item>
+                    ))}
+                  </RadioGroup.Root>
+                </div>
                 {method === "password" && <label className="field-label">密码 Password<SecretField label="SSH 密码" password saved={request.asset && credentialId ? { type: "terminalPassword", assetId: request.asset.id } : undefined} ref={passwordRef} required={!credentialId} maxLength={4096} autoComplete="new-password" placeholder={credentialId ? "已保存密码，留空保持不变" : "输入 SSH 密码"} /></label>}
                 {method === "privateKey" && <div className="field-label">私钥<button type="button" className="terminal-asset-editor__key" onClick={() => setPickerOpen(true)}><KeyRound size={16} /><span>{selectedKey?.name ?? "请选择私钥"}</span><span className="terminal-asset-editor__key-type">{selectedKey?.algorithm}</span><FolderOpen size={16} /></button></div>}
                 {method === "none" && <p className="terminal-asset-editor__hint">不发送登录凭据；服务器必须允许无凭据认证。</p>}

@@ -18,7 +18,7 @@ use crate::{
     infrastructure::{ssh, terminal_asset_repository::TerminalAssetRepository},
     modules::{
         terminal::{
-            IntegrationParser, ParsedTerminalItem,
+            IntegrationParser, ParsedTerminalItem, RemoteCommandCapture,
             output_flow::{OutputFlowControl, validate_acknowledgement},
             profiles,
         },
@@ -92,7 +92,8 @@ struct SshTerminalSession {
     username: String,
     host: String,
     port: u16,
-    remote_files: Option<ssh::SharedSshRemoteFiles>,
+    remote_files: tokio::sync::Mutex<Option<ssh::SharedSshRemoteFiles>>,
+    transfer: Mutex<Option<CancellationToken>>,
     cwd: RwLock<Option<String>>,
     cwd_synchronized: bool,
     finished: AtomicBool,
@@ -100,6 +101,8 @@ struct SshTerminalSession {
     _session_slot: OwnedSemaphorePermit,
 }
 enum SshTerminalCommand {
+    Transfer(ssh::modem::Job),
+    Input(String),
     Write(Vec<u8>),
     Resize { columns: u16, rows: u16 },
 }
@@ -396,12 +399,6 @@ impl TerminalConnectionService {
         OwnedSemaphorePermit,
     )> {
         let session = self.remote_session(session_id)?;
-        let remote_files = session.remote_files.clone().ok_or_else(|| {
-            AppErrorDto::new(
-                "ssh.sftp_unavailable",
-                "此 SSH 服务器未提供可用的 SFTP 文件浏览",
-            )
-        })?;
         let cancellation = session.cancellation.clone();
         let permit = tokio::select! {
             biased;
@@ -411,6 +408,21 @@ impl TerminalConnectionService {
             permit = self.0.remote_file_slots.clone().acquire_owned() => {
                 permit.map_err(|_| AppErrorDto::new("terminal.shutting_down", "应用正在退出"))?
             }
+        };
+        let acquire = async {
+            let mut slot = session.remote_files.lock().await;
+            if let Some(files) = slot.as_ref() {
+                return Ok::<_, AppErrorDto>(Arc::clone(files));
+            }
+            let client = ssh::SshRemoteFiles::connect(&session.ssh_session).await?;
+            let files = Arc::new(tokio::sync::Mutex::new(client));
+            *slot = Some(Arc::clone(&files));
+            Ok(files)
+        };
+        let remote_files = tokio::select! {
+            _ = cancellation.cancelled() => return Err(AppErrorDto::new("terminal.closed", "SSH 终端会话已关闭")),
+            result = tokio::time::timeout(REMOTE_FILE_OPERATION_TIMEOUT, acquire) =>
+                result.map_err(|_| AppErrorDto::new("ssh.sftp_timeout", "初始化远程文件通道超时"))??,
         };
         Ok((session, remote_files, permit))
     }
@@ -423,9 +435,16 @@ impl TerminalConnectionService {
         let cancellation = session.cancellation.clone();
         let operation = async {
             let mut remote_files = remote_files.lock().await;
-            match current {
-                Some(path) => remote_files.canonical_directory(&path).await,
-                None => remote_files.canonical_directory(".").await,
+            let first = remote_files
+                .canonical_directory(current.as_deref().unwrap_or("."))
+                .await;
+            if matches!(&first, Err(error) if error.code == "ssh.sftp_failed") {
+                *remote_files = ssh::SshRemoteFiles::connect(&session.ssh_session).await?;
+                remote_files
+                    .canonical_directory(current.as_deref().unwrap_or("."))
+                    .await
+            } else {
+                first
             }
         };
         let operation_started = Instant::now();
@@ -474,7 +493,13 @@ impl TerminalConnectionService {
         let path = path.to_string();
         let operation = async {
             let mut remote_files = remote_files.lock().await;
-            remote_files.list_directory(&path).await
+            let first = remote_files.list_directory(&path).await;
+            if matches!(&first, Err(error) if error.code == "ssh.sftp_failed") {
+                *remote_files = ssh::SshRemoteFiles::connect(&session.ssh_session).await?;
+                remote_files.list_directory(&path).await
+            } else {
+                first
+            }
         };
         let operation_started = Instant::now();
         let result = tokio::select! {
@@ -512,7 +537,13 @@ impl TerminalConnectionService {
         let requested = requested.to_string();
         let operation = async {
             let mut remote_files = remote_files.lock().await;
-            remote_files.resolve_directory(&current, &requested).await
+            let first = remote_files.resolve_directory(&current, &requested).await;
+            if matches!(&first, Err(error) if error.code == "ssh.sftp_failed") {
+                *remote_files = ssh::SshRemoteFiles::connect(&session.ssh_session).await?;
+                remote_files.resolve_directory(&current, &requested).await
+            } else {
+                first
+            }
         };
         let display_path = tokio::select! {
             biased;
@@ -541,6 +572,80 @@ impl TerminalConnectionService {
         let input = ssh::bash_change_directory_input(&location.display_path)?;
         self.send_terminal_command(session_id, SshTerminalCommand::Write(input))?;
         Ok(EmptyResponse { ok: true })
+    }
+
+    pub fn cancel_terminal_transfer(&self, id: &str) -> AppResult<()> {
+        let session = self.remote_session(id)?;
+        if let Some(token) = session.transfer.lock().as_ref() {
+            token.cancel();
+        }
+        Ok(())
+    }
+
+    pub async fn transfer_terminal_file(
+        &self,
+        id: &str,
+        protocol: super::TerminalTransferProtocol,
+        receive: bool,
+        progress: Channel<f64>,
+    ) -> AppResult<Option<String>> {
+        let session = self.remote_session(id)?;
+        let cancel = session.cancellation.child_token();
+        {
+            let mut slot = session.transfer.lock();
+            if slot.is_some() {
+                return Err(AppErrorDto::new(
+                    "ssh.transfer_busy",
+                    "当前终端正在传输文件",
+                ));
+            }
+            *slot = Some(cancel.clone());
+        }
+        struct Release<'a>(&'a SshTerminalSession);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                if let Some(token) = self.0.transfer.lock().take() {
+                    token.cancel();
+                }
+            }
+        }
+        let _release = Release(&session);
+        let path = if receive {
+            self.pick_local_folder("选择接收文件的保存目录").await?
+        } else {
+            self.pick_local_file("选择要发送的文件").await?
+        };
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        if cancel.is_cancelled() {
+            return Err(AppErrorDto::new("ssh.transfer_cancelled", "文件传输已取消"));
+        }
+        self.run_remote_task(
+            &session,
+            "terminal-transfer",
+            REMOTE_TRANSFER_TIMEOUT,
+            |task| async move {
+                let (done, mut result) = tokio::sync::oneshot::channel();
+                let job = ssh::modem::Job {
+                    path,
+                    receive,
+                    protocol,
+                    progress,
+                    cancel: cancel.clone(),
+                    done,
+                };
+                self.send_terminal_command(id, SshTerminalCommand::Transfer(job))?;
+                let response = tokio::select! {
+                    value = &mut result => value,
+                    _ = task.cancelled() => { cancel.cancel(); result.await }
+                };
+                response
+                    .map_err(|_| AppErrorDto::new("terminal.closed", "终端已断开"))?
+                    .map(Some)
+            },
+        )
+        .await
     }
 
     pub async fn download_remote_entry(
@@ -1159,7 +1264,8 @@ impl TerminalConnectionService {
             username,
             host,
             port,
-            remote_files,
+            remote_files: tokio::sync::Mutex::new(remote_files),
+            transfer: Mutex::new(None),
             cwd: RwLock::new(initial_cwd.clone()),
             cwd_synchronized,
             finished: AtomicBool::new(false),
@@ -1195,10 +1301,7 @@ impl TerminalConnectionService {
                 "单次终端输入超过允许大小",
             ));
         }
-        self.send_terminal_command(
-            &request.session_id,
-            SshTerminalCommand::Write(request.data.into_bytes()),
-        )?;
+        self.send_terminal_command(&request.session_id, SshTerminalCommand::Input(request.data))?;
         Ok(EmptyResponse { ok: true })
     }
 
@@ -1269,6 +1372,16 @@ impl TerminalConnectionService {
             .ok_or_else(|| AppErrorDto::new("terminal.not_found", "终端会话不存在"))?;
         if session.cancellation.is_cancelled() || session.finished.load(Ordering::Acquire) {
             return Err(AppErrorDto::new("terminal.closed", "终端会话已关闭"));
+        }
+        if matches!(
+            command,
+            SshTerminalCommand::Input(_) | SshTerminalCommand::Write(_)
+        ) && session.transfer.lock().is_some()
+        {
+            return Err(AppErrorDto::new(
+                "ssh.transfer_busy",
+                "文件传输期间暂停终端输入",
+            ));
         }
         session
             .commands
@@ -1722,6 +1835,7 @@ async fn run_ssh_terminal(
     let mut failed = false;
     let mut exit_sent = false;
     let mut decoder = SshOutputDecoder::default();
+    let mut history = RemoteCommandCapture::default();
     let mut integration = shell.integration_nonce().map(IntegrationParser::new);
     if session.send(TerminalStreamPayload::Started {
         cwd: shell.initial_cwd(),
@@ -1738,7 +1852,27 @@ async fn run_ssh_terminal(
                 command = commands.recv() => {
                     let Some(command) = command else { break };
                     let result = match command {
-                        SshTerminalCommand::Write(data) => shell.write(data).await,
+                        SshTerminalCommand::Transfer(job) => {
+                            job.run(&mut shell).await;
+                            Ok(())
+                        }
+                        SshTerminalCommand::Input(data) => {
+                            let command = history.input(&data);
+                            let result = shell.write(data.into_bytes()).await;
+                            if result.is_ok() && let Some(command) = command {
+                                session.send(TerminalStreamPayload::ShellState {
+                                    phase: crate::contracts::ShellPhase::Running,
+                                    command: Some(command),
+                                    cwd: None,
+                                    exit_code: None,
+                                });
+                            }
+                            result
+                        }
+                        SshTerminalCommand::Write(data) => {
+                            history = RemoteCommandCapture::default();
+                            shell.write(data).await
+                        }
                         SshTerminalCommand::Resize { columns, rows } => shell.resize(columns, rows).await,
                     };
                     if let Err(error) = result {
@@ -1755,6 +1889,11 @@ async fn run_ssh_terminal(
                         if let Some(parser) = integration.as_mut() {
                             let mut connected = true;
                             for item in parser.push(&data) {
+                                if matches!(&item, ParsedTerminalItem::Payload(TerminalStreamPayload::ShellState {
+                                    phase: crate::contracts::ShellPhase::CommandInput, ..
+                                })) {
+                                    history.prompt();
+                                }
                                 if !send_ssh_parsed_item(&session, item) {
                                     connected = false;
                                     break;
@@ -2059,6 +2198,7 @@ mod tests {
     }
     fn input(authentication: SshAuthentication) -> TerminalAssetInput {
         TerminalAssetInput {
+            icon_color: None,
             parent_id: None,
             name: "test asset".into(),
             notes: String::new(),

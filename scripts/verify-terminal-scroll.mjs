@@ -23,6 +23,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Terminal } from '@xterm/xterm';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { commands } from '/src/lib/ipc/bindings.ts';
+import { MemoryRouter } from 'react-router-dom';
+import { LocalTerminalPage } from '/src/features/local-terminal/LocalTerminalPage.tsx';
 import { TerminalPane } from '/src/features/local-terminal/TerminalPane.tsx';
 import { AiChatCompanionPanel } from '/src/features/ai-chat/AiChatCompanionPanel.tsx';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '/src/components/ui/Resizable.tsx';
@@ -44,7 +46,14 @@ window.endSession = () => window.channel.onmessage({
   type:'exited',taskId:'task',sessionId:'repro',sequence:++sequence,exitCode:0
 });
 window.records = [];
-commands.listTerminalProfiles = async () => ({status:'ok',data:[{kind:'powerShell7',available:true}]});
+commands.listTerminalAssets = async () => ({status:'ok',data:{assets:[],revision:1}});
+commands.saveTerminalWorkspace = async () => ({status:'ok',data:null});
+commands.restoreTerminalWorkspace = async () => ({status:'ok',data:{
+  schemaVersion:1,activeTabId:'local',fileTreeWidth:360,
+  tabs:[{id:'local',title:'WSL fixture',customTitle:true,color:'none',splitRatio:50,activePaneId:'local-wsl',
+    panes:[{id:'local-wsl',shellKind:'wslDefault',lastKnownCwd:null,terminalAssetId:null}]}],
+}});
+commands.listTerminalProfiles = async () => ({status:'ok',data:[{kind:'powerShell7',available:true},{kind:'wslDefault',available:true}]});
 commands.listRecentTerminalCommands = async () => {
   if (window.failHistory) return {status:'error',error:{message:'fixture read failure'}};
   return {status:'ok',data:[...window.records,{id:'other',command:'dir',shellKind:'cmd',usedAt:'0'}]};
@@ -77,12 +86,14 @@ commands.startTerminalSession = async (_request, channel) => {
   sequence = 0;
   window.channel = channel;
   window.sessionStart = _request;
+  const sessionId = _request.paneId.startsWith('pane-') ? _request.paneId : 'repro';
+  (window.starts ??= []).push(_request.paneId);
   queueMicrotask(() => channel.onmessage({
-    type:'started', taskId:'task', sessionId:'repro', sequence:++sequence, cwd:null,
+    type:'started', taskId:'task', sessionId, sequence:++sequence, cwd:null,
     rendererTraits:{windowsPty:{backend:'conpty',buildNumber:19045},reflowCursorLine:!_request.separateWslPrompt}
   }));
   if (_request.paneId === 'repro') await new Promise(resolve => { window.completeStart = resolve; });
-  return {status:'ok',data:{sessionId:'repro',taskId:'task',capabilities:{commandBlocks:false,cwdTracking:false,exitCode:false,bracketedPaste:false},initialCwd:null}};
+  return {status:'ok',data:{sessionId,taskId:'task',capabilities:{commandBlocks:false,cwdTracking:false,exitCode:false,bracketedPaste:false},initialCwd:null}};
 };
 commands.acknowledgeTerminalOutput = async request => {
   window.acknowledgements.push(request.charCount);
@@ -97,6 +108,7 @@ commands.resizeTerminalSession = async request => {
 };
 commands.closeTerminalSession = async () => ({status:'ok',data:{ok:true}});
 commands.writeTerminalInput = async request => {
+  (window.deliveries ??= []).push(request);
   window.inputs.push(request.data);
   return {status:'ok',data:{ok:true}};
 };
@@ -126,6 +138,8 @@ function Harness() {
   window.setShell = setShell;
   window.setTerminalVisible = setVisible;
   window.setProject = setProject;
+  if (project === 'local') return React.createElement(MemoryRouter,
+    {initialEntries:['/terminal/local']}, React.createElement(LocalTerminalPage));
   if (project) return React.createElement(ResizablePanelGroup,
     {className:'ai-chat-main__panels', 'data-view':'split', orientation:'horizontal'},
     React.createElement(ResizablePanel, {defaultSize:'62%',minSize:'28.25rem'}),
@@ -143,7 +157,6 @@ function Harness() {
 
   return React.createElement(TerminalPane,{
     pane:{id:'repro',shellKind,lastKnownCwd:null},
-    historyTarget:document.getElementById("toolbar"),
     active:visible,visible,onActivate(){},onCwdChange(){},onSessionReady(){}
   });
 }
@@ -475,7 +488,7 @@ try {
     window.projectTerm = term;
     resizeRequests.length = 0;
   }, { directory, input });
-  check("only the WSL project terminal requests a separate editable prompt");
+  check("the WSL project terminal requests a separate editable prompt");
 
   for (const [index, distance] of [-280, 312, -96, -200, 264].entries()) {
     await drag(distance, false);
@@ -541,9 +554,18 @@ try {
 
   const action = page.locator(".terminal-pane__history-float button");
   const screen = page.locator(".ai-project-terminal .xterm-screen");
-  const assertUncovered = async () => {
+  const assertFloating = async () => {
     const button = await action.boundingBox();
-    assert(button.y + button.height <= (await screen.boundingBox()).y);
+    const grid = await screen.boundingBox();
+    const surface = await page.locator(".ai-project-terminal .terminal-pane__surface").boundingBox();
+    const padding = await page.locator(".ai-project-terminal .terminal-pane__xterm")
+      .evaluate(el => parseFloat(getComputedStyle(el).paddingTop));
+    assert.equal(grid.y, surface.y + padding);
+    assert(button.y < grid.y + button.height && button.y + button.height > grid.y);
+    assert(await action.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }));
   };
   for (const [mode, scheme] of [["light","light"],["dark","dark"],["system","light"],["system","dark"]]) {
     await page.emulateMedia({colorScheme:scheme});
@@ -551,20 +573,118 @@ try {
       const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
       document.documentElement.dataset.theme = mode === "system" ? (dark ? "dark" : "light") : mode;
     }, mode);
-    await assertUncovered();
+    await assertFloating();
     await action.hover();
-    await assertUncovered();
+    await assertFloating();
     await page.mouse.down();
-    await assertUncovered();
+    await assertFloating();
     await page.mouse.up();
     await page.mouse.move(10, 200);
     await page.keyboard.press("Tab");
     await action.focus();
     assert(await action.evaluate(el => el.matches(":focus-visible")));
-    await assertUncovered();
+    await assertFloating();
     await page.keyboard.press("Escape");
   }
-  check("history action stays clear of the first row in light, dark and both system schemes");
+  check("history action floats over the grid without reserving a row in light, dark and both system schemes");
+
+  await page.evaluate(() => setProject("local"));
+  await page.getByTitle("调整列", { exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Host" }).click();
+  await page.keyboard.press("Escape");
+  await page.getByTitle("WSL fixture", { exact: true }).click();
+  await page.waitForFunction(() => sessionStart.paneId === "local-wsl");
+  await page.waitForTimeout(250);
+  assert.equal(await page.evaluate(() => sessionStart.separateWslPrompt), true);
+  assert.equal(await page.evaluate(() => term.options.reflowCursorLine), false);
+  const localScreen = page.locator(".terminal-workspace .xterm-screen");
+  await localScreen.hover();
+  await page.evaluate(async () => {
+    await output("SHELL_BEFORE_AGENT\r\n".repeat(term.rows + 10));
+    await output("\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[HCodex session");
+    inputs.length = 0;
+  });
+  await page.mouse.wheel(0, -120);
+  await page.waitForFunction(() => inputs.join("").includes("\x1b[<64;"));
+  assert.equal((await state()).bufferType, "alternate");
+  assert((await state()).screen.includes("Codex session"));
+  assert(!(await state()).screen.some(line => line.includes("SHELL_BEFORE_AGENT")));
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => inputs.join("").includes("\x1b[<65;"));
+  await page.evaluate(() => output("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l"));
+  assert.equal((await state()).bufferType, "normal");
+  assert((await state()).screen.includes("SHELL_BEFORE_AGENT"));
+  check("terminal page uses sidebar WSL handling and routes full-screen Codex scrolling to the PTY until exit");
+
+  await page.setViewportSize({ width: 1500, height: 840 });
+  const tools = page.locator(".terminal-tools");
+  await page.waitForFunction(() => term.rows > 24);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(async () => {
+    await output("\r\ncopy_sample");
+    term.focus();
+    term.select(0, term.buffer.active.baseY + term.buffer.active.cursorY, 11);
+    inputs.length = 0;
+  });
+  await page.keyboard.press("Control+c");
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "copy_sample");
+  await page.evaluate(() => term.clearSelection());
+  await page.keyboard.press("Control+c");
+  await page.waitForFunction(() => inputs.join("") === "\x03");
+  await page.keyboard.press("Control+v");
+  await page.waitForFunction(() => inputs.length > 1);
+  assert.deepEqual(await page.evaluate(() => inputs), ["\x03", "copy_sample"]);
+  check("selected Ctrl+C copies without interrupt, bare Ctrl+C interrupts, Ctrl+V pastes once");
+  await page.evaluate(() => shellState("running", "echo local-history"));
+  await tools.getByTitle("历史命令").click();
+  await page.locator(".terminal-history-body .terminal-history-popover__list").waitFor();
+  await page.getByText("echo local-history", { exact: true }).click();
+  await page.waitForFunction(() => inputs.at(-1) === "echo local-history");
+  await tools.getByTitle("折叠面板").click();
+  await tools.getByTitle("左右分屏").click();
+  await page.waitForFunction(() => document.querySelectorAll(".terminal-tab-view .xterm-screen").length === 2);
+  await tools.getByTitle("上下分屏").click();
+  await tools.getByTitle("广播输入").click();
+  await page.waitForFunction(() => document.querySelectorAll(".terminal-broadcast-list input").length === 3);
+  assert.equal(await page.locator(".terminal-tab-view [role=separator]").count(), 2);
+  await page.locator(".terminal-broadcast-list input").nth(0).check();
+  await page.locator(".terminal-broadcast-list input").nth(2).check();
+  await page.getByLabel("广播命令").fill("echo fixture");
+  await page.getByRole("button", { name: /发送并执行/ }).click();
+  await page.waitForFunction(() => inputs.filter(value => value === "echo fixture\r").length === 2);
+  const destinations = await page.evaluate(() => deliveries.filter(r => r.data === "echo fixture\r").map(r => r.sessionId));
+  assert.deepEqual(destinations.sort(), ["repro", await page.evaluate(() => starts.at(-1))].sort());
+  await page.getByTitle("关闭分屏").first().click();
+  await page.waitForFunction(() => document.querySelectorAll(".terminal-pane-slot").length === 2);
+  assert.equal(await page.evaluate(() => starts.filter(id => id === "local-wsl" || id.startsWith("pane-")).length), 3);
+  check("history drawer, mixed splits, broadcast to two of three sessions, close without restarting survivors");
+
+  const firstPane = page.locator(".terminal-pane__xterm").first();
+  await firstPane.click({ button: "right" });
+  for (const name of ["向下分屏", "向右分屏", "文件传输", "断开连接"]) {
+    await page.getByRole("menuitem", { name }).waitFor();
+  }
+  await page.getByRole("menuitem", { name: "断开连接" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".terminal-broadcast-list input").length === 1);
+  await firstPane.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "重新连接" }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".terminal-broadcast-list input").length === 2);
+  assert.equal(await page.locator(".terminal-broadcast-list input:checked").count(), 1);
+  check("context menu and disconnect/reconnect with explicit broadcast membership");
+
+  await tools.getByTitle("折叠面板").click();
+  const horizontal = page.locator('.terminal-tab-view [aria-orientation="horizontal"]');
+  const handle = await horizontal.boundingBox();
+  const beforeDrag = (await firstPane.boundingBox()).height;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + 50, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction(previous => document.querySelector(".terminal-pane__xterm").getBoundingClientRect().height > previous + 40, beforeDrag);
+  await page.getByRole("button", { name: "资产列表", exact: true }).click();
+  await page.getByTitle("调整列", { exact: true }).click();
+  assert.equal(await page.getByRole("menuitemcheckbox", { name: "Host" }).getAttribute("aria-checked"), "false");
+  check("horizontal divider resizes panes and asset column preferences survive tab changes");
 
   await page.evaluate(() => unmount());
   assert.deepEqual(pageErrors, []);

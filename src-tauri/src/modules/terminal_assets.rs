@@ -64,9 +64,24 @@ pub enum TerminalAssetTarget {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalAssetIconColor {
+    Blue,
+    Cyan,
+    Green,
+    Amber,
+    Yellow,
+    Purple,
+    Rose,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TerminalAssetInput {
+    #[serde(default)]
+    #[specta(optional)]
+    pub icon_color: Option<TerminalAssetIconColor>,
     pub parent_id: Option<String>,
     pub name: String,
     pub notes: String,
@@ -437,6 +452,7 @@ mod tests {
 
     fn input(name: &str, parent: Option<&str>) -> TerminalAssetInput {
         TerminalAssetInput {
+            icon_color: None,
             parent_id: parent.map(str::to_owned),
             name: name.into(),
             notes: String::new(),
@@ -444,6 +460,21 @@ mod tests {
             target: TerminalAssetTarget::Directory,
         }
     }
+    #[test]
+    fn icon_color_round_trips_and_legacy_assets_use_the_default() {
+        let mut asset = input("work", None);
+        let mut json = serde_json::to_value(&asset).unwrap();
+        json.as_object_mut().unwrap().remove("iconColor");
+        asset = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(asset.icon_color, None);
+        json["iconColor"] = serde_json::json!("rose");
+        asset = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(asset.icon_color, Some(TerminalAssetIconColor::Rose));
+        assert_eq!(serde_json::to_value(&asset).unwrap(), json);
+        json["iconColor"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<TerminalAssetInput>(json).is_err());
+    }
+
     fn mutate(
         library: &TerminalAssetLibrary,
         mutation: TerminalAssetMutation,

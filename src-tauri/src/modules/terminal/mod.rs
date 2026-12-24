@@ -6,4 +6,4 @@ mod service;
 pub(crate) use integration::{IntegrationParser, ParsedTerminalItem};
 pub use service::{TerminalDirectory, TerminalService};
 
-pub(crate) use service::TerminalProgram;
+pub(crate) use service::{RemoteCommandCapture, TerminalProgram};
