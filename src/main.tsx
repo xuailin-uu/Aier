@@ -1,3 +1,4 @@
+import { installControlInput } from "./lib/control-input";
 import { StrictMode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
@@ -70,6 +71,9 @@ import.meta.hot?.dispose(() => { window.removeEventListener("pagehide", releaseS
 if (!rootElement) {
   throw new Error("应用根节点不存在");
 }
+
+const disposeControlInput = installControlInput();
+import.meta.hot?.dispose(disposeControlInput);
 
 const initialPath = resumeWorkspace();
 createRoot(rootElement).render(

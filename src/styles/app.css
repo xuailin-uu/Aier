@@ -183,6 +183,38 @@ body {
   font-weight: var(--weight-normal);
   line-height: 1.45;
   text-rendering: optimizeLegibility;
+  user-select: none;
+}
+
+:where(
+  input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio]), textarea, [contenteditable], pre, code, [data-selectable-text],
+  .cm-content, .ProseMirror, .ai-element-message__response, .ai-chat-user-message__body,
+  .ai-reply-preview__office, .file-content-preview, .cloud-documents__preview,
+  .terminal-history-output, tbody td
+):not(:where(button, a[href], [role=button], [role=tab], [role=option],
+  [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio]) *) {
+  user-select: text;
+}
+
+:is(button, input:is([type=button], [type=submit], [type=reset]), a[href], label,
+  [role=button], [role=tab], [role=option], [role=switch], [role=checkbox], [role=radio],
+  [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=treeitem]) {
+  user-select: none;
+}
+
+:is(button, a[href], [role=button], [role=tab], [role=option],
+  [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio]) :where(*) {
+  user-select: none;
+}
+
+:is(button, [role=button], [role=tab], a[href]):focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+html[data-pointer-input] :is(button, [role=button], [role=tab], a[href]):focus-visible {
+  outline-color: transparent;
+  box-shadow: none;
 }
 
 ::selection {
@@ -203,8 +235,7 @@ a {
   -webkit-tap-highlight-color: transparent;
 }
 
-button:focus-visible,
-a:focus-visible {
+:is(button, a[href], [role=button], [role=tab]):focus-visible {
   outline: var(--focus-ring-width) solid var(--ring);
   outline-offset: var(--focus-ring-inset-offset);
 }

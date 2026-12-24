@@ -912,8 +912,9 @@ background
 
 ## 10. 可访问性
 
-- 所有交互元素必须可通过键盘到达。
-- Focus Ring 必须可见，禁止全局 `outline: none`。
+- Tab / Shift + Tab 跳过独立操作按钮。表单输入、链接、菜单触发器和组合控件保留键盘入口，组合控件内部继续使用方向键。
+- 保留键盘焦点环。鼠标点击控件时使用原有的 hover、active、selected 和 disabled 样式。
+- 控件标签及其内嵌文本不参与鼠标文本选区。正文、代码、表格值、文档预览与编辑区支持选择复制，沿用主题的 `--selection`。终端由 xterm 处理划选。新增独立正文可使用 `data-selectable-text`。
 - 图标按钮提供 `aria-label`，纯装饰图标隐藏于辅助技术。
 - Dialog、Popover 使用 Radix 的焦点和键盘语义；Select 与各类 Menu 使用项目内 shadcn/ui 公共组件提供相同能力。
 - 文本、图标和状态保持足够对比度。

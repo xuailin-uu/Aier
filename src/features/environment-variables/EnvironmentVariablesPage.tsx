@@ -1,3 +1,4 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
@@ -6,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, LoaderCircle, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { toast } from "sonner";
-import { Tabs } from "radix-ui";
+
 import {
   ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
