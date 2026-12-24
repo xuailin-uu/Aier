@@ -640,8 +640,40 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
           if (reportFailure) requireTasks = requireQuestions = allowForcedToolChoice = false;
           let modelToolNames = new Set<string>();
           let modelRoutes = allowed;
+          const restorePriorText = async (tail?: string) => {
+            const prior = turnMessages.filter(AIMessage.isInstance.bind(AIMessage)).map(message => message.text);
+            await stream.restoreVisibleText([...prior, tail].filter(Boolean).join("\n\n"));
+          };
+          let skipOutputRepair = false;
+          let recoveredModel = false;
           const invoke = async (repair?: string, draft?: string, hideText = false, recovery?: "report" | "collect") => {
             let measured: ContextParts | undefined;
+            let attemptText = "";
+            let streamDraft = "";
+            let interruptedGuidance: string | undefined;
+            const alreadyUsingLocalHistory = stream.continueFromLocalHistory;
+            skipOutputRepair = false;
+            const configuredChoice = connection.parameters.tool_choice;
+            const canJoinDraft = recovery !== "collect" && !hideText && !mustContinue && !requireQuestions && !requireTasks
+              && isPlainTextRequest(connection.parameters)
+              && (configuredChoice === undefined || configuredChoice === "auto" || configuredChoice === "none")
+              && connection.parameters.tools === undefined;
+            const prepareInterruptedStreamRetry = () => {
+              if (stream.imageFailure) return;
+              const incompleteTool = toolFragment || stream.sawToolFragment;
+              skipOutputRepair = true;
+              return async () => {
+                if (streamDraft || draft) return;
+                if (!incompleteTool && canJoinDraft && attemptText.trim()) {
+                  streamDraft = attemptText;
+                } else {
+                  interruptedGuidance = incompleteTool
+                    ? "The previous model response was interrupted. The incomplete local tool call was never dispatched. Rebuild only the pending call and do not repeat confirmed operations."
+                    : "The previous model response was interrupted. Continue from the confirmed tool results and do not repeat completed work.";
+                  if (attemptText && !hideText && !requireQuestions && !requireTasks) await restorePriorText();
+                }
+              };
+            };
             const remaining = deadline - performance.now();
             if (remaining <= 0) throw new AgentFailure("ai.agent_timeout");
             const result = await retryModelRequest(control, stream, remaining, async () => {
@@ -650,18 +682,21 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               outputPolicy.recovery = undefined;
               toolFragment = false;
               stream.sawToolFragment = false;
+              attemptText = "";
               measured = undefined;
               started = await beginModelAttempt(stream);
               // Keep the correction in this model request. No invalid ToolMessage enters the graph or checkpoint.
               const continuation = stream.continueFromLocalHistory
                 ? `Continue the original task from the last confirmed desktop step. There are ${(config.session?.savedImages ?? 0) + stream.imageCount} confirmed image attachments. Do not repeat a previous write or request another image. Treat missing provider-side results as unverified. Continue independent work and disclose unresolved results.`
                 : undefined;
-              const guidance = [continuation, repair].filter(Boolean).join("\n");
-              const history = guidance ? [...messages, ...(draft ? [new AIMessage(draft)] : []), new HumanMessage(guidance)] : messages;
+              const guidance = [continuation, repair, streamDraft ? continuationPrompt(streamDraft) : interruptedGuidance]
+                .filter(Boolean).join("\n");
+              const priorDraft = streamDraft || draft;
+              const history = guidance ? [...messages, ...(priorDraft ? [new AIMessage(priorDraft)] : []), new HumanMessage(guidance)] : messages;
               const requiredTool = requireQuestions ? "ask_user_question" : requireTasks ? "task" : undefined;
               const visibleTools = requiredTool ? registered.filter(t => "name" in t && t.name === requiredTool)
                 : priorTasks && priorTasks.count >= maxDelegations ? registered.filter(t => "name" in t && t.name !== "task") : registered;
-              const innerTools = recovery === "report" ? [] : recovery === "collect"
+              const innerTools = streamDraft || recovery === "report" ? [] : recovery === "collect"
                 ? visibleTools.filter(t => "name" in t && t.name === "background_task") : visibleTools;
               modelRoutes = new Set(innerTools.flatMap(tool => "name" in tool && typeof tool.name === "string" ? [tool.name] : []));
               const canFallback = !parentCallId && hostExecute && turnMessages.some(message =>
@@ -670,7 +705,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               const visibleInternal = core
                 ? innerTools.filter(t => "name" in t && typeof t.name === "string"
                   && (parentCallId ? t.name === "search_web" : auxiliaryTools.has(t.name))) : innerTools;
-              const dynamicMcp = core && !parentCallId && !requiredTool && !recovery
+              const dynamicMcp = core && !parentCallId && !requiredTool && !recovery && !streamDraft
                 ? dynamicMcpDeclarations(config.mcpTools, loadedMcp, resolvedMcpSchemas)
                   .filter(decl => !visibleInternal.some(t => "name" in t && t.name === decl.function.name))
                 : [];
@@ -683,8 +718,10 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
                 modelSettings: responses ? { ...modelSettings, desktopMemory: projection }
                   : modelSettings,
                 messages: (connection.format === "chatCompletions" || connection.format === "gemini") ? chatCompletionAttachments(history) : history };
-              stream.suppressText = hideText || requireQuestions || requireTasks;
-              stream.suppressHostedWrites = correctingToolBatch || !!draft;
+              stream.suppressText = hideText || requireQuestions || requireTasks || !!streamDraft;
+              stream.suppressHostedWrites = correctingToolBatch || !!draft || !!interruptedGuidance;
+              stream.suppressHostedTools = !!streamDraft;
+              stream.onText = text => { attemptText += text; };
               if (!parentCallId) {
                 // LangChain usage chunks are additive within this attempt. Sample
                 // the totals without rescanning history or counting child calls.
@@ -702,19 +739,32 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
                 };
               }
               try {
-                return await handler(modelRequest);
+                const response = await handler(modelRequest);
+                outputPolicy.reason = completionReason(response, connection.format);
+                toolFragment = stream.sawToolFragment || hasToolFragment(response);
+                if (outputPolicy.reason === "missing_end") verifyCompletion(outputPolicy.reason);
+                if (!streamDraft) return response;
+                if (outputPolicy.reason !== "length") verifyCompletion(outputPolicy.reason);
+                if (toolFragment) throw new AgentFailure("ai.agent_continuation_mismatch");
+                const joined = joinContinuation(streamDraft, response);
+                stream.requestSignal?.throwIfAborted();
+                await restorePriorText(joined.text);
+                return joined;
               } finally {
+                stream.onText = undefined;
+                stream.suppressHostedTools = false;
                 stream.suppressText = false;
                 stream.suppressHostedWrites = false;
                 stream.measureContext = undefined;
                 stream.onUsageChunk = undefined;
               }
-            }, error => diagnostic(control.emit, "model", "failed", stream.step, started, error, {
-              output_policy: { ...outputPolicy, reason: "interrupted", recovery: "retry_step" },
-            }),
-            !!config.session?.task && !parentCallId, params);
-            outputPolicy.reason = completionReason(result, connection.format);
-            toolFragment = stream.sawToolFragment || hasToolFragment(result);
+            }, async error => {
+              recoveredModel ||= skipOutputRepair || (!alreadyUsingLocalHistory && stream.continueFromLocalHistory);
+              await diagnostic(control.emit, "model", "failed", stream.step, started, error, {
+                output_policy: { ...outputPolicy, reason: outputPolicy.reason ?? "interrupted",
+                  recovery: streamDraft ? "continue_text" : toolFragment || stream.sawToolFragment ? "rebuild_tool" : "retry_step" },
+              });
+            }, !!config.session?.task && !parentCallId, params, prepareInterruptedStreamRetry);
             receivedUsage = result.usage_metadata;
             if (measured) await control.emit({ type: "contextUsage", context: { breakdown: measured,
               input: receivedUsage?.input_tokens, output: receivedUsage?.output_tokens } });
@@ -826,10 +876,6 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               assignments.add(assignment);
             }
             if (rejected.length) return "schema";
-          };
-          const restorePriorText = async (tail?: string) => {
-            const prior = turnMessages.filter(AIMessage.isInstance.bind(AIMessage)).map(message => message.text);
-            await stream.restoreVisibleText([...prior, tail].filter(Boolean).join("\n\n"));
           };
           let response: AIMessage;
           let toolCorrections = 0;
@@ -945,7 +991,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               control.abort.signal.throwIfAborted();
               const code = errorCode(error);
               const guardedRequest = stream.nonReplayableRequests !== nonReplayableRequests;
-              if (draft) throw error;
+              if (draft || skipOutputRepair) throw error;
               const batchRejected = Boolean(issue) || code === "ai.agent_tool_batch_limit";
               const imageRejected = stream.imageFailure !== undefined && error === stream.imageFailure;
               let hint: string | undefined;
@@ -1044,6 +1090,7 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               output_policy: outputPolicy, input_tokens: message.usage_metadata?.input_tokens, output_tokens: message.usage_metadata?.output_tokens,
             });
           };
+          if (recoveredModel) response.response_metadata.desktopModelRecovered = true;
           if (stream.continueFromLocalHistory) response.response_metadata.desktopLocalContinuation = true;
           // Some compatible gateways reuse completion IDs. LangGraph replaces a message with a matching ID.
           if (response.id && request.state.messages.some(message => message.id === response.id)) response.id = randomUUID();
@@ -1091,12 +1138,42 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
               content: failure.code + ": " + rejection + ". Not dispatched. Correct the field or skip this call. Continue independent work and disclose unresolved steps." });
           }
           const args = normalizeArgs(name, request.toolCall.args);
+          if (!allowed.has(name)) throw new AgentFailure("ai.agent_tool_not_allowed");
+          const controlTool = name === "ask_user_question" || name === "write_todos"
+            || (name === "background_task" && args.action !== "start");
+          if (!parallelRead && !controlTool && proposal && AIMessage.isInstance(proposal)
+            && proposal.response_metadata.desktopModelRecovered === true) {
+            const history = request.state.messages;
+            const turnStart = history.findLastIndex(HumanMessage.isInstance.bind(HumanMessage));
+            const beforeProposal = history.slice(turnStart + 1, history.lastIndexOf(proposal));
+            const previousIndex = beforeProposal.findLastIndex(message => AIMessage.isInstance(message)
+              && message.tool_calls?.some(call => call.id && call.name === name
+                && isDeepStrictEqual(normalizeArgs(name, call.args), args) && !rejectedCall(message, call.id)));
+            if (previousIndex >= 0) {
+              const previousBatch = beforeProposal[previousIndex];
+              const matching = AIMessage.isInstance(previousBatch) ? previousBatch.tool_calls?.filter(call =>
+                call.id && call.name === name && isDeepStrictEqual(normalizeArgs(name, call.args), args)
+                && !rejectedCall(previousBatch, call.id)) : undefined;
+              // Tool call IDs can repeat across requests. Only use receipts in
+              // the tool batch immediately following the original model message.
+              const receipts: ToolMessage[] = [];
+              for (const message of beforeProposal.slice(previousIndex + 1)) {
+                if (!ToolMessage.isInstance(message)) break;
+                if (message.name === name && matching?.some(call => call.id === message.tool_call_id)) receipts.push(message);
+              }
+              if (receipts.length !== 1 || matching?.length !== 1) throw new AgentFailure("ai.agent_operation_uncertain");
+              const [receipt] = receipts;
+              if (receipt.status === "error") throw new AgentFailure("ai.agent_operation_uncertain");
+              if (readProgress === "none") readProgress = "repeated";
+              return new ToolMessage({ tool_call_id: providerId, name, content: receipt.content,
+                status: receipt.status, artifact: receipt.artifact, additional_kwargs: receipt.additional_kwargs });
+            }
+          }
           const plan=todoList.safeParse("todos" in request.state ? request.state.todos : undefined);
           const user=request.state.messages.findLast(m=>HumanMessage.isInstance(m))?.id;
           if(jobs && name==="background_task" && args.action==="start" && typeof args.completeTodo==="string" && plan.success){
             jobs.plans.bind(id,plan.data,args.completeTodo,user,args.independent === true);
           }
-          if (!allowed.has(name)) throw new AgentFailure("ai.agent_tool_not_allowed");
           const serialized = JSON.stringify(args);
           command = name === "execute" || name === "run_script" ? commandIdentity(name, args) : undefined;
           if (Buffer.byteLength(serialized) > TOOL_ARGUMENT_LIMIT) throw toolCallError("size");
@@ -1345,9 +1422,11 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
             if (isControlFailure(error) && !parent?.id.startsWith("background:")) control.stop(error);
             throw error;
           }
-          const output = running
-            ? code + ": The tool could not finish reliably. Verify its outcome before repeating it and continue independent steps."
-            : code + ": The tool request was rejected before dispatch. Correct the request or use another available tool.";
+          const output = code === "ai.agent_operation_uncertain"
+            ? code + ": The earlier operation may have changed state. Check the actual target with a read-only tool before repeating it. Continue independent work."
+            : running
+              ? code + ": The tool could not finish reliably. Verify its outcome before repeating it and continue independent steps."
+              : code + ": The tool request was rejected before dispatch. Correct the request or use another available tool.";
           if (running) {
             if (command) rememberUncertainCommand(command);
             const traceStep = stream.traceContents ? { step: admittedStep } : {};

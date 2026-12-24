@@ -2293,23 +2293,23 @@ impl AiInvocationService {
             drop(permit);
             return Err(error);
         }
-        let is_sse = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
-        if !is_sse {
-            drop(permit);
-            tracing::warn!(
-                target: "ai::http",
-                request_id = %request_id,
-                action,
-                "AI provider returned a non-streaming success response"
-            );
-            let mut error = AppErrorDto::new("ai.streaming_unsupported", "模型供应商未返回 SSE 流");
-            error.request_id = request_id;
-            return Err(error);
-        }
+        // OpenAI Codex OAuth /v1/responses can return HTTP 200 chunked SSE without a
+        // Content-Type header. Keep rejecting explicit non-SSE headers immediately, and
+        // only sniff the first bytes when Content-Type is absent.
+        let mut sse_confirmed = match response.headers().get(reqwest::header::CONTENT_TYPE) {
+            Some(value) => {
+                if !value
+                    .to_str()
+                    .ok()
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"))
+                {
+                    drop(permit);
+                    return Err(non_streaming_sse_error(request_id, action));
+                }
+                true
+            }
+            None => false,
+        };
 
         let mut raw = Vec::new();
         let mut output = String::new();
@@ -2351,6 +2351,16 @@ impl AiInvocationService {
                 ));
             }
             raw.extend_from_slice(&chunk);
+            if !sse_confirmed {
+                match sniff_sse_prefix(&raw) {
+                    Some(true) => sse_confirmed = true,
+                    Some(false) => {
+                        drop(permit);
+                        return Err(non_streaming_sse_error(request_id, action));
+                    }
+                    None => continue,
+                }
+            }
             let progress = drain_sse_events(
                 prepared.format,
                 &mut raw,
@@ -2393,6 +2403,10 @@ impl AiInvocationService {
             {
                 break;
             }
+        }
+        if !sse_confirmed {
+            drop(permit);
+            return Err(non_streaming_sse_error(request_id, action));
         }
         if completion_policy == StreamCompletionPolicy::CompleteText || first_evidence.is_none() {
             let progress = drain_sse_tail(
@@ -3135,11 +3149,10 @@ fn log_http_response_headers(
     request_started: Instant,
     response: &reqwest::Response,
 ) {
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("[missing or invalid]");
+    let content_type = match response.headers().get(reqwest::header::CONTENT_TYPE) {
+        Some(value) => value.to_str().unwrap_or("[invalid]"),
+        None => "[missing]",
+    };
     tracing::info!(
         target: "ai::http",
         request_id,
@@ -3374,6 +3387,40 @@ impl SseEventProgress {
             self.evidence = next.evidence;
         }
     }
+}
+
+fn non_streaming_sse_error(request_id: String, action: &'static str) -> AppErrorDto {
+    tracing::warn!(
+        target: "ai::http",
+        request_id = %request_id,
+        action,
+        "AI provider returned a non-streaming success response"
+    );
+    let mut error = AppErrorDto::new("ai.streaming_unsupported", "模型供应商未返回 SSE 流");
+    error.request_id = request_id;
+    error
+}
+
+fn sniff_sse_prefix(bytes: &[u8]) -> Option<bool> {
+    let mut trimmed = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    while let Some((&first, rest)) = trimmed.split_first() {
+        if first.is_ascii_whitespace() {
+            trimmed = rest;
+        } else {
+            break;
+        }
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+    const SSE_PREFIXES: &[&[u8]] = &[b"data:", b"event:", b"id:", b"retry:", b":"];
+    if SSE_PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        return Some(true);
+    }
+    if SSE_PREFIXES.iter().any(|prefix| prefix.starts_with(trimmed)) {
+        return None;
+    }
+    Some(false)
 }
 
 fn drain_sse_events<F>(
@@ -5435,6 +5482,118 @@ mod tests {
         assert_eq!(error.code, "ai.streaming_unsupported");
         assert!(!error.request_id.is_empty());
         request.await.expect("mock request");
+    }
+
+    #[tokio::test]
+    async fn responses_test_accepts_sse_stream_without_content_type_header() {
+        async fn spawn_no_content_type(chunks: Vec<&'static str>) -> (String, JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+            let address = listener.local_addr().expect("mock address");
+            let handle = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.expect("accept mock request");
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 4096];
+                let mut expected_length = None;
+                loop {
+                    let read = stream.read(&mut buffer).await.expect("read mock request");
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    if expected_length.is_none()
+                        && let Some(header_end) = find_header_end(&request)
+                    {
+                        let headers = String::from_utf8_lossy(&request[..header_end]);
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_length = Some(header_end + content_length);
+                    }
+                    if expected_length.is_some_and(|length| request.len() >= length) {
+                        break;
+                    }
+                }
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                for chunk in chunks {
+                    let header = format!("{:x}\r\n", chunk.len());
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(chunk.as_bytes()).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                    let _ = stream.flush().await;
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            });
+            (format!("http://{address}/v1"), handle)
+        }
+
+        let (sse_url, sse_handle) = spawn_no_content_type(vec![
+            "ev",
+            "ent: response.created\ndata: {\"type\":\"response.created\"}\n\n",
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n",
+        ])
+        .await;
+        let (_dir, service, _provider, model) =
+            test_service(&sse_url, AiApiFormat::Responses, AiModelConfig::default()).await;
+        let result = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect("chunked SSE stream without Content-Type should be accepted");
+        assert_eq!(result.response_excerpt, "OK");
+        sse_handle.await.expect("mock sse task");
+
+        let (json_url, json_handle) =
+            spawn_no_content_type(vec!["{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"]).await;
+        let (_dir, service, _provider, model) =
+            test_service(&json_url, AiApiFormat::Responses, AiModelConfig::default()).await;
+        let error = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect_err("non-SSE JSON body without Content-Type must be rejected");
+        assert_eq!(error.code, "ai.streaming_unsupported");
+        json_handle.await.expect("mock json task");
+    }
+
+    #[tokio::test]
+    async fn stream_rejects_explicit_non_sse_content_type_even_with_data_prefix() {
+        let (base_url, request) = spawn_mock(MockResponse {
+            status: 200,
+            body: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (_directory, service, _provider, model) =
+            test_service(&base_url, AiApiFormat::Responses, AiModelConfig::default()).await;
+        let error = service
+            .test_model(AiModelIdRequest { model_id: model.id })
+            .await
+            .expect_err("explicit non-SSE Content-Type must be rejected");
+        assert_eq!(error.code, "ai.streaming_unsupported");
+        request.await.expect("mock request");
+    }
+
+    #[test]
+    fn sniff_sse_prefix_handles_split_prefixes_bom_and_non_sse_bodies() {
+        assert_eq!(sniff_sse_prefix(b""), None);
+        assert_eq!(sniff_sse_prefix(b"  \r\n"), None);
+        assert_eq!(sniff_sse_prefix(b"\xEF\xBB\xBFev"), None);
+        assert_eq!(sniff_sse_prefix(b"\xEF\xBB\xBFevent: response.created\n"), Some(true));
+        assert_eq!(sniff_sse_prefix(b"data: {\"x\":1}\n\n"), Some(true));
+        assert_eq!(sniff_sse_prefix(b": keep-alive\n\n"), Some(true));
+        assert_eq!(sniff_sse_prefix(b"{\"choices\":[]}"), Some(false));
+        assert_eq!(sniff_sse_prefix(b"<html>error</html>"), Some(false));
+        assert_eq!(sniff_sse_prefix(b"data is not sse"), Some(false));
     }
 
     #[test]

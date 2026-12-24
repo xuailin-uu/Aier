@@ -51,6 +51,7 @@ export class ModelStream extends BaseCallbackHandler {
   get imageCount() { return this.imageIds.size; }
   get receivedBytes(): number { return this.providerBytes; }
   onStreamProgress?: () => void;
+  onText?: (text: string) => void;
   requestSignal: AbortSignal | undefined;
   measureContext?: (body: Record<string, unknown>) => Promise<void>;
   onUsageChunk?: (input: number, output: number) => Promise<void>;
@@ -59,6 +60,7 @@ export class ModelStream extends BaseCallbackHandler {
   step = 0;
   suppressText = false;
   suppressHostedWrites = false;
+  suppressHostedTools = false;
   continueFromLocalHistory = false;
   private lastTextStep = 0;
   constructor(private readonly control: RunControl, readonly dispatcher: HttpAgent, readonly traceContents = false, private readonly visible = true) {
@@ -162,6 +164,7 @@ export class ModelStream extends BaseCallbackHandler {
       Array.isArray(message.additional_kwargs.tool_calls) ? undefined : toolChunks] : token);
     this.providerBytes += Buffer.byteLength(size);
     const text = message ? message.text : token;
+    if (text) this.onText?.(text);
     const delta = text && this.lastTextStep && this.lastTextStep !== this.step ? "\n\n" + text : text;
     if (!this.suppressText) this.textBytes += Buffer.byteLength(delta);
     await this.control.emit({ type: "activity" });
@@ -191,15 +194,21 @@ class AgentAnthropicModel extends ChatAnthropic {
     const stream = await super.createStreamWithRetry(...args);
     const events = { [Symbol.asyncIterator]: stream[Symbol.asyncIterator].bind(stream) };
     stream[Symbol.asyncIterator] = async function* () {
+      let stopped = false;
       for await (const event of events) {
+        if (event.type === "message_delta" && event.delta?.stop_reason) stopped = true;
         if (event.type === "message_delta" && event.delta && !event.usage) {
           // Usage chunks are additive. No reported increment on this frame.
           yield { ...event, usage: { output_tokens: 0 } } as typeof event;
         } else {
           yield event;
         }
-        if (event.type === "message_stop") return;
+        if (event.type === "message_stop") {
+          if (stopped) return;
+          break;
+        }
       }
+      throw new AgentFailure("ai.agent_missing_end");
     };
     return stream;
   }
@@ -261,7 +270,7 @@ class AgentResponsesModel extends ChatOpenAIResponses {
     }
     // The pinned Responses adapter drops a string-valued required choice during conversion.
     if (options?.tool_choice === "required") params.tool_choice = "required";
-    if (this.hostedTools.length && (!params.tool_choice || params.tool_choice === "auto")) {
+    if (!this.streamObserver.suppressHostedTools && this.hostedTools.length && (!params.tool_choice || params.tool_choice === "auto")) {
       const available = this.hostedTools.filter(tool =>
         (!(this.streamObserver.suppressHostedWrites || this.streamObserver.continueFromLocalHistory)
           || !canExecuteHostedWrite(tool))
@@ -300,6 +309,7 @@ class AgentResponsesModel extends ChatOpenAIResponses {
     return (async function* () {
       let hostedWriteObserved = false;
       let completedWithoutHostedWrites = false;
+      let terminal = false;
       for await (const event of events) {
         if (event.type === "response.failed" || event.type === "error") {
           const reason = errorCode(event.type === "error" ? event : event.response.error);
@@ -321,7 +331,12 @@ class AgentResponsesModel extends ChatOpenAIResponses {
         if (event.type === "response.image_generation_call.partial_image") continue;
         await observer.observeResponse(event, imagesEnabled);
         yield event;
+        if (event.type === "response.completed" || event.type === "response.incomplete") {
+          terminal = true;
+          break;
+        }
       }
+      if (!terminal) throw new AgentFailure("ai.agent_missing_end");
       // Only a complete response can rule out an effect from an advertised hosted tool.
       if (completedWithoutHostedWrites && !hostedWriteObserved) observer.nonReplayableRequests--;
     })();

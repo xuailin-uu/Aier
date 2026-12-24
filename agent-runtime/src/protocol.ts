@@ -167,7 +167,7 @@ const providerReasons = new Map<string, string>([
   ["TimeoutError", "ai.agent_timeout"], ["APIConnectionTimeoutError", "ai.agent_timeout"],
   ["ETIMEDOUT", "ai.agent_timeout"], ["ECONNRESET", "ai.network_failed"], ["ENOTFOUND", "ai.model_dns_failed"],
   ["EAI_AGAIN", "ai.model_dns_failed"], ["ECONNREFUSED", "ai.network_failed"], ["UND_ERR_SOCKET", "ai.network_failed"],
-  ["ENETUNREACH", "ai.network_failed"], ["EHOSTUNREACH", "ai.network_failed"], ["UND_ERR_CONNECT_TIMEOUT", "ai.agent_timeout"],
+  ["UND_ERR_RES_CONTENT_LENGTH_MISMATCH", "ai.network_failed"], ["ENETUNREACH", "ai.network_failed"], ["EHOSTUNREACH", "ai.network_failed"], ["UND_ERR_CONNECT_TIMEOUT", "ai.agent_timeout"],
 ]);
 const exceptionKinds = new Set(["TimeoutError", "APIConnectionTimeoutError", "APIConnectionError", "BadRequestError",
   "AuthenticationError", "PermissionDeniedError", "RateLimitError", "InternalServerError", "SyntaxError", "TypeError",

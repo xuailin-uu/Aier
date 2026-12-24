@@ -68,9 +68,10 @@ test("F7 incomplete tool arguments and unregistered sending have zero dispatches
       index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "s", type: "function", function: { name, arguments: '{"value":' } }] }, finish_reason: null,
     }] }) + '\n\n' } : sse("chatCompletions", { calls: [{ id: "s", name, args: { value: 1 } }] }));
     t.after(() => server.close());
-    const { frames } = await runSidecar(config(server.url, { mcpTools: partial ? [toolDef(name)] : [], messages: [{ role: "user", content: "只生成草稿" }] }));
+    const { frames } = await runSidecar(config(server.url, { mcpTools: partial ? [toolDef(name)] : [], runtimeParameters: { MODEL_RETRIES: 1, RETRY_BASE_MS: 100 }, messages: [{ role: "user", content: "只生成草稿" }] }));
     assert.equal(frames.at(-1).type, "error");
-    assert.ok(!frames.some(f => ["tool", "mcpRequest", "done", "reconnecting"].includes(f.type)));
+    assert.ok(!frames.some(f => ["tool", "mcpRequest", "done"].includes(f.type)));
+    assert.deepEqual(frames.filter(f => f.type === "reconnecting").map(f => f.attempt), partial ? [1, 0] : []);
     assert.equal(server.requests.length, partial ? 2 : 14);
     if (!partial) assert.equal(server.requests.at(-1).body.tools?.length ?? 0, 0);
   }

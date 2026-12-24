@@ -50,7 +50,7 @@ test("provider defaults survive a rejected tool batch and fresh step", async t =
   assert.deepEqual(result.limits, [undefined, undefined, undefined]);
   assert.equal(result.text, "已完成");
   assert.deepEqual(result.bodies[2].messages.filter(m => m.role === "tool").map(m => m.tool_call_id), ["confirmed"]);
-  assert.doesNotMatch(JSON.stringify(result.bodies.slice(1)), /残缺|discard/);
+  assert.doesNotMatch(JSON.stringify(result.bodies.slice(1).flatMap(body => body.messages.filter(m => m.role !== "system"))), /残缺|discard/);
 });
 
 test("DeepSeek thinking tool history survives SDK serialization without exposing reasoning in traces", async t => {
@@ -81,10 +81,10 @@ for (const [name, overrides, expected] of [
   assert.equal(result.frames.at(-1).code, "ai.agent_output_limit");
 });
 
-test("missing finish_reason preserves visible text without replay or an output override", async t => {
+test("missing finish_reason continues visible text without overriding output limits", async t => {
   const result = await run(t, (_, n) => n === 1
-    ? { data: chat({ text: "部分" }).data.split("\n\n")[0] + "\n\n" } : chat({ text: "完整" }));
-  assert.deepEqual(result.limits, [undefined]);
-  assert.equal(result.text, "部分");
-  assert.equal(result.frames.at(-1).code, "ai.agent_missing_end");
+    ? { data: chat({ text: "部分" }).data.split("\n\n")[0] + "\n\n" } : chat({ text: "部分已补齐" }));
+  assert.deepEqual(result.limits, [undefined, undefined]);
+  assert.equal(result.text, "部分已补齐");
+  assert.equal(result.frames.at(-1).type, "done");
 });

@@ -14,11 +14,11 @@ async function fixture(t, respond) {
 const steps = frames => frames.filter(f => f.type === "tool").map(f => f.call);
 const errorIn = frames => frames.find(f => f.type === "error")?.code;
 
-test("an interrupted stream cannot complete a partial reply", async t => {
+test("an interrupted stream preserves a partial reply when retries are disabled", async t => {
   const server = await fixture(t, () => ({
     data: sse("chatCompletions", {text: "部分"}).data.split("\n\n")[0] + "\n\n",
   }));
-  const { frames, text } = await runSidecar(config(server.url));
+  const { frames, text } = await runSidecar(config(server.url, { runtimeParameters: { MODEL_RETRIES: 0 } }));
   assert.equal(text, "部分");
   assert.equal(server.requests.length, 1);
   assert.ok(!frames.some(f => f.type === "textSnapshot"));
@@ -37,18 +37,31 @@ test("an Anthropic-compatible text stop without usage completes once", async t =
   assert.ok(!result.frames.some(f => f.type === "textSnapshot"));
 });
 
-for (const format of ["anthropicMessages", "responses"]) test(format + " keeps visible text on a broken stream without replay", async t => {
-  const server = await fixture(t, () => {
-    const data = sse(format, { text: "保留原文" }).data;
-    const marker = format === "anthropicMessages" ? "event: message_delta" : "event: response.completed";
-    assert.ok(data.includes(marker));
-    return { data: data.split(marker)[0] + (format === "anthropicMessages" ? 'event: error\ndata: {"type":"error","error":{"type":"unknown"}}\n\n' : "") };
+for (const [format, marker] of [["anthropicMessages", "event: message_stop"], ["responses", "event: response.completed"]]) {
+  test(format + " resumes a draft after an EOF before the terminal event", async t => {
+    const server = await fixture(t, (_request, n) => {
+      const response = sse(format, { text: n === 1 ? "保留原文" : "保留原文并续写。" });
+      assert.ok(response.data.includes(marker));
+      return n === 1 ? { data: response.data.split(marker)[0] } : response;
+    });
+    const result = await runSidecar(config(server.url, { format, runtimeParameters: { RETRY_BASE_MS: 100 } }));
+    assert.equal(result.frames.at(-1).type, "done");
+    assert.equal(server.requests.length, 2);
+    assert.equal(result.text, "保留原文并续写。");
+    assert.deepEqual(result.frames.filter(frame => frame.type === "reconnecting").map(frame => frame.attempt), [1, 0]);
   });
+}
+
+test("an unclassified provider error does not replay an Anthropic draft", async t => {
+  const format = "anthropicMessages";
+  const server = await fixture(t, () => ({
+    data: sse(format, { text: "保留原文" }).data.split("event: message_delta")[0]
+      + 'event: error\ndata: {"type":"error","error":{"type":"unknown"}}\n\n',
+  }));
   const result = await runSidecar(config(server.url, { format }));
   assert.equal(result.frames.at(-1).type, "error");
   assert.equal(server.requests.length, 1);
   assert.equal(result.text, "保留原文");
-  assert.ok(!result.frames.some(f => f.type === "textSnapshot"));
 });
 
 test("image rejection returns a specific safe error without replay", async t => {
