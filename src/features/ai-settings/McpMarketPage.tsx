@@ -1,3 +1,5 @@
+import { skillDisplayName, stripUserSkillPrefix } from "../../lib/agent/skill-display";
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import {
   Suspense,
   useCallback,
@@ -14,7 +16,7 @@ import { toast } from "sonner";
 import ConfigProvider from "antd/es/config-provider";
 import InputNumber from "antd/es/input-number";
 import Skeleton from "antd/es/skeleton";
-import { Collapsible, Dialog, ScrollArea, Tabs } from "radix-ui";
+import { Collapsible, Dialog, ScrollArea } from "radix-ui";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Icon, type IconifyIcon } from "@iconify/react";
 import pythonIcon from "@iconify/icons-vscode-icons/file-type-python";
@@ -482,11 +484,12 @@ function MarketCapabilityDisclosure({
 
 function MarketSkillDetail({ skill }: { skill: McpMarketSkill }) {
   return (
-    <MarketCapabilityDisclosure name={skill.name} description={skill.description}>
+    <MarketCapabilityDisclosure name={skillDisplayName(skill.name)}
+      description={skill.description === null ? null : stripUserSkillPrefix(skill.description)}>
       {skill.inputSchema !== null ? (
         <div className="mcp-market-detail__schema">
           <strong>输入参数 Schema</strong>
-          <pre tabIndex={0}><code>{JSON.stringify(skill.inputSchema, null, 2)}</code></pre>
+          <pre tabIndex={0}><code>{stripUserSkillPrefix(JSON.stringify(skill.inputSchema, null, 2))}</code></pre>
         </div>
       ) : (
         <p className="mcp-market-detail__inline-empty">暂无输入参数 Schema。</p>
@@ -494,7 +497,7 @@ function MarketSkillDetail({ skill }: { skill: McpMarketSkill }) {
       {skill.outputSchema !== null && (
         <div className="mcp-market-detail__schema">
           <strong>输出结果 Schema</strong>
-          <pre tabIndex={0}><code>{JSON.stringify(skill.outputSchema, null, 2)}</code></pre>
+          <pre tabIndex={0}><code>{stripUserSkillPrefix(JSON.stringify(skill.outputSchema, null, 2))}</code></pre>
         </div>
       )}
     </MarketCapabilityDisclosure>
@@ -818,6 +821,7 @@ export function McpMarketPage() {
   const [installIdentifier, setInstallIdentifier] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [categoryCountsRequested, setCategoryCountsRequested] = useState(false);
   const [catalogFallback, setCatalogFallback] = useState<{
     categories: string[];
     totalCount: number;
@@ -904,6 +908,7 @@ export function McpMarketPage() {
     queryKey: [...prefix, "category-counts-file-v1", rawCategories, catalogTotal],
     staleTime: Infinity,
     enabled:
+      categoryCountsRequested &&
       !cancelling &&
       !paused &&
       catalogTotal !== undefined &&
@@ -917,12 +922,6 @@ export function McpMarketPage() {
         : aggregateMarketCategoryCounts(categoryCountQuery.data.counts, categoryCountQuery.data.sourceTotalCount),
     [categoryCountQuery.data],
   );
-  useEffect(() => {
-    if (categoryCountQuery.error && !(categoryCountQuery.error instanceof AiCommandError &&
-      categoryCountQuery.error.detail.code === "mcp_market.cancelled")) {
-      toast.warning("分类数量缓存不可用", { description: errorMessage(categoryCountQuery.error) });
-    }
-  }, [categoryCountQuery.error]);
   const categoryCounts = useMemo(() => {
     const counts = calculatedCategoryCounts ?? emptyMarketCategoryCounts();
     if (!calculatedCategoryCounts && catalogTotal !== undefined) {
@@ -1063,7 +1062,7 @@ export function McpMarketPage() {
       <div className="model-pool-layout">
         <div className="model-pool-results">
           <div className="model-pool-results__toolbar mcp-market__controls">
-            <Popover>
+            <Popover onOpenChange={open => { if (open) setCategoryCountsRequested(true); }}>
               <PopoverTrigger
                 className="settings-icon"
                 aria-label="MCP 市场筛选"
@@ -1083,6 +1082,13 @@ export function McpMarketPage() {
                           : "固定分类"}
                     </span>
                   </div>
+                  {categoryCountQuery.isError && !categoryCountQuery.isFetching && (
+                    <div role="status">
+                      <span>{errorMessage(categoryCountQuery.error)}</span>
+                      <Button className="settings-action settings-action--quiet" disabled={paused || cancelling}
+                        onClick={() => void categoryCountQuery.refetch()}>重试统计</Button>
+                    </div>
+                  )}
                   <ScrollArea.Root className="mcp-market__category-scroll">
                     <ScrollArea.Viewport className="mcp-market__category-viewport">
                       <ToggleGroup
@@ -1102,7 +1108,7 @@ export function McpMarketPage() {
                           const count =
                             id === "all" ? catalogTotal : categoryCountsReady ? categoryCounts[id] : undefined;
                           const showSkeleton =
-                            count === undefined && !categoryCountQuery.isError && !error && !paused;
+                            count === undefined && (categoryCountQuery.isFetching || fetching) && !error && !paused;
                           return (
                             <ToggleGroupItem key={id} value={id}>
                               <Icon size={16} aria-hidden="true" />

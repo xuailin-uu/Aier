@@ -41,17 +41,22 @@ impl McpMarketCacheRepository {
 
     fn load_snapshot(&self) -> AppResult<Option<Snapshot>> {
         let mut best: Option<Snapshot> = None;
+        let mut read_failed = false;
         for slot in 0..2 {
             let path = self.directory.join(format!("category-counts-{slot}.json"));
             let file = match File::open(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(cache_error("无法读取 MCP 分类数量缓存")),
+                Err(_) => {
+                    read_failed = true;
+                    continue;
+                }
             };
             let mut bytes = Vec::new();
-            file.take(MAX_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| cache_error("无法读取 MCP 分类数量缓存"))?;
+            if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() {
+                read_failed = true;
+                continue;
+            }
             if bytes.len() as u64 > MAX_BYTES {
                 continue;
             }
@@ -67,6 +72,9 @@ impl McpMarketCacheRepository {
             {
                 best = Some(snapshot);
             }
+        }
+        if best.is_none() && read_failed {
+            return Err(cache_error("无法读取 MCP 分类数量缓存"));
         }
         Ok(best)
     }
@@ -134,6 +142,20 @@ mod tests {
                 count: total,
             }],
         }
+    }
+
+    #[test]
+    fn readable_slot_survives_an_io_error_in_the_other_slot() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let repository = McpMarketCacheRepository::new(temp.path());
+        repository.save(counts(12)).expect("save first slot");
+        fs::create_dir(repository.directory.join("category-counts-0.json"))
+            .expect("unreadable slot");
+        let data = repository
+            .load()
+            .expect("read available slot")
+            .expect("saved snapshot");
+        assert_eq!(data.source_total_count, 12);
     }
 
     #[test]

@@ -1,4 +1,9 @@
-use std::time::Duration;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use parking_lot::Mutex;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
@@ -48,6 +53,7 @@ impl Drop for MarketAccessToken {
 pub struct McpMarketHttp {
     client: reqwest::Client,
     base_url: Url,
+    rate_limited_until: Arc<Mutex<Option<SystemTime>>>,
 }
 
 #[derive(Serialize)]
@@ -108,7 +114,11 @@ impl McpMarketHttp {
             ))
             .build()
             .map_err(|_| client_failed())?;
-        Ok(Self { client, base_url })
+        Ok(Self {
+            client,
+            base_url,
+            rate_limited_until: Arc::default(),
+        })
     }
 
     pub async fn register(&self, cancellation: &CancellationToken) -> AppResult<MarketCredentials> {
@@ -217,6 +227,16 @@ impl McpMarketHttp {
         max_bytes: usize,
         cancellation: &CancellationToken,
     ) -> AppResult<T> {
+        if cancellation.is_cancelled() {
+            return Err(cancelled());
+        }
+        if self
+            .rate_limited_until
+            .lock()
+            .is_some_and(|until| until > SystemTime::now())
+        {
+            return Err(market_error("rate_limited"));
+        }
         let request = request.build().map_err(transport_error)?;
         let stage = match request.url().path() {
             "/api/v1/clients/register" => "registration",
@@ -236,6 +256,14 @@ impl McpMarketHttp {
                 .map_err(transport_error)?;
             let status = response.status();
             tracing::info!(target: "mcp_market::performance", %diagnostic_id, stage, status = status.as_u16(), elapsed_ms = started.elapsed().as_millis() as u64, "MCP market HTTP headers received");
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let now = SystemTime::now();
+                let until =
+                    rate_limit_until(response.headers().get(reqwest::header::RETRY_AFTER), now);
+                let mut cooldown = self.rate_limited_until.lock();
+                *cooldown = Some(cooldown.map_or(until, |previous| previous.max(until)));
+                return Err(market_error("rate_limited"));
+            }
             if response
                 .content_length()
                 .is_some_and(|length| length > max_bytes as u64)
@@ -340,6 +368,20 @@ fn transport_error(error: reqwest::Error) -> AppErrorDto {
     }
 }
 
+fn rate_limit_until(header: Option<&reqwest::header::HeaderValue>, now: SystemTime) -> SystemTime {
+    if let Some(value) = header.and_then(|value| value.to_str().ok()).map(str::trim) {
+        if let Ok(seconds) = value.parse::<u64>() {
+            if let Some(until) = now.checked_add(Duration::from_secs(seconds)) {
+                return until;
+            }
+        } else if let Ok(date) = chrono::DateTime::parse_from_rfc2822(value) {
+            return SystemTime::from(date).max(now);
+        }
+    }
+    // Reuse the previous request retry allowance when the server gives no reset time.
+    now + Duration::from_millis(1_500)
+}
+
 fn status_error(status: StatusCode) -> AppErrorDto {
     match status {
         StatusCode::UNAUTHORIZED => market_error("auth_required"),
@@ -380,6 +422,21 @@ pub fn cancelled() -> AppErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supports_retry_after_seconds_and_http_date() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let seconds = reqwest::header::HeaderValue::from_static("45");
+        let date = reqwest::header::HeaderValue::from_static("Thu, 01 Jan 1970 00:17:25 GMT");
+        assert_eq!(
+            rate_limit_until(Some(&seconds), now),
+            now + Duration::from_secs(45)
+        );
+        assert_eq!(
+            rate_limit_until(Some(&date), now),
+            now + Duration::from_secs(45)
+        );
+    }
 
     #[cfg(windows)]
     #[tokio::test]

@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Default)]
+pub(super) struct CategoryCountCache {
+    complete: Option<McpMarketCategoryCounts>,
+    partial: HashMap<String, u32>,
+}
+
 impl McpMarketService {
     pub async fn category_counts(
         &self,
@@ -10,24 +16,38 @@ impl McpMarketService {
         let deadline =
             InteractiveDeadline::with_timeout(&operation.cancellation, Duration::from_secs(120));
         let cancellation = &deadline.cancellation;
+        let mut completed = 0;
+        let category_total = request.categories.len();
         let result = async {
-            // A second view waits for the first cache fill; it must not issue the same 65 queries.
-            let _guard = tokio::select! {
+            let mut cache = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(cancelled()),
-                guard = self.inner.category_counts_lock.lock() => guard,
+                guard = self.inner.category_counts.lock() => guard,
             };
-            if let Some(cached) = self
-                .category_cache_io(cancellation, |repository| repository.load())
-                .await?
-            {
-                // Approximate counts intentionally survive changes to totals and category metadata.
-                return Ok(cached);
+            if let Some(cached) = &cache.complete {
+                return Ok(cached.clone());
             }
-            let mut counts = Vec::with_capacity(request.categories.len());
+            match self.category_cache_io(cancellation, |repository| repository.load()).await {
+                Ok(Some(cached)) => {
+                    cache.complete = Some(cached.clone());
+                    return Ok(cached);
+                }
+                Ok(None) => {}
+                Err(error) if error.code == "mcp_market.cache_unavailable" => {
+                    tracing::warn!(target: "mcp_market::performance", stage = "category_cache_read", request_id = %error.request_id, "MCP category cache read failed");
+                }
+                Err(error) => return Err(error),
+            }
+            // Keep successful reads across retries without publishing a partial disk snapshot.
+            let current = request.categories.iter().collect::<HashSet<_>>();
+            cache.partial.retain(|category, _| current.contains(category));
+            completed = cache.partial.len();
             for category in &request.categories {
                 if cancellation.is_cancelled() {
                     return Err(cancelled());
+                }
+                if cache.partial.contains_key(category) {
+                    continue;
                 }
                 let page = self
                     .page(
@@ -43,22 +63,30 @@ impl McpMarketService {
                         cancellation,
                     )
                     .await?;
-                counts.push(McpMarketCategoryCount {
-                    category: category.clone(),
-                    count: page.total_count,
-                });
+                cache.partial.insert(category.clone(), page.total_count);
+                completed += 1;
             }
+            let counts = std::mem::take(&mut cache.partial);
             let data = McpMarketCategoryCounts {
                 source_total_count: request.source_total_count,
-                counts,
+                counts: request.categories.into_iter().filter_map(|category| {
+                    counts.get(&category).map(|&count| McpMarketCategoryCount { category, count })
+                }).collect(),
             };
+            cache.complete = Some(data.clone());
             let stored = data.clone();
-            self.category_cache_io(cancellation, move |repository| repository.save(stored))
-                .await?;
+            match self.category_cache_io(cancellation, move |repository| repository.save(stored)).await {
+                Err(error) if error.code == "mcp_market.cache_unavailable" => {
+                    tracing::warn!(target: "mcp_market::performance", stage = "category_cache_write", request_id = %error.request_id, "MCP category cache write failed");
+                }
+                result => result?,
+            }
             Ok(data)
         }
         .await;
         let result = deadline.finish(&operation.cancellation, result);
+        tracing::info!(target: "mcp_market::performance", owner_id = %request.owner_id, completed, category_total,
+            error_code = result.as_ref().err().map(|error| error.code.as_str()), "MCP market category counts finished");
         operation.finish(result)
     }
 

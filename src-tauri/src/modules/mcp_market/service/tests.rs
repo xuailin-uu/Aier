@@ -149,7 +149,7 @@ fn service(steps: Vec<Step>) -> (McpMarketService, Arc<FakeTransport>) {
             category_cache: McpMarketCacheRepository::new(fake.cache_directory.path()),
             icons: Mutex::default(),
             icon_slots: Semaphore::new(2),
-            category_counts_lock: tokio::sync::Mutex::new(()),
+            category_counts: tokio::sync::Mutex::default(),
         }),
     };
     (service, fake)
@@ -296,6 +296,59 @@ async fn cancelling_category_fill_does_not_persist_partial_counts() {
             .is_none()
     );
     assert!(service.inner.operations.lock().active.is_empty());
+}
+
+#[tokio::test]
+async fn category_counts_resume_after_rate_limit_without_repeating_completed_requests() {
+    let mut weather = category_count_page();
+    weather["items"][0]["category"] = json!("weather");
+    let (service, http) = service(vec![
+        registration(),
+        token(),
+        reply(category_count_page()),
+        failure("rate_limited"),
+        reply(weather),
+    ]);
+    let mut request = category_counts_request();
+    request.categories.push("weather".into());
+    assert_eq!(
+        service
+            .category_counts(request.clone())
+            .await
+            .expect_err("429")
+            .code,
+        "mcp_market.rate_limited"
+    );
+    assert_eq!(http.calls.lock().len(), 4, "429 stops immediate retries");
+    assert!(
+        service
+            .inner
+            .category_cache
+            .load()
+            .expect("read cache")
+            .is_none()
+    );
+
+    request.owner_id = uuid::Uuid::new_v4().to_string();
+    let counts = service.category_counts(request).await.expect("resumed");
+    assert_eq!(counts.counts.len(), 2);
+    assert_eq!(counts.counts[1].category, "weather");
+    assert_eq!(
+        http.calls.lock().len(),
+        5,
+        "only the remaining category was requested"
+    );
+    assert_eq!(
+        service
+            .inner
+            .category_cache
+            .load()
+            .expect("read cache")
+            .expect("complete cache")
+            .counts
+            .len(),
+        2
+    );
 }
 
 #[tokio::test]

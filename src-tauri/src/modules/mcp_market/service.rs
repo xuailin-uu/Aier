@@ -116,7 +116,7 @@ struct Inner {
     icons: Mutex<HashMap<String, String>>,
     icon_slots: Semaphore,
     category_cache: McpMarketCacheRepository,
-    category_counts_lock: tokio::sync::Mutex<()>,
+    category_counts: tokio::sync::Mutex<category_counts::CategoryCountCache>,
 }
 
 #[derive(Clone)]
@@ -241,7 +241,7 @@ impl McpMarketService {
                 category_cache: McpMarketCacheRepository::new(app_data),
                 icons: Mutex::default(),
                 icon_slots: Semaphore::new(2),
-                category_counts_lock: tokio::sync::Mutex::new(()),
+                category_counts: tokio::sync::Mutex::default(),
             }),
         })
     }
@@ -476,7 +476,14 @@ impl McpMarketService {
                     refresh_requested = true;
                     self.inner.access_token.lock().take();
                 }
-                Err(error) if error.code == "mcp_market.auth_required" => return Err(error),
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "mcp_market.auth_required" | "mcp_market.rate_limited"
+                    ) =>
+                {
+                    return Err(error);
+                }
                 Err(error) if error.retryable && attempt + 1 < MAX_ATTEMPTS => {
                     tokio::select! {
                         biased;

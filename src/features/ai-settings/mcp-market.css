@@ -1579,7 +1579,7 @@
   }
 }
 
-.settings-page .settings-column:has(.mcp-market) { height: 100%; min-height: 26rem; }
+.settings-page .settings-column:has(.mcp-market) { height: 100%; min-height: 0; }
 .settings-page .settings-column .ai-settings.mcp-market { display: flex; }
 .settings-column .mcp-market .mcp-market__controls { align-items: center; flex-wrap: wrap; }
 .settings-column .mcp-market .mcp-market__search { flex: 1; }
