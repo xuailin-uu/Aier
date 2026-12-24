@@ -327,6 +327,7 @@ fn show_tray_popup<R: Runtime>(
     click: tauri::PhysicalPosition<f64>,
 ) -> tauri::Result<()> {
     use tauri::{Listener, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     const LABEL: &str = "tray-popup";
     if let Some(popup) = app.get_webview_window(LABEL) {
         return popup.set_focus();
@@ -366,8 +367,16 @@ fn show_tray_popup<R: Runtime>(
     let handle = app.clone();
     popup.on_window_event(move |event| match event {
         WindowEvent::Focused(false) => {
-            if let Some(window) = handle.get_webview_window(LABEL) {
-                let _ = window.destroy();
+            // WebView2 can report a blur during startup while the popup is still
+            // the foreground window. Only dismiss when focus leaves the popup.
+            if let Some(window) = handle.get_webview_window(LABEL)
+                && let Ok(hwnd) = window.hwnd()
+            {
+                // SAFETY: GetForegroundWindow takes no arguments. Only compare the borrowed handles.
+                let foreground = unsafe { GetForegroundWindow() };
+                if foreground.0 != hwnd.0 {
+                    let _ = window.destroy();
+                }
             }
         }
         WindowEvent::Destroyed => handle.unlisten(action_listener),
