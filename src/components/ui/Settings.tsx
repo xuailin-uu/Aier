@@ -1,9 +1,17 @@
 import { Ellipsis, Settings2, Star, X, type LucideIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "./ContextMenu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./DropdownMenu";
 import { ElementButton } from "./Element";
+
+export const SettingsFooterTarget = createContext<HTMLElement | null>(null);
+
+export function SettingsFooter({ children }: { children: ReactNode }) {
+  const target = useContext(SettingsFooterTarget);
+  return target ? createPortal(children, target) : children;
+}
 
 export function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -180,6 +188,7 @@ export function SettingsEditor({
   icon,
   description,
   children,
+  footer,
   busy,
   onClose,
   className = "",
@@ -188,6 +197,7 @@ export function SettingsEditor({
   icon?: ReactNode;
   description?: ReactNode;
   children: ReactNode;
+  footer?: ReactNode;
   busy: boolean;
   onClose: () => void;
   className?: string;
@@ -214,9 +224,12 @@ export function SettingsEditor({
           <Dialog.Description className={description ? "" : "sr-only"}>
             {description || "编辑配置后保存，关闭将放弃本次修改。"}
           </Dialog.Description>
-          <fieldset className="settings-editor__body" disabled={busy}>
-            {children}
-          </fieldset>
+          <div className="settings-editor__scroll">
+            <fieldset className="settings-editor__body" disabled={busy}>
+              {children}
+            </fieldset>
+          </div>
+          {footer && <footer className="settings-editor__footer">{footer}</footer>}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

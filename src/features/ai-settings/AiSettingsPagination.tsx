@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import "element-theme-default/lib/icon.css";
 import "element-theme-default/lib/pagination.css";
 
-import { ElementPagination } from "../../components/ui";
+import { ElementPagination, SettingsFooter } from "../../components/ui";
 import { AI_SETTINGS_PAGE_SIZE } from "./ai-settings-pagination";
 
 export function AiSettingsPagination({
@@ -20,16 +20,18 @@ export function AiSettingsPagination({
   if (total === 0) return null;
 
   return (
-    <nav className="settings-pagination" aria-label={ariaLabel}>
-      <Suspense fallback={null}>
-        <ElementPagination
-          currentPage={currentPage}
-          layout="prev, pager, next, total"
-          pageSize={AI_SETTINGS_PAGE_SIZE}
-          total={total}
-          onCurrentChange={onCurrentPageChange}
-        />
-      </Suspense>
-    </nav>
+    <SettingsFooter>
+      <nav className="settings-pagination" aria-label={ariaLabel}>
+        <Suspense fallback={null}>
+          <ElementPagination
+            currentPage={currentPage}
+            layout="prev, pager, next, total"
+            pageSize={AI_SETTINGS_PAGE_SIZE}
+            total={total}
+            onCurrentChange={onCurrentPageChange}
+          />
+        </Suspense>
+      </nav>
+    </SettingsFooter>
   );
 }

@@ -1,3 +1,4 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import {
   useEffect,
   useMemo,
@@ -42,7 +43,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { AlertDialog, Dialog, Tabs } from "radix-ui";
+import { AlertDialog, Dialog } from "radix-ui";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -584,7 +585,7 @@ export function AiModelsPage() {
       <AlertDialog.Root open={deleteModel !== null} onOpenChange={(open) => !open && setDeleteModel(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
+          <AlertDialog.Content className="dialog-content dialog-content--small settings-confirm">
             <AlertDialog.Title>删除模型配置</AlertDialog.Title>
             <AlertDialog.Description>
               将从模型池删除
@@ -882,196 +883,198 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                 <X size={16} aria-hidden="true" />
               </Dialog.Close>
             </div>
-            <section className="model-form-section">
-              <h3>基础信息</h3>
-              <div className="settings-form-grid">
-                <div className="field-label"><span>供应商</span>
-                  <Select value={providerId} onValueChange={(nextProviderId) => {
-                    setProviderId(nextProviderId);
-                    const nextProvider = providers.find((provider) => provider.id === nextProviderId);
-                    setApiKeyId(nextProvider?.oauthService ? "" : (nextProvider?.apiKeys?.[0]?.id ?? ""));
-                  }}>
-                    <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {selectedProvider && !selectedProvider.oauthService && (selectedProvider.apiKeys?.length ?? 0) > 0 && (
-                  <div className="field-label"><span>绑定 API Key</span>
-                    <Select
-                      value={apiKeyId || selectedProvider.apiKeys?.[0]?.id || ""}
-                      onValueChange={setApiKeyId}
-                    >
-                      <SelectTrigger aria-label="绑定 API Key" className="w-full"><SelectValue /></SelectTrigger>
+            <div className="model-dialog__body">
+              <section className="model-form-section">
+                <h3>基础信息</h3>
+                <div className="settings-form-grid">
+                  <div className="field-label"><span>供应商</span>
+                    <Select value={providerId} onValueChange={(nextProviderId) => {
+                      setProviderId(nextProviderId);
+                      const nextProvider = providers.find((provider) => provider.id === nextProviderId);
+                      setApiKeyId(nextProvider?.oauthService ? "" : (nextProvider?.apiKeys?.[0]?.id ?? ""));
+                    }}>
+                      <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        {(selectedProvider.apiKeys ?? []).map((entry) => (
-                          <SelectItem key={entry.id} value={entry.id}>
-                            {entry.label}（{entry.modelCount} 个模型）
-                          </SelectItem>
-                        ))}
+                        {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>{provider.name}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   </div>
-                )}
-                <div className="field-label"><span>模型分类</span>
-                  <Select value={category} onValueChange={(value) => {
-                    if (value === category) return;
-                    setCategory(value as AiModelCategory);
-                    setSupportsVision(value === "multimodal");
-                    if (value === "multimodal") {
-                      setSupportsStructuredOutput(true);
-                      setSupportsFunctionCalling(true);
-                    }
-                  }}>
-                    <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {categories.map((entry) => <SelectItem key={entry} value={entry}>{categoryLabels[entry]}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <label className="field-label">真实模型 ID
-                  <input
-                    className="settings-field-control"
-                    maxLength={256}
-                    value={modelId}
-                    onChange={(event) => {
-                      const nextValue = event.target.value;
-                      setModelId(nextValue);
-                      if (!displayName) setDisplayName(nextValue);
-                    }}
-                  />
-                </label>
-                <label className="field-label">显示名称
-                  <input
-                    className="settings-field-control"
-                    maxLength={120}
-                    value={displayName}
-                    onChange={(event) => setDisplayName(event.target.value)}
-                  />
-                </label>
-                <AiIconField label="模型图标" value={icon} onChange={setIcon} />
-                <label className="checkbox-field settings-form-grid__wide"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} /><span>设为“{purposeLabels[categoryPurpose(category)]}”场景默认模型</span></label>
-              </div>
-            </section>
-
-            {category === "embedding" && <section className="model-form-section"><h3>向量配置</h3><label className="field-label">支持的维度列表<input className="settings-field-control" placeholder="例如：768, 1024, 1536" value={dimensions} onChange={(event) => setDimensions(event.target.value)} /><small>正整数，以逗号分隔；保存时排序并去重，最多 64 项。</small></label></section>}
-
-            {isImage && (
-              <section className="model-form-section">
-                <div className="field-label">
-                  <span>生图协议</span>
-                  <Select value={imageProtocol} onValueChange={value => setImageProtocol(value as ImageProtocol)}>
-                    <SelectTrigger className="w-full" aria-label="生图协议"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="openAi">OpenAI Images（GPT 生图）</SelectItem>
-                      <SelectItem value="gemini">Google Gemini（generateContent）</SelectItem>
-                      <SelectItem value="custom">自定义参数（兼容 Images 接口）</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <small>{imageProtocol === "gemini"
-                    ? "使用 /models/{模型 ID}:generateContent 和 x-goog-api-key。Google 官方地址可填 https://generativelanguage.googleapis.com/v1beta。"
-                    : "文生图使用 /images/generations，参考图使用 /images/edits，返回 b64_json。"}</small>
+                  {selectedProvider && !selectedProvider.oauthService && (selectedProvider.apiKeys?.length ?? 0) > 0 && (
+                    <div className="field-label"><span>绑定 API Key</span>
+                      <Select
+                        value={apiKeyId || selectedProvider.apiKeys?.[0]?.id || ""}
+                        onValueChange={setApiKeyId}
+                      >
+                        <SelectTrigger aria-label="绑定 API Key" className="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {(selectedProvider.apiKeys ?? []).map((entry) => (
+                            <SelectItem key={entry.id} value={entry.id}>
+                              {entry.label}（{entry.modelCount} 个模型）
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                  <div className="field-label"><span>模型分类</span>
+                    <Select value={category} onValueChange={(value) => {
+                      if (value === category) return;
+                      setCategory(value as AiModelCategory);
+                      setSupportsVision(value === "multimodal");
+                      if (value === "multimodal") {
+                        setSupportsStructuredOutput(true);
+                        setSupportsFunctionCalling(true);
+                      }
+                    }}>
+                      <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {categories.map((entry) => <SelectItem key={entry} value={entry}>{categoryLabels[entry]}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <label className="field-label">真实模型 ID
+                    <input
+                      className="settings-field-control"
+                      maxLength={256}
+                      value={modelId}
+                      onChange={(event) => {
+                        const nextValue = event.target.value;
+                        setModelId(nextValue);
+                        if (!displayName) setDisplayName(nextValue);
+                      }}
+                    />
+                  </label>
+                  <label className="field-label">显示名称
+                    <input
+                      className="settings-field-control"
+                      maxLength={120}
+                      value={displayName}
+                      onChange={(event) => setDisplayName(event.target.value)}
+                    />
+                  </label>
+                  <AiIconField label="模型图标" value={icon} onChange={setIcon} />
+                  <label className="checkbox-field settings-form-grid__wide"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} /><span>设为“{purposeLabels[categoryPurpose(category)]}”场景默认模型</span></label>
                 </div>
               </section>
-            )}
-            {(isTextLike || isImage) && (
-              <>
-                {isTextLike && <section className="model-form-section">
-                  <h3>模型能力</h3>
-                  <div className="checkbox-grid">
-                    <label className="checkbox-field"><input type="checkbox" checked={supportsVision} disabled={category !== "multimodal"} onChange={(event) => setSupportsVision(event.target.checked)} /><span>支持视觉理解</span></label>
-                    <label className="checkbox-field"><input type="checkbox" checked={supportsStructuredOutput} onChange={(event) => setSupportsStructuredOutput(event.target.checked)} /><span>结构化输出</span></label>
-                    <label className="checkbox-field"><input type="checkbox" checked={supportsFunctionCalling} onChange={(event) => setSupportsFunctionCalling(event.target.checked)} /><span>Function Calling</span></label>
+
+              {category === "embedding" && <section className="model-form-section"><h3>向量配置</h3><label className="field-label">支持的维度列表<input className="settings-field-control" placeholder="例如：768, 1024, 1536" value={dimensions} onChange={(event) => setDimensions(event.target.value)} /><small>正整数，以逗号分隔；保存时排序并去重，最多 64 项。</small></label></section>}
+
+              {isImage && (
+                <section className="model-form-section">
+                  <div className="field-label">
+                    <span>生图协议</span>
+                    <Select value={imageProtocol} onValueChange={value => setImageProtocol(value as ImageProtocol)}>
+                      <SelectTrigger className="w-full" aria-label="生图协议"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="openAi">OpenAI Images（GPT 生图）</SelectItem>
+                        <SelectItem value="gemini">Google Gemini（generateContent）</SelectItem>
+                        <SelectItem value="custom">自定义参数（兼容 Images 接口）</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <small>{imageProtocol === "gemini"
+                      ? "使用 /models/{模型 ID}:generateContent 和 x-goog-api-key。Google 官方地址可填 https://generativelanguage.googleapis.com/v1beta。"
+                      : "文生图使用 /images/generations，参考图使用 /images/edits，返回 b64_json。"}</small>
                   </div>
-                </section>}
-                <Tabs.Root key={isImage ? "image" : "chat"} defaultValue={isImage ? "extra" : "standard"} className="model-parameters">
-                  <Tabs.List aria-label="模型参数" className="settings-inline-tabs">
-                    {isTextLike && <Tabs.Trigger value="standard">标准参数</Tabs.Trigger>}
-                    <Tabs.Trigger value="extra">extra_body 参数</Tabs.Trigger>
-                  </Tabs.List>
-                  {isTextLike && <Tabs.Content value="standard" className="model-parameters__panel">
-                    <p>拖动滑杆或输入精确值。留空沿用默认值，同名 extra_body 参数优先。{selectedProtocol === "anthropicMessages" && "Agent 根据模型使用应用默认值，未识别模型或窗口较小时使用最多 4096 的兼容值。普通对话沿用兼容值。"}{appReasoningSummary && "推理摘要为应用默认自动请求，同名 extra_body 参数可覆盖。"}</p>
-                    <div className="settings-form-grid settings-form-grid--numbers">
-                      <ContextWindowField value={contextWindow} unit={contextWindowUnit} onChange={setContextWindow} onUnitChange={setContextWindowUnit} />
-                      <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min={1} max={1_000_000} step={1} initial={1} placeholder={selectedProtocol === "anthropicMessages" ? "应用默认" : "供应商默认"} />
-                      <NumberField label="温度" value={temperature} onChange={setTemperature} min={0} max={2} initial={1} />
-                      <NumberField label="top_p" value={topP} onChange={setTopP} min={0} max={1} initial={1} />
-                      <NumberField label="频率惩罚" value={frequencyPenalty} onChange={setFrequencyPenalty} min={-2} max={2} initial={0} />
-                      <NumberField label="存在惩罚" value={presencePenalty} onChange={setPresencePenalty} min={-2} max={2} initial={0} />
+                </section>
+              )}
+              {(isTextLike || isImage) && (
+                <>
+                  {isTextLike && <section className="model-form-section">
+                    <h3>模型能力</h3>
+                    <div className="checkbox-grid">
+                      <label className="checkbox-field"><input type="checkbox" checked={supportsVision} disabled={category !== "multimodal"} onChange={(event) => setSupportsVision(event.target.checked)} /><span>支持视觉理解</span></label>
+                      <label className="checkbox-field"><input type="checkbox" checked={supportsStructuredOutput} onChange={(event) => setSupportsStructuredOutput(event.target.checked)} /><span>结构化输出</span></label>
+                      <label className="checkbox-field"><input type="checkbox" checked={supportsFunctionCalling} onChange={(event) => setSupportsFunctionCalling(event.target.checked)} /><span>Function Calling</span></label>
                     </div>
-                  </Tabs.Content>}
-                  <Tabs.Content value="extra" className="model-parameters__panel model-form-section--extra-body">
-                    <div className="extra-body-parameters-heading">
-                      <div>
-                        {isImage ? <p>{imageProtocol === "gemini"
-                          ? "可添加 generationConfig 对象，嵌套 imageConfig、temperature 等参数。命令中的比例和分辨率选择“模型默认”时沿用这里的配置，手动选择时优先使用本次选择。"
-                          : imageProtocol === "custom"
-                            ? "仅自动发送 model、prompt 和参考图。按接口需要添加 size、response_format 等字段，数量由生图命令控制。"
-                            : "可配置 size、background 等字段。自定义参数优先，同名的质量和格式控件将隐藏。"} 可选数组会显示在生图命令旁。</p> : <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : selectedProtocol === "gemini" ? "Gemini GenerateContent" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>}
+                  </section>}
+                  <Tabs.Root key={isImage ? "image" : "chat"} defaultValue={isImage ? "extra" : "standard"} className="model-parameters">
+                    <Tabs.List aria-label="模型参数" className="settings-inline-tabs">
+                      {isTextLike && <Tabs.Trigger value="standard">标准参数</Tabs.Trigger>}
+                      <Tabs.Trigger value="extra">extra_body 参数</Tabs.Trigger>
+                    </Tabs.List>
+                    {isTextLike && <Tabs.Content value="standard" className="model-parameters__panel">
+                      <p>拖动滑杆或输入精确值。留空沿用默认值，同名 extra_body 参数优先。{selectedProtocol === "anthropicMessages" && "Agent 根据模型使用应用默认值，未识别模型或窗口较小时使用最多 4096 的兼容值。普通对话沿用兼容值。"}{appReasoningSummary && "推理摘要为应用默认自动请求，同名 extra_body 参数可覆盖。"}</p>
+                      <div className="settings-form-grid settings-form-grid--numbers">
+                        <ContextWindowField value={contextWindow} unit={contextWindowUnit} onChange={setContextWindow} onUnitChange={setContextWindowUnit} />
+                        <NumberField label="最大输出 Token" value={maxTokens} onChange={setMaxTokens} min={1} max={1_000_000} step={1} initial={1} placeholder={selectedProtocol === "anthropicMessages" ? "应用默认" : "供应商默认"} />
+                        <NumberField label="温度" value={temperature} onChange={setTemperature} min={0} max={2} initial={1} />
+                        <NumberField label="top_p" value={topP} onChange={setTopP} min={0} max={1} initial={1} />
+                        <NumberField label="频率惩罚" value={frequencyPenalty} onChange={setFrequencyPenalty} min={-2} max={2} initial={0} />
+                        <NumberField label="存在惩罚" value={presencePenalty} onChange={setPresencePenalty} min={-2} max={2} initial={0} />
                       </div>
-                      <div className="extra-body-parameters-heading__actions" ref={extraBodyActions}>
-                        <Button
-                          className="settings-action settings-action--quiet"
-                          disabled={submitting || clipboardBusy || extraBodyParameters.length === 0 || !!extraBodyPreview.error}
-                          size="small"
-                          onClick={() => void handleExtraBodyClipboard("copy")}
-                        >
-                          <Copy size={14} aria-hidden="true" />复制配置
-                        </Button>
-                        <Button
-                          className="settings-action settings-action--quiet extra-body-parameters-heading__paste"
-                          disabled={submitting || clipboardBusy}
-                          size="small"
-                          onClick={() => void handleExtraBodyClipboard("paste")}
-                        >
-                          <ClipboardPaste size={14} aria-hidden="true" />粘贴配置
-                        </Button>
-                        <Button
-                          className="settings-action settings-action--quiet"
-                          disabled={extraBodyParameters.length >= maxExtraBodyParameters}
-                          size="small"
-                          onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}
-                        >
-                          <Plus size={14} aria-hidden="true" />添加参数
-                        </Button>
-                      </div>
-                    </div>
-                    {extraBodyParameters.length === 0 ? (
-                      <div className="extra-body-parameters-empty">未配置扩展参数，请按模型接口文档按需添加。</div>
-                    ) : (
-                      <div className="extra-body-tree">
-                        <div className="extra-body-tree__columns" aria-hidden="true">
-                          <span />
-                          <span>参数名</span>
-                          <span>参数类型</span>
-                          <span>参数值</span>
-                          <span>操作</span>
+                    </Tabs.Content>}
+                    <Tabs.Content value="extra" className="model-parameters__panel model-form-section--extra-body">
+                      <div className="extra-body-parameters-heading">
+                        <div>
+                          {isImage ? <p>{imageProtocol === "gemini"
+                            ? "可添加 generationConfig 对象，嵌套 imageConfig、temperature 等参数。命令中的比例和分辨率选择“模型默认”时沿用这里的配置，手动选择时优先使用本次选择。"
+                            : imageProtocol === "custom"
+                              ? "仅自动发送 model、prompt 和参考图。按接口需要添加 size、response_format 等字段，数量由生图命令控制。"
+                              : "可配置 size、background 等字段。自定义参数优先，同名的质量和格式控件将隐藏。"} 可选数组会显示在生图命令旁。</p> : <p>当前协议：{selectedProtocol === "responses" ? "Responses" : selectedProtocol === "anthropicMessages" ? "Anthropic Messages" : selectedProtocol === "gemini" ? "Gemini GenerateContent" : "Chat Completions"}。支持类型化 Object/Array 与最多 4 层嵌套，配置值会直接加入请求并覆盖同名标准字段。</p>}
                         </div>
-                        <div className="extra-body-parameters">{extraBodyParameters.map((parameter, index) => <ExtraBodyParameterEditor key={index} index={index} parameter={parameter} onChange={(value) => updateExtraBodyParameter(index, value)} onDelete={() => setExtraBodyParameters((current) => current.filter((_, parameterIndex) => parameterIndex !== index))} />)}</div>
+                        <div className="extra-body-parameters-heading__actions" ref={extraBodyActions}>
+                          <Button
+                            className="settings-action settings-action--quiet"
+                            disabled={submitting || clipboardBusy || extraBodyParameters.length === 0 || !!extraBodyPreview.error}
+                            size="small"
+                            onClick={() => void handleExtraBodyClipboard("copy")}
+                          >
+                            <Copy size={14} aria-hidden="true" />复制配置
+                          </Button>
+                          <Button
+                            className="settings-action settings-action--quiet extra-body-parameters-heading__paste"
+                            disabled={submitting || clipboardBusy}
+                            size="small"
+                            onClick={() => void handleExtraBodyClipboard("paste")}
+                          >
+                            <ClipboardPaste size={14} aria-hidden="true" />粘贴配置
+                          </Button>
+                          <Button
+                            className="settings-action settings-action--quiet"
+                            disabled={extraBodyParameters.length >= maxExtraBodyParameters}
+                            size="small"
+                            onClick={() => setExtraBodyParameters((current) => [...current, newExtraBodyParameterDraft()])}
+                          >
+                            <Plus size={14} aria-hidden="true" />添加参数
+                          </Button>
+                        </div>
                       </div>
-                    )}
-                    <div className={`extra-body-json-preview${extraBodyPreview.error ? " extra-body-json-preview--invalid" : ""}`}>
-                      <div className="extra-body-json-preview__heading">
-                        <strong>最终 JSON 预览</strong>
-                        <span>{extraBodyPreview.error ? "配置待完善" : "将直接合并到请求体"}</span>
-                      </div>
-                      {extraBodyPreview.error ? (
-                        <p className="extra-body-json-preview__error" role="status" aria-live="polite">{extraBodyPreview.error}</p>
+                      {extraBodyParameters.length === 0 ? (
+                        <div className="extra-body-parameters-empty">未配置扩展参数，请按模型接口文档按需添加。</div>
                       ) : (
-                        <pre tabIndex={0} aria-label="extra_body 最终 JSON"><code>{extraBodyPreview.json}</code></pre>
+                        <div className="extra-body-tree">
+                          <div className="extra-body-tree__columns" aria-hidden="true">
+                            <span />
+                            <span>参数名</span>
+                            <span>参数类型</span>
+                            <span>参数值</span>
+                            <span>操作</span>
+                          </div>
+                          <div className="extra-body-parameters">{extraBodyParameters.map((parameter, index) => <ExtraBodyParameterEditor key={index} index={index} parameter={parameter} onChange={(value) => updateExtraBodyParameter(index, value)} onDelete={() => setExtraBodyParameters((current) => current.filter((_, parameterIndex) => parameterIndex !== index))} />)}</div>
+                        </div>
                       )}
-                    </div>
-                  </Tabs.Content>
-                </Tabs.Root>
-              </>
-            )}
+                      <div className={`extra-body-json-preview${extraBodyPreview.error ? " extra-body-json-preview--invalid" : ""}`}>
+                        <div className="extra-body-json-preview__heading">
+                          <strong>最终 JSON 预览</strong>
+                          <span>{extraBodyPreview.error ? "配置待完善" : "将直接合并到请求体"}</span>
+                        </div>
+                        {extraBodyPreview.error ? (
+                          <p className="extra-body-json-preview__error" role="status" aria-live="polite">{extraBodyPreview.error}</p>
+                        ) : (
+                          <pre tabIndex={0} aria-label="extra_body 最终 JSON"><code>{extraBodyPreview.json}</code></pre>
+                        )}
+                      </div>
+                    </Tabs.Content>
+                  </Tabs.Root>
+                </>
+              )}
+            </div>
             <AlertDialog.Root open={(isTextLike || isImage) && pendingPaste !== null} onOpenChange={(open) => {
               if (!open) setExtraBodyEditor((current) => ({ ...current, pendingPaste: null }));
             }}>
               <AlertDialog.Portal>
                 <AlertDialog.Overlay className="dialog-overlay" />
-                <AlertDialog.Content className="dialog-content dialog-content--small" onCloseAutoFocus={(event) => {
+                <AlertDialog.Content className="dialog-content dialog-content--small settings-confirm" onCloseAutoFocus={(event) => {
                   const pasteButton = extraBodyActions.current?.querySelector<HTMLButtonElement>(".extra-body-parameters-heading__paste");
                   if (pasteButton) {
                     event.preventDefault();
@@ -1196,7 +1199,7 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
     <Dialog.Root open={result !== null} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content dialog-content--small">
+        <Dialog.Content className="dialog-content dialog-content--small settings-test">
           <div className="dialog-heading">
             <div>
               <Dialog.Title>模型测试成功</Dialog.Title>

@@ -1,3 +1,4 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { Channel } from "@tauri-apps/api/core";
 import { InstalledSkillsPanel } from "./InstalledSkillsPanel";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -20,7 +21,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AlertDialog, Dialog, ScrollArea, Tabs } from "radix-ui";
+import { AlertDialog, Dialog, ScrollArea } from "radix-ui";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -275,7 +276,7 @@ export function McpPluginsPage() {
         {install && (
           <Dialog.Portal>
             <Dialog.Overlay className="dialog-overlay" />
-            <Dialog.Content className="dialog-content">
+            <Dialog.Content className="dialog-content mcp-standalone">
               <Dialog.Title className="sr-only">安装 MCP 服务</Dialog.Title>
               <Dialog.Description className="sr-only">配置本地安装或远程连接</Dialog.Description>
               <McpInstallPanel
@@ -473,7 +474,7 @@ export function McpPluginsPage() {
       <AlertDialog.Root open={uninstall !== null} onOpenChange={(open) => !open && setUninstall(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
+          <AlertDialog.Content className="dialog-content dialog-content--small settings-confirm">
             <AlertDialog.Title>卸载 MCP 插件</AlertDialog.Title>
             <AlertDialog.Description>
               将删除“{uninstall?.name}”的配置与安全凭据

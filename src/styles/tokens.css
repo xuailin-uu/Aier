@@ -504,6 +504,7 @@
   --settings-search-description: color-mix(in oklab, var(--muted-foreground) 75%, var(--foreground));
   --settings-navigation-background: #f4f2f5;
   --settings-content-width: 49rem;
+  --settings-content-inset: clamp(20px, 5vw, 80px);
   --settings-line: color-mix(in oklab, var(--border-subtle) 84%, var(--border));
   --settings-button: color-mix(in oklab, var(--foreground) 6%, var(--card));
   --settings-preview-light: #fff;

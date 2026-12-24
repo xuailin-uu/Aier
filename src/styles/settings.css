@@ -70,10 +70,26 @@
   font-size: var(--text-xs);
   line-height: 1.4;
 }
-.settings-page .settings-content {
+.settings-pane {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: var(--card);
   border-top-left-radius: var(--radius-lg);
-  padding: clamp(28px, 5vh, 64px) clamp(20px, 5vw, 80px) var(--space-8);
+}
+.settings-footer:empty { display: none; }
+.settings-footer {
+  width: min(var(--settings-content-width), 100% - 2 * var(--settings-content-inset));
+  margin-inline: auto;
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+.settings-footer > .settings-pagination { margin: 0; }
+.settings-footer > .settings-row { border-bottom: none; }
+.settings-page .settings-content {
+  padding: clamp(28px, 5vh, 64px) var(--settings-content-inset) var(--space-8);
   container-type: inline-size;
 }
 .settings-column { width: min(var(--settings-content-width), 100%); margin: 0 auto; }
@@ -217,18 +233,47 @@
   overflow: hidden;
   gap: var(--space-3);
 }
+.settings-editor > header,
+.settings-editor > p,
+.settings-editor__footer { flex: 0 0 auto; }
 .settings-editor > p { margin: 0; color: var(--muted-foreground); font-size: var(--text-sm); }
-.settings-editor__body { min-width: 0; min-height: 0; margin: 0; padding: 2px; border: 0; overflow: auto; }
-.settings-editor .dialog-actions {
-  position: sticky;
-  bottom: 0;
-  background: var(--popover);
-  margin-top: var(--space-4);
-  padding-block: var(--space-3) 2px;
+.settings-editor__scroll { min-height: 0; overflow: auto; }
+.settings-editor__body { min-width: 0; margin: 0; padding: 2px; border: 0; }
+.settings-editor__footer {
+  padding-top: var(--space-3);
   border-top: 1px solid var(--settings-line);
-  z-index: 1;
+  background: var(--popover);
+}
+.settings-editor__footer .dialog-actions {
+  margin-top: 0;
+  padding-block: 0;
+  border-top: 0;
   flex-wrap: wrap;
 }
+
+.dialog-content:is(.settings-confirm, .settings-test, .remote-model-dialog, .lobe-icon-dialog,
+  .model-dialog, .provider-dialog:not([data-create="true"]), .mcp-standalone),
+.dialog-content:is(.model-dialog, .provider-dialog:not([data-create="true"])) > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dialog-content:is(.settings-confirm, .settings-test, .remote-model-dialog, .lobe-icon-dialog,
+  .model-dialog, .provider-dialog) .dialog-actions {
+  flex: none;
+  flex-wrap: wrap;
+}
+
+.settings-confirm > p,
+.settings-test > .test-result,
+.model-dialog__body,
+.provider-dialog:not([data-create="true"]) .provider-body {
+  min-height: 0;
+  overflow: auto;
+}
+
 .settings-column .settings-thumbnails, .settings-column .settings-layout-options {
   height: auto;
   display: flex;
@@ -539,7 +584,10 @@
   .agent-settings-editor .agent-settings-variable > label:nth-child(3) { grid-column: 1 / span 2; }
 }
 
+.agent-parameters .settings-editor__scroll { display: flex; overflow: hidden; }
 .agent-parameters .settings-editor__body {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -602,5 +650,4 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--space-2);
-  margin-block: var(--space-3);
 }

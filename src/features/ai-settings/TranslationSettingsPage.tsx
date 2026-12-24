@@ -375,6 +375,35 @@ export function TranslationSettingsPage() {
                         translationProviderDescription(provider.provider) +
                         "。测试调用会消耗一次翻译额度。"
                       }
+                      footer={
+                        <div className="dialog-actions web-search-card__actions">
+                          <Button
+                            className="settings-action settings-action--primary"
+                            disabled={busyAction !== null}
+                            onClick={() => void saveProvider(provider)}
+                          >
+                            {busyAction === `save-${provider.provider}` ? (
+                              <LoaderCircle className="is-spinning" size={15} />
+                            ) : (
+                              <Save size={15} aria-hidden="true" />
+                            )}
+                            保存
+                          </Button>
+                          <Button
+                            className="settings-action settings-action--quiet"
+                            disabled={busyAction !== null || !provider.configured}
+                            title="使用固定无敏感文本执行一次真实翻译"
+                            onClick={() => void testProvider(provider)}
+                          >
+                            {busyAction === `test-${provider.provider}` ? (
+                              <LoaderCircle className="is-spinning" size={15} />
+                            ) : (
+                              <SearchCheck size={15} aria-hidden="true" />
+                            )}
+                            测试调用
+                          </Button>
+                        </div>
+                      }
                     >
                       <div className="web-search-status-row translation-status-row">
                         <span className={`web-search-status web-search-status--${statusTone}`}>
@@ -422,33 +451,6 @@ export function TranslationSettingsPage() {
                           {provider.lastTestError}
                         </p>
                       )}
-                      <div className="dialog-actions web-search-card__actions">
-                        <Button
-                          className="settings-action settings-action--primary"
-                          disabled={busyAction !== null}
-                          onClick={() => void saveProvider(provider)}
-                        >
-                          {busyAction === `save-${provider.provider}` ? (
-                            <LoaderCircle className="is-spinning" size={15} />
-                          ) : (
-                            <Save size={15} aria-hidden="true" />
-                          )}
-                          保存
-                        </Button>
-                        <Button
-                          className="settings-action settings-action--quiet"
-                          disabled={busyAction !== null || !provider.configured}
-                          title="使用固定无敏感文本执行一次真实翻译"
-                          onClick={() => void testProvider(provider)}
-                        >
-                          {busyAction === `test-${provider.provider}` ? (
-                            <LoaderCircle className="is-spinning" size={15} />
-                          ) : (
-                            <SearchCheck size={15} aria-hidden="true" />
-                          )}
-                          测试调用
-                        </Button>
-                      </div>
                       {providerBusy && <span className="sr-only">正在更新供应商</span>}
                     </SettingsEditor>
                   )}

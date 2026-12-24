@@ -66,7 +66,16 @@ export function AgentParameterEditor({ values, busy, onClose, onSave }: {
 
   return (
     <SettingsEditor busy={busy} onClose={onClose} className="agent-settings-editor agent-parameters"
-      title="Agent 运行参数" description="修改数值后保存，从下一次执行开始生效。恢复默认仅修改草稿。">
+      title="Agent 运行参数" description="修改数值后保存，从下一次执行开始生效。恢复默认仅修改草稿。"
+      footer={
+        <div className="dialog-actions">
+          {error && <span role="alert">{error}</span>}
+          <Button className="settings-action settings-action--quiet" disabled={busy} onClick={onClose}>取消</Button>
+          <Button className="settings-action settings-action--primary" disabled={busy || !!error} loading={busy}
+            onClick={() => onSave(parsed.values)}>保存</Button>
+        </div>
+      }
+    >
       <div className="agent-parameters__filter">
         <input className="settings-field-control" type="search" aria-label="搜索运行参数"
           placeholder="搜索名称、参数键或说明" value={search} onChange={event => setSearch(event.target.value)} />
@@ -105,12 +114,6 @@ export function AgentParameterEditor({ values, busy, onClose, onSave }: {
             })}
           </SettingsGroup>;
         })}
-      </div>
-      <div className="dialog-actions">
-        {error && <span role="alert">{error}</span>}
-        <Button className="settings-action settings-action--quiet" disabled={busy} onClick={onClose}>取消</Button>
-        <Button className="settings-action settings-action--primary" disabled={busy || !!error} loading={busy}
-          onClick={() => onSave(parsed.values)}>保存</Button>
       </div>
     </SettingsEditor>
   );

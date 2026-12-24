@@ -9,6 +9,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsFooter,
   SettingsGroup,
   SettingsRow,
   Switch,
@@ -107,10 +108,12 @@ export function MemorySettings() {
             </SettingsRow>
           ))}
           {expanded && (page > 0 || data.total > pageSize) && (
-            <SettingsRow title={`第 ${page + 1} 页，共 ${Math.ceil(data.total / pageSize)} 页`}>
-              <Button className="settings-action" size="small" disabled={!page || busy} onClick={() => setPage(page - 1)}>上一页</Button>
-              <Button className="settings-action" size="small" disabled={(page + 1) * pageSize >= data.total || busy} onClick={() => setPage(page + 1)}>下一页</Button>
-            </SettingsRow>
+            <SettingsFooter>
+              <SettingsRow title={`第 ${page + 1} 页，共 ${Math.ceil(data.total / pageSize)} 页`}>
+                <Button className="settings-action" size="small" disabled={!page || busy} onClick={() => setPage(page - 1)}>上一页</Button>
+                <Button className="settings-action" size="small" disabled={(page + 1) * pageSize >= data.total || busy} onClick={() => setPage(page + 1)}>下一页</Button>
+              </SettingsRow>
+            </SettingsFooter>
           )}
         </>
       ) : (
@@ -122,7 +125,7 @@ export function MemorySettings() {
         initialValue={editor.rule} confirmLabel="保存" maxLength={2048} pending={busy}
         onOpenChange={(open) => { if (!open) setEditor(null); }}
         onConfirm={(rule) => change.mutate({ action: "edit", ...update(editor), rule })} />}
-      {removing && <ConfirmDialog open title="忘记这条记忆？" description={`将移除「${removing.topic}」及其记忆索引。原始聊天记录仍会保留。`}
+      {removing && <ConfirmDialog contentClassName="settings-confirm" open title="忘记这条记忆？" description={`将移除「${removing.topic}」及其记忆索引。原始聊天记录仍会保留。`}
         confirmLabel="忘记" pending={busy} onOpenChange={(open) => { if (!open) setRemoving(null); }}
         onConfirm={() => change.mutate({ action: "forget", ...update(removing) })} />}
     </SettingsGroup>

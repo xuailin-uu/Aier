@@ -1,3 +1,4 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { Channel } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { SecretField, SettingsEntry } from "../../components/ui";
@@ -20,7 +21,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AlertDialog, Dialog, Tabs } from "radix-ui";
+import { AlertDialog, Dialog } from "radix-ui";
 import { useNavigate } from "react-router-dom";
 
 import {
@@ -398,7 +399,7 @@ export function AiProvidersPage() {
       <AlertDialog.Root open={deletePreview !== null} onOpenChange={(open) => !open && setDeletePreview(null)}>
         <AlertDialog.Portal>
           <AlertDialog.Overlay className="dialog-overlay" />
-          <AlertDialog.Content className="dialog-content dialog-content--small">
+          <AlertDialog.Content className="dialog-content dialog-content--small settings-confirm">
             <AlertDialog.Title>删除模型供应商</AlertDialog.Title>
             <AlertDialog.Description>
               将删除

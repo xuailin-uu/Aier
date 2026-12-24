@@ -4395,9 +4395,6 @@ a {
 }
 
 .model-dialog__actions {
-  position: sticky;
-  bottom: calc(var(--space-4) * -1);
-  z-index: 2;
   margin-right: calc(var(--space-4) * -1);
   margin-left: calc(var(--space-4) * -1);
   padding: var(--space-3) var(--space-4);

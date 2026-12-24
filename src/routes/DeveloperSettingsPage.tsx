@@ -4,6 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import {
   ElementButton as Button,
+  SettingsFooter,
   SettingsGroup,
   SettingsRow,
   Switch,
@@ -137,10 +138,12 @@ export default function DeveloperSettingsPage() {
             ) : (
               <p role="status">{page.enabled ? "这一页没有可显示的记录。" : "开启记录运行日志后可在这里查看。"}</p>
             )}
-            <div className="developer-settings__pagination">
-              <Button onClick={() => before === null ? void query.refetch() : setBefore(null)} disabled={query.isFetching}>最新记录</Button>
-              <Button disabled={page.nextBefore === null} onClick={() => setBefore(page.nextBefore)}>较早记录</Button>
-            </div>
+            <SettingsFooter>
+              <div className="developer-settings__pagination">
+                <Button onClick={() => before === null ? void query.refetch() : setBefore(null)} disabled={query.isFetching}>最新记录</Button>
+                <Button disabled={page.nextBefore === null} onClick={() => setBefore(page.nextBefore)}>较早记录</Button>
+              </div>
+            </SettingsFooter>
           </>
         )}
       </SettingsGroup>

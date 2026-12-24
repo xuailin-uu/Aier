@@ -298,6 +298,42 @@ export function VectorDatabaseSettingsPage() {
               description="测试只读取连接信息，不会创建表、扩展或 Collection。"
               busy={isBusy}
               onClose={closeEditor}
+              footer={
+                <div className="dialog-actions vector-database-actions">
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={closeEditor}
+                  >
+                    取消
+                  </Button>
+                  <span className="vector-database-actions__spacer" />
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={isBusy}
+                    onClick={() => void testConnection()}
+                  >
+                    {busyAction === "test" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <SearchCheck size={15} aria-hidden="true" />
+                    )}
+                    测试连接
+                  </Button>
+                  <Button
+                    className="settings-action settings-action--primary"
+                    disabled={isBusy}
+                    onClick={() => void save()}
+                  >
+                    {busyAction === "save" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <Save size={15} aria-hidden="true" />
+                    )}
+                    保存
+                  </Button>
+                </div>
+              }
             >
               <div className="vector-database-basic-grid">
                 <Field label="配置名称" required error={fieldErrors.name} htmlFor="vector-database-name">
@@ -353,46 +389,13 @@ export function VectorDatabaseSettingsPage() {
                 }}
               />
               <TestResultPanel config={displayedConfig} result={selectedTestResult} status={displayedStatus} />
-              <div className="dialog-actions vector-database-actions">
-                <Button
-                  className="settings-action settings-action--quiet"
-                  disabled={isBusy}
-                  onClick={closeEditor}
-                >
-                  取消
-                </Button>
-                <span className="vector-database-actions__spacer" />
-                <Button
-                  className="settings-action settings-action--quiet"
-                  disabled={isBusy}
-                  onClick={() => void testConnection()}
-                >
-                  {busyAction === "test" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <SearchCheck size={15} aria-hidden="true" />
-                  )}
-                  测试连接
-                </Button>
-                <Button
-                  className="settings-action settings-action--primary"
-                  disabled={isBusy}
-                  onClick={() => void save()}
-                >
-                  {busyAction === "save" ? (
-                    <LoaderCircle className="is-spinning" size={15} />
-                  ) : (
-                    <Save size={15} aria-hidden="true" />
-                  )}
-                  保存
-                </Button>
-              </div>
             </SettingsEditor>
           )}
         </>
       )}
 
       <ConfirmDialog
+        contentClassName="settings-confirm"
         confirmLabel="删除配置"
         description={
           deleteEngine ? `将删除 ${vectorDatabaseEngineLabels[deleteEngine]} 的连接信息和受保护凭证。` : ""
