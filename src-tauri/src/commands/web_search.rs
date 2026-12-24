@@ -3,9 +3,9 @@ use tauri::State;
 use crate::app::AppState;
 use crate::error::AppResult;
 use crate::modules::web_search::domain::{
-    FirecrawlTestResult, TestWebSearchProviderRequest, UpdateFirecrawlConfigRequest,
-    UpdateWebSearchPreferencesRequest, UpdateWebSearchProviderRequest, WebSearchProviderTestResult,
-    WebSearchSettings,
+    FirecrawlTestResult, TestFirecrawlRequest, TestWebSearchProviderRequest,
+    UpdateFirecrawlConfigRequest, UpdateWebSearchPreferencesRequest,
+    UpdateWebSearchProviderRequest, WebSearchProviderTestResult, WebSearchSettings,
 };
 
 #[tauri::command]
@@ -52,6 +52,9 @@ pub async fn update_firecrawl_config(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn test_firecrawl(state: State<'_, AppState>) -> AppResult<FirecrawlTestResult> {
-    state.web_search.test_firecrawl().await
+pub async fn test_firecrawl(
+    state: State<'_, AppState>,
+    request: Option<TestFirecrawlRequest>,
+) -> AppResult<FirecrawlTestResult> {
+    state.web_search.test_firecrawl(request).await
 }

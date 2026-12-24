@@ -39,9 +39,13 @@ export function providerRequiresApiKey(provider: WebSearchProviderKind): boolean
   return provider !== "duckDuckGo";
 }
 
+export function canEnableProvider(provider: WebSearchProviderConfig): boolean {
+  return !providerRequiresApiKey(provider.provider) ||
+    (provider.hasApiKey && provider.testStatus === "success");
+}
+
 export function isProviderEligible(provider: WebSearchProviderConfig): boolean {
-  return (!providerRequiresApiKey(provider.provider) || provider.hasApiKey) &&
-    provider.enabled && provider.testStatus === "success";
+  return provider.enabled && canEnableProvider(provider);
 }
 
 export function eligibleDefaultProviders(

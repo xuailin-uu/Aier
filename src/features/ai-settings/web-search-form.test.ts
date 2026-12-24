@@ -17,19 +17,24 @@ const eligibleProvider: WebSearchProviderConfig = {
 };
 
 describe("联网搜索设置表单", () => {
-  it("默认引擎只保留已配置、测试成功并启用的供应商", () => {
+  it("密钥服务须通过测试，免密服务只取决于开关", () => {
     const providers: WebSearchProviderConfig[] = [
       eligibleProvider,
       { ...eligibleProvider, provider: "serpApi", enabled: false },
       { ...eligibleProvider, provider: "exa", testStatus: "failed" },
       { ...eligibleProvider, provider: "duckDuckGo", hasApiKey: false },
-      { ...eligibleProvider, provider: "duckDuckGo", hasApiKey: false, testStatus: "untested" },
+      { ...eligibleProvider, provider: "duckDuckGo", hasApiKey: false, enabled: false },
     ];
 
     expect(eligibleDefaultProviders(providers).map(({ provider }) => provider)).toEqual([
       "tavily",
       "duckDuckGo",
     ]);
+  });
+
+  it.each(["untested", "failed"] as const)("DuckDuckGo 在 %s 时仍可设为默认", (testStatus) => {
+    const provider = { ...eligibleProvider, provider: "duckDuckGo" as const, hasApiKey: false, testStatus };
+    expect(eligibleDefaultProviders([provider])).toEqual([provider]);
   });
 
   it("空密钥草稿不会覆盖已保存密钥", () => {

@@ -557,7 +557,10 @@ export const commands = {
 	testWebSearchProvider: (request: TestWebSearchProviderRequest) => typedError<WebSearchProviderTestResult, AppErrorDto>(__TAURI_INVOKE("test_web_search_provider", { request })),
 	updateWebSearchPreferences: (request: UpdateWebSearchPreferencesRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_web_search_preferences", { request })),
 	updateFirecrawlConfig: (request: UpdateFirecrawlConfigRequest) => typedError<WebSearchSettings, AppErrorDto>(__TAURI_INVOKE("update_firecrawl_config", { request })),
-	testFirecrawl: () => typedError<FirecrawlTestResult, AppErrorDto>(__TAURI_INVOKE("test_firecrawl")),
+	testFirecrawl: (request: {
+	apiKey: string | null,
+	scrapeTimeoutMs: number,
+} | null) => typedError<FirecrawlTestResult, AppErrorDto>(__TAURI_INVOKE("test_firecrawl", { request })),
 	getParserEngineSettings: () => typedError<ParserEngineSettings, AppErrorDto>(__TAURI_INVOKE("get_parser_engine_settings")),
 	saveMarkitdownConfig: (request: SaveMarkItDownConfigRequest) => typedError<MarkItDownSettings, AppErrorDto>(__TAURI_INVOKE("save_markitdown_config", { request })),
 	saveMineruConfig: (request: SaveMinerUConfigRequest) => typedError<MinerUSettings, AppErrorDto>(__TAURI_INVOKE("save_mineru_config", { request })),
@@ -5185,6 +5188,11 @@ export type TestDatabaseConnectionRequest = {
 	sshCredentials?: DatabaseSshCredentials | null,
 };
 
+export type TestFirecrawlRequest = {
+	apiKey: string | null,
+	scrapeTimeoutMs: number,
+};
+
 export type TestMarkItDownRequest = {
 	config: MarkItDownConfig,
 };
@@ -5217,6 +5225,7 @@ export type TestVectorDatabaseConnectionRequest = {
 
 export type TestWebSearchProviderRequest = {
 	provider: WebSearchProviderKind,
+	apiKey: string | null,
 };
 
 export type TextFileContent = {

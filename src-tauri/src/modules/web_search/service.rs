@@ -14,11 +14,11 @@ use crate::infrastructure::web_search_repository::{
     FirecrawlCredentials, WebSearchProviderCredentials, WebSearchRepository,
 };
 use crate::modules::web_search::domain::{
-    FirecrawlTestResult, TestWebSearchProviderRequest, UnifiedWebSearchResult,
-    UpdateFirecrawlConfigRequest, UpdateWebSearchPreferencesRequest,
+    FirecrawlTestResult, TestFirecrawlRequest, TestWebSearchProviderRequest,
+    UnifiedWebSearchResult, UpdateFirecrawlConfigRequest, UpdateWebSearchPreferencesRequest,
     UpdateWebSearchProviderRequest, WebSearchOutput, WebSearchProviderKind,
     WebSearchProviderTestResult, WebSearchSettings, WebSearchSource, WebSourceContentOrigin,
-    WebSourceParseStatus,
+    WebSourceParseStatus, normalized_api_key, validate_scrape_timeout,
 };
 
 mod duckduckgo;
@@ -208,10 +208,18 @@ impl WebSearchService {
         &self,
         request: TestWebSearchProviderRequest,
     ) -> AppResult<WebSearchProviderTestResult> {
-        let credentials = self
-            .repository
-            .provider_credentials(request.provider, false)
-            .await?;
+        request.provider.validate_api_key(request.api_key.is_some())?;
+        let use_saved = request.api_key.is_none();
+        let credentials = if let Some(key) = request.api_key.map(Zeroizing::new) {
+            WebSearchProviderCredentials {
+                provider: request.provider,
+                api_key: Some(Zeroizing::new(normalized_api_key(&key)?)),
+            }
+        } else {
+            self.repository
+                .provider_credentials(request.provider, false)
+                .await?
+        };
         let settings = self.repository.get_settings().await?;
         let started = Instant::now();
         let result = self
@@ -221,39 +229,59 @@ impl WebSearchService {
                 1,
                 Duration::from_millis(u64::from(settings.search_timeout_ms)),
             )
-            .await;
-        match result {
-            Ok(mut results) => {
-                let Some(sample) = results.drain(..).next() else {
-                    self.repository
-                        .record_provider_test(request.provider, false)
-                        .await?;
-                    return Err(AppErrorDto::new(
-                        "web_search.empty_response",
-                        "搜索供应商未返回可用结果",
-                    ));
-                };
-                self.repository
-                    .record_provider_test(request.provider, true)
-                    .await?;
+            .await
+            .and_then(|results| {
+                let sample = results.into_iter().next().ok_or_else(|| {
+                    AppErrorDto::new("web_search.empty_response", "搜索供应商未返回可用结果")
+                })?;
                 Ok(WebSearchProviderTestResult {
                     provider: request.provider,
                     latency_ms: elapsed_millis(started),
                     sample,
                 })
-            }
-            Err(error) => {
-                self.repository
-                    .record_provider_test(request.provider, false)
-                    .await?;
-                Err(error)
-            }
+            });
+        if use_saved {
+            self.repository
+                .record_provider_test(request.provider, result.is_ok())
+                .await?;
         }
+        result
     }
 
-    pub async fn test_firecrawl(&self) -> AppResult<FirecrawlTestResult> {
-        let credentials = self
-            .repository
+    pub async fn test_firecrawl(
+        &self,
+        request: Option<TestFirecrawlRequest>,
+    ) -> AppResult<FirecrawlTestResult> {
+        let use_saved = request.is_none();
+        let (api_key, timeout_ms) = if let Some(draft) = request {
+            let key = draft.api_key.map(Zeroizing::new);
+            validate_scrape_timeout(draft.scrape_timeout_ms)?;
+            let api_key = match key {
+                Some(key) => Zeroizing::new(normalized_api_key(&key)?),
+                None => self.saved_firecrawl_test_credentials().await?.api_key,
+            };
+            (api_key, draft.scrape_timeout_ms)
+        } else {
+            let credentials = self.saved_firecrawl_test_credentials().await?;
+            (credentials.api_key, credentials.scrape_timeout_ms)
+        };
+        let started = Instant::now();
+        let result = self
+            .scrape_url(&api_key, FIRECRAWL_TEST_URL, timeout_ms)
+            .await;
+        if use_saved {
+            self.repository
+                .record_firecrawl_test(result.is_ok())
+                .await?;
+        }
+        result.map(|content| FirecrawlTestResult {
+            latency_ms: elapsed_millis(started),
+            content_excerpt: truncate_utf8_bytes(&content, MAX_TEST_EXCERPT_BYTES),
+        })
+    }
+
+    async fn saved_firecrawl_test_credentials(&self) -> AppResult<FirecrawlCredentials> {
+        self.repository
             .firecrawl_credentials(false)
             .await?
             .ok_or_else(|| {
@@ -261,28 +289,7 @@ impl WebSearchService {
                     "web_search.firecrawl_api_key_missing",
                     "请先配置 Firecrawl API Key",
                 )
-            })?;
-        let started = Instant::now();
-        let result = self
-            .scrape_url(
-                &credentials.api_key,
-                FIRECRAWL_TEST_URL,
-                credentials.scrape_timeout_ms,
-            )
-            .await;
-        match result {
-            Ok(content) => {
-                self.repository.record_firecrawl_test(true).await?;
-                Ok(FirecrawlTestResult {
-                    latency_ms: elapsed_millis(started),
-                    content_excerpt: truncate_utf8_bytes(&content, MAX_TEST_EXCERPT_BYTES),
-                })
-            }
-            Err(error) => {
-                self.repository.record_firecrawl_test(false).await?;
-                Err(error)
-            }
-        }
+            })
     }
 
     pub async fn search(&self, query: &str) -> AppResult<Vec<UnifiedWebSearchResult>> {
@@ -2058,11 +2065,10 @@ mod tests {
             enabled,
             api_key_change,
         };
-        let error = service
+        service
             .update_provider(update(true, WebSearchApiKeyChange::Unchanged))
             .await
-            .expect_err("unverified provider cannot be enabled");
-        assert_eq!(error.code, "web_search.provider_not_verified");
+            .expect("keyless provider can be enabled before testing");
         let error = service
             .update_provider(update(
                 false,
@@ -2076,6 +2082,7 @@ mod tests {
         let result = service
             .test_provider(TestWebSearchProviderRequest {
                 provider,
+                api_key: None,
             })
             .await
             .expect("validate the first organic result");
@@ -2110,6 +2117,30 @@ mod tests {
             })
             .await
             .expect("set default");
+
+        let (endpoint, blocked) = serve_once("403 Forbidden", "", Duration::ZERO).await;
+        service.endpoints.duckduckgo = endpoint;
+        let error = service
+            .test_provider(TestWebSearchProviderRequest {
+                provider,
+                api_key: None,
+            })
+            .await
+            .expect_err("blocked test remains a failure");
+        assert_eq!(error.code, "web_search.provider_access_blocked");
+        blocked.await.expect("capture blocked test");
+        let settings = service.repository.get_settings().await.unwrap();
+        assert_eq!(settings.default_provider, Some(provider));
+        let connection = settings
+            .providers
+            .iter()
+            .find(|it| it.provider == provider)
+            .unwrap();
+        assert!(connection.is_eligible());
+        assert_eq!(
+            connection.test_status,
+            crate::modules::web_search::domain::WebSearchTestStatus::Failed
+        );
 
         let (endpoint, captured) = serve_once("200 OK", FIXTURE, Duration::ZERO).await;
         service.endpoints.duckduckgo = endpoint;
@@ -2289,6 +2320,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tests_unsaved_search_key_without_updating_provider_state() {
+        let (endpoint, captured) = serve_once("200 OK", TAVILY_FIXTURE, Duration::ZERO).await;
+        let (_directory, service) = service_with_endpoint(&endpoint).await;
+        let result = service
+            .test_provider(TestWebSearchProviderRequest {
+                provider: WebSearchProviderKind::Tavily,
+                api_key: Some("draft-fixture-search-key".into()),
+            })
+            .await
+            .expect("test with unsaved key");
+        assert_eq!(result.provider, WebSearchProviderKind::Tavily);
+        assert!(
+            captured
+                .await
+                .expect("request")
+                .contains("draft-fixture-search-key")
+        );
+        let settings = service.repository.get_settings().await.expect("settings");
+        let provider = settings
+            .providers
+            .iter()
+            .find(|provider| provider.provider == WebSearchProviderKind::Tavily)
+            .expect("provider");
+        assert!(!provider.has_api_key);
+        assert_eq!(
+            provider.test_status,
+            crate::modules::web_search::domain::WebSearchTestStatus::Untested
+        );
+    }
+
+    #[tokio::test]
+    async fn tests_unsaved_firecrawl_key_and_timeout_without_updating_settings() {
+        let (endpoint, captured) = serve_once("200 OK", FIRECRAWL_FIXTURE, Duration::ZERO).await;
+        let (_directory, service) = service_with_endpoint(&endpoint).await;
+        let result = service
+            .test_firecrawl(Some(TestFirecrawlRequest {
+                api_key: Some("draft-fixture-firecrawl-key".into()),
+                scrape_timeout_ms: 6_000,
+            }))
+            .await
+            .expect("test with unsaved key and timeout");
+        assert!(!result.content_excerpt.is_empty());
+        let request = captured.await.expect("request");
+        assert!(request.contains("draft-fixture-firecrawl-key"));
+        assert!(request.contains("\"timeout\":6000"));
+        let settings = service.repository.get_settings().await.expect("settings");
+        assert!(!settings.firecrawl.has_api_key);
+        assert_ne!(settings.firecrawl.scrape_timeout_ms, 6_000);
+        assert_eq!(
+            settings.firecrawl.test_status,
+            crate::modules::web_search::domain::WebSearchTestStatus::Untested
+        );
+    }
+
+    #[tokio::test]
     async fn deep_queries_expand_concurrently_and_deduplicate_results() {
         let (test_endpoint, test_request) =
             serve_once("200 OK", TAVILY_FIXTURE, Duration::ZERO).await;
@@ -2306,6 +2392,7 @@ mod tests {
             .expect("save provider key");
         service
             .test_provider(TestWebSearchProviderRequest {
+                api_key: None,
                 provider: WebSearchProviderKind::Tavily,
             })
             .await

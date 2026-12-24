@@ -35,6 +35,7 @@ import {
 import { commandData, errorMessage } from "./ipc";
 import {
   apiKeyChangeForDraft,
+  canEnableProvider,
   eligibleDefaultProviders,
   parseBoundedInteger,
   providerLabel,
@@ -108,9 +109,18 @@ export function WebSearchSettingsPage() {
   const [editor, setEditor] = useState<WebSearchProviderKind | "firecrawl" | null>(null);
   const [clearing, setClearing] = useState<WebSearchProviderKind | "firecrawl" | null>(null);
   const keyInput = useRef<HTMLInputElement>(null);
+  const [hasDraftKey, setHasDraftKey] = useState(false);
+  const updateDraftKey = (value: string) => {
+    setHasDraftKey(Boolean(value.trim()));
+    if (editor === "firecrawl") setFirecrawlPreview(null);
+    else setProviderPreview(null);
+  };
   const closeEditor = () => {
     setEditor(null);
     setFirecrawlDraft(null);
+    setHasDraftKey(false);
+    setProviderPreview(null);
+    setFirecrawlPreview(null);
   };
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [providerPreview, setProviderPreview] = useState<WebSearchProviderTestResult | null>(null);
@@ -226,18 +236,20 @@ export function WebSearchSettingsPage() {
     );
   };
 
-  const testProvider = async (provider: WebSearchProviderConfig) => {
+  const testProvider = async (provider: WebSearchProviderConfig, useDraft = false) => {
+    const apiKey = useDraft ? keyInput.current?.value.trim() || null : null;
+    setProviderPreview(null);
     await runAction(
       `test-${provider.provider}`,
       async () => {
-        const result = await commandData(commands.testWebSearchProvider({ provider: provider.provider }));
+        const result = await commandData(commands.testWebSearchProvider({ provider: provider.provider, apiKey }));
         setProviderPreview(result);
         setNotice({
           kind: "success",
           message: `${providerLabel(provider.provider)} 测试成功，耗时 ${result.latencyMs}ms。`,
         });
       },
-      true,
+      apiKey === null,
     );
   };
 
@@ -312,18 +324,28 @@ export function WebSearchSettingsPage() {
     );
   };
 
-  const testFirecrawl = async () => {
+  const testFirecrawl = async (useDraft = false) => {
+    const apiKey = useDraft ? keyInput.current?.value.trim() || null : null;
+    const draftTimeout = useDraft && firecrawlDraft
+      ? parseBoundedInteger(firecrawlDraft.scrapeTimeoutMs, 1_000, 60_000) : null;
+    if (useDraft && draftTimeout === null) {
+      setNotice({ kind: "error", message: "请检查解析超时（1000–60000ms）。" });
+      return;
+    }
+    const request = draftTimeout !== null && (apiKey !== null || draftTimeout !== settings?.firecrawl.scrapeTimeoutMs)
+      ? { apiKey, scrapeTimeoutMs: draftTimeout } : null;
+    setFirecrawlPreview(null);
     await runAction(
       "test-firecrawl",
       async () => {
-        const result = await commandData(commands.testFirecrawl());
+        const result = await commandData(commands.testFirecrawl(request));
         setFirecrawlPreview(result);
         setNotice({
           kind: "success",
           message: `Firecrawl 测试成功，耗时 ${result.latencyMs}ms。`,
         });
       },
-      true,
+      request === null,
     );
   };
 
@@ -351,7 +373,7 @@ export function WebSearchSettingsPage() {
       ) : settings && generalDraft && firecrawlDraft ? (
         <>
           <SettingsGroup title="搜索偏好">
-            <SettingsRow title="默认搜索引擎" description="仅可选择已启用且通过测试的供应商。">
+            <SettingsRow title="默认搜索引擎" description="可选择已启用的供应商。需要 API Key 的供应商须先通过测试。">
               <Select
                 value={generalDraft.defaultProvider}
                 disabled={!!busyAction}
@@ -403,7 +425,6 @@ export function WebSearchSettingsPage() {
               if (!provider) return null;
               const requiresApiKey = providerRequiresApiKey(provider.provider);
               const canTest = !requiresApiKey || provider.hasApiKey;
-              const canEnable = canTest && provider.testStatus === "success";
               const preview = providerPreview?.provider === provider.provider ? providerPreview : null;
               const switchLabelId = `web-search-${provider.provider}-switch-label`;
 
@@ -440,7 +461,7 @@ export function WebSearchSettingsPage() {
                         aria-label={metadata.label + " 启用"}
                         aria-describedby={switchLabelId}
                         checked={provider.enabled}
-                        disabled={busyAction !== null || (!provider.enabled && !canEnable)}
+                        disabled={busyAction !== null || (!provider.enabled && !canEnableProvider(provider))}
                         onCheckedChange={(checked) => void toggleProvider(provider, checked)}
                       />
                     </div>
@@ -452,8 +473,41 @@ export function WebSearchSettingsPage() {
                       busy={!!busyAction}
                       onClose={closeEditor}
                       description={requiresApiKey
-                        ? "测试使用已保存的密钥，会消耗一次搜索额度。"
-                        : "使用 DuckDuckGo 的 HTML 网页搜索。测试通过后可启用并设为默认。"}
+                        ? "可以先测试输入的密钥。测试会消耗一次搜索额度。"
+                        : "无需密钥，可直接启用并设为默认。若 DuckDuckGo 要求浏览器验证，搜索可能失败。"}
+                      footer={
+                        <div className="dialog-actions web-search-card__actions">
+                          <div>
+                            {requiresApiKey && (
+                              <Button
+                                className="settings-action settings-action--primary"
+                                disabled={busyAction !== null}
+                                onClick={() => void saveProvider(provider)}
+                              >
+                                {busyAction === `update-${provider.provider}` ? (
+                                  <LoaderCircle className="is-spinning" size={15} />
+                                ) : (
+                                  <Save size={15} aria-hidden="true" />
+                                )}
+                                保存
+                              </Button>
+                            )}
+                            <Button
+                              className="settings-action settings-action--quiet"
+                              disabled={busyAction !== null || (!canTest && !hasDraftKey)}
+                              {...(requiresApiKey ? { title: "会消耗一次供应商搜索额度" } : {})}
+                              onClick={() => void testProvider(provider, true)}
+                            >
+                              {busyAction === `test-${provider.provider}` ? (
+                                <LoaderCircle className="is-spinning" size={15} />
+                              ) : (
+                                <SearchCheck size={15} aria-hidden="true" />
+                              )}
+                              测试调用
+                            </Button>
+                          </div>
+                        </div>
+                      }
                     >
                       <div className="web-search-status-row">
                         <span className={`web-search-status web-search-status--${provider.testStatus}`}>
@@ -469,6 +523,7 @@ export function WebSearchSettingsPage() {
                             saved={provider.hasApiKey ? { type: "search", provider: provider.provider } : undefined}
                             placeholder={"输入 " + metadata.label + " API Key"}
                             ref={keyInput}
+                            onChange={(event) => updateDraftKey(event.target.value)}
                           />
                           <small>保存后测试成功才能启用。</small>
                         </div>
@@ -480,37 +535,6 @@ export function WebSearchSettingsPage() {
                           <small>{preview.sample.url}</small>
                         </div>
                       )}
-                      <div className="dialog-actions web-search-card__actions">
-                        <div>
-                          {requiresApiKey && (
-                            <Button
-                              className="settings-action settings-action--primary"
-                              disabled={busyAction !== null}
-                              onClick={() => void saveProvider(provider)}
-                            >
-                              {busyAction === `update-${provider.provider}` ? (
-                                <LoaderCircle className="is-spinning" size={15} />
-                              ) : (
-                                <Save size={15} aria-hidden="true" />
-                              )}
-                              保存
-                            </Button>
-                          )}
-                          <Button
-                            className="settings-action settings-action--quiet"
-                            disabled={busyAction !== null || !canTest}
-                            {...(requiresApiKey ? { title: "会消耗一次供应商搜索额度" } : {})}
-                            onClick={() => void testProvider(provider)}
-                          >
-                            {busyAction === `test-${provider.provider}` ? (
-                              <LoaderCircle className="is-spinning" size={15} />
-                            ) : (
-                              <SearchCheck size={15} aria-hidden="true" />
-                            )}
-                            测试调用
-                          </Button>
-                        </div>
-                      </div>
                     </SettingsEditor>
                   )}
                 </Fragment>
@@ -564,9 +588,40 @@ export function WebSearchSettingsPage() {
             <SettingsEditor
               icon={<SettingsServiceIcon service="firecrawl" size={20} />}
               title="Firecrawl 正文解析"
-              description="测试使用已保存的配置。未启用或解析失败时继续使用搜索摘要。"
+              description="可以先测试输入的密钥和解析超时。未启用或解析失败时继续使用搜索摘要。"
               busy={!!busyAction}
               onClose={closeEditor}
+              footer={
+                <div className="dialog-actions web-search-card__actions">
+                  <div>
+                    <Button
+                      className="settings-action settings-action--primary"
+                      disabled={busyAction !== null}
+                      onClick={() => void saveFirecrawl()}
+                    >
+                      {busyAction === "update-firecrawl" ? (
+                        <LoaderCircle className="is-spinning" size={15} />
+                      ) : (
+                        <Save size={15} aria-hidden="true" />
+                      )}
+                      保存
+                    </Button>
+                    <Button
+                      className="settings-action settings-action--quiet"
+                      disabled={busyAction !== null || (!settings.firecrawl.hasApiKey && !hasDraftKey) || firecrawlRangeState?.scrapeTimeoutInvalid === true}
+                      title="会消耗一次 Firecrawl 解析额度"
+                      onClick={() => void testFirecrawl(true)}
+                    >
+                      {busyAction === "test-firecrawl" ? (
+                        <LoaderCircle className="is-spinning" size={15} />
+                      ) : (
+                        <SearchCheck size={15} aria-hidden="true" />
+                      )}
+                      测试解析
+                    </Button>
+                  </div>
+                </div>
+              }
             >
               <div className="web-search-status-row">
                 <span className={`web-search-status web-search-status--${settings.firecrawl.testStatus}`}>
@@ -581,6 +636,7 @@ export function WebSearchSettingsPage() {
                   saved={settings.firecrawl.hasApiKey ? { type: "firecrawl" } : undefined}
                   placeholder={"输入 Firecrawl API Key"}
                   ref={keyInput}
+                  onChange={(event) => updateDraftKey(event.target.value)}
                 />
                 <small>仅使用 Firecrawl 官方云端 v2 接口。</small>
               </div>
@@ -612,12 +668,10 @@ export function WebSearchSettingsPage() {
                     step={1_000}
                     type="number"
                     value={firecrawlDraft.scrapeTimeoutMs}
-                    onChange={(event) =>
-                      setFirecrawlDraft({
-                        ...firecrawlDraft,
-                        scrapeTimeoutMs: event.target.value,
-                      })
-                    }
+                    onChange={(event) => {
+                      setFirecrawlPreview(null);
+                      setFirecrawlDraft({ ...firecrawlDraft, scrapeTimeoutMs: event.target.value });
+                    }}
                   />
                   <small>范围 1000–60000，默认 10000ms。</small>
                 </label>
@@ -651,38 +705,10 @@ export function WebSearchSettingsPage() {
                 <CircleAlert size={15} aria-hidden="true" />
                 测试会解析固定的 https://example.com，并消耗一次 Firecrawl 额度。
               </p>
-              <div className="dialog-actions web-search-card__actions">
-                <div>
-                  <Button
-                    className="settings-action settings-action--primary"
-                    disabled={busyAction !== null}
-                    onClick={() => void saveFirecrawl()}
-                  >
-                    {busyAction === "update-firecrawl" ? (
-                      <LoaderCircle className="is-spinning" size={15} />
-                    ) : (
-                      <Save size={15} aria-hidden="true" />
-                    )}
-                    保存
-                  </Button>
-                  <Button
-                    className="settings-action settings-action--quiet"
-                    disabled={busyAction !== null || !settings.firecrawl.hasApiKey}
-                    title="会消耗一次 Firecrawl 解析额度"
-                    onClick={() => void testFirecrawl()}
-                  >
-                    {busyAction === "test-firecrawl" ? (
-                      <LoaderCircle className="is-spinning" size={15} />
-                    ) : (
-                      <SearchCheck size={15} aria-hidden="true" />
-                    )}
-                    测试解析
-                  </Button>
-                </div>
-              </div>
             </SettingsEditor>
           )}
           <ConfirmDialog
+            contentClassName="settings-confirm"
             open={clearing !== null}
             title={
               "清除 " +

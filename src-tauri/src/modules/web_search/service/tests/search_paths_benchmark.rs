@@ -96,7 +96,10 @@ async fn configured_search(base: &str) -> (tempfile::TempDir, WebSearchService) 
         .await
         .unwrap();
     service
-        .test_provider(TestWebSearchProviderRequest { provider })
+        .test_provider(TestWebSearchProviderRequest {
+            provider,
+            api_key: None,
+        })
         .await
         .unwrap();
     service
@@ -133,7 +136,7 @@ async fn configured_search(base: &str) -> (tempfile::TempDir, WebSearchService) 
             .await
             .unwrap();
         if !enabled {
-            service.test_firecrawl().await.unwrap();
+            service.test_firecrawl(None).await.unwrap();
         }
     }
     (directory, service)

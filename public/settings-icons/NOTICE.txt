@@ -8,6 +8,7 @@ theSVG brand assets (https://thesvg.org/api/registry.json)
   https://thesvg.org/icons/serpapi/default.svg         SerpApi trademark, identification only
 
 Provider website icons
+  https://duckduckgo.com/assets/icons/meta/DDG-iOS-icon_152x152.png
   https://weaviate.io/img/favicon.ico
   https://mineru.net/favicon-96x96.png
   https://ai.youdao.com/new/icon.png

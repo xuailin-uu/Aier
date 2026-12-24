@@ -142,16 +142,10 @@ impl WebSearchRepository {
                     )?;
                     let has_key = boolean_field(&row, "has_api_key")?;
                     let status = test_status(&row, "test_status")?;
-                    if (request.provider.requires_api_key() && !has_key)
-                        || status != WebSearchTestStatus::Success
-                    {
+                    if !request.provider.can_enable(has_key, status) {
                         return Err(AppErrorDto::new(
                             "web_search.provider_not_verified",
-                            if request.provider.requires_api_key() {
-                                "请先保存 API Key 并通过测试，再启用该供应商"
-                            } else {
-                                "请先通过测试，再启用 DuckDuckGo"
-                            },
+                            "请先保存 API Key 并通过测试，再启用该供应商",
                         ));
                     }
                 }
@@ -223,6 +217,7 @@ impl WebSearchRepository {
             "无法保存联网搜索测试状态",
         )?;
         let now = Utc::now().to_rfc3339();
+        let keep_enabled = succeeded || !provider.requires_api_key();
         let status = if succeeded { "success" } else { "failed" };
         sqlx::query(
             "UPDATE web_search_providers SET test_status = ?, last_tested_at = ?, \
@@ -230,7 +225,7 @@ impl WebSearchRepository {
         )
         .bind(status)
         .bind(&now)
-        .bind(succeeded)
+        .bind(keep_enabled)
         .bind(&now)
         .bind(provider.as_storage_key())
         .execute(&mut *transaction)
@@ -239,7 +234,7 @@ impl WebSearchRepository {
             "web_search.storage_write_failed",
             "无法保存联网搜索测试状态",
         )?;
-        if !succeeded {
+        if !keep_enabled {
             clear_default(&mut transaction, provider).await?;
         }
         touch_settings(&mut transaction, &now).await?;
@@ -268,13 +263,15 @@ impl WebSearchRepository {
             .fetch_one(&mut *transaction)
             .await
             .app_error("web_search.storage_read_failed", "无法检查默认搜索引擎")?;
-            if (provider.requires_api_key() && !boolean_field(&row, "has_api_key")?)
-                || !boolean_field(&row, "enabled")?
-                || test_status(&row, "test_status")? != WebSearchTestStatus::Success
+            if !boolean_field(&row, "enabled")?
+                || !provider.can_enable(
+                    boolean_field(&row, "has_api_key")?,
+                    test_status(&row, "test_status")?,
+                )
             {
                 return Err(AppErrorDto::new(
                     "web_search.default_provider_not_eligible",
-                    "默认搜索引擎必须已配置、测试成功并启用",
+                    "请先启用搜索引擎。需要 API Key 的供应商须先通过测试。",
                 )
                 .with_field("defaultProvider"));
             }
@@ -428,18 +425,18 @@ impl WebSearchRepository {
         .fetch_one(self.pool()?)
         .await
         .app_error("web_search.storage_read_failed", "无法读取联网搜索凭据")?;
-        if require_ready
-            && (!boolean_field(&row, "enabled")?
-                || test_status(&row, "test_status")? != WebSearchTestStatus::Success)
-        {
-            return Err(AppErrorDto::new(
-                "web_search.provider_not_ready",
-                "默认搜索引擎尚未启用或未通过测试",
-            ));
-        }
         let protected: Option<Vec<u8>> = row
             .try_get("protected_api_key")
             .app_error("web_search.invalid_stored_config", "联网搜索凭据无效")?;
+        if require_ready
+            && (!boolean_field(&row, "enabled")?
+                || !provider.can_enable(protected.is_some(), test_status(&row, "test_status")?))
+        {
+            return Err(AppErrorDto::new(
+                "web_search.provider_not_ready",
+                "请检查默认搜索引擎是否已启用。需要 API Key 的供应商须先通过测试。",
+            ));
+        }
         let credentials = WebSearchProviderCredentials {
             provider,
             api_key: protected

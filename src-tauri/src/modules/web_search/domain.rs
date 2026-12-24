@@ -25,6 +25,10 @@ impl WebSearchProviderKind {
         self != Self::DuckDuckGo
     }
 
+    pub fn can_enable(self, has_key: bool, status: WebSearchTestStatus) -> bool {
+        !self.requires_api_key() || (has_key && status == WebSearchTestStatus::Success)
+    }
+
     pub fn validate_api_key(self, supplied: bool) -> AppResult<()> {
         if supplied && !self.requires_api_key() {
             return Err(field_error(
@@ -105,9 +109,7 @@ pub struct WebSearchProviderConfig {
 
 impl WebSearchProviderConfig {
     pub fn is_eligible(&self) -> bool {
-        (!self.provider.requires_api_key() || self.has_api_key)
-            && self.enabled
-            && self.test_status == WebSearchTestStatus::Success
+        self.enabled && self.provider.can_enable(self.has_api_key, self.test_status)
     }
 }
 
@@ -161,10 +163,18 @@ pub struct UpdateWebSearchProviderRequest {
     pub api_key_change: WebSearchApiKeyChange,
 }
 
-#[derive(Debug, Clone, Deserialize, Type)]
+#[derive(Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TestWebSearchProviderRequest {
     pub provider: WebSearchProviderKind,
+    pub api_key: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TestFirecrawlRequest {
+    pub api_key: Option<String>,
+    pub scrape_timeout_ms: u32,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
@@ -284,18 +294,23 @@ pub fn validate_firecrawl_config(request: &UpdateFirecrawlConfigRequest) -> AppR
             "concurrency",
         ));
     }
-    if !(1_000..=60_000).contains(&request.scrape_timeout_ms) {
-        return Err(field_error(
-            "web_search.invalid_scrape_timeout",
-            "正文解析超时必须在 1000 到 60000 毫秒之间",
-            "scrapeTimeoutMs",
-        ));
-    }
+    validate_scrape_timeout(request.scrape_timeout_ms)?;
     if !(1..=20).contains(&request.max_sources_for_llm) {
         return Err(field_error(
             "web_search.invalid_max_sources",
             "大模型来源数必须在 1 到 20 之间",
             "maxSourcesForLlm",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_scrape_timeout(timeout_ms: u32) -> AppResult<()> {
+    if !(1_000..=60_000).contains(&timeout_ms) {
+        return Err(field_error(
+            "web_search.invalid_scrape_timeout",
+            "正文解析超时必须在 1000 到 60000 毫秒之间",
+            "scrapeTimeoutMs",
         ));
     }
     Ok(())
