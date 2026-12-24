@@ -1,3 +1,4 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import {
   useMemo,
   useState,
@@ -731,22 +732,19 @@ function PlannerSource({ source }: { source: Source }) {
               </button>
             </div>
             {!fold.groups && (
-              <div className="tabs" role="tablist" aria-label="分组集合待办状态">
-                {tabs.map((t, i) => (
-                  <button
-                    role="tab"
-                    aria-selected={current === i}
-                    key={t}
-                    onClick={() => {
-                      choose(i);
-                      root.current?.querySelector('.sideScroll')?.scrollTo(0, 0);
-                    }}
-                  >
-                    {t}
-                    <small>{rows.filter((o) => o.status === i).length}</small>
-                  </button>
-                ))}
-              </div>
+              <Tabs.Root value={String(current)} onValueChange={value => {
+                choose(Number(value));
+                root.current?.querySelector('.sideScroll')?.scrollTo(0, 0);
+              }}>
+                <Tabs.List className="tabs" aria-label="分组集合待办状态">
+                  {tabs.map((title, index) => (
+                    <Tabs.Trigger key={title} value={String(index)}>
+                      {title}
+                      <small>{rows.filter(item => item.status === index).length}</small>
+                    </Tabs.Trigger>
+                  ))}
+                </Tabs.List>
+              </Tabs.Root>
             )}
           </div>
           <div className="sideScroll">
