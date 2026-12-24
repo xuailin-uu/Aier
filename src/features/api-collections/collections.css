@@ -29,13 +29,17 @@
 .collection-sidebar .collection-tree-title[data-drop-target="after"]::after { bottom: 0; }
 .collection-sidebar .collection-tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .collection-sidebar .collection-tree-title .icon-button { width: var(--collection-row-height); height: var(--collection-row-height); min-height: 0; background: transparent; }
+.collection-sidebar .collection-tree-add { opacity: 0; }
+.collection-sidebar .ant-tree-treenode:hover .collection-tree-add,
+.collection-sidebar .collection-tree-add:is(:focus-visible, [data-state=open]) { opacity: 1; }
 .collection-sidebar .ant-tree-node-selected .icon-button:hover { background: transparent; }
 .api-capture .collection-sidebar .collection-tree-title .icon-button:is(:hover, :active) { background: transparent; }
 .api-capture .collection-sidebar .collection-tree-title .icon-button:disabled { color: var(--sidebar-muted); }
 .collection-sidebar .collection-tree-chevron { transition: transform var(--duration-fast); }
 .collection-sidebar .collection-tree-chevron[data-expanded=true] { transform: rotate(90deg); }
+.collection-method { flex-shrink: 0; font-family: var(--font-mono); font-size: var(--text-xs); }
 .collection-sidebar .collection-method { min-width: calc(var(--space-4) * 2); font-family: var(--font-mono); font-size: var(--text-xs); }
-.collection-method[data-method] { color: color-mix(in oklab, var(--method-color) 65%, var(--foreground)); font-weight: var(--weight-semibold); }
+.collection-method[data-method] { color: color-mix(in oklab, var(--method-color, var(--muted-foreground)) 65%, var(--foreground)); font-weight: var(--weight-semibold); }
 .collection-method[data-method=GET] { --method-color: var(--collection-method-get); }
 .collection-method[data-method=POST] { --method-color: var(--collection-method-post); }
 .collection-method[data-method=PUT] { --method-color: var(--collection-method-put); }
@@ -51,6 +55,7 @@
 :is(.api-collections, .collection-sidebar) .collection-empty { padding: var(--space-4); color: var(--muted-foreground); font-size: var(--text-sm); }
 .api-collections .collection-tabs { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .api-collections .collection-tab-list { flex: 0 0 auto; justify-content: flex-start; }
+.api-collections .collection-tab-list .collection-method { flex: 0 0 auto; }
 .api-collections .collection-tab-list[hidden] { display: none; }
 .api-collections .terminal-tab__select { gap: var(--space-1); padding-left: var(--space-2); }
 .api-collections .terminal-tab__select > svg { flex-shrink: 0; }
@@ -127,7 +132,7 @@
 .api-collections .collection-response-summary strong { color: var(--foreground); font-size: var(--text-sm); }
 .api-collections .collection-response-tabs { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .api-collections .collection-response-tabs > .collection-config-tabbar { padding-inline: var(--space-3); flex-shrink: 0; }
-.api-collections .collection-config-tabbar [role=tablist] { min-width: 0; }
+.api-collections .collection-config-tabbar > .tab-strip { flex: 1; }
 .api-collections .collection-copy { flex-shrink: 0; min-width: var(--control-height-sm); width: var(--control-height-sm); height: var(--control-height-sm); padding: 0; }
 .api-collections .collection-copy .copy-button__label { position: absolute; width: 1px; min-width: 0; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .api-collections .collection-response-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); min-height: var(--control-height-sm); flex-shrink: 0; font-size: var(--text-xs); color: var(--muted-foreground); }
@@ -266,3 +271,7 @@
 
 .collection-cleanup-retry:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .collection-cleanup-retry:disabled:is(:hover,:active), .collection-cleanup-retry:disabled { background: transparent; color: var(--muted-foreground); opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+
+.api-collections.collection-history-detail { flex-direction: column; overflow: hidden; }
+.collection-history-dialog > .collection-history-detail { height: var(--collection-body-editor-height); }
+.collection-history-detail .collection-history-request-body > .text-code-editor { height: var(--collection-script-editor-height); }

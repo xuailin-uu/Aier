@@ -1,3 +1,4 @@
+import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useCollectionEnvironments } from "./environment-api";
 import { CollectionEnvironmentScope, CollectionEnvironmentSelector } from "./CollectionEnvironmentSelector";
@@ -6,9 +7,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
-import { Folder, FolderOpen, FolderTree, Globe, Radio, RotateCcw, Save, Send, Square, X } from "lucide-react";
+import { Folder, FolderOpen, FolderTree, Radio, RotateCcw, Save, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
-import { ConfirmDialog, PathBreadcrumb, PathBreadcrumbs, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
+import { ConfirmDialog, PathBreadcrumb, PathBreadcrumbs, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
 import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
 import { commands, type CaptureStatus, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind, type MutateCollectionNavigationRequest } from "../../lib/ipc/bindings";
 import { CollectionSidebar } from "./CollectionSidebar";
@@ -18,6 +19,7 @@ import { collectionData, collectionDraftsFit, collectionError, collectionKeys, c
 import { useCollectionHttp } from "./useCollectionHttp";
 import { CollectionUrlInput } from "./CollectionUrlInput";
 import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
+import { CollectionHttpLayout } from "./CollectionHttpLayout";
 import { CollectionHttpResponse } from "./CollectionHttpResponse";
 import { CollectionWebsocketEditor,collectionWsLabels } from "./CollectionWebsocketEditor";
 import { collectionHttpActive, collectionHttpLabels, collectionSize } from "./http-api";
@@ -60,12 +62,9 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const pendingOpen = useRef(new Set<string>());
-  const tabList = useRef<HTMLDivElement>(null);
+  const { strip, visible, hidden } = useTabOverflow(tabs, selected, item => item.saved.node.id);
   const currentTabs = useRef(tabs);
   currentTabs.current = tabs;
-  useEffect(() => {
-    if (active) tabList.current?.querySelector<HTMLElement>(`[data-node-id="${selected}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [active, selected]);
   useEffect(() => () => { const ids = currentTabs.current.map(tab => tab.saved.node.id); if (ids.length) void commands.releaseApiCollectionSecrets(ids).catch(() => undefined); }, []);
   useProtectWorkspace("/api", () => secretDirtyRef.current || currentTabs.current.some(isCollectionDirty) || httpRef.current.activeCount > 0 || pendingRequestRef.current || pendingDeletionRef.current ? {
     description: "接口集合有未保存内容、活动请求或待完成的清理", preserveOnNavigate: true,
@@ -213,10 +212,15 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
   return <CollectionEnvironmentScope catalog={environments.data} selected={tab?.draft.configuration.environmentId ?? null}><div className="api-collections" hidden={!active} onKeyDown={event => { if (active && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }}>
     {sidebarSlot && createPortal(<CollectionSidebar active={active} search={search} busy={navigationBusy} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setNewChild({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={selected} onValueChange={setSelected}>
-      <Tabs.List ref={tabList} className="terminal-tabs terminal-tabs__list collection-tab-list" hidden={!tabs.length} aria-label="集合工作标签页">{tabs.map(item => <div className={selected === item.saved.node.id ? "terminal-tab is-active" : "terminal-tab"} data-node-id={item.saved.node.id} key={item.saved.node.id}>
-        <Tabs.Trigger className="terminal-tab__select" value={item.saved.node.id} aria-label={`${item.draft.node.kind === "http" ? item.draft.method : collectionNodeLabel(item.draft.node)} ${item.draft.node.name}${isCollectionDirty(item) ? "，未保存" : ""}`}>{item.draft.node.kind === "http" ? <Globe size={14} /> : item.draft.node.kind === "websocket" ? <Radio size={14} /> : item.saved.node.id === selected ? <FolderOpen className="collection-folder" size={14} /> : <Folder className="collection-folder" size={14} />}<span title={item.draft.node.name}>{item.draft.node.name}</span>{isCollectionDirty(item) && <span aria-label="未保存">•</span>}</Tabs.Trigger>
+      <div ref={strip} className="terminal-tabs collection-tab-list tab-strip" hidden={!tabs.length}>
+      <Tabs.List className="terminal-tabs__list" aria-label="集合工作标签页">{visible.map(item => <div className={selected === item.saved.node.id ? "terminal-tab is-active" : "terminal-tab"} data-node-id={item.saved.node.id} key={item.saved.node.id}>
+        <Tabs.Trigger className="terminal-tab__select" value={item.saved.node.id} aria-label={`${item.draft.node.kind === "http" ? item.draft.method : collectionNodeLabel(item.draft.node)} ${item.draft.node.name}${isCollectionDirty(item) ? "，未保存" : ""}`}>{item.draft.node.kind === "http" ? <span className="collection-method" data-method={item.draft.method}>{item.draft.method}</span> : item.draft.node.kind === "websocket" ? <span className="collection-method" data-method="WS">WS</span> : item.saved.node.id === selected ? <FolderOpen className="collection-folder" size={14} /> : <Folder className="collection-folder" size={14} />}<span title={item.draft.node.name}>{item.draft.node.name}</span>{isCollectionDirty(item) && <span aria-label="未保存">•</span>}</Tabs.Trigger>
         <button type="button" className="terminal-tab__close" aria-label={`关闭 ${item.draft.node.name}`} disabled={releaseInFlight.current.has(item.saved.node.id)} onClick={() => isCollectionDirty(item) ? setClosing(item.saved.node.id) : void closeTab(item.saved.node.id)}><X size={13} /></button>
       </div>)}</Tabs.List>
+      <MoreTabs tabs={hidden} getKey={item => item.saved.node.id} label="更多集合工作标签"
+        render={item => <span>{item.draft.node.kind === "http" ? item.draft.method + " " : item.draft.node.kind === "websocket" ? "WS " : ""}{item.draft.node.name}{isCollectionDirty(item) && " •"}</span>}
+        onSelect={item => setSelected(item.saved.node.id)} />
+      </div>
       {tab ? <Tabs.Content className="collection-tab-content" data-kind={tab.draft.node.kind} value={selected} key={selected}>
         <div className="collection-breadcrumb">
           <PathBreadcrumbs aria-label="接口层级">
@@ -226,18 +230,19 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
             <PathBreadcrumb separator={tab.draft.ancestors.length > 0}><span aria-current="page">{tab.draft.node.name}</span></PathBreadcrumb>
           </PathBreadcrumbs>
           <CollectionEnvironmentSelector catalog={environments.data} selected={tab.draft.configuration.environmentId ?? null} disabled={busy || !!releasing || running || preparing || !!socket && ["connecting", "connected", "closing"].includes(socket.state)} onChange={environmentId => update(value => ({ ...value, configuration: { ...value.configuration, environmentId } }))} /><CollectionHistoryDialog key={tab.draft.node.collectionId} collectionId={tab.draft.node.collectionId} /><button type="button" className="icon-button" aria-label="保存接口配置" title="保存 (Ctrl+S)" disabled={busy || !!releasing || preparing || !isCollectionDirty(tab)} onClick={() => void save()}><Save size={16} /></button></div>
-        {tab.draft.node.kind === "http" ? <>
-          <form className="collection-request-address collection-http-address" onSubmit={event => { event.preventDefault(); void requestAction(); }}>
+        {tab.draft.node.kind === "http" ? <CollectionHttpLayout
+          onSubmit={event => { event.preventDefault(); void requestAction(); }}
+          address={<>
             <Select value={tab.draft.method} onValueChange={method => { if (methods.includes(method as CollectionHttpMethod)) update(value => ({ ...value, method: method as CollectionHttpMethod })); }}><SelectTrigger aria-label="请求方法"><SelectValue /></SelectTrigger><SelectContent>{methods.map(method => <SelectItem value={method} key={method}><span className="collection-method" data-method={method}>{method}</span></SelectItem>)}</SelectContent></Select>
             <CollectionUrlInput key={selected} collectionId={tab.draft.node.collectionId} value={tab.draft.url} enabled={tab.draft.http?.settings.urlSuggestions ?? false} onChange={url => update(value => ({ ...value, url }))} />
             <button type="button" className="icon-button collection-follow" aria-label="跟随调试" aria-pressed={follow} title={followReason || (follow ? "已开启跟随调试，自动使用 HTTP/1.1" : "开启跟随调试")} disabled={!follow && !!followReason || preparing} onClick={() => update(value => value.http ? { ...value, http: { ...value.http, settings: { ...value.http.settings, followDebug: !follow } } } : value)}><Radio size={16} /></button>
             {http.problem ? <button type="button" className="button button--primary" onClick={http.reconnect}>重新连接</button> : <button type="submit" className="button button--primary" disabled={busy || !!releasing || !!pendingRequest || !http.owner || execution?.state === "cancelling" || !running && follow && !!followReason} title={!running && follow ? followReason : undefined} aria-label={running ? "取消请求" : "发送请求"}>{running ? <Square size={15} /> : <Send size={15} />}{running ? "取消" : "发送"}</button>}
-          </form>
-          <ResizablePanelGroup className="collection-http-panels" orientation="horizontal"><ResizablePanel defaultSize="60%" minSize="40%"><div className="collection-http-request">{configurationPanel}</div></ResizablePanel><ResizableHandle aria-label="调整请求与响应宽度" /><ResizablePanel defaultSize="40%" minSize="25%">{active && http.owner && <CollectionHttpResponse key={selected} owner={http.owner} execution={execution} />}</ResizablePanel></ResizablePanelGroup>
-        </> : tab.draft.node.kind==="websocket" ? <CollectionWebsocketEditor definition={tab.draft} owner={http.owner} session={socket} section={tab.section??"message"} onSection={section=>setTabs(value=>value.map(item=>item.saved.node.id===selected?{...item,section}:item))} onChange={draft=>update(()=>draft)} canChange={draft=>collectionDraftsFit(currentTabs.current.map(item=>item.saved.node.id===selected?{...item,draft}:item))} onSave={()=>void save()} onConnect={()=>http.startSocket(tab)} onDisconnect={()=>socket?http.stopSocket(socket.sessionId):Promise.resolve()} followReason={followReason} problem={http.problem} onReconnect={http.reconnect} releasing={!!releasing||busy} onSecret={(purpose,title,onStored,row)=>setSecretEntry({nodeId:selected,purpose,title,onStored,row})} /> : <>
+          </>}
+          request={configurationPanel}
+          response={active && http.owner && <CollectionHttpResponse key={selected} owner={http.owner} execution={execution} />}
+        /> : tab.draft.node.kind==="websocket" ? <CollectionWebsocketEditor definition={tab.draft} owner={http.owner} session={socket} section={tab.section??"message"} onSection={section=>setTabs(value=>value.map(item=>item.saved.node.id===selected?{...item,section}:item))} onChange={draft=>update(()=>draft)} canChange={draft=>collectionDraftsFit(currentTabs.current.map(item=>item.saved.node.id===selected?{...item,draft}:item))} onSave={()=>void save()} onConnect={()=>http.startSocket(tab)} onDisconnect={()=>socket?http.stopSocket(socket.sessionId):Promise.resolve()} followReason={followReason} problem={http.problem} onReconnect={http.reconnect} releasing={!!releasing||busy} onSecret={(purpose,title,onStored,row)=>setSecretEntry({nodeId:selected,purpose,title,onStored,row})} /> : <>
           <form className="collection-definition-form" onSubmit={event => { event.preventDefault(); void save(); }}>
             <label className="field-label">名称<CollectionVariableInput aria-label="名称" value={tab.draft.node.name} maxLength={128} onValueChange={name => update(value => ({ ...value, node: { ...value.node, name } }))} /></label>
-            <button type="submit" className="button button--primary" disabled={busy || !isCollectionDirty(tab)}><Save size={15} />{busy ? "保存中…" : "保存"}</button>
           </form>
           {configurationPanel}
         </>}

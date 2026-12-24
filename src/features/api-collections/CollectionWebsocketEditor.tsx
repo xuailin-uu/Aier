@@ -1,9 +1,10 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import type { OpenCollectionSecret } from "./CollectionSecretDialog";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Dialog, Tabs, ToggleGroup } from "radix-ui";
+import { Dialog, ToggleGroup } from "radix-ui";
 import { FileInput, Info, Radio, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { CopyButton, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";

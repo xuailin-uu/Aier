@@ -82,6 +82,7 @@
 .capture-inspector__notice { padding: var(--space-1) var(--space-3); font-size: var(--text-xs); color: var(--muted-foreground); border-bottom: 1px solid var(--border-subtle); }
 .capture-inspector__section { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); }
 .capture-inspector__tabbar { display: flex; align-items: center; gap: var(--space-2); padding: 0 var(--space-3); min-height: var(--control-height); border-bottom: 1px solid var(--border-subtle); }
+.capture-inspector__tabbar > .tab-strip { flex: 1; }
 .capture-inspector__tabbar [role=tablist] { display: flex; flex: 1; min-width: 0; overflow-x: auto; gap: var(--space-3); scrollbar-width: thin; }
 .capture-inspector__tabbar [role=tab] { height: var(--control-height); border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted-foreground); padding: 0 var(--space-1); font-size: var(--text-sm); white-space: nowrap; cursor: pointer; }
 .capture-inspector__tabbar [role=tab]:hover { background: var(--split-pane-item-hover); color: var(--foreground); }

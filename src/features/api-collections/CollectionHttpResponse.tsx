@@ -1,7 +1,8 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Search, X } from "lucide-react";
-import { Tabs, ToggleGroup } from "radix-ui";
+import { ToggleGroup } from "radix-ui";
 import { CopyButton } from "../../components/ui";
 import type { TextCodeEditorHandle } from "../../components/editors";
 import { commands, type CollectionHttpExecution, type CollectionHttpResponse as HttpResponse } from "../../lib/ipc/bindings";
@@ -13,16 +14,24 @@ import { formatResponseJson, responseBody, responseStatusGroup } from "./http-re
 const TextCodeEditor = lazy(() => import("../../components/editors/TextCodeEditor").then(module => ({ default: module.TextCodeEditor })));
 const ResponseJsonTree = lazy(() => import("./ResponseJsonTree"));
 const noop = () => undefined;
+type ResponseView = Omit<HttpResponse, "execution" | "redacted"> & {
+  execution: Pick<CollectionHttpExecution, "executionId" | "state" | "status" | "protocol" | "startedAt" | "durationMs" | "receivedBytes" | "truncated">;
+};
 
 export function CollectionHttpResponse({ owner, execution }: { owner: string; execution: CollectionHttpExecution | undefined }) {
-  const [selectedTab, setTab] = useState("body");
-  const [mode, setMode] = useState("text");
   const response = useQuery({
     queryKey: ["collection-http", "response", owner, execution?.executionId],
     queryFn: () => collectionData(commands.getApiCollectionResponse(owner, execution!.executionId)),
     enabled: !!execution?.responseAvailable, retry: false, gcTime: 0,
   });
-  const value = response.data;
+  const empty = response.error ? collectionError(response.error) : execution?.error?.message
+    ?? (execution?.responseAvailable ? "正在加载响应…" : execution ? collectionHttpLabels[execution.state] : "发送请求后在此查看响应");
+  return <CollectionHttpResponseView value={response.data} empty={empty} />;
+}
+
+export function CollectionHttpResponseView({ value, empty }: { value?: ResponseView | undefined; empty?: string }) {
+  const [selectedTab, setTab] = useState("body");
+  const [mode, setMode] = useState("text");
   const tab = selectedTab === "script" && !value?.scriptOutput ? "body" : selectedTab;
   return <section className="collection-http-response" aria-label="HTTP 响应">
     {value ? <Tabs.Root className="collection-response-tabs" value={tab} onValueChange={setTab}>
@@ -41,14 +50,13 @@ export function CollectionHttpResponse({ owner, execution }: { owner: string; ex
       </div>
       <ResponseContent key={value.execution.executionId + tab} value={value} tab={tab} mode={mode} setMode={setMode} />
     </Tabs.Root> : <div className="collection-empty collection-response-empty" role="status">
-      {response.error ? collectionError(response.error) : execution?.error?.message
-        ?? (execution?.responseAvailable ? "正在加载响应…" : execution ? collectionHttpLabels[execution.state] : "发送请求后在此查看响应")}
+      {empty}
     </div>}
   </section>;
 }
 
 function ResponseContent({ value, tab, mode, setMode }: {
-  value: HttpResponse; tab: string; mode: string; setMode: (mode: string) => void;
+  value: ResponseView; tab: string; mode: string; setMode: (mode: string) => void;
 }) {
   const [searching, setSearching] = useState(false);
   const [search, setSearch] = useState("");
@@ -65,7 +73,7 @@ function ResponseContent({ value, tab, mode, setMode }: {
     if (tab === "body") return view === "json" ? formatResponseJson(body) : body;
     const lines = headers.map(header => header.name + ": " + header.value).join("\r\n");
     if (tab === "headers") return lines;
-    return `${execution.protocol ?? "未发送 HTTP 请求"} ${execution.status ?? ""}\r\n${lines}\r\n\r\n${body}`;
+    return `${execution.protocol ?? (execution.status == null ? collectionHttpLabels[execution.state] : "HTTP")} ${execution.status ?? ""}\r\n${lines}\r\n\r\n${body}`;
   }, [tab, view, body, execution, headers, value.scriptOutput]);
   const notice = [
     (tab === "body" || tab === "raw") && execution.truncated && "正文预览已截断",
@@ -86,7 +94,7 @@ function ResponseContent({ value, tab, mode, setMode }: {
         <ToggleGroup.Item value="tree" disabled={!info?.tree}>Tree</ToggleGroup.Item>
       </ToggleGroup.Root>}
       <span className="capture-inspector__hint">
-        {tab === "raw" && <>{execution.durationMs} ms · {collectionSize(execution.receivedBytes)}</>}
+        {tab === "raw" && <><time dateTime={execution.startedAt}>{new Date(execution.startedAt).toLocaleString()}</time> · {execution.durationMs} ms · {collectionSize(execution.receivedBytes)}</>}
       </span>
       {searching && !codeSearch && <input ref={input} autoFocus className="capture-panel-search" type="search"
         aria-label="搜索响应内容" placeholder="搜索当前内容…" value={search} onChange={event => setSearch(event.target.value)}

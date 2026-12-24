@@ -1,5 +1,6 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { lazy, Suspense, useState } from "react";
-import { Tabs } from "radix-ui";
+
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { Clock, ShieldCheck, ShieldOff, RefreshCw } from "lucide-react";
