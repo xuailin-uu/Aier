@@ -52,6 +52,35 @@ fn automatic_sync_does_not_start_after_shutdown() {
 }
 
 #[tokio::test]
+async fn sync_can_read_existing_collection_that_rejects_duplicate_creation() {
+    let server = Server::start().await;
+    let mut dav = server.dav();
+    let directory = dav.base.clone();
+    for _ in 0..2 {
+        read_sync_collection(
+            &mut dav,
+            directory.clone(),
+            "read test directory",
+            "create test directory",
+        )
+        .await
+        .expect("read collection");
+    }
+    server.close().await;
+}
+
+#[test]
+fn sync_distinguishes_credentials_and_directory_permission() {
+    let unauthorized =
+        expected(StatusCode::UNAUTHORIZED, &[207], "read fixture directory").expect_err("401");
+    let forbidden =
+        expected(StatusCode::FORBIDDEN, &[207], "read fixture directory").expect_err("403");
+    assert_eq!(unauthorized.code, "cloud_document.sync_auth");
+    assert_eq!(forbidden.code, "cloud_document.sync_permission");
+    assert!(forbidden.message.contains("read fixture directory"));
+}
+
+#[tokio::test]
 async fn cloud_sync_settings_encrypt_secret_and_retain_it_when_password_is_blank() {
     let dir = tempfile::tempdir().expect("fixture");
     let service = service(dir.path());
@@ -245,10 +274,13 @@ impl Server {
                     }
                     "MKCOL" => {
                         let folder = format!("{}/", path.trim_end_matches('/'));
-                        if files.contains_key(folder.trim_end_matches('/')) {
+                        if folders.contains(&folder) {
+                            (403, Vec::new())
+                        } else if files.contains_key(folder.trim_end_matches('/')) {
                             (405, Vec::new())
                         } else {
-                            (if folders.insert(folder) { 201 } else { 405 }, Vec::new())
+                            folders.insert(folder);
+                            (201, Vec::new())
                         }
                     }
                     "PROPFIND" if files.contains_key(path) => {

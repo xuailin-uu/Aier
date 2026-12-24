@@ -198,7 +198,8 @@ async fn create_folder(service: &CloudDocumentService, dav: &mut Dav, url: Url) 
     if status == StatusCode::CREATED {
         return Ok(());
     }
-    expected(status, &[405], "无法创建原名文件夹")?;
+    expected(status, &[403, 405], "无法创建原名文件夹")?;
+    let create_status = status;
     let (status, bytes) = dav
         .request(
             Method::from_bytes(b"PROPFIND")
@@ -209,6 +210,9 @@ async fn create_folder(service: &CloudDocumentService, dav: &mut Dav, url: Url) 
             128 * 1024,
         )
         .await?;
+    if status == StatusCode::NOT_FOUND && create_status == StatusCode::FORBIDDEN {
+        expected(create_status, &[201], "无法创建原名文件夹")?;
+    }
     expected(status, &[207], "同名文件不是可用目录，未覆盖远端文件")?;
     service
         .run(None, move |_| {

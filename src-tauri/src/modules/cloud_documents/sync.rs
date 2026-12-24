@@ -224,19 +224,23 @@ impl CloudDocumentService {
             let (settings, password) = service.sync_credentials(Some(request)).await?;
             let mut dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
                 .paced(service.clone());
-            let base = Url::parse("https://dav.jianguoyun.com/dav/")
-                .map_err(|_| cloud_error("invalid_sync_config", "服务器地址无效"))?;
             let (status, _) = dav
                 .request(
                     Method::from_bytes(b"PROPFIND")
                         .map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
-                    base,
+                    dav.base.clone(),
                     None,
                     Some("0"),
                     64 * 1024,
                 )
                 .await?;
-            expected(status, &[207], "无法连接坚果云，请检查账号和应用密码")
+            if status == StatusCode::NOT_FOUND {
+                return Err(cloud_error(
+                    "sync_directory_missing",
+                    "坚果云中找不到配置的同步目录，请核对目录名，或在坚果云创建该目录后再测试",
+                ));
+            }
+            expected(status, &[207], "无法检查配置的同步目录")
         })
         .await
     }
@@ -268,16 +272,25 @@ fn expected(status: StatusCode, codes: &[u16], message: &str) -> AppResult<()> {
     if codes.contains(&status.as_u16()) {
         return Ok(());
     }
-    let (code, text) = match status.as_u16() {
-        401 | 403 => (
+    let (code, text): (&str, String) = match status.as_u16() {
+        401 => (
             "sync_auth",
-            "坚果云认证或目录权限不足，请检查账号、应用密码和同步目录",
+            "坚果云认证失败，请检查账号和第三方应用密码".into(),
         ),
-        429 => ("sync_rate_limit", "坚果云请求频率已达上限，请稍后再同步"),
-        507 => ("sync_quota", "坚果云空间或流量不足，本地内容已保留"),
-        _ => ("sync_protocol", message),
+        403 => (
+            "sync_permission",
+            format!("{message}，坚果云拒绝了该操作（HTTP 403），请检查同步目录权限"),
+        ),
+        429 => (
+            "sync_rate_limit",
+            "坚果云请求频率已达上限，请稍后再同步".into(),
+        ),
+        507 => ("sync_quota", "坚果云空间或流量不足，本地内容已保留".into()),
+        _ => ("sync_protocol", message.into()),
     };
-    Err(cloud_error(code, text))
+    let error = cloud_error(code, &text);
+    tracing::warn!(target: "cloud_documents::sync", %status, stage = message, request_id = %error.request_id, "WebDAV operation rejected");
+    Err(error)
 }
 
 struct Dav {
@@ -750,6 +763,44 @@ pub type SyncProgressSink =
 async fn exchange(service: &CloudDocumentService, dav: Dav) -> AppResult<CloudSyncReport> {
     exchange_with_progress(service, dav, None).await
 }
+async fn read_sync_collection(
+    dav: &mut Dav,
+    directory: Url,
+    read_error: &str,
+    create_error: &str,
+) -> AppResult<Vec<u8>> {
+    let propfind =
+        Method::from_bytes(b"PROPFIND").map_err(|_| cloud_error("sync_protocol", "协议无效"))?;
+    let (mut status, mut bytes) = dav
+        .request(
+            propfind.clone(),
+            directory.clone(),
+            None,
+            Some("1"),
+            2 * 1024 * 1024,
+        )
+        .await?;
+    if status == StatusCode::NOT_FOUND {
+        let (created, _) = dav
+            .request(
+                Method::from_bytes(b"MKCOL")
+                    .map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
+                directory.clone(),
+                None,
+                None,
+                64 * 1024,
+            )
+            .await?;
+        // Another device may have created the collection between PROPFIND and MKCOL.
+        expected(created, &[201, 405], create_error)?;
+        (status, bytes) = dav
+            .request(propfind, directory, None, Some("1"), 2 * 1024 * 1024)
+            .await?;
+    }
+    expected(status, &[207], read_error)?;
+    Ok(bytes)
+}
+
 async fn exchange_with_progress(
     service: &CloudDocumentService,
     mut dav: Dav,
@@ -757,60 +808,18 @@ async fn exchange_with_progress(
 ) -> AppResult<CloudSyncReport> {
     dav.progress = progress;
     dav.emit(0, "检查同步目录")?;
-    let propfind =
-        Method::from_bytes(b"PROPFIND").map_err(|_| cloud_error("sync_protocol", "协议无效"))?;
-    let (status, mut bytes) = dav
-        .request(
-            propfind.clone(),
-            dav.base.clone(),
-            None,
-            Some("1"),
-            2 * 1024 * 1024,
-        )
-        .await?;
-    if status == StatusCode::NOT_FOUND {
-        let (status, _) = dav
-            .request(
-                Method::from_bytes(b"MKCOL")
-                    .map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
-                dav.base.clone(),
-                None,
-                None,
-                64 * 1024,
-            )
-            .await?;
-        expected(status, &[201, 405], "无法创建同步目录")?;
-        let (status, data) = dav
-            .request(propfind, dav.base.clone(), None, Some("1"), 2 * 1024 * 1024)
-            .await?;
-        expected(status, &[207], "无法读取同步目录")?;
-        bytes = data;
-    } else {
-        expected(status, &[207], "无法读取同步目录")?;
-    }
+    let root = dav.base.clone();
+    let bytes =
+        read_sync_collection(&mut dav, root, "无法读取同步目录", "无法创建同步目录").await?;
     let legacy = service.run(None, move |_| listing(&bytes)).await?;
     let metadata = dav.path_url(&[METADATA_FOLDER.into()], true)?;
-    let (status, _) = dav
-        .request(
-            Method::from_bytes(b"MKCOL").map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
-            metadata.clone(),
-            None,
-            None,
-            64 * 1024,
-        )
-        .await?;
-    expected(status, &[201, 405], "无法创建同步元数据目录")?;
-    let (status, bytes) = dav
-        .request(
-            Method::from_bytes(b"PROPFIND")
-                .map_err(|_| cloud_error("sync_protocol", "协议无效"))?,
-            metadata,
-            None,
-            Some("1"),
-            2 * 1024 * 1024,
-        )
-        .await?;
-    expected(status, &[207], "无法读取同步元数据目录")?;
+    let bytes = read_sync_collection(
+        &mut dav,
+        metadata,
+        "无法读取同步元数据目录",
+        "无法创建同步元数据目录",
+    )
+    .await?;
     projection::recover_stages(service, &mut dav, bytes.clone()).await?;
     let mut remote = service.run(None, move |_| listing(&bytes)).await?;
     let internal_names = remote

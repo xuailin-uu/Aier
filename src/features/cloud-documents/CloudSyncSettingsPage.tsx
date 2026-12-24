@@ -44,6 +44,7 @@ export function CloudSyncSettingsPage() {
   const [draft, setDraft] = useState(defaults);
   const [passwordChanged, setPasswordChanged] = useState(false);
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const owner = useRef(true);
   const running = useRef(false);
@@ -182,14 +183,47 @@ export function CloudSyncSettingsPage() {
                 reset(query.data);
                 setEditing(false);
               }}
+              footer={
+                <div className="cloud-sync-settings__actions dialog-actions">
+                  <Button
+                    className="settings-action settings-action--quiet"
+                    disabled={!!busy}
+                    nativeType="button"
+                    onClick={() => void perform("test")}
+                  >
+                    {busy === "test" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <CheckCheck size={15} />
+                    )}
+                    测试连接
+                  </Button>
+                  <Button
+                    className="settings-action settings-action--primary"
+                    nativeType="button"
+                    disabled={!!busy}
+                    onClick={() => form.current?.requestSubmit()}
+                    type="primary"
+                  >
+                    {busy === "save" ? (
+                      <LoaderCircle className="is-spinning" size={15} />
+                    ) : (
+                      <Save size={15} />
+                    )}
+                    保存
+                  </Button>
+                </div>
+              }
             >
               <form
+                ref={form}
                 onSubmit={(event) => {
                   event.preventDefault();
                   void perform("save");
                 }}
               >
                 <fieldset disabled={busy !== null}>
+                  <button type="submit" hidden>保存</button>
                   <label>
                     服务器地址
                     <input
@@ -237,32 +271,6 @@ export function CloudSyncSettingsPage() {
                     多台设备填写同一个同步目录。应用密码经 Windows
                     加密保存；连接测试使用当前填写的配置，不会自动保存。
                   </p>
-                  <div className="cloud-sync-settings__actions dialog-actions">
-                    <Button
-                      className="settings-action settings-action--quiet"
-                      nativeType="button"
-                      onClick={() => void perform("test")}
-                    >
-                      {busy === "test" ? (
-                        <LoaderCircle className="is-spinning" size={15} />
-                      ) : (
-                        <CheckCheck size={15} />
-                      )}
-                      测试连接
-                    </Button>
-                    <Button
-                      className="settings-action settings-action--primary"
-                      nativeType="submit"
-                      type="primary"
-                    >
-                      {busy === "save" ? (
-                        <LoaderCircle className="is-spinning" size={15} />
-                      ) : (
-                        <Save size={15} />
-                      )}
-                      保存
-                    </Button>
-                  </div>
                 </fieldset>
               </form>
             </SettingsEditor>
