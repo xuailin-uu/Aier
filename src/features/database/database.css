@@ -41,7 +41,7 @@
 .database-page__connection-info { margin-bottom: var(--space-3); }
 .database-page__connection-info [data-state="open"] > .database-page__details { max-height: 130px; overflow: auto; }
 .database-query-workspace, .database-query-tabs, .database-query-tabs__panel, .database-results, .database-results__tabs, .database-results__panel { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
-.database-page .database-query-tabs__header { box-sizing: border-box; flex: 0 0 var(--database-header-height); height: var(--database-header-height); min-height: var(--database-header-height); gap: var(--space-2); margin: 0; padding: var(--space-1) var(--space-2); }
+.database-page .database-query-tabs__header { box-sizing: border-box; flex: 0 0 var(--database-header-height); height: var(--database-header-height); min-height: var(--database-header-height); gap: var(--tab-strip-gap); margin: 0; padding: var(--space-1) var(--space-2); }
 .database-results__list { display: flex; overflow: auto; align-items: center; gap: var(--space-1); min-width: 0; }
 .database-query-tabs__list { flex: 1; }
 .database-results__list > [role="tab"] { padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--muted-foreground); background: transparent; white-space: nowrap; }
@@ -358,7 +358,7 @@
 .database-object-menu, .database-select-menu, .database-transaction-menu { --accent: var(--muted); --accent-foreground: var(--foreground); }
 
 .database-table-designer__heading { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); border-bottom: 1px solid var(--border); }
-.database-table-designer__heading > .database-table-designer__navigation { border-bottom: 0; }
+.database-table-designer__heading > .tab-strip > .database-table-designer__navigation { border-bottom: 0; }
 .database-table-designer__toolbar { display: flex; flex-shrink: 0; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-2); margin-left: auto; padding-bottom: var(--space-1); }
 .database-table-designer__field-options { flex: 0 1 auto; min-height: 0; max-height: 24%; overflow: auto; margin-top: var(--space-1); padding: var(--space-2); border-top: 1px solid var(--border); background: var(--card); }
 .database-table-designer__field-options > strong { display: block; margin-bottom: var(--space-1); font-size: var(--text-sm); }
@@ -436,7 +436,7 @@
 .database-connection-dialog > form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .database-connection-dialog > form > :is(.dialog-heading, .dialog-actions) { flex-shrink: 0; }
 .database-connection-dialog__tabs { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
-.database-connection-dialog__tabs > .database-table-designer__navigation { flex-shrink: 0; }
+.database-connection-dialog__tabs > .tab-strip { flex-shrink: 0; }
 .database-connection-dialog__tabs > [role="tabpanel"] { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-1); }
 .database-connection-dialog__ssh { display: grid; gap: var(--space-3); }
 .database-connection-dialog__ssh > .field-label { display: grid; grid-template-columns: 110px minmax(0, 1fr); align-items: center; gap: var(--space-3); }
@@ -471,7 +471,8 @@
 
 :is(.database-page, .database-connection-dialog, .database-operation-dialog, .database-table-design-dialog, .database-file-task-dialog, .database-value-dialog) [data-slot="select-trigger"] { box-sizing: border-box; height: 28px; min-height: 28px; padding-block: 0; }
 .database-results__header { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.database-results__header > .database-results__list { flex: 1; border-bottom: 0; }
+.database-results__header > .tab-strip { flex: 1; }
+.database-results__header .database-results__list { border-bottom: 0; }
 .database-results__summary { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--muted-foreground); }
 .database-results__messages { overflow: auto; }
 .database-results__messages pre { margin: 0; padding: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted-foreground); font: inherit; }
@@ -696,10 +697,7 @@
 .database-page .database-query-editor__copy[data-copy-state="done"] { color: var(--success); }
 .database-page .database-query-editor__copy[data-copy-state="error"] { color: var(--destructive); }
 .database-page .database-query-tabs__list { overflow: hidden; }
-.database-page .database-query-tabs__item { min-width: var(--database-tab-min-width); max-width: var(--database-tab-max-width); flex: 1 1 var(--database-tab-max-width); }
-.database-page .database-query-tabs__more { flex: 0 0 var(--database-tabs-more-width); width: var(--database-tabs-more-width); height: var(--database-control-height); gap: var(--space-1); font-size: var(--text-sm); }
-.database-query-tabs__overflow-menu { max-width: min(28rem, calc(100vw - var(--space-8))); }
-.database-query-tabs__overflow-menu [role="menuitem"] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.database-page .database-query-tabs__item { min-width: min(100%, var(--database-tab-min-width)); max-width: var(--database-tab-max-width); flex: 1 1 var(--database-tab-max-width); }
 .database-connections-overview__toolbar { align-items: center; justify-content: space-between; }
 .database-connections-overview__filters { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--space-1); max-width: 100%; margin-left: auto; }
 .database-connections-overview__filters > .icon-button { width: var(--control-height); height: var(--control-height); }
@@ -721,3 +719,5 @@
 .database-page .database-tree > .ant-tree { padding-inline-start: var(--database-tree-indent); }
 .database-page .database-tree .ant-tree-list-holder-inner { width: calc(100% - var(--database-tree-scrollbar-width)); min-width: 0; }
 .database-page .database-tree .ant-tree-list-scrollbar { background: var(--ui-scrollbar-track); }
+
+.database-page .database-query-tabs__header.tab-strip { --tab-strip-min-width: var(--database-tab-min-width); }

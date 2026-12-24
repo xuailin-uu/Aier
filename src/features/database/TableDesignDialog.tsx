@@ -1,8 +1,9 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { CopyButton } from "../../components/ui";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Dialog, Tabs } from "radix-ui";
+import { Dialog } from "radix-ui";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
 import { SortableContext, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable";

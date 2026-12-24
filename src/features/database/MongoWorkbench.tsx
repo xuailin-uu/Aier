@@ -1,3 +1,4 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle, Filter, Download, Pencil, ChevronLeft, ChevronRight, Eye, FilePlus2, ListPlus, Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
@@ -343,10 +344,15 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
 
     {loadingCollections && <span className="database-loading-overlay" role="status" aria-label="正在读取集合"><LoaderCircle className="is-spinning" size={18} /></span>}
     {database && collection && <>
-      <div className="mongo-workbench__tabs" role="tablist" aria-label="MongoDB 视图">
-        <button type="button" role="tab" aria-selected={tab === "documents"} onClick={() => setTab("documents")}>文档</button>
-        {!readonly && <button type="button" role="tab" aria-selected={tab === "indexes"} onClick={() => { setTab("indexes"); void refreshIndexes(); }}>索引</button>}
-      </div>
+      <Tabs.Root value={tab} onValueChange={value => {
+        if (value === "documents") setTab("documents");
+        if (value === "indexes" && !readonly) { setTab("indexes"); void refreshIndexes(); }
+      }}>
+        <Tabs.List className="mongo-workbench__tabs" aria-label="MongoDB 视图">
+          <Tabs.Trigger value="documents">文档</Tabs.Trigger>
+          {!readonly && <Tabs.Trigger value="indexes">索引</Tabs.Trigger>}
+        </Tabs.List>
+      </Tabs.Root>
 
       {tab === "documents" || readonly ? <div className="mongo-workbench__documents">
         <div className="database-table-data__toolbar">

@@ -1,7 +1,8 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useDatabaseNotice } from "./use-database-notice";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Dialog, RadioGroup, Tabs } from "radix-ui";
+import { Dialog, RadioGroup } from "radix-ui";
 import { FilePlus2, FolderOpen, LoaderCircle, Zap, X } from "lucide-react";
 import { toast } from "sonner";
 

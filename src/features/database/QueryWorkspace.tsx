@@ -1,12 +1,13 @@
+import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
 import { useEditorPanes } from "../../components/editors/EditorPanes";
 import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import { Tabs } from "radix-ui";
-import { ChevronDown, FileCode2, LoaderCircle, Play, WandSparkles, Redo2, Search, Square, Table2, TerminalSquare, Undo2, X } from "lucide-react";
+import { FileCode2, LoaderCircle, Play, WandSparkles, Redo2, Search, Square, Table2, TerminalSquare, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup, ConfirmDialog, CopyButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup, ConfirmDialog, CopyButton, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui";
 import type { TextCodeEditorHandle, TextEditorMetrics } from "../../components/editors/TextCodeEditor";
 import { commands, type DatabaseConnectionView, type DatabaseQueryFrame, type DatabaseSessionView, type DatabaseTransactionStatus, type DatabaseTransactionAction } from "../../lib/ipc/bindings";
 import { databaseData, databaseError, databaseErrorCode } from "./api";
@@ -45,20 +46,6 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   const editor = useRef<TextCodeEditorHandle>(null);
   const formatter = useRef<AbortController | null>(null);
   const [formatting, setFormatting] = useState(false);
-  const tabsHeader = useRef<HTMLDivElement>(null);
-  const [tabGeometry, setTabGeometry] = useState({ width: 0, minWidth: 0, moreWidth: 0, gap: 0 });
-  useEffect(() => {
-    const header = tabsHeader.current;
-    if (!header) return;
-    const measure = () => {
-      const css = getComputedStyle(header);
-      setTabGeometry({ width: header.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
-        minWidth: parseFloat(css.getPropertyValue("--database-tab-min-width")),
-        moreWidth: parseFloat(css.getPropertyValue("--database-tabs-more-width")), gap: parseFloat(css.columnGap) });
-    };
-    const observer = new ResizeObserver(measure); observer.observe(header); measure();
-    return () => observer.disconnect();
-  }, []);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [designTabs, setDesignTabs] = useState<DesignTab[]>([]);
   useWorkspaceLease("/database", tabs.length > 0 || designTabs.length > 0 || commandLineTabs.length > 0);
@@ -419,23 +406,19 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     } });
   }
   const allTabs = [...tabs, ...designTabs, ...commandLineTabs];
-  const fit = Math.max(1, Math.floor((tabGeometry.width + 1) / (tabGeometry.minWidth + 1)));
-  const capacity = allTabs.length <= fit ? fit : Math.max(1, Math.floor((tabGeometry.width - tabGeometry.moreWidth - tabGeometry.gap + 1) / (tabGeometry.minWidth + 1)));
-  const visibleTabs = allTabs.slice(0, capacity);
-  const selectedItem = allTabs.find((item) => item.id === selected);
-  if (selectedItem && !visibleTabs.some((item) => item.id === selectedItem.id)) visibleTabs[visibleTabs.length - 1] = selectedItem;
-  const visibleIds = new Set(visibleTabs.map((item) => item.id));
-  const hiddenTabs = allTabs.filter((item) => !visibleIds.has(item.id));
+  const { strip, visible, hidden } = useTabOverflow(allTabs, selected, item => item.id);
   const tabIcon = (item: typeof allTabs[number]) => results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? <LoaderCircle className="is-spinning" size={15} aria-label="正在加载" /> : "commandLine" in item ? <TerminalSquare size={15} /> : "category" in item || item.table ? <Table2 size={15} /> : <FileCode2 size={15} />;
   const tabLabel = (item: typeof allTabs[number]) => `${item.title}${drafts.current.isDirty(item.id) || designStates.current.get(item.id)?.dirty ? " *" : ""}${results.current.entries.get(item.id)?.busy || designStates.current.get(item.id)?.busy ? " · 执行中" : ""}`;
   return <div className="database-query-workspace">
     <Tabs.Root value={selected ?? ""} onValueChange={(id) => { setSelected(id); setMetrics(null); }} className="database-query-tabs">
-      <div ref={tabsHeader} className="database-query-tabs__header terminal-tabs" hidden={!allTabs.length}>
-        <Tabs.List aria-label="数据库标签" className="database-query-tabs__list terminal-tabs__list">{visibleTabs.map((item) => <div className={`database-query-tabs__item terminal-tab${selected === item.id ? " is-active" : ""}`} key={item.id}>
+      <div ref={strip} className="database-query-tabs__header terminal-tabs tab-strip" hidden={!allTabs.length}>
+        <Tabs.List aria-label="数据库标签" className="database-query-tabs__list terminal-tabs__list">{visible.map((item) => <div className={`database-query-tabs__item terminal-tab${selected === item.id ? " is-active" : ""}`} key={item.id}>
           <Tabs.Trigger value={item.id} className="terminal-tab__select" title={item.title}>{tabIcon(item)}<span>{tabLabel(item)}</span></Tabs.Trigger>
           <button type="button" className="terminal-tab__close" aria-label={`关闭 ${item.title}`} onClick={() => requestClose(item.id)}><X size={13} /></button>
         </div>)}</Tabs.List>
-        {!!hiddenTabs.length && <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button database-query-tabs__more" aria-label="更多数据库标签" title="更多标签">更多<ChevronDown size={14} /></button></DropdownMenuTrigger><DropdownMenuContent className="database-object-menu database-query-tabs__overflow-menu" align="end" aria-label="更多数据库标签">{hiddenTabs.map((item) => <DropdownMenuItem key={item.id} onSelect={() => { setSelected(item.id); setMetrics(null); }}>{tabIcon(item)}<span title={item.title}>{tabLabel(item)}</span></DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>}
+        <MoreTabs tabs={hidden} getKey={item => item.id} label="更多数据库标签"
+          render={item => <>{tabIcon(item)}<span title={item.title}>{tabLabel(item)}</span></>}
+          onSelect={item => { setSelected(item.id); setMetrics(null); }} />
       </div>
       {selected === null && emptyContent}
       {tab && <Tabs.Content value={tab.id} className={`database-query-tabs__panel${tab.table ? " database-query-tabs__data-panel" : ""}`}>

@@ -1,6 +1,7 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Tabs } from "radix-ui";
+
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
 import { databaseValueText, isNullDatabaseValue, type QueryResult, type QueryResultSet } from "./query-results";
 
