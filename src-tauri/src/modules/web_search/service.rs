@@ -209,6 +209,12 @@ impl WebSearchService {
         request: TestWebSearchProviderRequest,
     ) -> AppResult<WebSearchProviderTestResult> {
         request.provider.validate_api_key(request.api_key.is_some())?;
+        if !request.provider.requires_api_key() {
+            return Err(AppErrorDto::new(
+                "web_search.provider_test_unsupported",
+                "DuckDuckGo 可直接启用并设为默认搜索引擎",
+            ));
+        }
         let use_saved = request.api_key.is_none();
         let credentials = if let Some(key) = request.api_key.map(Zeroizing::new) {
             WebSearchProviderCredentials {
@@ -2041,7 +2047,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duckduckgo_connects_and_searches_without_a_key() {
+    async fn duckduckgo_searches_without_a_key_or_connection_test() {
         const FIXTURE: &str = r#"
           <div class="result web-result result--ad">
             <a class="result__a" href="https://ads.example.org/">Advertisement</a>
@@ -2057,8 +2063,8 @@ mod tests {
           <div class="web-result">
             <a class="result__a" href="https://example.net/">Direct result</a>
           </div>"#;
-        let (endpoint, request) = serve_once("200 OK", FIXTURE, Duration::ZERO).await;
-        let (_directory, mut service) = service_with_endpoint(&endpoint).await;
+        let (endpoint, captured) = serve_once("200 OK", FIXTURE, Duration::ZERO).await;
+        let (_directory, service) = service_with_endpoint(&endpoint).await;
         let provider = WebSearchProviderKind::DuckDuckGo;
         let update = |enabled, api_key_change| UpdateWebSearchProviderRequest {
             provider,
@@ -2079,79 +2085,45 @@ mod tests {
             .await
             .expect_err("keyless provider cannot store a credential");
         assert_eq!(error.code, "web_search.api_key_unsupported");
-        let result = service
-            .test_provider(TestWebSearchProviderRequest {
-                provider,
-                api_key: None,
-            })
-            .await
-            .expect("validate the first organic result");
-        assert_eq!(result.sample.title, "Example & docs");
-        assert_eq!(result.sample.url, "https://example.org/docs?a=1&b=2");
-        assert_eq!(result.sample.snippet, "A matched description.");
-        let request = request
-            .await
-            .expect("capture the test call")
-            .to_ascii_lowercase();
-        assert!(request.starts_with("post /api http/1.1"));
-        assert!(request.ends_with("q=openai+official+website"));
-        assert!(!request.contains("authorization:"));
-        assert!(!request.contains("api_key"));
-
-        let settings = service
-            .update_provider(update(true, WebSearchApiKeyChange::Unchanged))
-            .await
-            .expect("enable tested provider");
-        let connection = settings
-            .providers
-            .iter()
-            .find(|it| it.provider == provider)
-            .unwrap();
-        assert!(connection.is_eligible());
-        assert!(!connection.has_api_key);
-        service
-            .update_preferences(UpdateWebSearchPreferencesRequest {
-                default_provider: Some(provider),
-                result_limit: 2,
-                search_timeout_ms: 3_000,
-            })
-            .await
-            .expect("set default");
-
-        let (endpoint, blocked) = serve_once("403 Forbidden", "", Duration::ZERO).await;
-        service.endpoints.duckduckgo = endpoint;
         let error = service
             .test_provider(TestWebSearchProviderRequest {
                 provider,
                 api_key: None,
             })
             .await
-            .expect_err("blocked test remains a failure");
-        assert_eq!(error.code, "web_search.provider_access_blocked");
-        blocked.await.expect("capture blocked test");
-        let settings = service.repository.get_settings().await.unwrap();
+            .expect_err("a standalone test must not consume the search fixture");
+        assert_eq!(error.code, "web_search.provider_test_unsupported");
+        let settings = service
+            .update_preferences(UpdateWebSearchPreferencesRequest {
+                default_provider: Some(provider),
+                result_limit: 2,
+                search_timeout_ms: 3_000,
+            })
+            .await
+            .expect("set DuckDuckGo as default without testing");
         assert_eq!(settings.default_provider, Some(provider));
-        let connection = settings
+        let eligible: Vec<_> = settings
             .providers
             .iter()
-            .find(|it| it.provider == provider)
-            .unwrap();
-        assert!(connection.is_eligible());
-        assert_eq!(
-            connection.test_status,
-            crate::modules::web_search::domain::WebSearchTestStatus::Failed
-        );
+            .filter(|connection| connection.is_eligible())
+            .collect();
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].provider, provider);
+        assert!(!eligible[0].has_api_key);
+        assert!(eligible[0].last_tested_at.is_none());
 
-        let (endpoint, captured) = serve_once("200 OK", FIXTURE, Duration::ZERO).await;
-        service.endpoints.duckduckgo = endpoint;
         let result = service
             .search_with_sources("猫 & dogs")
             .await
             .expect("search");
         assert_eq!(result.results.len(), 2);
+        assert_eq!(result.results[0].provider, provider);
+        assert_eq!(result.results[0].title, "Example & docs");
+        assert_eq!(result.results[0].url, "https://example.org/docs?a=1&b=2");
         assert_eq!(result.results[1].url, "https://example.net/");
         assert_eq!(result.sources[0].content, "A matched description.");
         let request = captured.await.expect("capture query").to_ascii_lowercase();
+        assert!(request.starts_with("post /api http/1.1"));
         assert!(request.ends_with("q=%e7%8c%ab+%26+dogs"));
         assert!(!request.contains("authorization:"));
         assert!(!request.contains("api_key"));

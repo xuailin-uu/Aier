@@ -369,7 +369,7 @@ pub fn validate_api_key(value: &str) -> AppResult<()> {
     if value.len() > MAX_PARSER_SECRET_BYTES || value.chars().any(char::is_control) {
         return Err(field_error(
             "parser_engine.invalid_api_key",
-            "MinerU API Key 格式无效",
+            "MinerU API Token 格式无效",
             "apiKey",
         ));
     }

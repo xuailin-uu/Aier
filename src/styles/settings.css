@@ -251,6 +251,110 @@
   flex-wrap: wrap;
 }
 
+.mineru-settings-editor .mineru-settings-editor__mode {
+  width: fit-content;
+  padding: var(--space-1);
+  gap: var(--space-1);
+  border-radius: var(--radius-md);
+  background: var(--settings-mineru-mode-track);
+}
+.mineru-settings-editor .mineru-settings-editor__mode > button {
+  min-height: var(--control-height-sm);
+  padding-inline: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  background: transparent;
+}
+.mineru-settings-editor .mineru-settings-editor__mode > button:is(:hover, :active):not(:disabled, [data-state="on"]) {
+  color: var(--foreground);
+  background: var(--split-pane-button-hover);
+}
+.mineru-settings-editor .mineru-settings-editor__mode > button[data-state="on"] {
+  color: var(--foreground);
+  background: var(--settings-mineru-mode-selected);
+}
+.mineru-settings-editor :is(.mineru-settings-editor__fields, .mineru-settings-editor__options) {
+  display: grid;
+  gap: var(--space-3);
+}
+.mineru-settings-editor__fields { margin-top: var(--space-4); }
+.mineru-settings-editor__options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mineru-settings-editor__testing {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--settings-line);
+}
+.mineru-settings-editor :is(.mineru-settings-editor__toolbar, .mineru-settings-editor__buttons) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mineru-settings-editor__toolbar { justify-content: space-between; }
+.mineru-settings-editor__toolbar h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.mineru-settings-editor .mineru-settings-editor__buttons > .settings-action.el-button {
+  min-height: var(--control-height-sm);
+  margin: 0;
+  border-color: transparent;
+  color: var(--foreground);
+  background: transparent;
+}
+.mineru-settings-editor .mineru-settings-editor__buttons > .settings-action.el-button:hover:not(:disabled) {
+  background: var(--split-pane-button-hover);
+}
+.mineru-settings-editor .mineru-settings-editor__buttons > .settings-action.el-button:active:not(:disabled) {
+  background: var(--split-pane-item-selected);
+}
+.mineru-settings-editor__testing > p { margin: 0; color: var(--muted-foreground); }
+.mineru-settings-editor .mineru-settings-editor__testing .parser-engine-progress {
+  margin-top: 0;
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+}
+.mineru-settings-editor__result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+.mineru-settings-editor__status > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mineru-settings-editor__status strong { font-weight: var(--weight-medium); }
+.mineru-settings-editor__status :is(time, small, p) {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+.mineru-settings-editor__status p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
+.mineru-settings-editor__status svg { color: var(--muted-foreground); }
+.mineru-settings-editor__status[data-status="healthy"] svg { color: var(--success); }
+.mineru-settings-editor__status[data-status="failed"] svg { color: var(--destructive); }
+.mineru-settings-editor__result > details[open] { grid-column: 1 / -1; }
+.mineru-settings-editor__result > details > small { display: block; overflow-wrap: anywhere; }
+.mineru-settings-editor__result > details > summary {
+  width: fit-content;
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+}
+.mineru-settings-editor__result > details > summary:hover { color: var(--foreground); }
+.mineru-settings-editor__result summary:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
 .dialog-content:is(.settings-confirm, .settings-test, .remote-model-dialog, .lobe-icon-dialog,
   .model-dialog, .provider-dialog:not([data-create="true"]), .mcp-standalone),
 .dialog-content:is(.model-dialog, .provider-dialog:not([data-create="true"])) > form {
@@ -524,6 +628,18 @@
 }
 .settings-service-label .settings-service-icon .ai-entity-icon { width: 1rem; height: 1rem; }
 .settings-editor__title .settings-service-icon .ai-entity-icon { width: 1.25rem; height: 1.25rem; }
+/* The raster asset reserves half its width for margins around the MinerU mark. */
+:is(.settings-entry__icon, .settings-editor__title) .settings-service-icon[data-service="minerU"] {
+  inline-size: var(--settings-mineru-brand-size);
+  block-size: var(--settings-mineru-brand-size);
+  overflow: hidden;
+  background: var(--settings-brand-light-surface);
+}
+:is(.settings-entry__icon, .settings-editor__title) .settings-service-icon[data-service="minerU"] .ai-entity-icon--image {
+  width: 100%;
+  height: 100%;
+  scale: var(--settings-mineru-brand-scale);
+}
 [data-theme="dark"] .settings-service-icon:is([data-service="elasticsearch"], [data-service="postgresql"], [data-service="exa"]) {
   background: var(--settings-brand-light-surface);
   padding: 2px;

@@ -92,7 +92,7 @@ impl ParserEngineRepository {
         &self,
         config: &MarkItDownConfig,
     ) -> AppResult<MarkItDownSettings> {
-        self.save_config(ParserEngineKind::MarkItDown, config, None)
+        self.save_config(ParserEngineKind::MarkItDown, config, None, None)
             .await?;
         self.get_markitdown().await
     }
@@ -101,8 +101,9 @@ impl ParserEngineRepository {
         &self,
         config: &MinerUConfig,
         api_key: Option<&str>,
+        tested_draft: Option<&ParserEngineTestResult>,
     ) -> AppResult<MinerUSettings> {
-        self.save_config(ParserEngineKind::MinerU, config, api_key)
+        self.save_config(ParserEngineKind::MinerU, config, api_key, tested_draft)
             .await?;
         self.get_mineru().await
     }
@@ -152,6 +153,7 @@ impl ParserEngineRepository {
         engine: ParserEngineKind,
         config: &T,
         secret: Option<&str>,
+        tested_draft: Option<&ParserEngineTestResult>,
     ) -> AppResult<()> {
         let config_json = serde_json::to_string(config)
             .app_error("parser_engine.serialize_failed", "无法保存解析引擎配置")?;
@@ -169,7 +171,9 @@ impl ParserEngineRepository {
             (Some(left), Some(right)) => left == right,
             _ => false,
         };
-        let snapshot = if old_config == config_json && secret_matches {
+        let snapshot = if let Some(result) = tested_draft {
+            result.snapshot()
+        } else if old_config == config_json && secret_matches {
             test_snapshot(&existing)?
         } else {
             ParserEngineTestSnapshot::default()
@@ -374,7 +378,7 @@ mod tests {
             timeout_seconds: 45,
         };
         let saved = repository
-            .save_mineru(&config, Some("secret-key"))
+            .save_mineru(&config, Some("secret-key"), None)
             .await
             .expect("save");
         assert!(saved.has_api_key);

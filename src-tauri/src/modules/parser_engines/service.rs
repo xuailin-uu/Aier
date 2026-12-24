@@ -7,12 +7,10 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use futures::StreamExt;
 use reqwest::{Client, StatusCode};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -58,12 +56,19 @@ struct ProcessOutcome {
     stderr: Vec<u8>,
 }
 
+struct MinerUDraftTest {
+    config: MinerUConfig,
+    api_key: Option<Zeroizing<String>>,
+    result: ParserEngineTestResult,
+}
+
 pub struct ParserEngineService {
     repository: ParserEngineRepository,
     app_data: PathBuf,
     client: Client,
     process_slots: Arc<Semaphore>,
     blocking_slots: Arc<Semaphore>,
+    mineru_draft_test: Mutex<Option<MinerUDraftTest>>,
 }
 
 impl ParserEngineService {
@@ -79,6 +84,7 @@ impl ParserEngineService {
             client,
             process_slots: Arc::new(Semaphore::new(1)),
             blocking_slots,
+            mineru_draft_test: Mutex::new(None),
         })
     }
 
@@ -88,7 +94,7 @@ impl ParserEngineService {
             .await?
             .map(|key| key.to_string())
             .ok_or_else(|| {
-                AppErrorDto::new("parser_engine.api_key_missing", "尚未保存 MinerU API Key")
+                AppErrorDto::new("parser_engine.api_key_missing", "尚未保存 MinerU API Token")
             })
     }
 
@@ -106,10 +112,22 @@ impl ParserEngineService {
 
     pub async fn save_mineru(&self, request: SaveMinerUConfigRequest) -> AppResult<MinerUSettings> {
         let config = normalize_mineru_config(request.config)?;
+        let mut draft_test = self.mineru_draft_test.lock().await;
         let api_key = self.resolve_api_key(request.api_key_change).await?;
-        self.repository
-            .save_mineru(&config, api_key.as_deref().map(|value| value.as_str()))
-            .await
+        let matching_result = draft_test
+            .as_ref()
+            .filter(|test| test.config == config && test.api_key.as_deref() == api_key.as_deref())
+            .map(|test| &test.result);
+        let saved = self
+            .repository
+            .save_mineru(
+                &config,
+                api_key.as_deref().map(String::as_str),
+                matching_result,
+            )
+            .await?;
+        *draft_test = None;
+        Ok(saved)
     }
 
     pub async fn test_markitdown(
@@ -268,13 +286,7 @@ impl ParserEngineService {
                 .await
             }
         };
-        self.repository
-            .record_mineru_test_if_matching(
-                &config,
-                api_key.as_deref().map(|value| value.as_str()),
-                &result,
-            )
-            .await?;
+        self.record_mineru_test(config, api_key, &result).await?;
         Ok(result)
     }
 
@@ -308,7 +320,6 @@ impl ParserEngineService {
                 self.test_mineru_api_sample(
                     &config,
                     api_key.as_deref().map(|value| value.as_str()),
-                    request.prefer_cache,
                     started,
                     cancellation,
                     &on_progress,
@@ -334,15 +345,34 @@ impl ParserEngineService {
             total_pages: None,
             reused_cache: result.reused_cache,
         });
-        let snapshot = result.test_result();
-        self.repository
-            .record_mineru_test_if_matching(
-                &config,
-                api_key.as_deref().map(|value| value.as_str()),
-                &snapshot,
-            )
+        self.record_mineru_test(config, api_key, &result.test_result())
             .await?;
         Ok(result)
+    }
+
+    async fn record_mineru_test(
+        &self,
+        config: MinerUConfig,
+        api_key: Option<Zeroizing<String>>,
+        result: &ParserEngineTestResult,
+    ) -> AppResult<()> {
+        // Keep only the last unsaved receipt. Saving and recording share this lock so
+        // a test that finishes during a save can still match the new configuration.
+        let mut draft_test = self.mineru_draft_test.lock().await;
+        let recorded = self
+            .repository
+            .record_mineru_test_if_matching(
+                &config,
+                api_key.as_deref().map(String::as_str),
+                result,
+            )
+            .await?;
+        *draft_test = (!recorded).then(|| MinerUDraftTest {
+            config,
+            api_key,
+            result: result.clone(),
+        });
+        Ok(())
     }
 
     pub async fn run_markitdown_samples(
@@ -598,7 +628,7 @@ impl ParserEngineService {
                     ParserEngineKind::MinerU,
                     started,
                     "parser_engine.api_key_missing",
-                    "MinerU v4 API 需要配置 API Key",
+                    "MinerU v4 API 需要配置 API Token",
                     Some("请填写 MinerU API 管理页创建的 Bearer Token 后重试。".into()),
                 );
             };
@@ -693,7 +723,7 @@ impl ParserEngineService {
                     "parser_engine.mineru_api_healthy",
                     "MinerU v4 API 连接成功",
                     join_non_empty(vec![
-                        Some("已通过 v4 接口探测；可运行「简单文件测试」验证上传与解析结果。".into()),
+                        Some("可通过「测试解析」验证文件上传和解析。".into()),
                         trace_id.map(|id| format!("trace_id: {id}")),
                     ]),
                 ),
@@ -703,7 +733,7 @@ impl ParserEngineService {
                     "parser_engine.mineru_api_healthy",
                     "MinerU v4 API 连接与鉴权正常",
                     join_non_empty(vec![
-                        Some("已通过 v4 鉴权探测（任务不存在，未消耗解析额度）；可运行「简单文件测试」验证上传与解析。".into()),
+                        Some("鉴权通过，未消耗解析额度。".into()),
                         trace_id.map(|id| format!("trace_id: {id}")),
                     ]),
                 ),
@@ -727,7 +757,7 @@ impl ParserEngineService {
                 ParserEngineKind::MinerU,
                 started,
                 "parser_engine.mineru_api_authentication_failed",
-                "MinerU API 拒绝了当前 API Key",
+                "MinerU API 拒绝了当前 API Token",
                 Some(format!("HTTP {}", status.as_u16())),
             ));
         }
@@ -803,7 +833,7 @@ impl ParserEngineService {
                 ParserEngineKind::MinerU,
                 started,
                 "parser_engine.mineru_api_authentication_failed",
-                "MinerU API 拒绝了当前 API Key",
+                "MinerU API 拒绝了当前 API Token",
                 None,
             );
         }
@@ -867,7 +897,7 @@ impl ParserEngineService {
     {
         emit_progress(on_progress, MinerUSampleStage::Preparing, 10, "准备本地测试 PDF 文件", None, None, None, None, false);
         let cache_root = self.mineru_cache_root();
-        let (input_path, _input_bytes, _input_hash, reused_input) =
+        let (input_path, _input_bytes, reused_input) =
             match load_or_create_mineru_probe_pdf(&cache_root).await {
                 Ok(data) => data,
                 Err(_) => {
@@ -914,7 +944,7 @@ impl ParserEngineService {
             Ok(outcome) if outcome.timed_out => mineru_sample_failed(
                 started, None, None, Some("timeout".into()), None, saved_input_path, None, reused_input,
                 "parser_engine.mineru_sample_timeout",
-                "MinerU 本地简单文件测试超时",
+                "本地解析测试超时",
                 Some("可增大超时时间后重试。".into()),
             ),
             Ok(outcome) if !outcome.status.is_some_and(|status| status.success()) => {
@@ -942,7 +972,7 @@ impl ParserEngineService {
                         latency_ms: elapsed_millis(started),
                         tested_at: Utc::now().to_rfc3339(),
                         code: "parser_engine.mineru_sample_healthy".into(),
-                        message: "MinerU 本地简单文件解析成功".into(),
+                        message: "测试文件解析成功".into(),
                         details: Some("已完成 1 页 PDF 解析并提取 Markdown 预览。".into()),
                         preview: Some(preview),
                         saved_input_path,
@@ -969,7 +999,6 @@ impl ParserEngineService {
         &self,
         config: &MinerUConfig,
         api_key: Option<&str>,
-        prefer_cache: bool,
         started: Instant,
         cancellation: &CancellationToken,
         on_progress: &F,
@@ -981,7 +1010,7 @@ impl ParserEngineService {
         let cache_root = self.mineru_cache_root();
 
         emit_progress(on_progress, MinerUSampleStage::Preparing, 5, "准备测试 PDF 文件", None, None, None, None, false);
-        let (input_path, input_bytes, input_sha256, reused_input) =
+        let (input_path, input_bytes, reused_input) =
             match load_or_create_mineru_probe_pdf(&cache_root).await {
                 Ok(data) => data,
                 Err(_) => {
@@ -996,45 +1025,12 @@ impl ParserEngineService {
         let saved_input_path = Some(input_path.to_string_lossy().into_owned());
         let input_total_bytes = input_bytes.len() as u64;
 
-        // Reuse previously saved result ZIP/Markdown when requested and matching current config + sample.
-        if prefer_cache {
-            if let Some(cached) =
-                read_latest_mineru_cache(&cache_root, &config.api_base_url, &model_version, &input_sha256).await
-            {
-                emit_progress(on_progress, MinerUSampleStage::Downloading, 85, "已复用本地保存的测试结果", None, None, None, None, true);
-                emit_progress(on_progress, MinerUSampleStage::Extracting, 95, "正在读取缓存 Markdown 预览", None, None, None, None, true);
-                let details = join_non_empty(vec![
-                    Some(format!("model_version: {model_version}")),
-                    Some(format!("batch_id: {}", cached.meta.batch_id)),
-                    cached.meta.trace_id.clone().map(|id| format!("trace_id: {id}")),
-                    Some("已复用本地缓存结果（未重复上传与下载）".into()),
-                ]);
-                return MinerUSampleTestResult {
-                    status: ParserEngineTestStatus::Healthy,
-                    file_name: MINERU_PROBE_FILE_NAME.into(),
-                    model_version: Some(model_version),
-                    batch_id: Some(cached.meta.batch_id),
-                    task_state: Some("done".into()),
-                    trace_id: cached.meta.trace_id,
-                    latency_ms: elapsed_millis(started),
-                    tested_at: Utc::now().to_rfc3339(),
-                    code: "parser_engine.mineru_sample_healthy".into(),
-                    message: "已复用本地保存的 MinerU 测试文件".into(),
-                    details,
-                    preview: Some(cached.preview),
-                    saved_input_path,
-                    saved_output_path: Some(cached.meta.zip_path),
-                    reused_cache: true,
-                };
-            }
-        }
-
         let Some(api_key) = api_key.map(str::trim).filter(|value| !value.is_empty()) else {
             return mineru_sample_failed(
                 started, None, None, None, None, saved_input_path, None, reused_input,
                 "parser_engine.api_key_missing",
-                "MinerU v4 API 简单文件测试需要 API Key",
-                Some("请先填写或保存 MinerU API Key 后再执行测试。".into()),
+                "MinerU v4 API 解析测试需要 API Token",
+                Some("请填写 API Token。".into()),
             );
         };
 
@@ -1051,7 +1047,7 @@ impl ParserEngineService {
         let Some(remaining) = remaining_duration(deadline) else {
             return mineru_sample_failed(
                 started, Some(model_version), None, None, None, saved_input_path, None, reused_input,
-                "parser_engine.mineru_sample_timeout", "MinerU 简单文件测试超时", None,
+                "parser_engine.mineru_sample_timeout", "MinerU 解析测试超时", None,
             );
         };
         let batch_req = self
@@ -1064,7 +1060,7 @@ impl ParserEngineService {
             WaitOutcome::Cancelled => {
                 return mineru_sample_failed(
                     started, Some(model_version), None, None, None, saved_input_path, None, reused_input,
-                    "parser_engine.mineru_sample_cancelled", "MinerU 简单文件测试已取消", None,
+                    "parser_engine.mineru_sample_cancelled", "MinerU 解析测试已取消", None,
                 );
             }
             WaitOutcome::TimedOut => {
@@ -1109,7 +1105,7 @@ impl ParserEngineService {
         } else if matches!(batch_status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return mineru_sample_failed(
                 started, Some(model_version), None, None, batch_trace_id, saved_input_path, None, reused_input,
-                "parser_engine.mineru_api_authentication_failed", "MinerU API 拒绝了当前 API Key",
+                "parser_engine.mineru_api_authentication_failed", "MinerU API 拒绝了当前 API Token",
                 Some(format!("HTTP {}", batch_status.as_u16())),
             );
         } else if !batch_status.is_success() {
@@ -1216,7 +1212,7 @@ impl ParserEngineService {
                 return mineru_sample_failed(
                     started, Some(model_version), Some(batch_id), None, batch_trace_id,
                     saved_input_path, None, reused_input,
-                    "parser_engine.mineru_sample_cancelled", "MinerU 简单文件测试已取消", None,
+                    "parser_engine.mineru_sample_cancelled", "MinerU 解析测试已取消", None,
                 );
             }
             WaitOutcome::TimedOut => {
@@ -1276,7 +1272,7 @@ impl ParserEngineService {
                     return mineru_sample_failed(
                         started, Some(model_version), Some(batch_id), last_state, last_trace_id,
                         saved_input_path, None, reused_input,
-                        "parser_engine.mineru_sample_cancelled", "MinerU 简单文件测试已取消", None,
+                        "parser_engine.mineru_sample_cancelled", "MinerU 解析测试已取消", None,
                     );
                 }
                 WaitOutcome::TimedOut => {
@@ -1341,7 +1337,13 @@ impl ParserEngineService {
                     items
                         .iter()
                         .find(|item| item.get("data_id").and_then(Value::as_str) == Some(data_id.as_str()))
-                        .or_else(|| items.first())
+                        .or_else(|| {
+                            items.iter().find(|item| {
+                                item.get("data_id").is_none_or(Value::is_null)
+                                    && item.get("file_name").and_then(Value::as_str)
+                                        == Some(MINERU_PROBE_FILE_NAME)
+                            })
+                        })
                 });
             if let Some(item) = item {
                 if let Some(state) = item.get("state").and_then(Value::as_str) {
@@ -1410,103 +1412,84 @@ impl ParserEngineService {
                     return mineru_sample_failed(
                         started, Some(model_version), Some(batch_id), last_state, last_trace_id,
                         saved_input_path, None, reused_input,
-                        "parser_engine.mineru_sample_cancelled", "MinerU 简单文件测试已取消", None,
+                        "parser_engine.mineru_sample_cancelled", "MinerU 解析测试已取消", None,
                     );
                 }
                 _ = tokio::time::sleep(sleep_for.min(MINERU_POLL_INTERVAL)) => {}
             }
         };
 
-        // Step 4: Download result ZIP (or reuse cached batch ZIP) and persist locally.
-        let batch_dir = cache_root.join(format!("mineru-{}", sanitize_cache_key(&batch_id)));
+        // Each test verifies the archive returned for this run.
+        let batch_dir = cache_root.join(format!("mineru-{}-{data_id}", sanitize_cache_key(&batch_id)));
         let zip_path = batch_dir.join("result.zip");
         let md_path = batch_dir.join("full.md");
-        let mut reused_zip = false;
-        let zip_bytes = if tokio::fs::metadata(&zip_path).await.is_ok_and(|meta| meta.is_file()) {
-            match tokio::fs::read(&zip_path).await {
-                Ok(bytes) if !bytes.is_empty() => {
-                    reused_zip = true;
-                    let len = bytes.len() as u64;
-                    emit_progress(on_progress, MinerUSampleStage::Downloading, 95, "已复用本地保存的结果压缩包", Some(len), Some(len), None, None, true);
-                    Some(bytes)
-                }
-                _ => None,
-            }
-        } else {
-            None
+        let Some(remaining) = remaining_duration(deadline) else {
+            return mineru_sample_failed(
+                started, Some(model_version), Some(batch_id.clone()), Some("done".into()), last_trace_id,
+                saved_input_path, None, reused_input,
+                "parser_engine.mineru_sample_timeout",
+                "解析已完成，但下载结果压缩包前已超时",
+                Some(format!("batch_id: {batch_id}")),
+            );
         };
-        let zip_bytes = match zip_bytes {
-            Some(bytes) => bytes,
-            None => {
-                let Some(remaining) = remaining_duration(deadline) else {
-                    return mineru_sample_failed(
-                        started, Some(model_version), Some(batch_id.clone()), Some("done".into()), last_trace_id,
-                        saved_input_path, None, reused_input,
-                        "parser_engine.mineru_sample_timeout",
-                        "解析已完成，但下载结果压缩包前已超时",
-                        Some(format!("batch_id: {batch_id}")),
-                    );
-                };
-                emit_progress(on_progress, MinerUSampleStage::Downloading, 80, "正在下载解析结果", Some(0), None, None, None, false);
-                let zip_resp = match await_with_cancel(remaining, cancellation, self.client.get(full_zip_url).send()).await {
-                    WaitOutcome::Cancelled => {
-                        return mineru_sample_failed(
-                            started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                            saved_input_path, None, reused_input,
-                            "parser_engine.mineru_sample_cancelled", "MinerU 简单文件测试已取消", None,
-                        );
-                    }
-                    WaitOutcome::TimedOut => {
-                        return mineru_sample_failed(
-                            started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                            saved_input_path, None, reused_input,
-                            "parser_engine.mineru_sample_timeout", "下载 MinerU 解析结果压缩包超时", None,
-                        );
-                    }
-                    WaitOutcome::Ready(Err(_)) => {
-                        return mineru_sample_failed(
-                            started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                            saved_input_path, None, reused_input,
-                            "parser_engine.mineru_sample_download_failed", "下载 MinerU 解析结果压缩包失败", None,
-                        );
-                    }
-                    WaitOutcome::Ready(Ok(response)) => response,
-                };
-                if !zip_resp.status().is_success() {
-                    return mineru_sample_failed(
-                        started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                        saved_input_path, None, reused_input,
-                        "parser_engine.mineru_sample_download_failed", "MinerU 结果压缩包下载返回异常状态",
-                        Some(format!("HTTP {}", zip_resp.status().as_u16())),
-                    );
-                }
-                match read_response_bounded_with_progress(
-                    zip_resp,
-                    MAX_MINERU_ZIP_BYTES,
-                    "MinerU 解析结果压缩包",
-                    on_progress,
-                )
-                .await
-                {
-                    Ok(bytes) => bytes,
-                    Err(error) => {
-                        return mineru_sample_failed(
-                            started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                            saved_input_path, None, reused_input,
-                            &error.code, &error.message, None,
-                        );
-                    }
-                }
+        emit_progress(on_progress, MinerUSampleStage::Downloading, 80, "正在下载解析结果", Some(0), None, None, None, reused_input);
+        let zip_resp = match await_with_cancel(remaining, cancellation, self.client.get(full_zip_url).send()).await {
+            WaitOutcome::Cancelled => {
+                return mineru_sample_failed(
+                    started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
+                    saved_input_path, None, reused_input,
+                    "parser_engine.mineru_sample_cancelled", "MinerU 解析测试已取消", None,
+                );
+            }
+            WaitOutcome::TimedOut => {
+                return mineru_sample_failed(
+                    started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
+                    saved_input_path, None, reused_input,
+                    "parser_engine.mineru_sample_timeout", "下载 MinerU 解析结果压缩包超时", None,
+                );
+            }
+            WaitOutcome::Ready(Err(_)) => {
+                return mineru_sample_failed(
+                    started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
+                    saved_input_path, None, reused_input,
+                    "parser_engine.mineru_sample_download_failed", "下载 MinerU 解析结果压缩包失败", None,
+                );
+            }
+            WaitOutcome::Ready(Ok(response)) => response,
+        };
+        if !zip_resp.status().is_success() {
+            return mineru_sample_failed(
+                started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
+                saved_input_path, None, reused_input,
+                "parser_engine.mineru_sample_download_failed", "MinerU 结果压缩包下载返回异常状态",
+                Some(format!("HTTP {}", zip_resp.status().as_u16())),
+            );
+        }
+        let zip_bytes = match read_response_bounded_with_progress(
+            zip_resp,
+            MAX_MINERU_ZIP_BYTES,
+            "MinerU 解析结果压缩包",
+            on_progress,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return mineru_sample_failed(
+                    started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
+                    saved_input_path, None, reused_input,
+                    &error.code, &error.message, None,
+                );
             }
         };
 
-        emit_progress(on_progress, MinerUSampleStage::Extracting, 96, "正在解压并保存结果", None, None, None, None, reused_zip);
+        emit_progress(on_progress, MinerUSampleStage::Extracting, 96, "正在解压并保存结果", None, None, None, None, reused_input);
         let blocking_permit = match self.blocking_slots.clone().acquire_owned().await {
             Ok(permit) => permit,
             Err(_) => {
                 return mineru_sample_failed(
                     started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                    saved_input_path, None, reused_zip,
+                    saved_input_path, None, reused_input,
                     "parser_engine.test_unavailable", "MinerU 结果解压暂不可用", None,
                 );
             }
@@ -1522,14 +1505,14 @@ impl ParserEngineService {
             Ok(Err(error)) => {
                 return mineru_sample_failed(
                     started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                    saved_input_path, None, reused_zip,
+                    saved_input_path, None, reused_input,
                     &error.code, &error.message, None,
                 );
             }
             Err(_) => {
                 return mineru_sample_failed(
                     started, Some(model_version), Some(batch_id), Some("done".into()), last_trace_id,
-                    saved_input_path, None, reused_zip,
+                    saved_input_path, None, reused_input,
                     "parser_engine.mineru_sample_extract_failed", "无法解压 MinerU 解析结果压缩包", None,
                 );
             }
@@ -1540,22 +1523,7 @@ impl ParserEngineService {
             && tokio::fs::write(&zip_path, &zip_bytes).await.is_ok()
             && tokio::fs::write(&md_path, preview.as_bytes()).await.is_ok()
         {
-            let zip_path_str = zip_path.to_string_lossy().into_owned();
-            let md_path_str = md_path.to_string_lossy().into_owned();
-            let meta = CachedMinerUSampleMeta {
-                api_base_url: config.api_base_url.clone(),
-                model_version: model_version.clone(),
-                input_sha256,
-                batch_id: batch_id.clone(),
-                trace_id: last_trace_id.clone(),
-                zip_path: zip_path_str.clone(),
-                markdown_path: md_path_str,
-                tested_at: Utc::now().to_rfc3339(),
-            };
-            if let Ok(json) = serde_json::to_vec_pretty(&meta) {
-                let _ = tokio::fs::write(cache_root.join("latest.json"), json).await;
-            }
-            saved_output_path = Some(zip_path_str);
+            saved_output_path = Some(zip_path.to_string_lossy().into_owned());
             cleanup_old_mineru_caches(&cache_root).await;
         }
 
@@ -1575,12 +1543,12 @@ impl ParserEngineService {
             latency_ms: elapsed_millis(started),
             tested_at: Utc::now().to_rfc3339(),
             code: "parser_engine.mineru_sample_healthy".into(),
-            message: "MinerU 简单文件上传与解析成功".into(),
+            message: "测试文件解析成功".into(),
             details,
             preview: Some(preview),
             saved_input_path,
             saved_output_path,
-            reused_cache: reused_zip,
+            reused_cache: reused_input,
         }
     }
 
@@ -1699,28 +1667,10 @@ enum V4ProbeOutcome {
     NotFoundNonMineru,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CachedMinerUSampleMeta {
-    api_base_url: String,
-    model_version: String,
-    input_sha256: String,
-    batch_id: String,
-    trace_id: Option<String>,
-    zip_path: String,
-    markdown_path: String,
-    tested_at: String,
-}
-
-struct CachedMinerUSample {
-    meta: CachedMinerUSampleMeta,
-    preview: String,
-}
-
 fn mineru_sample_cancelled() -> AppErrorDto {
     AppErrorDto::new(
         "parser_engine.mineru_sample_cancelled",
-        "MinerU 简单文件测试已取消",
+        "MinerU 解析测试已取消",
     )
 }
 
@@ -1750,19 +1700,9 @@ fn emit_progress<F>(
     });
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
 async fn load_or_create_mineru_probe_pdf(
     cache_root: &Path,
-) -> AppResult<(PathBuf, Vec<u8>, String, bool)> {
+) -> AppResult<(PathBuf, Vec<u8>, bool)> {
     tokio::fs::create_dir_all(cache_root).await.app_error(
         "parser_engine.probe_write_failed",
         "无法创建 MinerU 测试缓存目录",
@@ -1774,53 +1714,16 @@ async fn load_or_create_mineru_probe_pdf(
     {
         if let Ok(bytes) = tokio::fs::read(&path).await {
             if !bytes.is_empty() {
-                let hash = hex_sha256(&bytes);
-                return Ok((path, bytes, hash, true));
+                return Ok((path, bytes, true));
             }
         }
     }
     let bytes = mineru_probe_pdf_bytes();
-    let hash = hex_sha256(&bytes);
     tokio::fs::write(&path, &bytes).await.app_error(
         "parser_engine.probe_write_failed",
         "无法写入 MinerU 测试 PDF 文件",
     )?;
-    Ok((path, bytes, hash, false))
-}
-
-async fn read_latest_mineru_cache(
-    cache_root: &Path,
-    api_base_url: &str,
-    model_version: &str,
-    input_sha256: &str,
-) -> Option<CachedMinerUSample> {
-    let meta_bytes = tokio::fs::read(cache_root.join("latest.json")).await.ok()?;
-    let meta: CachedMinerUSampleMeta = serde_json::from_slice(&meta_bytes).ok()?;
-    if meta.api_base_url != api_base_url
-        || meta.model_version != model_version
-        || meta.input_sha256 != input_sha256
-    {
-        return None;
-    }
-    let zip_path = Path::new(&meta.zip_path);
-    let md_path = Path::new(&meta.markdown_path);
-    if !zip_path.starts_with(cache_root) || !md_path.starts_with(cache_root) {
-        return None;
-    }
-    if !tokio::fs::metadata(zip_path)
-        .await
-        .is_ok_and(|info| info.is_file() && info.len() > 0)
-    {
-        return None;
-    }
-    let preview = tokio::fs::read_to_string(md_path).await.ok()?;
-    if preview.trim().is_empty() {
-        return None;
-    }
-    Some(CachedMinerUSample {
-        meta,
-        preview: preview.chars().take(MAX_SAMPLE_PREVIEW_CHARS).collect(),
-    })
+    Ok((path, bytes, false))
 }
 
 async fn cleanup_old_mineru_caches(cache_root: &Path) {
@@ -2654,76 +2557,92 @@ mod tests {
             .await
             .expect("bind");
         let address = listener.local_addr().expect("address");
-        let zip_bytes = make_test_zip("full.md", "# MinerU API Probe\n\nParsed OK.");
         let server = tokio::spawn(async move {
-            // 1. POST /api/v4/file-urls/batch
-            let (mut socket, _) = listener.accept().await.expect("accept batch");
-            let (headers, body) = read_http_request(&mut socket).await;
-            assert!(headers.starts_with("POST /api/v4/file-urls/batch HTTP/1.1"));
-            assert!(
-                headers
-                    .to_ascii_lowercase()
-                    .contains("authorization: bearer v4-token")
-            );
-            let req_json: Value = serde_json::from_slice(&body).expect("batch body");
-            assert_eq!(req_json["model_version"], "vlm");
-            assert_eq!(req_json["files"][0]["name"], MINERU_PROBE_FILE_NAME);
-            let data_id = req_json["files"][0]["data_id"]
-                .as_str()
-                .expect("data_id")
-                .to_owned();
-            let batch_resp = format!(
-                r#"{{"code":0,"msg":"ok","trace_id":"t-batch","data":{{"batch_id":"b-123","file_urls":["http://{address}/oss/upload.pdf?sig=abc"]}}}}"#
-            );
-            write_http_response(
-                &mut socket,
-                "200 OK",
-                "application/json",
-                batch_resp.as_bytes(),
-            )
-            .await;
-
-            // 2. PUT signed upload URL (MUST NOT contain Content-Type or Authorization!)
-            let (mut socket, _) = listener.accept().await.expect("accept put");
-            let (headers, body) = read_http_request(&mut socket).await;
-            assert!(headers.starts_with("PUT /oss/upload.pdf?sig=abc HTTP/1.1"));
-            let lower = headers.to_ascii_lowercase();
-            assert!(
-                !lower.contains("content-type:"),
-                "PUT upload must omit Content-Type: {headers}"
-            );
-            assert!(
-                !lower.contains("authorization:"),
-                "PUT upload must omit Authorization: {headers}"
-            );
-            assert!(body.starts_with(b"%PDF-1.4"));
-            write_http_response(&mut socket, "200 OK", "text/plain", b"").await;
-
-            // 3. First poll: running
-            let (mut socket, _) = listener.accept().await.expect("accept poll 1");
-            let (headers, _) = read_http_request(&mut socket).await;
-            assert!(headers.starts_with("GET /api/v4/extract-results/batch/b-123 HTTP/1.1"));
-            let running = format!(
-                r#"{{"code":0,"msg":"ok","trace_id":"t-poll-1","data":{{"batch_id":"b-123","extract_result":[{{"file_name":"{MINERU_PROBE_FILE_NAME}","data_id":"{data_id}","state":"running","err_msg":"","extract_progress":{{"extracted_pages":0,"total_pages":1}}}}]}}}}"#
-            );
-            write_http_response(&mut socket, "200 OK", "application/json", running.as_bytes())
+            let mut first_data_id = None;
+            for batch_id in ["b-123", "b-456"] {
+                if batch_id == "b-456" {
+                    let (mut socket, _) = listener.accept().await.expect("accept failed retest");
+                    let (headers, _) = read_http_request(&mut socket).await;
+                    assert!(headers.starts_with("POST /api/v4/file-urls/batch HTTP/1.1"));
+                    write_http_response(
+                        &mut socket,
+                        "401 Unauthorized",
+                        "application/json",
+                        br#"{"code":"A0202","msg":"Invalid token"}"#,
+                    ).await;
+                }
+                let zip_bytes = make_test_zip("full.md", &format!("# MinerU API Probe\n\nParsed {batch_id}."));
+                // 1. POST /api/v4/file-urls/batch
+                let (mut socket, _) = listener.accept().await.expect("accept batch");
+                let (headers, body) = read_http_request(&mut socket).await;
+                assert!(headers.starts_with("POST /api/v4/file-urls/batch HTTP/1.1"));
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer v4-token")
+                );
+                let req_json: Value = serde_json::from_slice(&body).expect("batch body");
+                assert_eq!(req_json["model_version"], "vlm");
+                assert_eq!(req_json["files"][0]["name"], MINERU_PROBE_FILE_NAME);
+                let data_id = req_json["files"][0]["data_id"]
+                    .as_str()
+                    .expect("data_id")
+                    .to_owned();
+                assert_ne!(first_data_id.as_deref(), Some(data_id.as_str()));
+                first_data_id = Some(data_id.clone());
+                let batch_resp = format!(
+                    r#"{{"code":0,"msg":"ok","trace_id":"t-batch","data":{{"batch_id":"{batch_id}","file_urls":["http://{address}/oss/upload.pdf?sig=abc"]}}}}"#
+                );
+                write_http_response(
+                    &mut socket,
+                    "200 OK",
+                    "application/json",
+                    batch_resp.as_bytes(),
+                )
                 .await;
 
-            // 4. Second poll: done
-            let (mut socket, _) = listener.accept().await.expect("accept poll 2");
-            let (headers, _) = read_http_request(&mut socket).await;
-            assert!(headers.starts_with("GET /api/v4/extract-results/batch/b-123 HTTP/1.1"));
-            let done = format!(
-                r#"{{"code":0,"msg":"ok","trace_id":"t-poll-2","data":{{"batch_id":"b-123","extract_result":[{{"file_name":"{MINERU_PROBE_FILE_NAME}","data_id":"{data_id}","state":"done","err_msg":"","full_zip_url":"http://{address}/cdn/result.zip"}}]}}}}"#
-            );
-            write_http_response(&mut socket, "200 OK", "application/json", done.as_bytes()).await;
+                // 2. PUT signed upload URL (MUST NOT contain Content-Type or Authorization!)
+                let (mut socket, _) = listener.accept().await.expect("accept put");
+                let (headers, body) = read_http_request(&mut socket).await;
+                assert!(headers.starts_with("PUT /oss/upload.pdf?sig=abc HTTP/1.1"));
+                let lower = headers.to_ascii_lowercase();
+                assert!(
+                    !lower.contains("content-type:"),
+                    "PUT upload must omit Content-Type: {headers}"
+                );
+                assert!(
+                    !lower.contains("authorization:"),
+                    "PUT upload must omit Authorization: {headers}"
+                );
+                assert!(body.starts_with(b"%PDF-1.4"));
+                write_http_response(&mut socket, "200 OK", "text/plain", b"").await;
 
-            // 5. GET full_zip_url (MUST NOT contain Authorization!)
-            let (mut socket, _) = listener.accept().await.expect("accept zip");
-            let (headers, _) = read_http_request(&mut socket).await;
-            assert!(headers.starts_with("GET /cdn/result.zip HTTP/1.1"));
-            assert!(!headers.to_ascii_lowercase().contains("authorization:"));
-            write_http_response(&mut socket, "200 OK", "application/zip", &zip_bytes).await;
+                // 3. First poll: running
+                let (mut socket, _) = listener.accept().await.expect("accept poll 1");
+                let (headers, _) = read_http_request(&mut socket).await;
+                assert!(headers.starts_with(&format!("GET /api/v4/extract-results/batch/{batch_id} HTTP/1.1")));
+                let running = format!(
+                    r#"{{"code":0,"msg":"ok","trace_id":"t-poll-1","data":{{"batch_id":"{batch_id}","extract_result":[{{"file_name":"{MINERU_PROBE_FILE_NAME}","data_id":"{data_id}","state":"running","err_msg":"","extract_progress":{{"extracted_pages":0,"total_pages":1}}}}]}}}}"#
+                );
+                write_http_response(&mut socket, "200 OK", "application/json", running.as_bytes())
+                    .await;
+
+                // 4. Second poll: done
+                let (mut socket, _) = listener.accept().await.expect("accept poll 2");
+                let (headers, _) = read_http_request(&mut socket).await;
+                assert!(headers.starts_with(&format!("GET /api/v4/extract-results/batch/{batch_id} HTTP/1.1")));
+                let done = format!(
+                    r#"{{"code":0,"msg":"ok","trace_id":"t-poll-2","data":{{"batch_id":"{batch_id}","extract_result":[{{"file_name":"{MINERU_PROBE_FILE_NAME}","data_id":"{data_id}","state":"done","err_msg":"","full_zip_url":"http://{address}/cdn/result.zip"}}]}}}}"#
+                );
+                write_http_response(&mut socket, "200 OK", "application/json", done.as_bytes()).await;
+
+                // 5. GET full_zip_url (MUST NOT contain Authorization!)
+                let (mut socket, _) = listener.accept().await.expect("accept zip");
+                let (headers, _) = read_http_request(&mut socket).await;
+                assert!(headers.starts_with("GET /cdn/result.zip HTTP/1.1"));
+                assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+                write_http_response(&mut socket, "200 OK", "application/zip", &zip_bytes).await;
+            }
         });
 
         let directory = tempfile::tempdir().expect("tempdir");
@@ -2752,6 +2671,21 @@ mod tests {
             },
             prefer_cache: true,
         };
+        let saved_local = service.get_settings().await.expect("initial settings").miner_u;
+        let failed_local = ParserEngineTestResult {
+            engine: ParserEngineKind::MinerU,
+            status: ParserEngineTestStatus::Failed,
+            latency_ms: 1,
+            tested_at: Utc::now().to_rfc3339(),
+            code: "parser_engine.mineru_local_failed".into(),
+            message: "本地命令测试失败".into(),
+            details: None,
+        };
+        service
+            .record_mineru_test(saved_local.config, None, &failed_local)
+            .await
+            .expect("record local failure");
+
         let result = service
             .test_mineru_sample(request.clone(), &CancellationToken::new(), |event| {
                 events.lock().push(event.stage);
@@ -2772,7 +2706,7 @@ mod tests {
                 .preview
                 .as_deref()
                 .unwrap_or("")
-                .contains("Parsed OK.")
+                .contains("Parsed b-123.")
         );
         let stages = events.lock().clone();
         for required in [
@@ -2786,17 +2720,40 @@ mod tests {
         ] {
             assert!(stages.contains(&required), "missing stage {required:?} in {stages:?}");
         }
-        server.await.expect("server");
+        let before_save = service.get_settings().await.expect("settings").miner_u;
+        assert_eq!(before_save.config.mode, MinerUInvocationMode::Local);
+        assert_eq!(before_save.test.status, ParserEngineTestStatus::Failed);
 
-        // Second call with prefer_cache=true reuses saved result without hitting server.
-        let cached = service
+        let saved = service.save_mineru(SaveMinerUConfigRequest {
+            config: request.config.clone(),
+            api_key_change: request.api_key_change.clone(),
+        }).await.expect("save tested API draft");
+        assert_eq!(saved.config.mode, MinerUInvocationMode::Api);
+        assert_eq!(saved.test, result.test_result().snapshot());
+
+        let failed = service
+            .test_mineru_sample(request.clone(), &CancellationToken::new(), |_| {})
+            .await
+            .expect("failed retest receipt");
+        assert_eq!(failed.status, ParserEngineTestStatus::Failed);
+        assert_eq!(failed.code, "parser_engine.mineru_api_authentication_failed");
+        assert!(failed.preview.is_none());
+        let saved_failure = service.get_settings().await.expect("settings after failure").miner_u;
+        assert_eq!(saved_failure.test, failed.test_result().snapshot());
+
+        let retest = service
             .test_mineru_sample(request, &CancellationToken::new(), |_| {})
             .await
-            .expect("cached sample test");
-        assert_eq!(cached.status, ParserEngineTestStatus::Healthy);
-        assert!(cached.reused_cache);
-        assert_eq!(cached.batch_id.as_deref(), Some("b-123"));
-        assert!(cached.preview.as_deref().unwrap_or("").contains("Parsed OK."));
+            .expect("retest");
+        assert_eq!(retest.status, ParserEngineTestStatus::Healthy);
+        assert!(retest.reused_cache);
+        assert_eq!(retest.saved_input_path, result.saved_input_path);
+        assert_ne!(retest.saved_output_path, result.saved_output_path);
+        assert_eq!(retest.batch_id.as_deref(), Some("b-456"));
+        assert!(retest.preview.as_deref().unwrap_or("").contains("Parsed b-456."));
+        let updated = service.get_settings().await.expect("settings after retest").miner_u;
+        assert_eq!(updated.test, retest.test_result().snapshot());
+        server.await.expect("server");
         persistence.close().await;
     }
 

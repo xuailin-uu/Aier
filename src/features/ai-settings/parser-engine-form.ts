@@ -79,7 +79,7 @@ export function validateMinerUDraft(draft: MinerUDraft): ParserEngineFieldErrors
       "请输入有效的 HTTP(S) 服务根地址或 MinerU v4 接口地址（不含凭证、查询和片段）。";
   }
   if (new TextEncoder().encode(draft.apiKey).length > 16 * 1024) {
-    errors.apiKey = "API Key 超过 16 KiB 上限。";
+    errors.apiKey = "API Token 超过 16 KiB 上限。";
   }
   if (parseTimeout(draft.timeoutSeconds) === null) {
     errors.timeoutSeconds = "超时时间必须是 5 到 120 秒的整数。";
@@ -103,6 +103,16 @@ export function minerUConfigFrom(draft: MinerUDraft): MinerUConfig {
     tier: draft.tier,
     timeoutSeconds: parseTimeout(draft.timeoutSeconds) ?? 30,
   };
+}
+
+export function minerUDraftMatchesSaved(draft: MinerUDraft, saved: MinerUSettings): boolean {
+  const config = minerUConfigFrom(draft);
+  return !draft.apiKeyDirty
+    && config.mode === saved.config.mode
+    && config.executablePath === saved.config.executablePath
+    && config.apiBaseUrl === saved.config.apiBaseUrl
+    && config.tier === saved.config.tier
+    && parseTimeout(draft.timeoutSeconds) === saved.config.timeoutSeconds;
 }
 
 export function minerUApiKeyChange(draft: MinerUDraft): ParserSecretChange {

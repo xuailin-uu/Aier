@@ -7,6 +7,7 @@ import {
   minerUApiKeyChange,
   minerUConfigFrom,
   minerUDraftFrom,
+  minerUDraftMatchesSaved,
   normalizeMinerUApiBaseUrl,
   validateMarkItDownDraft,
   validateMinerUDraft,
@@ -49,6 +50,15 @@ describe("parser engine settings form", () => {
     expect(minerUConfigFrom(minerDraft)).toEqual(minerUSettings.config);
     expect(minerDraft).toMatchObject({ apiKey: "", hasSavedApiKey: true });
     expect(minerUApiKeyChange(minerDraft)).toEqual({ type: "unchanged" });
+  });
+
+  it("only shows the saved test snapshot for the matching MinerU configuration", () => {
+    const draft = minerUDraftFrom(minerUSettings);
+    expect(minerUDraftMatchesSaved(draft, minerUSettings)).toBe(true);
+    expect(minerUDraftMatchesSaved({ ...draft, mode: "local" }, minerUSettings)).toBe(false);
+    expect(minerUDraftMatchesSaved({ ...draft, apiKeyDirty: true }, minerUSettings)).toBe(false);
+    expect(minerUDraftMatchesSaved({ ...draft, timeoutSeconds: "0" }, minerUSettings)).toBe(false);
+    expect(minerUDraftMatchesSaved({ ...draft, apiBaseUrl: "https://other.example.com" }, minerUSettings)).toBe(false);
   });
 
   it("maps a replacement and explicit clear to typed secret changes", () => {

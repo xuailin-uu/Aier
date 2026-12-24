@@ -427,7 +427,7 @@ pub async fn parse_mineru_v4_batch(
     } else if matches!(batch_status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         return Err(AppErrorDto::new(
             "parser_engine.mineru_api_authentication_failed",
-            "MinerU API 拒绝了当前 API Key",
+            "MinerU API 拒绝了当前 API Token",
         ));
     } else if !batch_status.is_success() {
         return Err(AppErrorDto::new(

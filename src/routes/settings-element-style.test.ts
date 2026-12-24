@@ -98,7 +98,7 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(webSearchSource).toContain("<SettingsEditor");
     expect(parserEngineSource).toContain("ElementButton as Button");
     expect(parserEngineSource).toContain("<SettingsEditor");
-    expect(parserEngineSource).toContain("ElementRadio as Radio");
+    expect(parserEngineSource).toContain("<ToggleGroup");
     expect(elementAdapterSource).toContain("src/button/Button.js");
     expect(elementAdapterSource).toContain("src/card/Card.js");
     expect(elementAdapterSource).toContain("src/radio/Radio.js");
@@ -166,7 +166,7 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(parserEngineSource).toContain("commands.saveMineruConfig");
     expect(parserEngineSource).toContain("commands.testMineruConnection");
     expect(parserEngineSource).toContain('type: "mineru"');
-    expect(parserEngineSource).toContain("保存后将清除已保护的 API Key");
+    expect(parserEngineSource).toContain("保存后清除 API Token");
     expect(parserEngineSource).toContain("<SettingsEntry");
   });
 
