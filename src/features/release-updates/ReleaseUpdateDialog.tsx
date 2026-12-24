@@ -1,7 +1,8 @@
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import XMarkdown from "@ant-design/x-markdown";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { History, X } from "lucide-react";
-import { Dialog, Tabs } from "radix-ui";
+import { Dialog } from "radix-ui";
 import { useState } from "react";
 import { commands, type ReleaseNote, type ReleaseUpdateStatus } from "../../lib/ipc/bindings";
 import { releaseData, releaseError, releaseStatusKey } from "./ReleaseUpdateControl";

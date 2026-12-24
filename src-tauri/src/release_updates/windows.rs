@@ -129,7 +129,7 @@ impl ReleaseChecks {
         let page = self.page(app)?;
         self.require_candidate(version)?;
         let services = app.state::<AppState>();
-        if !services.tasks.active_counts().is_empty() {
+        if services.tasks.has_update_blockers() {
             return Err(crate::app_lifecycle::update_tasks_active());
         }
         self.backup_now(app, version).await?;
@@ -411,7 +411,7 @@ fn update_error(code: &'static str) -> AppErrorDto {
     let message = match code {
         "update.configuration" => "当前安装未配置签名更新源。",
         "update.github_credentials_missing" | "update.github_access_denied" => {
-            "无法读取 GitHub 发行记录。私有仓库需要在托盘配置有 Contents 读取权限的凭据。"
+            "无法读取 GitHub 发行记录。私有仓库需要有 Contents 读取权限的 GitHub 凭据。"
         }
         "update.github_credentials_invalid" => "请输入细粒度 GitHub Token。",
         "update.github_credentials_failed" => "无法访问 Windows 中保存的 GitHub 更新凭据。",

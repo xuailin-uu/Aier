@@ -153,7 +153,7 @@ pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) -> AppResult<(
     let id = state.release_checks.prepared_id().ok_or_else(|| {
         crate::release_updates::handoff::handoff_error("update.installer_unavailable")
     })?;
-    if !state.tasks.active_counts().is_empty() {
+    if state.tasks.has_update_blockers() {
         return Err(update_tasks_active());
     }
     restore(app);
@@ -198,7 +198,7 @@ fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()>
     let state = app.state::<AppState>();
     let id = uuid::Uuid::parse_str(id)
         .map_err(|_| handoff::handoff_error("update.invalid_operation"))?;
-    if !state.tasks.active_counts().is_empty() {
+    if state.tasks.has_update_blockers() {
         return Err(update_tasks_active());
     }
     let profile = crate::application_data_dir(app)
@@ -273,124 +273,9 @@ pub fn hide_in_tray<R: Runtime>(
     };
     let app = window.app_handle();
     if app.tray_by_id("ai-schedules").is_none() {
-        let show = MenuItem::with_id(
-            app,
-            "schedules-show",
-            "打开Aier",
-            true,
-            None::<&str>,
-        )?;
-        let quit = MenuItem::with_id(
-            app,
-            "schedules-exit",
-            "退出并停止后台任务",
-            true,
-            None::<&str>,
-        )?;
-        let backup = MenuItem::with_id(
-            app,
-            "app-schedule-backup",
-            "下次启动时备份本地数据",
-            true,
-            None::<&str>,
-        )?;
-        let cancel_backup = MenuItem::with_id(
-            app,
-            "app-cancel-backup",
-            "取消待执行的备份",
-            true,
-            None::<&str>,
-        )?;
-        let recover = MenuItem::with_id(
-            app,
-            "app-recovery-copy",
-            "从备份创建恢复副本",
-            true,
-            None::<&str>,
-        )?;
-        let restore_profile = MenuItem::with_id(
-            app,
-            "app-restore-profile",
-            "从备份恢复本地档案",
-            true,
-            None::<&str>,
-        )?;
-        let cancel_restore = MenuItem::with_id(
-            app,
-            "app-cancel-restore",
-            "取消待执行的档案恢复",
-            true,
-            None::<&str>,
-        )?;
-        let export_prompts = MenuItem::with_id(
-            app,
-            "app-export-prompts",
-            "导出提示词数据包",
-            true,
-            None::<&str>,
-        )?;
-        let import_prompts = MenuItem::with_id(
-            app,
-            "app-import-prompts",
-            "导入提示词数据包",
-            true,
-            None::<&str>,
-        )?;
-        let export_connections = MenuItem::with_id(
-            app,
-            "app-export-database-connections",
-            "导出数据库连接数据包",
-            true,
-            None::<&str>,
-        )?;
-        let import_connections = MenuItem::with_id(
-            app,
-            "app-import-database-connections",
-            "导入数据库连接数据包",
-            true,
-            None::<&str>,
-        )?;
-        let menu = Menu::with_items(
-            app,
-            &[
-                &show,
-                &backup,
-                &cancel_backup,
-                &recover,
-                &restore_profile,
-                &cancel_restore,
-                &export_prompts,
-                &import_prompts,
-                &export_connections,
-                &import_connections,
-                &quit,
-            ],
-        )?;
-        if app.state::<AppState>().restoration_review {
-            let review = MenuItem::with_id(
-                app,
-                "app-restore-review",
-                "已核对档案，重新启用后台任务",
-                true,
-                None::<&str>,
-            )?;
-            menu.insert(&review, 1)?;
-        }
-        if app.state::<AppState>().release_checks.is_enabled() {
-            let check =
-                MenuItem::with_id(app, "app-check-updates", "检查更新", true, None::<&str>)?;
-            menu.insert(&check, 1)?;
-            if crate::release_updates::uses_private_repository(app.config()) {
-                let credentials = MenuItem::with_id(
-                    app,
-                    "app-update-access",
-                    "配置 GitHub 更新凭据",
-                    true,
-                    None::<&str>,
-                )?;
-                menu.insert(&credentials, 2)?;
-            }
-        }
+        let show = MenuItem::with_id(app, "schedules-show", "打开Aier", true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "schedules-exit", "退出", true, None::<&str>)?;
+        let menu = Menu::with_items(app, &[&show, &quit])?;
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
             .tooltip("Aier · 后台运行")
             .menu(&menu)
@@ -402,36 +287,6 @@ pub fn hide_in_tray<R: Runtime>(
             "schedules-show" => {
                 restore(app);
             }
-            "app-check-updates" => {
-                restore(app);
-                app.state::<AppState>().release_checks.show_panel(app);
-            }
-            "app-update-access" => app
-                .state::<AppState>()
-                .release_checks
-                .configure_private_access(app),
-            "app-schedule-backup" => change_backup_request(app, true),
-            "app-cancel-backup" => change_backup_request(app, false),
-            "app-recovery-copy" => app.state::<AppState>().recovery_copies.start(app),
-            "app-restore-profile" => app.state::<AppState>().restore_tasks.start(app),
-            "app-cancel-restore" => crate::recovery_restore::cancel_pending(app),
-            "app-restore-review" => crate::recovery_restore::finish_review(app),
-            "app-export-prompts" => app
-                .state::<AppState>()
-                .portable_transfers
-                .start(app, crate::portable_transfers::Dataset::Prompts, crate::portable_transfers::Direction::Export),
-            "app-import-prompts" => app
-                .state::<AppState>()
-                .portable_transfers
-                .start(app, crate::portable_transfers::Dataset::Prompts, crate::portable_transfers::Direction::Import),
-            "app-export-database-connections" => app
-                .state::<AppState>()
-                .portable_transfers
-                .start(app, crate::portable_transfers::Dataset::DatabaseConnections, crate::portable_transfers::Direction::Export),
-            "app-import-database-connections" => app
-                .state::<AppState>()
-                .portable_transfers
-                .start(app, crate::portable_transfers::Dataset::DatabaseConnections, crate::portable_transfers::Direction::Import),
             "schedules-exit" => {
                 if app.state::<AppState>().window_close_guard.sleeping()
                     && app.get_webview_window("main").is_none()
@@ -539,39 +394,6 @@ pub fn hide_in_tray<R: Runtime>(
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-fn change_backup_request<R: Runtime>(app: &AppHandle<R>, schedule: bool) {
-    use crate::infrastructure::desktop_profile::DesktopProfile;
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-
-    // Keep queue edits ordered with other native tray events. The files contain only
-    // an operation ID. SQLite and the companion files are read at the next startup.
-    let profile = app.state::<DesktopProfile>();
-    let result = if schedule {
-        profile.schedule_backup().map(|backup_id| {
-            tracing::info!(target: "app::storage", %backup_id, "manual backup requested");
-            "下次启动工具箱时会先备份本地数据库及应用拥有的附件和配置。请通过托盘正常退出后重新打开。"
-        })
-    } else {
-        profile.clear_backup_request().map(|()| {
-            tracing::info!(target: "app::storage", "pending manual backup cancelled");
-            "已清除待执行的备份请求。"
-        })
-    };
-    let (message, kind) = match result {
-        Ok(message) => (message.to_owned(), MessageDialogKind::Info),
-        Err(error) => (
-            format!("{}\n\n错误码 {}", error.message, error.code),
-            MessageDialogKind::Warning,
-        ),
-    };
-    app.dialog()
-        .message(message)
-        .title("本地数据备份")
-        .kind(kind)
-        .show(|_| {});
-}
-
-#[cfg(all(windows, feature = "desktop"))]
 pub(crate) fn report_scheduled_backup<R: Runtime>(
     app: &AppHandle<R>,
     profile: &std::path::Path,
@@ -604,7 +426,7 @@ pub(crate) fn report_scheduled_backup<R: Runtime>(
             tracing::warn!(target: "app::storage", code = %error.code, request_id = %error.request_id, "scheduled backup failed");
             app.dialog()
                 .message(format!(
-                    "{}\n\n错误码 {}\n可从托盘取消待执行的备份。",
+                    "{}\n\n错误码 {}",
                     error.message, error.code
                 ))
                 .title("本地数据备份未完成")

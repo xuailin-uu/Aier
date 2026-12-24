@@ -183,7 +183,7 @@ fn show_interrupted_restore<R: Runtime>(app: &AppHandle<R>, directory: PathBuf) 
 }
 
 pub(crate) fn report_completed<R: Runtime>(app: &AppHandle<R>, id: Uuid) {
-    app.dialog().message(format!("本地档案已恢复，之前的文件已保留。请先检查数据和计划任务。核对后可从托盘重新启用后台任务。\n\n恢复编号 {id}"))
+    app.dialog().message(format!("本地档案已恢复，之前的文件已保留。请检查数据和计划任务。恢复核对期间后台任务保持暂停。\n\n恢复编号 {id}"))
         .title("档案恢复已完成").show(|_| {});
 }
 

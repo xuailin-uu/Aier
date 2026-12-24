@@ -36,7 +36,7 @@ impl FileSearchService {
         }
         let shared = self.shared.clone();
         let tasks = self.tasks.clone();
-        let task = tasks.register("application", "native-file-index");
+        let task = tasks.register_background_service("application", "native-file-index");
         let failed = task.id.clone();
         let slots = self.slots.clone();
         let cache = self.cache.clone();

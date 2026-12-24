@@ -417,7 +417,10 @@ impl AiChatService {
         }
         let _ = scheduler.changed.set(Box::new(emit));
         let chat = self.clone();
-        let reg = self.inner.tasks.register("ai-schedules", "schedule-worker");
+        let reg = self
+            .inner
+            .tasks
+            .register_background_service("ai-schedules", "schedule-worker");
         self.inner.tasks.set_state(&reg.id, TaskState::Running);
         *worker = Some(tauri::async_runtime::spawn(async move {
             let s = &chat.inner.scheduler;
