@@ -131,8 +131,8 @@ export default function AgentFileDiff(reference: AgentDiffReference) {
                 <Icon aria-hidden="true" className="ai-chat-agent-file-icon" size={14} color={color} style={{ color }} />
                 <span className="ai-chat-agent-diff__path" dir="ltr">{file.path}</span>
                 <span className="sr-only">{fileActions[file.kind]}</span>
-                {file.added !== null && <span data-change="added" aria-label={`新增 ${file.added} 行`}>+{file.added}</span>}
-                {file.removed !== null && <span data-change="removed" aria-label={`删除 ${file.removed} 行`}>-{file.removed}</span>}
+                {file.added !== null && file.added > 0 && <span data-change="added" aria-label={`新增 ${file.added} 行`}>+{file.added}</span>}
+                {file.removed !== null && file.removed > 0 && <span data-change="removed" aria-label={`删除 ${file.removed} 行`}>-{file.removed}</span>}
                 <ChevronRight aria-hidden="true" size={14} className="ai-chat-agent-diff__chevron" />
               </Accordion.Trigger>
             </div>

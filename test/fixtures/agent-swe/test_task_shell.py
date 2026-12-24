@@ -46,6 +46,14 @@ class TaskShell(unittest.TestCase):
         self.assertEqual(created["exitCode"], 0, created.get("error"))
         self.assertEqual(base64.b64decode(created["files"]["/work/large.bin"]), bytes(2097153))
 
+    def test_command_temp_is_not_exported(self):
+        for project in (True, False):
+            result = run('set -eu; test "$TMPDIR" = /tmp; echo data > "$TMPDIR/transient"; '
+                         'cp "$TMPDIR/transient" /work/deliverable', project=project)
+            self.assertEqual(result["exitCode"], 0, result)
+            self.assertEqual(result["files"], {"/work/deliverable": "ZGF0YQo="})
+            self.assertEqual(run('test ! -e "$TMPDIR/transient"', project=project)["exitCode"], 0)
+
     def test_bytes_modes_and_directories_survive_calls(self):
         files = {"/project/photo.png": base64.b64encode(b"\x89PNG\x00\xff").decode()}
         first = run("mkdir -p /work/empty && cp photo.png /work/out.png && printf '#!/bin/sh\necho ok\n' >/work/go && chmod +x /work/go", project=True, files=files)

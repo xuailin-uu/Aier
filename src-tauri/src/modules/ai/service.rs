@@ -1768,6 +1768,9 @@ impl AiInvocationService {
         });
         if !read_only_command && !security_review && !plan_mode {
             configuration["commandAutoBackground"] = json!(true);
+            if image_chat.1.agent_settings.render_ui_enabled {
+                configuration["renderUiEnabled"] = json!(true);
+            }
         }
         if desktop_web_search.is_some() {
             configuration["desktopWebSearch"] = json!(true);

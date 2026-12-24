@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  acceptBrowserLocation,
+  addCompanionTab,
   browserHistoryLimit,
   commitBrowserAddress,
   createCompanionTab,
+  emptyCompanionTab,
+  maxCompanionTabs,
+  removeCompanionTab,
   moveBrowserHistory,
   normalizeBrowserAddress,
   type BrowserCompanionTab,
@@ -50,7 +55,7 @@ describe("文本对话辅助面板模型", () => {
       "https://example.com/two",
     ]);
     expect(refreshed.browser.historyIndex).toBe(0);
-    expect(refreshed.browser.reloadKey).toBe(1);
+    expect(refreshed.browser.reloadKey).toBe(tab.browser.reloadKey + 1);
   });
 
   it("将每个浏览器标签的历史记录限制在固定上限", () => {
@@ -61,4 +66,30 @@ describe("文本对话辅助面板模型", () => {
     expect(tab.browser.history).toHaveLength(browserHistoryLimit);
     expect(tab.browser.history[0]).toBe("https://example.com/5");
   });
+});
+
+it("首个内容填充空白标签，后续新内容保留原标签和导航记录", () => {
+  const first = addCompanionTab({ tabs: [emptyCompanionTab("first")], activeTabId: "first" },
+    id => commitBrowserAddress(createCompanionTab("browser", id) as BrowserCompanionTab, "one.test"),
+    () => "unused")!;
+  expect(first.tabs.map(tab => tab.id)).toEqual(["first"]);
+  const second = addCompanionTab(first, id => createCompanionTab("browser", id), () => "second")!;
+  expect(second.activeTabId).toBe("second");
+  expect(second.tabs[0]).toEqual(first.tabs[0]);
+  expect(removeCompanionTab(second, "second", () => "blank")).toEqual(first);
+  expect(removeCompanionTab(first, "first", () => "blank").tabs[0]).toEqual(emptyCompanionTab("blank"));
+  const full = { tabs: Array.from({ length: maxCompanionTabs }, (_, index) => createCompanionTab("chat", String(index))), activeTabId: "0" };
+  expect(addCompanionTab(full, id => createCompanionTab("chat", id), () => "extra")).toBeNull();
+});
+
+it("只接受对应导航版本的站点地址，旧重定向不会覆盖新标签地址", () => {
+  const first = commitBrowserAddress(createCompanionTab("browser", "tab") as BrowserCompanionTab, "https://one.test");
+  const redirect = { tabId: first.id, requestedUrl: first.browser.currentUrl, revision: first.browser.reloadKey, url: "https://redirect.test/" };
+  const landed = acceptBrowserLocation(first, redirect);
+  expect(landed.title).toBe("redirect.test");
+  expect(landed.browser.actualUrl).toBe(redirect.url);
+  const second = commitBrowserAddress(landed, "https://two.test");
+  const cancelled = moveBrowserHistory(second, -1);
+  expect(acceptBrowserLocation(second, redirect)).toBe(second);
+  expect(acceptBrowserLocation(cancelled, redirect)).toBe(cancelled);
 });

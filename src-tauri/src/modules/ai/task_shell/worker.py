@@ -356,6 +356,7 @@ def command(request, group, transaction):
     args = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
             "--cap-drop", "ALL", "--clearenv", *network, "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
             "--setenv", "HOME", "/work", "--setenv", "LC_ALL", "C.UTF-8",
+            "--setenv", "TMPDIR", "/tmp", "--setenv", "TEMP", "/tmp", "--setenv", "TMP", "/tmp",
             "--setenv", "XDG_CACHE_HOME", "/tmp/cache",
             "--setenv", "npm_config_cache", "/tmp/cache/npm",
             "--setenv", "PYTHONDONTWRITEBYTECODE", "1",

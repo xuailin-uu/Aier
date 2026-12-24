@@ -3,6 +3,7 @@ import { BookOpenText, ClipboardList, FileArchive, Globe2, ImagePlus, Languages,
 import { useMemo, type ReactNode, type RefObject } from "react";
 
 import { Popover, PopoverAnchor, PopoverContent } from "../../components/ui";
+import { skillDisplayName, skillSourceLabel, stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import type { InstalledSkill } from "../../lib/ipc/bindings";
 import type { ComposerCommand, ComposerCommandId } from "./composer-commands";
 
@@ -119,8 +120,12 @@ export function ComposerCommandMenu({
                     value={skill.id}
                   >
                     <span className="ai-chat-command-menu__icon"><BookOpenText size={18} aria-hidden="true" /></span>
-                    <span className="ai-chat-command-menu__name" title={skill.id}>{skill.name}</span>
-                    <span className="ai-chat-command-menu__description">{skill.id} · {skill.description}</span>
+                    <span className="ai-chat-command-menu__name" title={skillDisplayName(skill.name)}>
+                      {skillDisplayName(skill.name)}
+                    </span>
+                    <span className="ai-chat-command-menu__description">
+                      {skillSourceLabel(skill.id)} · {stripUserSkillPrefix(skill.description)}
+                    </span>
                   </Command.Item>
                 ))
               ) : commands.length === 0 ? (

@@ -1,4 +1,6 @@
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import type {
+  AgentReplySurface,
   AgentToolCall,
   AiChatMessageStatus,
   AiChatTaskStatus,
@@ -32,6 +34,7 @@ export type AgentExecutionStage =
   | ToolStageModel
   | { kind: "operations"; tools: [ToolStageModel, ToolStageModel, ...ToolStageModel[]] }
   | { kind: "text"; content: string }
+  | { kind: "surface"; item: AgentReplySurface }
   | { kind: "reasoning"; id: string; content: string }
   | {
       kind: "current";
@@ -45,10 +48,10 @@ export type AgentExecutionLayout = {
 
 export function formatToolPayload(value: string): { language: "json" | "text"; content: string } {
   try {
-    return { language: "json", content: JSON.stringify(JSON.parse(value) as unknown, null, 2) };
+    return { language: "json", content: stripUserSkillPrefix(JSON.stringify(JSON.parse(value) as unknown, null, 2)) };
   } catch {
     // Interrupted streams and plain-text tool output must remain readable.
-    return { language: "text", content: value };
+    return { language: "text", content: stripUserSkillPrefix(value) };
   }
 }
 
@@ -74,7 +77,7 @@ export function presentAgentTool(name: string): AgentToolPresentation {
 
 // Planning and evidence retrieval are represented by todo snapshots and tool receipts.
 export function isVisibleAgentTool(call: AgentToolCall): boolean {
-  return call.name !== "write_todos" && call.name !== "read_evidence";
+  return call.name !== "write_todos" && call.name !== "read_evidence" && call.name !== "render_ui";
 }
 
 export function latestAgentFileChange(calls: AgentToolCall[]) {
@@ -99,10 +102,12 @@ export function buildAgentExecutionLayout(
   status: AiChatMessageStatus,
   taskStatus?: AiChatTaskStatus,
   reasoningSegments: readonly ReasoningSegment[] = [],
+  replySurfaces: readonly AgentReplySurface[] = [],
 ): AgentExecutionLayout {
   const stages: AgentExecutionStage[] = [];
   let contentOffset = 0;
   let reasoningIndex = 0;
+  let surfaceIndex = 0;
 
   const pushTextThrough = (offset: number) => {
     let boundary = Math.min(content.length, Math.max(contentOffset, offset));
@@ -127,6 +132,15 @@ export function buildAgentExecutionLayout(
     }
   };
 
+  const pushSurfacesThrough = (toolCount: number) => {
+    while (replySurfaces[surfaceIndex] && replySurfaces[surfaceIndex]!.toolCount <= toolCount) {
+      const item = replySurfaces[surfaceIndex++]!;
+      pushReasoningThrough(item.toolCount, item.textOffsetUtf16);
+      pushTextThrough(item.textOffsetUtf16);
+      stages.push({ kind: "surface", item });
+    }
+  };
+
   const visibleCalls = calls.filter(isVisibleAgentTool);
   const delegates = new Map<string, ToolStageModel>();
   for (const call of visibleCalls) {
@@ -138,6 +152,7 @@ export function buildAgentExecutionLayout(
     }
   }
   for (const [index, call] of calls.entries()) {
+    pushSurfacesThrough(index);
     const offset = call.textOffsetUtf16;
     const hasOffset = typeof offset === "number" && Number.isSafeInteger(offset);
     pushReasoningThrough(index, hasOffset ? offset : content.length);
@@ -161,6 +176,7 @@ export function buildAgentExecutionLayout(
       stages.push(tool);
     }
   }
+  pushSurfacesThrough(Number.POSITIVE_INFINITY);
   pushReasoningThrough(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
 
   const trailingText = content.slice(contentOffset);

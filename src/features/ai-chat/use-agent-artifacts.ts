@@ -3,12 +3,11 @@ import { commands, type AgentToolCall } from "../../lib/ipc/bindings";
 import { commandData } from "../local-terminal/ipc";
 import { latestAgentFileChange } from "./agent-execution-model";
 
-// Old tool receipts counted images as code. Resolve those totals from the same
+// Older tool receipts included images and non-project files. Resolve those totals from the same
 // snapshot as the file list, without rewriting the historical message.
 export function useAgentArtifacts(conversationId: string, messageId: string, calls: AgentToolCall[]) {
   const change = latestAgentFileChange(calls);
-  const count = change?.summary.imageCount;
-  const historical = !!change?.summary.files && count == null;
+  const historical = !!change?.summary.files && !change.summary.projectOnly;
   const callId = change?.callId;
   const query = useQuery({
     queryKey: ["ai-agent-artifacts", conversationId, messageId, callId],
@@ -16,7 +15,7 @@ export function useAgentArtifacts(conversationId: string, messageId: string, cal
     queryFn: callId ? () => commandData(commands.readAiAgentArtifacts(conversationId, messageId, callId)) : skipToken,
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,
   });
-  if (!change || (historical && query.isPending)) return null;
+  if (!change || (historical && !query.data)) return null;
   return {
     callId: change.callId,
     summary: query.data?.summary ?? change.summary,

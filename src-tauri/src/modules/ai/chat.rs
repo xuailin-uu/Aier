@@ -425,6 +425,8 @@ pub struct AiChatMessage {
     pub agent_failure_message: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<super::agent::AgentTodo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     pub tool_calls: Vec<super::agent::AgentToolCall>,
     pub id: String,
     pub conversation_id: String,
@@ -485,6 +487,9 @@ pub enum AiChatStreamPayload {
     },
     TodoSnapshot {
         todos: Vec<super::agent::AgentTodo>,
+    },
+    ReplySurfaceSnapshot {
+        reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     },
     QuestionPanel {
         batch: Option<super::agent_questions::AgentQuestionBatch>,
@@ -984,6 +989,7 @@ pub(crate) struct ActiveChatTask {
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
     model_images: Arc<Mutex<Vec<AiChatAttachment>>>,
+    reply_surfaces: Arc<Mutex<Vec<super::agent_reply_ui::AgentReplySurface>>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
     mcp_plugin_ids: Arc<Vec<String>>,
     command_permission: AgentCommandPermission,
@@ -1004,6 +1010,14 @@ pub(crate) struct ActiveChatTask {
 impl ActiveChatTask {
     pub(super) fn saved_image_count(&self) -> usize {
         self.model_images.lock().len()
+    }
+
+    pub(super) fn reply_surface_position(&self) -> (String, u32, u32) {
+        let _guard = self.event_lock.lock();
+        send_unsent_text_unlocked(self);
+        let text = self.text.lock().clone();
+        let offset = text.encode_utf16().count() as u32;
+        (text, offset, self.tool_calls.lock().len() as u32)
     }
 
     fn set_question(&self, question: Option<Arc<super::agent_questions::QuestionSession>>) {
@@ -1057,6 +1071,7 @@ impl ActiveChatTask {
             delivered_bytes: Default::default(),
             event_lock: Default::default(),
             model_images: Default::default(),
+            reply_surfaces: Default::default(),
             extra_body_selections: Default::default(),
             mcp_plugin_ids: Default::default(),
             command_permission: Default::default(),
@@ -1129,6 +1144,10 @@ macro_rules! select_messages {
 }
 
 impl AiChatService {
+    pub(super) fn agent_scratch(&self) -> PathBuf {
+        self.inner.attachment_root.with_file_name("ai-agent-scratch")
+    }
+
     pub fn new(
         persistence: &Persistence,
         app_data: &Path,
@@ -1519,6 +1538,7 @@ impl AiChatService {
                         text: Arc::new(Mutex::new(message.content)),
                         tool_calls: Arc::new(Mutex::new(message.tool_calls)),
                         todos: Arc::new(Mutex::new(message.todos)),
+                        reply_surfaces: Arc::new(Mutex::new(message.reply_surfaces)),
                         model_images: Arc::new(Mutex::new(message.attachments)),
                         ..ActiveChatTask::new(task, reservation.cancellation(), None)
                     };
@@ -4038,6 +4058,10 @@ impl AiChatService {
                 },
             );
         }
+        let reply_surfaces = active.reply_surfaces.lock().clone();
+        if !reply_surfaces.is_empty() {
+            send_active_unlocked(&active, AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces });
+        }
         Ok(task)
     }
 
@@ -5117,10 +5141,7 @@ impl AiChatService {
         let Some(scope) = active.project.clone().or_else(|| additional.take()) else {
             return Ok(None);
         };
-        let scratch_parent = self
-            .inner
-            .attachment_root
-            .with_file_name("ai-agent-scratch");
+        let scratch_parent = self.agent_scratch();
         projects::blocking(self.inner.blocking_slots.clone(), move || {
             let mut run = if let Some(identity) = scope.identity {
                 ProjectRun::open_selected(Path::new(&scope.path), &identity, &scratch_parent)
@@ -5517,11 +5538,7 @@ impl AiChatService {
                             .as_ref()
                             .filter(|m| m.role == AiChatRole::User)
                             .map_or("", |m| m.content.as_str()),
-                        skill_scratch: self
-                            .inner
-                            .attachment_root
-                            .with_file_name("ai-agent-scratch")
-                            .join("skills"),
+                        skill_scratch: self.agent_scratch().join("skills"),
                         tool_calls: &active.tool_calls,
                         journal: &AgentJournal::new(
                             self.pool()?,
@@ -5620,6 +5637,15 @@ impl AiChatService {
                                         AiChatStreamPayload::TodoSnapshot { todos },
                                     );
                                 }
+                            }
+                            super::agent::AgentEvent::ReplySurfaceSnapshot { reply_surfaces } => {
+                                let _guard = event_active.event_lock.lock();
+                                send_unsent_text_unlocked(&event_active);
+                                event_active.reply_surfaces.lock().clone_from(&reply_surfaces);
+                                send_active_unlocked(
+                                    &event_active,
+                                    AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces },
+                                );
                             }
                             super::agent::AgentEvent::Reasoning { text } => send_active(
                                 &event_active,
@@ -8556,15 +8582,29 @@ fn message_from_row_with_attachments(
     if status != AiChatMessageStatus::Streaming {
         super::agent::AgentTodo::settle(&mut todos);
     }
+    let mut steering_positions: Vec<SteeringPosition> = serde_json::from_str(
+        row.try_get("steering_positions_json")
+            .app_error("ai.chat_invalid_data", "无法读取引导消息位置")?,
+    )
+    .app_error("ai.chat_invalid_data", "引导消息位置无效")?;
+    let saved_surfaces = serde_json::from_str(
+        row.try_get("charts_json")
+            .app_error("ai.chat_invalid_data", "无法读取回复组件")?,
+    )
+    .app_error("ai.chat_invalid_data", "回复组件记录无效")?;
+    let reply_surfaces: Vec<_> = super::agent_reply_ui::basic_surfaces(saved_surfaces).collect();
+    for position in &mut steering_positions {
+        // Historical cursors count the old charts too. The UI now receives only Basic surfaces.
+        position.chart_count = reply_surfaces
+            .iter()
+            .take_while(|(index, _)| *index < position.chart_count as usize)
+            .count() as u32;
+    }
     Ok(AiChatMessage {
         mcp_selected: row
             .try_get("mcp_selected")
             .app_error("ai.chat_invalid_data", "无法读取 MCP 选择")?,
-        steering_positions: serde_json::from_str(
-            row.try_get("steering_positions_json")
-                .app_error("ai.chat_invalid_data", "无法读取引导消息位置")?,
-        )
-        .app_error("ai.chat_invalid_data", "引导消息位置无效")?,
+        steering_positions,
         is_steering: row
             .try_get("is_steering")
             .app_error("ai.chat_invalid_data", "消息来源无效")?,
@@ -8575,6 +8615,7 @@ fn message_from_row_with_attachments(
             .try_get("agent_failure_code")
             .app_error("ai.chat_invalid_data", "无法读取任务结束原因")?,
         todos,
+        reply_surfaces: reply_surfaces.into_iter().map(|(_, item)| item).collect(),
         tool_calls: serde_json::from_str(
             &row.try_get::<String, _>("tool_calls_json")
                 .app_error("ai.chat_invalid_data", "工具记录无效")?,
@@ -11052,6 +11093,7 @@ mod tests {
             delivered_bytes: Arc::new(AtomicUsize::new(0)),
             event_lock: Arc::new(Mutex::new(())),
             model_images: Default::default(),
+            reply_surfaces: Default::default(),
             extra_body_selections: Arc::new(Vec::new()),
             mcp_plugin_ids: Arc::new(Vec::new()),
             command_permission: Default::default(),

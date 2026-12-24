@@ -53,6 +53,8 @@ describe("设置页全文搜索", () => {
     expect(search("WSL")?.target).toBe("项目终端");
     expect(matchSettingsPage("通用", "外观", "/settings/appearance", "弱光")?.target).toBe("界面主题");
     expect(matchSettingsPage("AI", "智能体配置", "/settings/ai/agent", "根因分析")?.target).toBe("高级模型");
+    expect(matchSettingsPage("AI", "智能体配置", "/settings/ai/agent", "交互式界面 选项 表单")?.target)
+      .toBe("自动使用交互式界面");
     expect(search("AI 预测 坚果云")).toBeNull();
     expect(search("   ")?.excerpt).toBe("");
   });

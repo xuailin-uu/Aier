@@ -822,6 +822,7 @@ mod tests {
             agent_failure_code: None,
             agent_failure_message: None,
             todos: vec![],
+            reply_surfaces: vec![],
             tool_calls: vec![],
             context_compression: false,
             content: "The original question".into(),

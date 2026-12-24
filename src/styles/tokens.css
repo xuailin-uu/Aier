@@ -210,6 +210,8 @@
   --ai-chat-reply-file: var(--primary);
   --ai-chat-reply-file-hover: var(--primary);
   --ai-chat-source-count-width: 3.25rem;
+  --ai-chat-source-title-size: calc(var(--text-lg) + 2px);
+  --ai-chat-source-meta-size: calc(var(--text-base) + 1px);
   --ai-chat-composer-selector-height: var(--control-height-sm);
   --ai-chat-command-permission-padding: var(--space-1);
   --ai-chat-scope-picker-width: 16rem;

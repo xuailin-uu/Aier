@@ -9,7 +9,7 @@ import { FileContentPreview, TextCodeEditor } from "../../components/editors";
 import { commands, type FilePreview, type AiReplyPreview, type ReplyFileTarget } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import { useFileSource } from "./use-file-source";
-import type { FileDraftSlot } from "./use-file-draft";
+import type { FileDraftPort } from "./use-file-draft";
 import type { ReplyFileTab } from "./companion-panel-model";
 
 const SpreadsheetPreview = lazy(() => import("../cloud-documents").then(module => ({ default: module.SpreadsheetPreview })));
@@ -40,7 +40,7 @@ export function previewContent(data: FilePreview, name: string, updatedAt: numbe
   }
 }
 
-export default function ReplyFilePreview({ tab, slot }: { tab: ReplyFileTab; slot: FileDraftSlot }) {
+export default function ReplyFilePreview({ tab, slot }: { tab: ReplyFileTab; slot: FileDraftPort }) {
   const { conversationId, path, title } = tab;
   const [refresh, setRefresh] = useState(0);
   const client = useQueryClient();

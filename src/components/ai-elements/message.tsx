@@ -1,4 +1,5 @@
 import { codeDrag } from "../../lib/chat-drag";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import type { CodeHighlighterProps } from "@ant-design/x/es/code-highlighter";
 import type { MermaidProps } from "@ant-design/x/es/mermaid";
 import XMarkdown, {
@@ -82,6 +83,11 @@ export type MessageResponseProps = Omit<
 
 const markdownConfig: NonNullable<XMarkdownProps["config"]> = {
   extensions: Latex(latexOptions),
+  walkTokens(token) {
+    if (token.type === "text" && typeof token.text === "string") {
+      token.text = stripUserSkillPrefix(token.text);
+    }
+  },
 };
 export const ReplyFileContext = createContext<{
   check: (path: string) => Promise<boolean>;
@@ -110,6 +116,7 @@ function useReplyFile(path: string | null) {
 const replyMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
   ...markdownConfig,
   walkTokens(token) {
+    markdownConfig.walkTokens?.(token);
     if (token.type === "link") token.href = replyFileFragment(token.href) ?? token.href;
   },
 };
@@ -135,6 +142,7 @@ const citationConfig: NonNullable<XMarkdownProps["config"]> = {
 };
 
 const promptMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
+  ...markdownConfig,
   extensions: [...Latex(latexOptions), ...promptStyleXMarkdownExtensions],
 };
 const promptStyleDomPurifyConfig: NonNullable<XMarkdownProps["dompurifyConfig"]> = {
@@ -196,10 +204,11 @@ const codeHighlightProps: NonNullable<CodeHighlighterProps["highlightProps"]> = 
   lineProps: { className: "code-block-line" },
 };
 export function JsonCode({ children }: { children: string }) {
+  const text = stripUserSkillPrefix(children);
   return (
-    <Suspense fallback={<pre>{children}</pre>}>
+    <Suspense fallback={<pre>{text}</pre>}>
       <CodeHighlighter lang="json" classNames={codeHighlighterClassNames} header={false} highlightProps={codeHighlightProps} prismLightMode={false}>
-        {children}
+        {text}
       </CodeHighlighter>
     </Suspense>
   );
@@ -235,11 +244,13 @@ function MarkdownCode({
   const path = !block && !nestedLink && typeof children === "string" ? replyFilePath(children, true) : null;
   const openFile = useReplyFile(path);
   if (!block || typeof children !== "string") {
+    const displayCode = typeof children === "string" ? stripUserSkillPrefix(children) : children;
     if (path && openFile) {
-      return <button type="button" className="ai-reply-file" draggable data-reply-path={path} title={path} onClick={() => void openFile()}>{children}</button>;
+      return <button type="button" className="ai-reply-file" draggable data-reply-path={path} title={stripUserSkillPrefix(path)} onClick={() => void openFile()}>{displayCode}</button>;
     }
-    return <code className={className}>{children}</code>;
+    return <code className={className}>{displayCode}</code>;
   }
+  const displayCode = stripUserSkillPrefix(children);
 
   const languageFromClass = className?.match(/(?:^|\s)language-([^\s]+)/)?.[1];
   const languageSource = lang ?? languageFromClass ?? "";
@@ -251,22 +262,22 @@ function MarkdownCode({
   if (language === "mermaid") {
     if (streamStatus === "done") {
       return (
-        <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>}>
+        <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{displayCode}</code>}>
           <Mermaid classNames={mermaidClassNames} config={mermaidConfig}>
-            {children}
+            {displayCode}
           </Mermaid>
         </Suspense>
       );
     }
 
-    return <code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>;
+    return <code className={clsx(className, "ai-markdown-plain-code")}>{displayCode}</code>;
   }
 
   const icon = assistant ? languageIcon(language) : undefined;
   const diff = language === "diff" || language === "patch";
-  const lines = children.split("\n");
+  const lines = displayCode.split("\n");
   return (
-    <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{children}</code>}>
+    <Suspense fallback={<code className={clsx(className, "ai-markdown-plain-code")}>{displayCode}</code>}>
       <CodeHighlighter
         classNames={codeHighlighterClassNames}
         {...(assistant ? { header: (
@@ -288,7 +299,7 @@ function MarkdownCode({
         }}
         lang={language || "text"}
       >
-        {children}
+        {displayCode}
       </CodeHighlighter>
     </Suspense>
   );
@@ -304,7 +315,7 @@ function MarkdownLink({
   const sources = useContext(ReplySources);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
   const href = typeof rawProps.href === "string" ? rawProps.href : undefined;
-  const title = typeof rawProps.title === "string" ? rawProps.title : undefined;
+  const title = typeof rawProps.title === "string" ? stripUserSkillPrefix(rawProps.title) : undefined;
 
   useEffect(() => setImageLoadFailed(false), [href]);
 
@@ -319,13 +330,13 @@ function MarkdownLink({
       && (href === "#source-number" || href === row.url)));
     if (matched.every(row => row !== undefined)) return <sup className="ai-chat-citation">
       {matched.map((row, i) => <ReplyLink key={i} href={row.url} source={row}>
-        <a href={row.url} aria-label={"来源 " + row.index + " " + row.title} rel="noopener noreferrer" target="_blank">{row.index}</a>
+        <a href={row.url} aria-label={"来源 " + row.index + " " + stripUserSkillPrefix(row.title)} rel="noopener noreferrer" target="_blank">{row.index}</a>
       </ReplyLink>)}
     </sup>;
   }
   if (href === "#source-number") return <span>{children}</span>;
   if (openFile && path) {
-    return <button type="button" className="ai-reply-file" draggable data-reply-path={path} title={path} onClick={() => void openFile()}>{children}</button>;
+    return <button type="button" className="ai-reply-file" draggable data-reply-path={path} title={stripUserSkillPrefix(path)} onClick={() => void openFile()}>{children}</button>;
   }
   // Rejected local paths must never fall through to native WebView navigation.
   if ((fileContext || sources) && (path || !href || !/^(?:https?:\/\/|#)/iu.test(href))) {
@@ -361,9 +372,9 @@ function MarkdownImage({
   streamStatus: _streamStatus,
   ...rawProps
 }: XMarkdownComponentProps) {
-  const alt = typeof rawProps.alt === "string" ? rawProps.alt : "回复中的图片";
+  const alt = typeof rawProps.alt === "string" ? stripUserSkillPrefix(rawProps.alt) : "回复中的图片";
   const src = typeof rawProps.src === "string" ? rawProps.src : undefined;
-  const title = typeof rawProps.title === "string" ? rawProps.title : undefined;
+  const title = typeof rawProps.title === "string" ? stripUserSkillPrefix(rawProps.title) : undefined;
   return (
     <img
       alt={alt}

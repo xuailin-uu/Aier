@@ -16,7 +16,8 @@ const message: AiChatMessage = {
   webSearch: null, contextCompression: false, createdAt: "2026-11-26T01:00:00Z", updatedAt: "2026-11-26T01:00:05Z",
   usage: { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 },
 };
-const props = { message, latest: true, busy: false, copied: false, retranslating: false, branching: false, onBranch() {}, onCopy() {}, onRegenerate() {} };
+const props = {
+  onOpenSources: () => {}, message, latest: true, busy: false, copied: false, retranslating: false, branching: false, onBranch() {}, onCopy() {}, onRegenerate() {} };
 
 it("无正文的失败消息可复制原因、重新生成，历史消息仍可复制", () => {
   const html = renderToStaticMarkup(<ChatMessageToolbar {...props} />);
@@ -68,7 +69,7 @@ it("有本轮净差异时只在回复终态显示差异入口", () => {
   const change = {
     id: "change", name: "edit_file", arguments: "{}", status: "completed" as const,
     output: null, textOffsetUtf16: 0, durationMs: null, startedAtMs: null,
-    changeSummary: { files: 1, added: 1, removed: 1, uncounted: 0, imageCount: 0 },
+    changeSummary: { files: 1, added: 1, removed: 1, uncounted: 0, imageCount: 0, projectOnly: true },
   };
   expect(renderToStaticMarkup(
     <ChatMessageToolbar {...props} message={{ ...message, status: "streaming", toolCalls: [change] }} />,
@@ -111,10 +112,10 @@ it("只有图片产物时不展示代码差异入口", () => {
   expect(html).not.toContain("代码差异");
 });
 
-it("历史纯图片回执按宿主快照纠正统计，工具栏不重复展示图片", () => {
+it.each([undefined, 0])("历史回执按项目快照纠正统计，排除图片和工作区文件，旧图片计数 %s", (imageCount) => {
   const old: AiChatMessage = { ...message, status: "completed", content: "已完成", toolCalls: [{
     id: "saved", name: "execute", arguments: "{}", output: null, status: "completed",
-    startedAtMs: 0, durationMs: 4, textOffsetUtf16: 0, changeSummary: { files: 2, added: 0, removed: 0, uncounted: 2 },
+    startedAtMs: 0, durationMs: 4, textOffsetUtf16: 0, changeSummary: { files: 2, added: 0, removed: 0, uncounted: 2, ...(imageCount === undefined ? {} : { imageCount }) },
   }] };
   const client = new QueryClient();
   client.setQueryData(["ai-agent-artifacts", "chat", "reply", "saved"], {

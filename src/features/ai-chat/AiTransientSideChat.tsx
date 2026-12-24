@@ -4,6 +4,7 @@ import { showAiTextGenerationFailureToast } from "./generation-failure-toast";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { composerDropHandlers, type DroppedFiles } from "../../lib/chat-drag";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { UserMessageContent } from "./UserMessageContent";
@@ -526,17 +527,15 @@ export function AiTransientSideChat({
               <MessageContent>
                 {message.thought?.raw.trim() && (!message.gpt || message.status === "streaming") && (
                   !message.gpt && message.thought.segments?.length
-                    ? message.thought.segments.map((seg, segIndex) => (
+                    ? message.thought.segments.map(seg => (
                       <ReasoningText
                         key={seg.id}
                         text={seg.raw}
                         draft={false}
-                        active={message.status === "streaming" && !message.content && segIndex === (message.thought?.segments?.length ?? 1) - 1}
                       />
                     ))
                     : (
-                      <ReasoningText text={message.thought.raw} draft={!!message.gpt}
-                        active={message.status === "streaming" && !message.content} />
+                      <ReasoningText text={message.thought.raw} draft={!!message.gpt} />
                     )
                 )}
                 {message.role === "user" && message.content ? (
@@ -614,7 +613,7 @@ export function AiTransientSideChat({
         <div className="ai-chat-composer__input">
           <textarea
             ref={composerInputRef}
-            value={input}
+            value={stripUserSkillPrefix(input)}
             onChange={(event) => setInput(event.target.value)}
             onPaste={(event) => void pasteAttachments(event)}
             placeholder={composerPreferences.placeholder ?? (model ? "输入消息，或输入 / 使用命令…" : "请先配置对话模型")}

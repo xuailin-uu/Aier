@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { AgentToolCall } from "../../lib/ipc/bindings";
-import { AgentExecution } from "./AgentThinking";
+import { AgentExecution, SubagentExecution } from "./AgentThinking";
 
 vi.mock("radix-ui", async (importOriginal) => {
   const radix = await importOriginal<typeof import("radix-ui")>();
@@ -22,6 +22,26 @@ it("displays the query and sources in separate expanded receipt blocks", () => {
   expect(html).toMatch(/aria-label="参数"[\s\S]*?find this[\s\S]*?aria-label="结果"[\s\S]*?https:\/\/example\.org/);
 });
 
+it("侧栏按父调用 ID 展示所选子智能体及其工具回执", () => {
+  const delegate: AgentToolCall = {
+    ...search, id: "subagent:first", name: "task",
+    arguments: '{"subagent_type":"researcher","description":"查找来源"}', output: "FIRST_REPORT",
+  };
+  const other: AgentToolCall = { ...delegate, id: "subagent:second", output: "OTHER_REPORT" };
+  const children = [
+    { ...search, id: "first-search", parentCallId: delegate.id, output: "FIRST_SOURCE" },
+    { ...search, id: "second-search", parentCallId: other.id, output: "OTHER_SOURCE" },
+  ];
+  const html = renderToStaticMarkup(
+    <SubagentExecution calls={[delegate, other, ...children]} callId={delegate.id} status="completed" />,
+  );
+  expect(html).toContain("查找来源");
+  expect(html).toContain("FIRST_SOURCE");
+  expect(html).toContain("FIRST_REPORT");
+  expect(html).not.toContain("OTHER_SOURCE");
+  expect(html).not.toContain("OTHER_REPORT");
+});
+
 it("labels the expanded MCP group with its service and each child with its tool", () => {
   const tool = { ...search, name: "mcp__docs__lookup" };
   const html = renderToStaticMarkup(<AgentExecution calls={[tool, { ...tool, id: "second" }]} content="" status="streaming" />);
@@ -38,6 +58,18 @@ it("展开简洁进度行能按顺序读取不同工具的参数和结果", () =
   expect(html.match(/aria-label="参数"/g)).toHaveLength(3);
   expect(html.match(/aria-label="结果"/g)).toHaveLength(3);
   expect(html).toMatch(/find this.*?https:\/\/example\.org.*?fixture-skill · 加载 Skill.*?SKILL_RESULT.*?12:00/s);
+});
+
+it("展开 Skill 回执时显示名称，参数和结果均不显示用户级前缀", () => {
+  const skill: AgentToolCall = { ...search, id: "skill", name: "skills",
+    arguments: JSON.stringify({ request: { action: "activate", id: "$user/sharpen" } }),
+    output: "loaded $user/sharpen",
+  };
+  const html = renderToStaticMarkup(<AgentExecution calls={[skill]} content="" status="completed" />);
+  expect(html).toContain("sharpen · 加载 Skill");
+  expect(html).toContain("loaded sharpen");
+  expect(html).not.toContain("$user/");
+  expect(skill.arguments).toContain("$user/sharpen");
 });
 
 const picture = (name: string): AgentToolCall => ({

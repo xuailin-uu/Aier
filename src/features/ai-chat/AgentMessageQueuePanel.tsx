@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { DragDropContext, useSortableDrag } from "../../components/ui/DragDrop";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { Check, CornerDownRight, GripVertical, LoaderCircle, Pencil, Trash2, X } from "lucide-react";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { Table, TableBody, TableCell, TableRow } from "../../components/ui";
 import { agentMessageQueue as queue, canSteerQueuedMessage, type QueuedMessage } from "./agent-message-queue";
 import "./agent-message-queue.css";
@@ -11,10 +12,16 @@ function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeMo
   const waitsForNextTurn = activeModelConfigId !== undefined && !canSteerQueuedMessage(item, activeModelConfigId);
   const editing = item.draft !== undefined;
   const sending = item.status === "sending";
+  const command = item.command;
+  const prefix = command?.kind === "translation" ? "/翻译 "
+    : command?.options.webSearchEnabled ? "/搜索 "
+    : command?.options.generationKind === "imageGeneration" ? "/生图 " : "";
+  const visibleContent = prefix + stripUserSkillPrefix(item.content);
+  const skillPrefix = item.draft?.trimStart().startsWith("$user/") ? "$user/" : "";
   const sortable = useSortableDrag({
     id: item.id,
     disabled: editing || sending,
-    preview: { label: item.content.slice(0, 256) },
+    preview: { label: visibleContent.slice(0, 256) },
   });
   const valid = item.draft !== undefined && queue.canStoreContent(item.draft, item.id);
   const save = () => {
@@ -32,14 +39,14 @@ function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeMo
     </TableCell>
     <TableCell>
       {editing
-        ? <textarea aria-label="编辑排队消息" rows={1} autoFocus value={item.draft}
-            onChange={event => queue.update(item.id, { draft: event.target.value })}
+        ? <textarea aria-label="编辑排队消息" rows={1} autoFocus value={stripUserSkillPrefix(item.draft ?? "")}
+            onChange={event => queue.update(item.id, { draft: event.target.value ? skillPrefix + event.target.value : "" })}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === "Escape") { event.preventDefault(); cancel(); }
               if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); save(); }
             }} />
-        : <button type="button" className="agent-queue__text" disabled={sending} onClick={edit} title={item.content}>{item.content}</button>}
+        : <button type="button" className="agent-queue__text" disabled={sending} onClick={edit} title={visibleContent}>{visibleContent}</button>}
     </TableCell>
     <TableCell className="agent-queue__actions">
       {editing ? <>

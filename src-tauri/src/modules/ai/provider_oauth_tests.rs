@@ -215,7 +215,36 @@ fn native_wire_contracts() {
             assert!(stream_auth(Client::new().post(base), &c, &json!({"model":"a\nb"})).is_err());
         }
         if service == OAuthService::Codex {
-            assert_eq!(body["store"], false)
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            let mut probe = json!({
+                "model": "test",
+                "input": "请仅回复：OK",
+                "max_output_tokens": 16,
+                "stream": true
+            });
+            prepare_stream(&c, &mut endpoint, &mut probe).unwrap();
+            assert_eq!(
+                probe["input"],
+                json!([{
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "请仅回复：OK" }]
+                }])
+            );
+            assert_eq!(probe["store"], false);
+            assert_eq!(probe["stream"], true);
+            assert_eq!(probe["max_output_tokens"], 16);
+            let existing = probe["input"].clone();
+            prepare_stream(&c, &mut endpoint, &mut probe).unwrap();
+            assert_eq!(probe["input"], existing);
+            let mut invalid = json!({"model": "test", "input": "hi", "store": true});
+            assert_eq!(
+                prepare_stream(&c, &mut endpoint, &mut invalid)
+                    .unwrap_err()
+                    .code,
+                "ai.unsupported_parameter"
+            );
         }
         if service == OAuthService::Antigravity {
             assert_eq!(body["request"]["generationConfig"]["temperature"], 0);

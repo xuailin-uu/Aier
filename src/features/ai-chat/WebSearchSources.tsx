@@ -1,9 +1,8 @@
-import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
-import { Globe2 } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui";
+import { ExternalLink, Globe2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
 import { AgentActivityIcon } from "./AgentActivityIcon";
 
@@ -86,12 +85,12 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
                 <span className="ai-chat-web-source__index">[{result.index}]</span>
                 <SourceIcon url={result.url} size={14} />
                 <span className="ai-chat-web-source__body">
-                  <strong>{result.title}</strong>
+                  <strong>{stripUserSkillPrefix(result.title)}</strong>
                   <span className="ai-chat-web-source__meta">
                     {sourceHost(result.url)} · {providerLabels[result.provider]}
                     {publishedAt ? ` · ${publishedAt}` : ""} · {extractionLabel(result)}
                   </span>
-                  {result.snippet && <span className="ai-chat-web-source__snippet">{result.snippet}</span>}
+                  {result.snippet && <span className="ai-chat-web-source__snippet">{stripUserSkillPrefix(result.snippet)}</span>}
                 </span>
               </Source>
             </ReplyLink>
@@ -102,7 +101,7 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
   );
 }
 
-type Citation = { index: number; url: string; title: string; snippet: string };
+export type Citation = { index: number; url: string; title: string; snippet: string };
 
 export function messageSources(message: Pick<AiChatMessage, "webSearch" | "toolCalls">): Citation[] {
   if (message.webSearch) return message.webSearch.results.filter(row => row.includedInSummary);
@@ -252,29 +251,71 @@ export function SourceIcon({ url, size = 16 }: { url: string; size?: number }) {
     : <Globe2 size={size} aria-hidden="true" />;
 }
 
-export function WebSearchCitationLinks({ message, actions }: { message: AiChatMessage; actions?: ReplyContextActions | undefined }) {
-  const citations = messageSources(message);
-  if (!citations.length) return null;
-  const links = <nav>
-        {citations.map(result => (
-          <ReplyLink href={result.url} source={result} key={result.index}>
-            <a href={result.url} target="_blank" rel="noopener noreferrer">
-              [{result.index}] {result.title || sourceHost(result.url)}
-              <small>{sourceHost(result.url)}</small>
+export function WebSourceList({ sources, onOpen, layout = "compact" }: {
+  layout?: "compact" | "sidebar";
+  sources: readonly Omit<Citation, "index">[];
+  onOpen?: ((url: string) => void) | undefined;
+}) {
+  usePrefetchSourceIcons(useMemo(() => sources.map(source => source.url), [sources]));
+  if (layout === "sidebar") {
+    return <div className="chat-artifacts__list" role="list" aria-label="网页来源列表" data-reply-preview-boundary>
+      {sources.map(source => {
+        const host = stripUserSkillPrefix(sourceHost(source.url));
+        const title = stripUserSkillPrefix(source.title.trim()) || host;
+        const snippet = stripUserSkillPrefix(source.snippet.trim());
+        return <div className="chat-artifacts__row" key={source.url} role="listitem">
+          <ReplyLink href={source.url} source={source} label={title}>
+            <a className="chat-artifacts__open" href={source.url} target="_blank" rel="noopener noreferrer"
+              onClick={onOpen && (event => {
+                event.preventDefault();
+                onOpen(source.url);
+              })}>
+              <span className="web-source__site">
+                <SourceIcon url={source.url} size={20} />
+                <bdi>{host}</bdi>
+              </span>
+              <span className="web-source__title" dir="auto">{title}</span>
+              {snippet && <span className="web-source__snippet" dir="auto">{snippet}</span>}
             </a>
           </ReplyLink>
-        ))}
-  </nav>;
+        </div>;
+      })}
+    </div>;
+  }
+  return <div className="chat-artifacts__list" role="list" aria-label="网页来源列表">
+    {sources.map(source => (
+      <div className="chat-artifacts__row" key={source.url} role="listitem">
+        <a className="chat-artifacts__open" href={source.url} target="_blank" rel="noopener noreferrer"
+          title={stripUserSkillPrefix(source.url)} onClick={onOpen && (event => {
+            event.preventDefault();
+            onOpen(source.url);
+          })}>
+          <span className="chat-artifacts__thumbnail" aria-hidden="true">
+            <SourceIcon url={source.url} size={18} />
+          </span>
+          <span className="chat-artifacts__name">
+            {stripUserSkillPrefix(source.title || sourceHost(source.url))}
+            <small>{sourceHost(source.url)}{source.snippet ? ` · ${stripUserSkillPrefix(source.snippet)}` : ""}</small>
+          </span>
+          <ExternalLink size={14} aria-hidden="true" />
+        </a>
+      </div>
+    ))}
+  </div>;
+}
+
+export function WebSearchCitationLinks({ message, onOpen }: {
+  message: AiChatMessage;
+  onOpen: (sources: readonly Citation[]) => void;
+}) {
+  const citations = messageSources(message);
+  if (!citations.length) return null;
   const sites = [...new Map(citations.map(row => [sourceHost(row.url), row.url])).values()];
   return (
-    <Popover>
-      <PopoverTrigger className="ai-chat-source-pill" aria-label={"查看 " + citations.length + " 条来源"}>
-        {sites.slice(0, 4).map(url => <SourceIcon key={url} url={url} />)}
-        <span>+{citations.length}</span>
-      </PopoverTrigger>
-      <PopoverContent className="ai-chat-source-panel" aria-label="本条回复引用链接">
-        {actions ? <ReplyContextMenu {...actions}>{links}</ReplyContextMenu> : links}
-      </PopoverContent>
-    </Popover>
+    <button type="button" className="ai-chat-source-pill" aria-label={"查看 " + citations.length + " 条来源"}
+      onClick={() => onOpen(citations)}>
+      {sites.slice(0, 4).map(url => <SourceIcon key={url} url={url} />)}
+      <span>+{citations.length}</span>
+    </button>
   );
 }

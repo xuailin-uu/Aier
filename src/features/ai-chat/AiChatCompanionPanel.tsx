@@ -1,11 +1,15 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
 import {
   ChevronLeft,
   ArrowRight,
-  Ellipsis,
+  Bot,
   FileText,
   Folders,
   FolderTree,
   Globe2,
+  List,
   Maximize2,
   MessageCirclePlus,
   MessageSquareText,
@@ -42,28 +46,39 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../../components/ui";
-import type { AiChatGroup, AiModel } from "../../lib/ipc/bindings";
+import type { AiChatGroup, AiChatMessage, AiModel, SideBrowserLocation } from "../../lib/ipc/bindings";
+import { toast } from "sonner";
+import { errorMessage } from "../local-terminal/ipc";
 import type { ReplyContextActions } from "./ReplyContextMenu";
 import { AiTransientSideChat } from "./AiTransientSideChat";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
+import { SourceIcon, WebSourceList, type Citation } from "./WebSearchSources";
 import { useSideBrowser } from "./use-side-browser";
 import "./project-companion.css";
 import { useFileDraft, type FileDraftSlot } from "./use-file-draft";
 import {
+  acceptBrowserLocation,
+  addCompanionTab,
   commitBrowserAddress,
+  emptyCompanionTab,
   createCompanionTab,
-  maxCompanionTabs,
   moveBrowserHistory,
   reloadBrowserTab,
+  removeCompanionTab,
   updateBrowserInput,
   type BrowserCompanionTab,
   type CompanionTab,
+  type CompanionTabs,
   type CompanionTabKind,
+  type SummaryTarget,
 } from "./companion-panel-model";
 
 const ProjectFilesTab = lazy(() => import("./ProjectFilesTab").then((module) => ({ default: module.ProjectFilesTab })));
 const ProjectTerminalTab = lazy(() => import("./ProjectTerminalTab").then((module) => ({ default: module.ProjectTerminalTab })));
 const ReplyFilePreview = lazy(() => import("./ReplyFilePreview"));
-const tabIcons = { replyFile: FileText, browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
+const ArtifactPreview = lazy(() => import("./ChatArtifacts").then(module => ({ default: module.ArtifactPreview })));
+const SubagentExecution = lazy(() => import("./AgentThinking").then(module => ({ default: module.SubagentExecution })));
+const tabIcons = { artifact: FileText, new: Plus, sources: List, subagent: Bot, replyFile: FileText, browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
 const tabOptions = [
   { kind: "projectTerminal", label: "终端", Icon: SquareTerminal },
   { kind: "chat", label: "侧边聊天", Icon: MessageCirclePlus },
@@ -71,85 +86,78 @@ const tabOptions = [
   { kind: "projectFiles", label: "文件", Icon: Folders },
 ] as const;
 
+const newTabId = () => `browser-${crypto.randomUUID()}`;
+
 export function useAiChatCompanionTabs() {
   const replyDraft = useFileDraft();
   const projectDraft = useFileDraft();
-  const leaveReply = replyDraft.leave;
-  const [tabs, setTabs] = useState<CompanionTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState("");
-
-  const openTab = useCallback((kind: CompanionTabKind, reuseExisting = false, content?: string): boolean => {
-    const prepare = (tab: CompanionTab): CompanionTab => content === undefined ? tab
-      : tab.kind === "browser" ? commitBrowserAddress(tab, content)
-        : tab.kind === "chat" ? { ...tab, draftRequest: { id: crypto.randomUUID(), text: content } } : tab;
-    if (reuseExisting || kind === "projectFiles" || kind === "projectTerminal") {
-      const existing = tabs.find((tab) => tab.id === activeTabId && tab.kind === kind)
-        ?? tabs.find((tab) => tab.kind === kind);
-      if (existing) {
-        if (content !== undefined) {
-          const prepared = prepare(existing);
-          setTabs((current) => current.map((tab) => tab.id === existing.id ? prepared : tab));
-        }
-        setActiveTabId(existing.id);
-        return true;
-      }
-    }
-    if (tabs.length >= maxCompanionTabs) return false;
-    const id = `${kind}-${crypto.randomUUID()}`;
-    const tab = prepare(createCompanionTab(kind, id));
-    setTabs((current) => [...current, tab]);
-    setActiveTabId(id);
-    return true;
-  }, [tabs, activeTabId]);
-
-  const previewFile = useCallback((conversationId: string, path: string) => {
-    const existing = tabs.find(tab => tab.kind === "replyFile");
-    if (!existing && tabs.length >= maxCompanionTabs) return false;
-    const id = existing?.id ?? crypto.randomUUID();
-    const next: CompanionTab = {
-      kind: "replyFile", id, conversationId, path, title: path.split("/").at(-1) || path,
-    };
-    const show = () => {
-      setTabs(current => existing ? current.map(tab => tab.id === id ? next : tab) : [...current, next]);
-      setActiveTabId(id);
-    };
-    if (existing && (existing.conversationId !== conversationId || existing.path !== path)) leaveReply(show);
-    else show();
-    return true;
-  }, [tabs, leaveReply]);
-
-  const closeTab = useCallback((tabId: string) => {
-    setTabs((current) => {
-      const index = current.findIndex((tab) => tab.id === tabId);
-      if (index < 0) return current;
-      const next = current.filter((tab) => tab.id !== tabId);
-      setActiveTabId((activeId) => activeId === tabId
-        ? next[Math.min(index, next.length - 1)]?.id ?? ""
-        : activeId);
-      return next;
-    });
+  const [state, setState] = useState<CompanionTabs>(() => {
+    const tab = emptyCompanionTab(newTabId());
+    return { tabs: [tab], activeTabId: tab.id };
+  });
+  const current = useRef(state);
+  const update = useCallback((next: CompanionTabs) => {
+    current.current = next;
+    setState(next);
   }, []);
+  const add = useCallback((create: (id: string) => CompanionTab, fillEmpty = true) => {
+    const next = addCompanionTab(current.current, create, newTabId, fillEmpty);
+    if (!next) return false;
+    update(next);
+    return true;
+  }, [update]);
 
+  const openTab = useCallback((kind: CompanionTabKind | "new", content?: string, project?: AiChatGroup) => {
+    return add(id => {
+      if (kind === "new") return emptyCompanionTab(id);
+      const directory = project?.projectDirectory;
+      const tab = createCompanionTab(kind, id, project && directory ? { id: project.id, directory } : undefined);
+      if (content === undefined) return tab;
+      if (tab.kind === "browser") return commitBrowserAddress(tab, content);
+      if (tab.kind === "chat") return { ...tab, draftRequest: { id: crypto.randomUUID(), text: content } };
+      return tab;
+    }, kind !== "new");
+  }, [add]);
+  const previewFile = useCallback((conversationId: string, path: string) =>
+    add(id => ({ kind: "replyFile", id, conversationId, path, title: path.split("/").at(-1) || path })), [add]);
+  const openSummaryItem = useCallback((target: SummaryTarget) =>
+    target.kind === "browser" ? openTab("browser", target.url) : add(id => ({ ...target, id })), [add, openTab]);
+  const showSources = useCallback((sources: readonly Citation[]) =>
+    add(id => ({ kind: "sources", id, title: "网页来源", sources })), [add]);
+  const closeTab = useCallback((tabId: string) => update(removeCompanionTab(current.current, tabId, newTabId)), [update]);
+  const setActiveTabId = useCallback((tabId: string) => update({ ...current.current, activeTabId: tabId }), [update]);
   const updateTab = useCallback((updated: CompanionTab) => {
-    setTabs((current) => current.map((tab) => tab.id === updated.id ? updated : tab));
-  }, []);
+    const snapshot = current.current;
+    update({ ...snapshot, tabs: snapshot.tabs.map(tab => tab.id === updated.id ? updated : tab) });
+  }, [update]);
 
-  return {
-    activeTabId,
-    replyDraft, projectDraft,
-    closeTab,
-    openTab,
-    previewFile,
-    setActiveTabId,
-    tabs,
-    updateTab,
-  };
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    const listening = listen<SideBrowserLocation>("ai-side-browser-location", ({ payload }) => {
+      if (disposed) return;
+      const snapshot = current.current;
+      const tab = snapshot.tabs.find(item => item.id === payload.tabId);
+      if (!tab || tab.kind !== "browser") return;
+      const location = acceptBrowserLocation(tab, payload);
+      if (location !== tab) updateTab(location);
+    });
+    void listening.catch(() => undefined);
+    return () => {
+      disposed = true;
+      void listening.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, [updateTab]);
+
+  return { ...state, replyDraft, projectDraft, closeTab, openTab, previewFile, openSummaryItem,
+    showSources, setActiveTabId, updateTab };
 }
 
 type AiChatCompanionPanelProps = ReplyContextActions & {
   replyDraft: FileDraftSlot;
   projectDraft: FileDraftSlot;
   activeTabId: string;
+  messages: readonly AiChatMessage[];
   visible: boolean;
   expanded: boolean;
   onToggleExpanded: () => void;
@@ -159,7 +167,7 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
   models: AiModel[];
   tabs: CompanionTab[];
   onActiveTabChange: (tabId: string) => void;
-  onAddTab: (kind: CompanionTabKind) => void;
+  onAddTab: (kind: CompanionTabKind | "new") => void;
   onCloseTab: (tabId: string) => void;
   onUpdateTab: (tab: CompanionTab) => void;
 };
@@ -167,6 +175,7 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
 export function AiChatCompanionPanel({
   replyDraft, projectDraft,
   activeTabId,
+  messages,
   visible,
   expanded,
   onToggleExpanded,
@@ -185,39 +194,19 @@ export function AiChatCompanionPanel({
   onOpenSideBrowser,
   onAskSideChat,
 }: AiChatCompanionPanelProps) {
-  const hasTabs = tabs.length > 0;
+  const { strip, visible: visibleTabs, hidden: hiddenTabs } = useTabOverflow(tabs, activeTabId, tab => tab.id);
   const tabListRef = useRef<HTMLDivElement>(null);
-  const launcherRef = useRef<HTMLDivElement>(null);
   const focusAfterTabChange = useRef(false);
 
   useLayoutEffect(() => {
     if (!visible || !focusAfterTabChange.current) return;
     focusAfterTabChange.current = false;
-    const target = hasTabs
-      ? tabListRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
-      : launcherRef.current?.querySelector("button");
+    const target = tabListRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
     target?.focus({ preventScroll: true });
-  }, [activeTabId, hasTabs, visible]);
-
-  useEffect(() => {
-    if (!visible) return;
-    const frame = window.requestAnimationFrame(() => {
-      const list = tabListRef.current;
-      const activeTab = list?.querySelector<HTMLElement>('[data-active="true"]');
-      if (!list || !activeTab) return;
-      const activeLeft = activeTab.offsetLeft;
-      const activeRight = activeLeft + activeTab.offsetWidth;
-      if (activeLeft < list.scrollLeft) {
-        list.scrollLeft = activeLeft;
-      } else if (activeRight > list.scrollLeft + list.clientWidth) {
-        list.scrollLeft = activeRight - list.clientWidth;
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [activeTabId, tabs.length, visible, expanded]);
+  }, [activeTabId, tabs, visible]);
 
   const addTab = (kind: CompanionTabKind) => {
-    if (!hasTabs) focusAfterTabChange.current = true;
+    focusAfterTabChange.current = true;
     onAddTab(kind);
   };
 
@@ -227,13 +216,17 @@ export function AiChatCompanionPanel({
         <button
           className="ai-chat-companion__add"
           type="button"
-          aria-label={hasTabs ? "添加辅助标签页" : "打开菜单"}
-          title={hasTabs ? "添加标签页" : "打开菜单"}
+          aria-label="添加辅助标签页"
+          title="添加标签页"
         >
-          {hasTabs ? <Plus size={16} aria-hidden="true" /> : <Ellipsis size={16} aria-hidden="true" />}
+          <Plus size={16} aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => onAddTab("new")}>
+          <Plus size={14} aria-hidden="true" />
+          新标签页
+        </DropdownMenuItem>
         {tabOptions.map(({ kind, label, Icon }) => (
           <DropdownMenuItem key={kind} onSelect={() => addTab(kind)}>
             <Icon size={14} aria-hidden="true" />
@@ -253,47 +246,47 @@ export function AiChatCompanionPanel({
     >
       {replyDraft.dialog}{projectDraft.dialog}
       <header className="ai-chat-companion__tabs">
-        {hasTabs && (
-          <>
-            <Tabs.List
-              className="ai-chat-companion__tab-list"
-              aria-label="辅助内容标签页"
-              ref={tabListRef}
+        <div ref={strip} className="tab-strip"><Tabs.List
+          className="ai-chat-companion__tab-list"
+          aria-label="辅助内容标签页"
+          ref={tabListRef}
+        >
+          {visibleTabs.map((tab) => {
+            const Icon = tabIcons[tab.kind];
+            return <div
+              className="ai-chat-companion__tab"
+              data-active={tab.id === activeTabId ? "true" : "false"}
+              key={tab.id}
             >
-              {tabs.map((tab) => {
-                const Icon = tabIcons[tab.kind];
-                return <div
-                  className="ai-chat-companion__tab"
-                  data-active={tab.id === activeTabId ? "true" : "false"}
-                  key={tab.id}
-                >
-                  <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
-                    {tab.kind !== "projectFiles" && <Icon size={14} aria-hidden="true" />}
-                    <span title={tab.title}>{tab.title}</span>
-                  </Tabs.Trigger>
-                  <button
-                    className="ai-chat-companion__tab-close"
-                    type="button"
-                    aria-label={`关闭${tab.title}标签页`}
-                    title="关闭标签页"
-                    onClick={() => {
-                      const close = () => {
-                        if (tabs.length === 1) focusAfterTabChange.current = true;
-                        onCloseTab(tab.id);
-                      };
-                      if (tab.kind === "replyFile") replyDraft.leave(close);
-                      else if (tab.kind === "projectFiles") projectDraft.leave(close);
-                      else close();
-                    }}
-                  >
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                </div>;
-              })}
-            </Tabs.List>
-            {tabMenu}
-          </>
-        )}
+              <Tabs.Trigger className="ai-chat-companion__tab-select" value={tab.id}>
+                {tab.kind === "browser" ? <BrowserSiteIcon tab={tab} />
+                  : tab.kind !== "projectFiles" && <Icon size={14} aria-hidden="true" />}
+                <span title={stripUserSkillPrefix(tab.title)}>{stripUserSkillPrefix(tab.title)}</span>
+              </Tabs.Trigger>
+              <button
+                className="ai-chat-companion__tab-close"
+                type="button"
+                aria-label={`关闭${stripUserSkillPrefix(tab.title)}标签页`}
+                title="关闭标签页"
+                onClick={() => {
+                  const close = () => {
+                    if (tabs.length === 1) focusAfterTabChange.current = true;
+                    onCloseTab(tab.id);
+                  };
+                  if (tab.kind === "replyFile") replyDraft.leave(close, tab.id);
+                  else if (tab.kind === "projectFiles") projectDraft.leave(close, key => key.startsWith(tab.id + ":"));
+                  else close();
+                }}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>;
+          })}
+        </Tabs.List>
+          <MoreTabs tabs={hiddenTabs} getKey={tab => tab.id} label="更多辅助标签"
+            render={tab => <span>{stripUserSkillPrefix(tab.title)}</span>} onSelect={tab => onActiveTabChange(tab.id)} />
+        </div>
+        {tabMenu}
         <div className="ai-chat-companion__actions">
           <button
             aria-label={expanded ? "退出侧边栏全屏" : "全屏侧边栏"}
@@ -310,35 +303,37 @@ export function AiChatCompanionPanel({
       </header>
 
       <div className="ai-chat-companion__content">
-        {!hasTabs && (
-          <section className="ai-chat-companion__launcher" aria-label="打开">
-            <header className="ai-chat-companion__launcher-header">
-              <span>打开</span>
-              {tabMenu}
-            </header>
-            <div className="ai-chat-companion__launcher-grid" ref={launcherRef}>
-              {tabOptions.map(({ kind, label, Icon }) => (
-                <button
-                  className="ai-chat-companion__launcher-tile"
-                  key={kind}
-                  onClick={() => addTab(kind)}
-                  type="button"
-                >
-                  <Icon aria-hidden="true" />
-                  {label}
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-        {tabs.map((tab) => (
-          <Tabs.Content
+        {tabs.map((tab) => {
+          const subagentMessage = tab.kind === "subagent"
+            ? messages.find(message => message.id === tab.message.id && message.conversationId === tab.message.conversationId) ?? tab.message
+            : undefined;
+          const projectTarget = (tab.kind === "projectFiles" || tab.kind === "projectTerminal")
+            ? tab.project ?? (project?.projectDirectory ? { id: project.id, directory: project.projectDirectory } : undefined)
+            : undefined;
+          return <Tabs.Content
             className="ai-chat-companion__tab-content"
             forceMount
             key={tab.id}
             value={tab.id}
           >
-            {tab.kind === "browser" ? (
+            {tab.kind === "new" ? (
+              <section className="ai-chat-companion__launcher" aria-label="打开">
+                <div className="ai-chat-companion__launcher-grid">
+                  {tabOptions.map(({ kind, label, Icon }) => (
+                    <button className="ai-chat-companion__launcher-tile" key={kind}
+                      onClick={() => addTab(kind)} type="button">
+                      <Icon aria-hidden="true" />{label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : tab.kind === "sources" ? (
+              visible && tab.id === activeTabId && <div className="ai-chat-companion__sources">
+                <WebSourceList layout="sidebar" sources={tab.sources} onOpen={url => {
+                  try { onOpenSideBrowser?.(url); } catch (error) { toast.warning(errorMessage(error)); }
+                }} />
+              </div>
+            ) : tab.kind === "browser" ? (
               <BrowserTab active={visible && tab.id === activeTabId} tab={tab} onChange={onUpdateTab} />
             ) : tab.kind === "chat" ? (
               <AiTransientSideChat models={models} sessionId={tab.id}
@@ -349,21 +344,34 @@ export function AiChatCompanionPanel({
                 onAppendToComposer={onAppendToComposer}
                 onOpenSideBrowser={onOpenSideBrowser}
                 onAskSideChat={onAskSideChat} />
+            ) : tab.kind === "subagent" ? (
+              visible && tab.id === activeTabId && subagentMessage && (
+                <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载执行过程…</p>}>
+                  <SubagentExecution key={tab.callId} calls={subagentMessage.toolCalls}
+                    status={subagentMessage.status} callId={tab.callId} />
+                </Suspense>
+              )
+            ) : tab.kind === "artifact" ? (
+              visible && tab.id === activeTabId && (
+                <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载产物…</p>}>
+                  <ArtifactPreview item={tab.item} />
+                </Suspense>
+              )
             ) : tab.kind === "replyFile" ? (
               visible && tab.id === activeTabId && (
                 <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载文件预览…</p>}>
-                  <ReplyFilePreview slot={replyDraft} key={JSON.stringify([tab.conversationId, tab.path])} tab={tab} />
+                  <ReplyFilePreview slot={replyDraft.forKey(tab.id)} key={JSON.stringify([tab.conversationId, tab.path])} tab={tab} />
                 </Suspense>
               )
-            ) : project?.projectDirectory ? (
+            ) : projectTarget ? (
               <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载{tab.title}…</p>}>
                 {tab.kind === "projectFiles" ? (
-                  <ProjectFilesTab slot={projectDraft} key={JSON.stringify([project.id, project.projectDirectory])}
-                    projectId={project.id} directory={project.projectDirectory}
+                  <ProjectFilesTab slot={projectDraft} paneId={tab.id} key={JSON.stringify([projectTarget.id, projectTarget.directory])}
+                    projectId={projectTarget.id} directory={projectTarget.directory}
                     active={visible && tab.id === activeTabId} onExpandPanel={onExpandForFile} />
                 ) : (
-                  <ProjectTerminalTab key={JSON.stringify([project.id, project.projectDirectory])}
-                    paneId={tab.id} path={project.projectDirectory} visible={visible && tab.id === activeTabId} />
+                  <ProjectTerminalTab key={JSON.stringify([projectTarget.id, projectTarget.directory])}
+                    paneId={tab.id} path={projectTarget.directory} visible={visible && tab.id === activeTabId} />
                 )}
               </Suspense>
             ) : (
@@ -371,11 +379,16 @@ export function AiChatCompanionPanel({
                 {project ? "请在项目菜单中选择「设置项目目录」。" : "请先在会话列表中选择项目。"}
               </p>
             )}
-          </Tabs.Content>
-        ))}
+          </Tabs.Content>;
+        })}
       </div>
     </Tabs.Root>
   );
+}
+
+function BrowserSiteIcon({ tab }: { tab: BrowserCompanionTab }) {
+  const url = tab.browser.actualUrl ?? tab.browser.currentUrl;
+  return <SourceIcon key={url} url={url ? new URL(url).origin : ""} size={14} />;
 }
 
 function BrowserTab({
@@ -426,7 +439,7 @@ function BrowserTab({
           </WebPreviewNavigationButton>
         </div>
         <form className="ai-chat-browser__address" onSubmit={submitAddress}>
-          <Globe2 size={14} aria-hidden="true" />
+          <BrowserSiteIcon tab={tab} />
           <label className="sr-only" htmlFor={`browser-address-${tab.id}`}>网址</label>
           <WebPreviewUrl
             id={`browser-address-${tab.id}`}

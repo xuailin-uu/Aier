@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { ExternalLink, Globe2, LoaderCircle } from "lucide-react";
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { commands } from "../../lib/ipc/bindings";
 import { replyLinkUrl } from "../../lib/reply-link";
 import { measurePreview, previewGap } from "./reply-link-placement";
@@ -79,8 +80,8 @@ function LinkDetails({ url, label, source, onOpen }: {
         <GlimpseImage src={data.imageDataUrl} alt="" decoding="async" onError={() => setFailedCover(true)} />
       )}
       <div className="glimpse__text">
-        <GlimpseTitle dir="auto">{title}</GlimpseTitle>
-        <GlimpseDescription dir="auto">{description}</GlimpseDescription>
+        <GlimpseTitle dir="auto">{stripUserSkillPrefix(title)}</GlimpseTitle>
+        <GlimpseDescription dir="auto">{stripUserSkillPrefix(description)}</GlimpseDescription>
       </div>
     </div>
   </>;

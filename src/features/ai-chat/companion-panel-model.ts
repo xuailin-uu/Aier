@@ -1,3 +1,6 @@
+import type { AiChatMessage, SideBrowserLocation } from "../../lib/ipc/bindings";
+import type { ChatArtifact } from "./chat-artifacts";
+import type { Citation } from "./WebSearchSources";
 import { replyLinkUrl } from "./message-context-actions";
 
 export type CompanionTabKind = "browser" | "chat" | "projectFiles" | "projectTerminal";
@@ -5,6 +8,7 @@ export type CompanionTabKind = "browser" | "chat" | "projectFiles" | "projectTer
 export type BrowserTabState = {
   input: string;
   currentUrl: string;
+  actualUrl?: string | undefined;
   history: string[];
   historyIndex: number;
   reloadKey: number;
@@ -27,10 +31,14 @@ export type ChatCompanionTab = {
   draftRequest?: ChatDraftRequest;
 };
 
+export type EmptyCompanionTab = { id: string; kind: "new"; title: string };
+export type SourcesCompanionTab = { id: string; kind: "sources"; title: string; sources: readonly Citation[] };
+export type CompanionProject = { id: string; directory: string };
 type ProjectCompanionTab = {
   id: string;
   kind: "projectFiles" | "projectTerminal";
   title: string;
+  project?: CompanionProject | undefined;
 };
 
 export type ReplyFileTab = {
@@ -41,17 +49,60 @@ export type ReplyFileTab = {
   path: string;
 };
 
-export type CompanionTab = BrowserCompanionTab | ChatCompanionTab | ProjectCompanionTab | ReplyFileTab;
+type ArtifactTab = { id: string; kind: "artifact"; title: string; item: ChatArtifact };
+
+type SubagentCompanionTab = {
+  id: string;
+  kind: "subagent";
+  title: string;
+  message: Pick<AiChatMessage, "id" | "conversationId" | "status" | "toolCalls">;
+  callId: string;
+};
+
+export type SummaryTarget = Omit<ArtifactTab, "id"> | Omit<SubagentCompanionTab, "id"> | { kind: "browser"; url: string };
+
+export type CompanionTab = ArtifactTab | EmptyCompanionTab | BrowserCompanionTab | ChatCompanionTab
+  | ProjectCompanionTab | ReplyFileTab | SubagentCompanionTab | SourcesCompanionTab;
+
+export type CompanionTabs = { tabs: CompanionTab[]; activeTabId: string };
+
+export function emptyCompanionTab(id: string): EmptyCompanionTab {
+  return { id, kind: "new", title: "新标签页" };
+}
+
+export function addCompanionTab(
+  state: CompanionTabs,
+  create: (id: string) => CompanionTab,
+  newId: () => string,
+  fillEmpty = true,
+): CompanionTabs | null {
+  const empty = fillEmpty && state.tabs.find(tab => tab.kind === "new" && tab.id === state.activeTabId);
+  if (!empty && state.tabs.length >= maxCompanionTabs) return null;
+  const id = empty ? empty.id : newId();
+  const tab = create(id);
+  return { tabs: empty ? state.tabs.map(item => item.id === id ? tab : item) : [...state.tabs, tab], activeTabId: id };
+}
+
+export function removeCompanionTab(state: CompanionTabs, id: string, newId: () => string): CompanionTabs {
+  const index = state.tabs.findIndex(tab => tab.id === id);
+  if (index < 0) return state;
+  const tabs = state.tabs.filter(tab => tab.id !== id);
+  if (!tabs.length) {
+    const empty = emptyCompanionTab(newId());
+    return { tabs: [empty], activeTabId: empty.id };
+  }
+  return { tabs, activeTabId: state.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]!.id : state.activeTabId };
+}
 
 export const maxCompanionTabs = 8;
 export const browserHistoryLimit = 50;
 
-export function createCompanionTab(kind: CompanionTabKind, id: string): CompanionTab {
+export function createCompanionTab(kind: CompanionTabKind, id: string, project?: CompanionProject): CompanionTab {
   if (kind === "chat") {
     return { id, kind, title: "侧边聊天" };
   }
   if (kind === "projectFiles" || kind === "projectTerminal") {
-    return { id, kind, title: kind === "projectFiles" ? "项目目录" : "终端" };
+    return { id, kind, project, title: kind === "projectFiles" ? "项目目录" : "终端" };
   }
   return {
     id,
@@ -123,9 +174,8 @@ export function commitBrowserAddress(
       currentUrl,
       history,
       historyIndex: reloadCurrentEntry ? tab.browser.historyIndex : history.length - 1,
-      reloadKey: reloadCurrentEntry
-        ? tab.browser.reloadKey + 1
-        : tab.browser.reloadKey,
+      reloadKey: tab.browser.reloadKey + 1,
+      actualUrl: reloadCurrentEntry ? tab.browser.actualUrl : undefined,
       error: null,
     },
   };
@@ -146,6 +196,8 @@ export function moveBrowserHistory(
       input: currentUrl,
       currentUrl,
       historyIndex,
+      actualUrl: undefined,
+      reloadKey: tab.browser.reloadKey + 1,
       error: null,
     },
   };
@@ -160,5 +212,17 @@ export function reloadBrowserTab(tab: BrowserCompanionTab): BrowserCompanionTab 
       reloadKey: tab.browser.reloadKey + 1,
       error: null,
     },
+  };
+}
+
+export function acceptBrowserLocation(tab: BrowserCompanionTab, location: SideBrowserLocation): BrowserCompanionTab {
+  const { currentUrl, actualUrl, input, reloadKey } = tab.browser;
+  if (tab.id !== location.tabId || currentUrl !== location.requestedUrl || reloadKey !== location.revision) return tab;
+  const url = replyLinkUrl(location.url);
+  if (!url || url === actualUrl) return tab;
+  return {
+    ...tab,
+    title: browserAddressTitle(url),
+    browser: { ...tab.browser, actualUrl: url, input: input === (actualUrl ?? currentUrl) ? url : input },
   };
 }

@@ -57,6 +57,17 @@ describe("Agent message queue", () => {
     });
   });
 
+  it("keeps slash commands out of live steering and preserves their options through edits", () => {
+    const queue = new AgentMessageQueue();
+    const command = { kind: "generation", options: {
+      generationKind: "chat", webSearchEnabled: true, webSearchOptions: { provider: "duckDuckGo", resultLimit: 4 },
+    } } as const;
+    queue.add({ ...message("question", "a", true), command });
+    expect(queue.claim("a", "model-a")).toBeUndefined();
+    queue.update(queue.snapshot()[0]!.id, { content: "edited" });
+    expect(queue.claim("a")).toMatchObject({ content: "edited", command });
+  });
+
   it("rejects excess size and capacity without losing any admitted item", () => {
     const queue = new AgentMessageQueue();
     const long = "中".repeat(24_000);

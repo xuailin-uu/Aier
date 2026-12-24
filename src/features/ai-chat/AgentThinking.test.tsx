@@ -32,11 +32,10 @@ it("GPT 草稿替换思考状态，空草稿回退，完成后不显示草稿", 
   expect(view("规划步骤", true)).not.toContain("规划步骤");
 });
 
-it("推理正文初始折叠，不出现在可见回复中", () => {
-  const html = renderToStaticMarkup(<ReasoningText active={false} draft={false} text="推理详情" />);
-  expect(html).toContain('aria-expanded="false"');
-  expect(html).toContain("思考过程");
-  expect(html).not.toContain("推理详情");
+it("推理详情无需展开即可读", () => {
+  const html = renderToStaticMarkup(<ReasoningText draft={false} text="推理详情" />);
+  expect(html).not.toContain("aria-expanded");
+  expect(html).toContain("推理详情");
 });
 
 describe("Agent 文本展示顺序", () => {
@@ -374,7 +373,7 @@ describe("Agent 文本展示顺序", () => {
 });
 
 it("输入面板采用本轮最新宿主快照，包括撤销至零的情况", () => {
-  const first = { ...call, changeSummary: { files: 2, added: 4, removed: 1, uncounted: 0, imageCount: 0 } };
+  const first = { ...call, changeSummary: { files: 2, added: 4, removed: 1, uncounted: 0, imageCount: 0, projectOnly: true } };
   const undone = { ...call, id: "undo", changeSummary: { files: 0, added: 0, removed: 0, uncounted: 0 } };
   const renderChanges = (calls: typeof call[]) =>
     renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
@@ -387,29 +386,28 @@ it("输入面板采用本轮最新宿主快照，包括撤销至零的情况", (
   expect(html).toContain(">+4<");
   expect(html).toContain(">-1<");
   const empty = renderChanges([first, undone]);
-  expect(empty.replace(/<[^>]+>/g, "")).toBe("0 个文件已变更+0-0");
-  expect(empty).not.toContain("<button");
+  expect(empty).toBe("");
+  for (const [added, removed, text] of [[3, 0, "+3"], [0, 2, "-2"], [0, 0, ""]] as const) {
+    const rendered = renderChanges([{ ...first, changeSummary: { ...first.changeSummary, added, removed } }]);
+    expect(rendered.replace(/<[^>]+>/g, "")).toBe("2 个文件已变更" + text);
+    expect(rendered).not.toMatch(/(?:新增|删除) 0 行/);
+  }
   expect(renderChanges([call])).toBe("");
   expect(renderChanges([{ ...call, changeSummary: { ...undone.changeSummary, imageCount: 2 } }])).toBe("");
 });
 
-it("思考入口在处理时长下方，非草稿思考中仅显示单行跑马灯且不重复显示正在思考", () => {
-  for (const display of ["compact", "detailed"] as const) {
-    const html = renderToStaticMarkup(<AgentExecution display={display} calls={[]} content=""
-      startedAt={Date.now() - 1000} reasoning={"第一行\n第二行推理详情"} status="streaming" />);
-    expect(html).toContain("已处理");
-    expect(html.indexOf("ai-chat-reasoning-marquee")).toBeGreaterThan(html.indexOf("已处理"));
+it("生成中与完成态直接显示多行思考，位置在用时下方", () => {
+  for (const status of ["streaming", "completed"] as const) {
+    const html = renderToStaticMarkup(<AgentExecution calls={[]} content=""
+      startedAt={Date.now() - 1000} updatedAt={new Date().toISOString()}
+      reasoning={"第一行\n第二行推理详情"} status={status} />);
+    expect(html).toContain(status === "streaming" ? "已处理" : "用时");
+    expect(html.indexOf("第一行")).toBeGreaterThan(html.indexOf(status === "streaming" ? "已处理" : "用时"));
+    expect(html).toContain("第一行\n第二行推理详情");
     expect(html).not.toContain(">正在思考<");
-    expect(html).not.toContain('data-shimmer="true"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('data-marquee="true"');
-    expect(html).toContain("第一行 第二行推理详情");
-    expect(html).not.toContain("<pre>");
+    expect(html).not.toContain("data-marquee");
   }
-  const gptDraft = renderToStaticMarkup(<ReasoningText active draft text="正在规划步骤" />);
-  expect(gptDraft).toContain("正在规划步骤");
-  expect(gptDraft).not.toContain("ai-chat-reasoning-marquee");
-  expect(gptDraft).not.toContain("data-marquee");
+  expect(renderToStaticMarkup(<ReasoningText draft text="正在规划步骤" />)).toContain("正在规划步骤");
 });
 
 it("多段思考按工具与正文边界分开逐段展示，不堆积为一个折叠块", () => {
@@ -431,11 +429,8 @@ it("多段思考按工具与正文边界分开逐段展示，不堆积为一个�
       reasoningSegments={second.segments}
     />,
   );
-  // First segment is historical (collapsed label), second segment is active (live marquee without "正在思考").
-  expect(html.match(/class="[^"]*ai-chat-reasoning__trigger"/g)).toHaveLength(2);
-  expect(html.indexOf("思考过程")).toBeLessThan(html.indexOf("创建定时任务"));
+  expect(html.indexOf("第一段思考")).toBeLessThan(html.indexOf("创建定时任务"));
   expect(html.indexOf("第二段思考")).toBeGreaterThan(html.indexOf("创建定时任务"));
-  expect(html).not.toContain("第一段思考");
   expect(html).not.toContain(">正在思考<");
 });
 

@@ -426,6 +426,16 @@ pub(super) fn prepare_stream(
                     "ChatGPT 登录仅允许 store=false",
                 ));
             }
+            // Codex OAuth /v1/responses rejects bare string input; wrap it in the
+            // canonical message item shape emitted by @langchain/openai.
+            if let Some(input) = body.get_mut("input").filter(|v| v.is_string()) {
+                let text = input.take();
+                *input = json!([{
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": text }]
+                }]);
+            }
             body["store"] = json!(false);
             body["stream"] = json!(true);
         }

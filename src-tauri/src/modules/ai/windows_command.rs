@@ -262,7 +262,7 @@ fn io_failed() -> AppErrorDto {
 
 pub(super) async fn dispatch(
     scope: &Scope<'_>,
-    (environment, default_seconds): (&std::collections::BTreeMap<String, String>, u32),
+    (environment, default_seconds, scratch): (&std::collections::BTreeMap<String, String>, u32, PathBuf),
     id: &str,
     arguments: &Value,
     user_message: &str,
@@ -381,7 +381,11 @@ pub(super) async fn dispatch(
             Source::Shell(command)
         };
         scope.store.verify_owner(true).await?;
-        let receipt = run(program, cwd, runtime, source, timeout, (scope.slots.clone(), scope.cancellation, Some(scope.store)), environment.clone()).await?;
+        let receipt = run(
+            program, cwd, runtime, source, timeout,
+            (scope.slots.clone(), scope.cancellation, Some(scope.store), scratch),
+            environment.clone(),
+        ).await?;
         let output = if receipt.stderr.is_empty() {
             receipt.stdout.clone()
         } else {
@@ -450,10 +454,11 @@ async fn run(
     runtime: Runtime,
     source: Source,
     timeout: u64,
-    (slots, cancellation, store): (
+    (slots, cancellation, store, scratch): (
         Arc<Semaphore>,
         &tokio_util::sync::CancellationToken,
         Option<&AgentJournal>,
+        PathBuf,
     ),
     environment: std::collections::BTreeMap<String, String>,
 ) -> AppResult<Receipt> {
@@ -462,7 +467,7 @@ async fn run(
         .map_err(|_| AppErrorDto::new("ai.agent_busy", "Windows 命令并发已满"))?;
     let token = cancellation.clone();
     let directory = cwd.clone();
-    let (mut child, job, launch_error) = blocking(slots.clone(), move || {
+    let (mut child, job, launch_error, temp, _parents) = blocking(slots.clone(), move || {
         if token.is_cancelled() {
             return Err(AppErrorDto::new("ai.cancelled", "命令已取消"));
         }
@@ -519,8 +524,6 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
             "ProgramFiles",
             "ProgramFiles(x86)",
             "ProgramW6432",
-            "TEMP",
-            "TMP",
             "PSModulePath",
         ] {
             if let Some(value) = std::env::var_os(key) {
@@ -539,6 +542,15 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
             if let Some(home) = program.parent() {
                 cmd.env("PSModulePath", home.join("Modules"));
             }
+        }
+        std::fs::create_dir_all(&scratch).map_err(|_| io_failed())?;
+        let (root, parents) = lock_directory(&scratch).map_err(|_| io_failed())?;
+        let temp = tempfile::Builder::new()
+            .prefix("windows-command-")
+            .tempdir_in(root)
+            .map_err(|_| io_failed())?;
+        for key in ["TEMP", "TMP", "TMPDIR"] {
+            cmd.env(key, temp.path());
         }
         let child = cmd
             .stdin(Stdio::null())
@@ -560,17 +572,18 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
                 }
                 Err(error) => (None, Some(error)),
             };
-        Ok((child, job, launch_error))
+        Ok((child, job, launch_error, temp, parents))
     })
     .await?;
     if let Some(error) = launch_error {
         let _ = child.start_kill();
-        if let Some(job) = job {
-            blocking(slots, move || {
-                job.terminate_and_wait(Duration::from_secs(2))
-            })
-            .await?;
-        }
+        blocking(slots, move || {
+            if let Some(job) = job {
+                job.terminate_and_wait(Duration::from_secs(2))?;
+            }
+            temp.close().map_err(|_| io_failed())
+        })
+        .await?;
         tokio::time::timeout(Duration::from_secs(2), child.wait())
             .await
             .map_err(|_| io_failed())?
@@ -600,7 +613,10 @@ Microsoft.PowerShell.Management\Set-Location -LiteralPath $env:TOOLBOX_QUERY_DIR
             result.unwrap_or_else(|_| Err(AppErrorDto::new("ai.windows_command_timeout","Windows 命令执行超时"))),
     };
     blocking(slots, move || {
-        job.terminate_and_wait(Duration::from_secs(2))
+        job.terminate_and_wait(Duration::from_secs(2))?;
+        temp.close().map_err(|_| AppErrorDto::new(
+            "ai.agent_cleanup_failed", "Windows 命令已结束，临时目录清理失败",
+        ))
     })
     .await?;
     tokio::time::timeout(Duration::from_secs(2), child.wait())
@@ -748,11 +764,22 @@ mod tests {
                 Runtime::PowerShell,
                 Source::Shell(command.to_owned()),
                 timeout,
-                (slots.clone(), token, None),
+                (slots.clone(), token, None, dir.path().join("scratch")),
                 Default::default(),
             )
         };
         let token = CancellationToken::new();
+        let scratch = invoke(
+            "[IO.Path]::GetTempFileName(); $env:TEMP; $env:TMP; $env:TMPDIR",
+            10_000,
+            &token,
+        ).await.unwrap();
+        let paths: Vec<_> = scratch.stdout.lines().map(Path::new).collect();
+        assert_eq!(paths.len(), 4);
+        assert_eq!(paths[0].parent(), Some(paths[1]));
+        assert!(paths[1..].iter().all(|path| *path == paths[1]));
+        assert_eq!(paths[1].parent(), Some(dir.path().join("scratch").as_path()));
+        assert!(!paths[1].exists());
         let limited = invoke("Write-Output ('x' * 40000)", 10_000, &token)
             .await
             .unwrap();
@@ -785,6 +812,8 @@ mod tests {
         };
         let (result, pid) = tokio::join!(task, stop);
         assert_eq!(result.err().unwrap().code, "ai.cancelled");
+        let mut remaining = tokio::fs::read_dir(dir.path().join("scratch")).await.unwrap();
+        assert!(remaining.next_entry().await.unwrap().is_none());
         use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
         use windows::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,

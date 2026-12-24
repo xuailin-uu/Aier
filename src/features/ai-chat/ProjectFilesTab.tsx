@@ -18,12 +18,12 @@ const ProjectFilePreview = lazy(() => import("./ProjectFilePreview").then(module
 const root = projectPath([]);
 type Row = ProjectMatch & { kind: AiProjectFileEntry["kind"] | "status" };
 
-export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, slot }: {
-  slot: FileDraftSlot; projectId: string; directory: string; active: boolean; onExpandPanel: () => void;
+export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, slot, paneId }: {
+  slot: FileDraftSlot; paneId: string; projectId: string; directory: string; active: boolean; onExpandPanel: () => void;
 }) {
-  const draftKey = (key: string) => JSON.stringify([projectId, directory, key]);
-  const [files, setFiles] = useState<ProjectPath[]>(() => slot.entries().flatMap(([, draft]) =>
-    draft.source.kind === "project" && draft.source.projectId === projectId && draft.directory === directory
+  const draftKey = (key: string) => paneId + ":" + JSON.stringify([projectId, directory, key]);
+  const [files, setFiles] = useState<ProjectPath[]>(() => slot.entries().flatMap(([key, draft]) =>
+    key.startsWith(paneId + ":") && draft.source.kind === "project" && draft.source.projectId === projectId && draft.directory === directory
       ? [projectPath(draft.source.relativePath)] : []));
   const [selected, select] = useState(files[0]?.key ?? "");
   const [folders, setFolders] = useState<ProjectPath[]>([]);

@@ -91,6 +91,7 @@ import { AiSchedules, useSchedules } from "./AiSchedules";
 import { AiChatSidebar } from "./AiChatSidebar";
 import { AgentScopePicker } from "./AgentScopePicker";
 import { ReplyContextMenu } from "./ReplyContextMenu";
+import { skillInvocationLabel, stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { appendReplySelection } from "./message-context-actions";
 import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { AgentTodoProgress } from "./AgentTodoProgress";
@@ -563,7 +564,7 @@ export function AiChatPage() {
   const selectedQueue = useMemo(() => queuedMessages.filter(item => item.conversationId === selectedId), [queuedMessages, selectedId]);
   // UI timing for the latest 60 generations; never infer regeneration time from message creation.
   // Ephemeral provider output stays out of persisted messages and future prompts.
-  const [thoughts, setThoughts] = useState<Record<string, ReasoningStream>>({});
+  const [thoughts, setThoughts] = useState<Record<string, ReasoningStream & { conversationId: string; taskId: string }>>({});
   const chatModelsRef = useRef<readonly AiModel[]>([]);
   const generationStartsRef = useRef(new Map<string, number>());
   const rememberGenerationStart = useCallback((messageId: string, startedAt: number) => {
@@ -593,6 +594,8 @@ export function AiChatPage() {
     closeTab: closeCompanionTab,
     openTab: openCompanionTab,
     previewFile,
+    openSummaryItem,
+    showSources,
     setActiveTabId: setActiveCompanionTabId,
     tabs: companionTabs,
     updateTab: updateCompanionTab,
@@ -730,11 +733,6 @@ export function AiChatPage() {
     [messagesQuery.data],
   );
   useEffect(() => { chatModelsRef.current = chatModels; }, [chatModels]);
-  useEffect(() => {
-    const live = new Set([...storedMessages.map(m => m.id), ...Object.values(activeTasks).map(t => t.assistantMessageId)]);
-    setThoughts(current => Object.keys(current).every(id => live.has(id)) ? current
-      : Object.fromEntries(Object.entries(current).filter(([id]) => live.has(id))));
-  }, [storedMessages, activeTasks]);
   const model =
     chatModels.find((candidate) => candidate.id === selected?.modelConfigId) ??
     chatModels.find((candidate) => candidate.isDefault) ??
@@ -785,16 +783,20 @@ export function AiChatPage() {
   const runningAgent = activeTask?.agentExecution ?? pendingTask?.agentExecution ?? false;
   const isGenerating = Boolean(activeTask)
     || Boolean(selectedId && startingIds.has(selectedId));
+  const canUseCommands = (!isGenerating || runningAgent) && !translating;
   const activeAgentModelId = runningAgent ? activeTask?.modelConfigId ?? pendingTask?.modelConfigId ?? null : undefined;
   const queuedModelId = model?.id ?? null;
+  const skill = !activeCommand && !translationMode
+    && (/\s/u.test(input.trimStart()) || input.trimStart().startsWith("$user/")) ? skillPrefix(input) : "";
+  const searchMode = !translationMode && (activeCommandId === "webSearch"
+    || (!activeCommandId && canUseCommands && input.trimStart().startsWith("/") && webSearchCommandInput(input).webSearchEnabled));
+  const standaloneCommand = activeCommand || translationMode || reviewScope !== null || planInput !== null || searchMode;
   const steerOnSubmit = deliveryMode === "immediate"
+    && !standaloneCommand
     && canSteerQueuedMessage(
       { content: input, modelConfigId: queuedModelId },
       activeAgentModelId === undefined ? queuedModelId : activeAgentModelId,
     );
-  const skill = !activeCommand && !translationMode && /\s/u.test(input.trimStart()) ? skillPrefix(input) : "";
-  const searchMode = !translationMode && (activeCommandId === "webSearch"
-    || (!activeCommandId && !isGenerating && input.trimStart().startsWith("/") && webSearchCommandInput(input).webSearchEnabled));
   const searchSettings = useQuery({
     queryKey: ["ai", "web-search-settings"],
     queryFn: () => commandData(commands.getWebSearchSettings()),
@@ -811,7 +813,7 @@ export function AiChatPage() {
   const searchProvider = engines.find(item => item.provider === engine)?.provider;
   const searchLimit = limitDraft === null ? undefined : parseBoundedInteger(limitDraft, 1, 20);
   const skillQuery = selected?.agentMode && !activeCommand && !translationMode ? composerSkillQuery(input) : null;
-  const skillMenuOpen = skillQuery !== null && !commandMenuDismissed && (!isGenerating || runningAgent);
+  const skillMenuOpen = skillQuery !== null && !commandMenuDismissed && canUseCommands;
   const installedSkills = useQuery({
     queryKey: ["ai-chat", "installed-skills", selected?.id, selectedGroup?.projectDirectory, selected?.additionalDirectory],
     enabled: skillMenuOpen,
@@ -826,8 +828,7 @@ export function AiChatPage() {
   const commandMenuOpen =
     commandQuery !== null
     && !commandMenuDismissed
-    && !isGenerating
-    && !translating
+    && canUseCommands
     && Boolean(selected);
 
   useLayoutEffect(() => {
@@ -900,6 +901,11 @@ export function AiChatPage() {
     ];
     const evicted = recent.slice(maxCachedConversations);
     recentConversationIdsRef.current = recent.slice(0, maxCachedConversations);
+    if (evicted.length) {
+      const removed = new Set(evicted);
+      setThoughts(current => Object.fromEntries(Object.entries(current)
+        .filter(([, thought]) => !removed.has(thought.conversationId) || activeTasksRef.current[thought.conversationId])));
+    }
     for (const conversationId of evicted) {
       queryClient.removeQueries({ queryKey: messageQueryKey(conversationId), exact: true });
     }
@@ -1106,8 +1112,10 @@ export function AiChatPage() {
     if (action !== "deliver" && payload.type !== "titleUpdated") return;
     if (payload.type === "started") {
       setThoughts(current => {
+        const id = payload.task.assistantMessageId;
+        if (!current[id] || current[id].taskId === event.taskId) return current;
         const next = { ...current };
-        delete next[payload.task.assistantMessageId];
+        delete next[id];
         return next;
       });
       activeTasksRef.current = {
@@ -1227,6 +1235,15 @@ export function AiChatPage() {
         ? { ...message, todos: payload.todos } : message);
       return;
     }
+    if (payload.type === "replySurfaceSnapshot") {
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      const pendingText = pendingTextUpdatesRef.current.get(conversationId);
+      pendingTextUpdatesRef.current.delete(conversationId);
+      mapCachedMessages(queryClient, conversationId, message => message.id === task.assistantMessageId
+        ? { ...applyPendingText(message, pendingText), replySurfaces: payload.replySurfaces } : message);
+      return;
+    }
     if (payload.type === "reasoningDelta") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
@@ -1241,7 +1258,11 @@ export function AiChatPage() {
         ? (pendingText.snapshot ? pendingText.content.length : (cachedMessage?.content.length ?? 0) + pendingText.content.length)
         : (cachedMessage?.content.length ?? 0);
       const toolCount = cachedMessage?.toolCalls.length ?? 0;
-      setThoughts(current => ({ ...current, [id]: appendReasoning(current[id], payload.delta, gpt, { toolCount, textOffsetUtf16 }) }));
+      setThoughts(current => ({ ...current, [id]: {
+        ...appendReasoning(current[id]?.taskId === event.taskId ? current[id] : undefined,
+          payload.delta, gpt, { toolCount, textOffsetUtf16 }),
+        conversationId, taskId: event.taskId,
+      } }));
       return;
     }
     if (payload.type === "toolCalls" || payload.type === "textDelta") {
@@ -1249,8 +1270,10 @@ export function AiChatPage() {
       if (task?.taskId === event.taskId) {
         const id = task.assistantMessageId;
         setThoughts(current => {
-          const next = reasoningBoundary(current[id]);
-          return next && next !== current[id] ? { ...current, [id]: next } : current;
+          const prior = current[id];
+          if (!prior || prior.taskId !== event.taskId) return current;
+          const next = reasoningBoundary(prior);
+          return next && next !== prior ? { ...current, [id]: { ...prior, ...next } } : current;
         });
       }
     }
@@ -1273,7 +1296,7 @@ export function AiChatPage() {
           try {
             const result = JSON.parse(call.output) as { status?: unknown; url?: unknown };
             if (result.status === "ready" && typeof result.url === "string" && webPreviewUrl(result.url)
-                && previewBrowser.current.openCompanionTab("browser", true, result.url)) {
+                && previewBrowser.current.openCompanionTab("browser", result.url)) {
               setCompanionView(view => view === "closed" ? "split" : view);
             }
           } catch {
@@ -1671,6 +1694,8 @@ export function AiChatPage() {
   const deleteSession = async (session: AiChatConversation) => {
     await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
     agentMessageQueue.clear(session.id);
+    setThoughts(current => Object.fromEntries(Object.entries(current)
+      .filter(([, thought]) => thought.conversationId !== session.id)));
     queryClient.removeQueries({ queryKey: messageQueryKey(session.id), exact: true });
     void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
     removeConversationMetadata(session.id);
@@ -1971,6 +1996,7 @@ export function AiChatPage() {
             agentFailureMessage: null,
             content: "",
             toolCalls: [],
+            replySurfaces: [],
             attachments: candidate.attachments.filter(attachment => attachment.kind !== "image"),
             status: "streaming",
             usage: emptyUsage(),
@@ -2195,7 +2221,7 @@ export function AiChatPage() {
       setTranslationMode(false);
       return;
     }
-    if (isSendKey(event, composerPreferences.sendKey) && (!isGenerating || runningAgent) && !translating) {
+    if (isSendKey(event, composerPreferences.sendKey) && canUseCommands) {
       event.preventDefault();
       event.currentTarget.form?.requestSubmit();
     }
@@ -2259,6 +2285,50 @@ export function AiChatPage() {
     }
   };
 
+  const translateMessage = async (
+    conversationId: string, content: string, provider: TranslationProviderKind, targetLanguage: string, queued = false,
+  ) => {
+    setTranslating(true);
+    let userMessageStored = false;
+    try {
+      await appendTranslationExchange(
+        {
+          appendMessage: (request) => commandData(commands.appendAiChatMessage(request)),
+          translateText: (request) => commandData(commands.translateText(request)),
+        },
+        {
+          conversationId,
+          provider,
+          targetLanguage,
+          text: content,
+        },
+        (message) => {
+          if (message.role === "user") userMessageStored = true;
+          appendCachedMessages(queryClient, conversationId, [message]);
+          setSessions((current) =>
+            current.map((session) =>
+              session.id === conversationId
+                ? {
+                    ...session,
+                    messageCount: Math.max(session.messageCount, message.sequence + 1),
+                    updatedAt: message.updatedAt,
+                  }
+                : session,
+            ),
+          );
+        },
+      );
+    } catch (error) {
+      if (!userMessageStored) {
+        if (queued) throw error;
+        setInput(content);
+      }
+      toast.error(errorMessage(error));
+    } finally {
+      setTranslating(false);
+    }
+  };
+
   const dispatchQueue = useEffectEvent(async (conversationId: string) => {
     const task = activeTasksRef.current[conversationId];
     if ((!task && (pendingRef.current[conversationId] || startingIds.has(conversationId))) ||
@@ -2272,13 +2342,16 @@ export function AiChatPage() {
         }));
         // Refresh the accepted user row and its new sequence while retaining the live assistant stream.
         await refreshSteeredMessages(conversationId, item.id);
+      } else if (item.command?.kind === "translation") {
+        await translateMessage(conversationId, item.content, item.command.provider, item.command.targetLanguage, true);
       } else {
         await startMessage({
           conversationId, content: item.content, regenerateAssistantMessageId: null, attachmentIds: [],
           modelConfigId: item.modelConfigId,
           generationKind: "chat", mcpPluginIds: item.mcpPluginIds, extraBodySelections: item.extraBodySelections,
           commandPermission: item.commandPermission ?? "askApproval",
-        }, [], true);
+          ...item.command?.options,
+        }, [], !item.command);
       }
       agentMessageQueue.remove(item.id);
     } catch (error) {
@@ -2306,7 +2379,7 @@ export function AiChatPage() {
   ) => {
     event?.preventDefault?.();
     if (selectingChatModelRef.current) return;
-    if (selected && (runningAgent || (selectedQueue.length && !isGenerating && !activeCommand && !translationMode && !attachments.length))
+    if (selected && !standaloneCommand && (runningAgent || (selectedQueue.length && !isGenerating && !attachments.length))
       && !override?.forceContextCompression) {
       if (!input.trim() || isUploading || attachments.length) return;
       try {
@@ -2320,7 +2393,7 @@ export function AiChatPage() {
       } catch (error) { toast.error(errorMessage(error)); }
       return;
     }
-    if (isGenerating) return;
+    if (!canUseCommands || (runningAgent && (override?.forceContextCompression || attachments.length || isUploading))) return;
     const forcedCompression = override?.forceContextCompression === true;
     if (translationMode && !forcedCompression) {
       if (attachments.length) {
@@ -2351,49 +2424,23 @@ export function AiChatPage() {
         );
         return;
       }
-      setTranslating(true);
-      setInput("");
-      keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
-      let userMessageStored = false;
-      try {
-        await appendTranslationExchange(
-          {
-            appendMessage: (request) => commandData(commands.appendAiChatMessage(request)),
-            translateText: (request) => commandData(commands.translateText(request)),
-          },
-          {
-            conversationId: selected.id,
-            provider: provider.provider,
-            targetLanguage: translationTargetLanguage,
-            text: content,
-          },
-          (message) => {
-            if (message.role === "user") userMessageStored = true;
-            appendCachedMessages(queryClient, selected.id, [message]);
-            setSessions((current) =>
-              current.map((session) =>
-                session.id === selected.id
-                  ? {
-                      ...session,
-                      messageCount: Math.max(session.messageCount, message.sequence + 1),
-                      updatedAt: message.updatedAt,
-                    }
-                  : session,
-              ),
-            );
-          },
-        );
-      } catch (error) {
-        if (!userMessageStored) {
-          setInput(content);
-        }
-        toast.error(errorMessage(error));
-      } finally {
-        setTranslating(false);
+      if (runningAgent) {
+        try {
+          agentMessageQueue.add({
+            conversationId: selected.id, content, immediate: false, modelConfigId: null,
+            mcpPluginIds: [], extraBodySelections: [],
+            command: { kind: "translation", provider: provider.provider, targetLanguage: translationTargetLanguage },
+          });
+          setInput("");
+        } catch (error) { toast.error(errorMessage(error)); }
+      } else {
+        setInput("");
+        keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
+        await translateMessage(selected.id, content, provider.provider, translationTargetLanguage);
       }
       return;
     }
-    if (!selected || isGenerating || isUploading) {
+    if (!selected || isUploading) {
       if (!selected) void createSession(null);
       return;
     }
@@ -2477,12 +2524,26 @@ export function AiChatPage() {
         ? buildExtraBodySelections(extraBodyControls, extraBodySelectionState) : [],
       imageGenerationOptions: generationKind === "imageGeneration" ? imageGenerationOptions : null,
     };
+    if (runningAgent) {
+      try {
+        agentMessageQueue.add({
+          conversationId: selected.id, content, immediate: false, modelConfigId: request.modelConfigId ?? null,
+          commandPermission, mcpPluginIds: [], extraBodySelections: request.extraBodySelections ?? [],
+          command: { kind: "generation", options: {
+            generationKind, contextCompression, webSearchEnabled,
+            ...(request.webSearchOptions && { webSearchOptions: request.webSearchOptions }),
+            imageGenerationOptions: request.imageGenerationOptions ?? null,
+          } },
+        });
+      } catch (error) { toast.error(errorMessage(error)); return; }
+    }
     if (!forcedCompression) {
       setInput("");
       clearDraftAttachments(false);
       if (!isImageCommand) setActiveCommandId(null);
       setTranslationMode(false);
     }
+    if (runningAgent) return;
     keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
     try {
       await startMessage(request, remoteAttachments, agentExecution);
@@ -2494,11 +2555,11 @@ export function AiChatPage() {
     }
   };
 
-  const showCompanionTab = (kind: CompanionTabKind) => {
+  const showCompanionTab = (kind: CompanionTabKind | "new") => {
     setModelMenuSurface(null);
     setCommandMenuDismissed(true);
     setPromptPickerOpen(false);
-    if (!openCompanionTab(kind)) {
+    if (!openCompanionTab(kind, undefined, activeProject ? selectedGroup : undefined)) {
       toast.warning(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
       return;
     }
@@ -2521,7 +2582,7 @@ export function AiChatPage() {
     setCommandMenuDismissed(true);
     setPromptPickerOpen(false);
     setMcpPickerOpen(false);
-    if (!openCompanionTab(kind, true, content)) {
+    if (!openCompanionTab(kind, content)) {
       throw new Error(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
     }
     setCompanionView((view) => view === "closed" ? "split" : view);
@@ -2653,7 +2714,8 @@ export function AiChatPage() {
     ) ?? null;
     const translationTargetLanguages =
       selectedTranslationConfig?.capabilities.targetLanguages ?? [];
-    const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? (skill.trim() || null);
+    const hasQueueContent = Boolean(input.trim() || reviewScope !== null || activeCommandId === "contextCompression");
+    const commandLabel = translationMode ? "翻译" : activeCommand?.label ?? (skill ? skillInvocationLabel(skill.trim()) : null);
     const planMessage = selected && !startingIds.has(selected.id)
       && (!activeTask || activeTask.assistantMessageId === latestAssistantMessage?.id)
       ? latestAssistantMessage?.sourceReply ?? latestAssistantMessage : null;
@@ -2726,7 +2788,7 @@ export function AiChatPage() {
           } : undefined}
           content={surfaceMcpPickerOpen ? (
             <McpPicker listId={commandMenuListId} selectedIds={selectedMcpPluginIds}
-              disabled={isGenerating || !selected}
+              disabled={!canUseCommands || !selected}
               onSelectionChange={setSelectedMcpPluginIds} />
           ) : surfacePromptPickerOpen ? (
             <PromptPicker listId={commandMenuListId} onSelect={selectPrompt} />
@@ -2734,7 +2796,7 @@ export function AiChatPage() {
           listId={commandMenuListId}
           matchComposerWidth={surfacePromptPickerOpen || surfaceMcpPickerOpen}
           composerAnchorRef={surface === "primary" ? primaryComposerRef : sideComposerRef}
-          anchorToComposer={surfaceMcpPickerOpen || surfaceSkillMenuOpen}
+          anchorToComposer={surfaceCommandMenuOpen || surfaceMcpPickerOpen || surfaceSkillMenuOpen}
           onOpenChange={(open) => {
             if (open) setActiveComposerSurface(surface);
             if (!open) {
@@ -2768,10 +2830,10 @@ export function AiChatPage() {
               aria-expanded={surfaceComposerMenuOpen}
               aria-haspopup={surfaceMcpPickerOpen ? "dialog" : "listbox"}
               role="combobox"
-              value={input.slice(skill.length)}
+              value={stripUserSkillPrefix(input.slice(skill.length))}
               onChange={(event) => {
                 setActiveComposerSurface(surface);
-                if (!skill && /^\/mcp$/iu.test(event.target.value.trim()) && !isGenerating) {
+                if (!skill && /^\/mcp$/iu.test(event.target.value.trim()) && canUseCommands) {
                   const command = composerCommand("mcp");
                   if (command) selectComposerCommand(command);
                   return;
@@ -2849,7 +2911,7 @@ export function AiChatPage() {
               {translationMode ? (
                 <>
                   <Select
-                    disabled={isGenerating || translating || eligibleTranslationProviderConfigs.length === 0}
+                    disabled={!canUseCommands || eligibleTranslationProviderConfigs.length === 0}
                     {...(translationProvider ? { value: translationProvider } : {})}
                     onValueChange={(value) => {
                       const provider = value as TranslationProviderKind;
@@ -2895,7 +2957,7 @@ export function AiChatPage() {
                     </SelectContent>
                   </Select>
                   <Select
-                    disabled={isGenerating || translating || translationTargetLanguages.length === 0}
+                    disabled={!canUseCommands || translationTargetLanguages.length === 0}
                     {...(translationTargetLanguage ? { value: translationTargetLanguage } : {})}
                     onValueChange={setTranslationTargetLanguage}
                   >
@@ -2927,7 +2989,7 @@ export function AiChatPage() {
                   <ModelSelectorTrigger asChild>
                     <button
                       type="button"
-                      disabled={isImageCommand ? isGenerating : selectingChatModel || (isGenerating && !runningAgent) || !selected}
+                      disabled={isImageCommand ? !canUseCommands : selectingChatModel || (isGenerating && !runningAgent) || !selected}
                       title={isImageCommand ? "选择生图模型" : runningAgent ? "选择下一条消息的模型" : pickerModel?.displayName ?? "选择模型"}
                     >
                       {pickerModel ? (
@@ -3005,7 +3067,7 @@ export function AiChatPage() {
               )}
             </div>
             {searchMode && <>
-              <Select value={engine} onValueChange={setEngine} disabled={searchSettings.isPending || isGenerating}>
+              <Select value={engine} onValueChange={setEngine} disabled={searchSettings.isPending || !canUseCommands}>
                 <SelectTrigger size="sm" className="ai-chat-command-permission" aria-label="搜索引擎"
                   title={searchSettings.isError ? "搜索设置读取失败" : "本次搜索引擎"}>
                   <SelectValue placeholder="选择搜索引擎" />
@@ -3022,7 +3084,7 @@ export function AiChatPage() {
                 来源
                 <input type="number" inputMode="numeric" min={1} max={20} step={1} required
                   aria-label="来源保留条数" aria-invalid={searchLimit === null}
-                  disabled={!searchSettings.data || isGenerating}
+                  disabled={!searchSettings.data || !canUseCommands}
                   value={limitDraft ?? searchSettings.data?.resultLimit ?? ""}
                   onChange={event => setLimitDraft(event.target.value)}
                   onKeyDown={event => {
@@ -3090,7 +3152,7 @@ export function AiChatPage() {
                 onCompact={() => void send(undefined, { forceContextCompression: true })}
               />
             )}
-            {isGenerating && (!runningAgent || !input.trim()) ? (
+            {isGenerating && (!runningAgent || !hasQueueContent) ? (
               <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成" title="停止生成">
                 <Square size={14} />
               </button>
@@ -3108,7 +3170,7 @@ export function AiChatPage() {
                       : activeCommand?.id === "contextCompression"
                         ? "压缩上下文"
                         : "发送消息"}
-                disabled={runningAgent ? (selectingChatModel || !input.trim() || isUploading || attachments.length > 0) : (
+                disabled={runningAgent ? (selectingChatModel || !hasQueueContent || isUploading || attachments.length > 0) : (
                   selectingChatModel ||
                   (translationMode
                     ? !translationProvider || !translationTargetLanguage || !input.trim()
@@ -3267,7 +3329,16 @@ export function AiChatPage() {
                 <div className="ai-chat-main__header-actions">
                   {pathname === "/ai/chat" && workspaceView === "conversation" && (
                     <ChatArtifactsButton key={selected?.id} conversationId={selected?.id}
-                      pageSize={messagePageSize} latest={storedMessages.at(-1)} messages={storedMessages} />
+                      pageSize={messagePageSize} messages={storedMessages}
+                      latestPage={messagesQuery.data?.pages.at(-1) ?? (messagesQuery.isError ? null : undefined)}
+                      onOpenItem={target => {
+                        if (!openSummaryItem(target)) {
+                          toast.warning("辅助区域标签页已满。");
+                          return false;
+                        }
+                        setCompanionView(view => view === "closed" ? "split" : view);
+                        return true;
+                      }} />
                   )}
                   {!companionOpen && sidebarToggle}
                 </div>
@@ -3330,7 +3401,7 @@ export function AiChatPage() {
                       <MessageContent>{renderContextCompressionStatus(message)}</MessageContent>
                     </Message>
                   );
-                  if (message.beforeSteering && !message.content.trim()
+                  if (message.beforeSteering && !message.content.trim() && !message.replySurfaces?.length
                     && !message.toolCalls.some(isVisibleAgentTool)) return null;
                   if (message.beforeSteering) return (
                     <Message from="assistant" sources={messageSources(message)} id={messageAnchorId(message.id)} key={message.id}>
@@ -3338,6 +3409,7 @@ export function AiChatPage() {
                         <MessageContent>
                           <AgentExecution imageOwner={{ conversationId: message.conversationId, messageId: message.sourceReply?.id ?? message.id }}
                             segment="beforeSteering" display={processDisplay} calls={message.toolCalls}
+                            replySurfaces={message.replySurfaces} onUiAction={appendSelectionToComposer}
                             content={message.content} status={message.status} />
                         </MessageContent>
                       </ReplyContextMenu>
@@ -3367,7 +3439,7 @@ export function AiChatPage() {
                     : message.attachments;
                   const showAgentExecution = message.role === "assistant"
                     && !generatedImage
-                    && (Boolean(message.agentFailureCode) || message.toolCalls.some(isVisibleAgentTool)
+                    && (Boolean(message.agentFailureCode) || !!message.replySurfaces?.length || message.toolCalls.some(isVisibleAgentTool)
                       || generationStartsRef.current.has(message.id)
                       || (activeTask?.assistantMessageId === message.id && activeTask.agentExecution
                         && message.status === "streaming"));
@@ -3399,15 +3471,14 @@ export function AiChatPage() {
                       )}
                       <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
                         <MessageContent>
-                          {!showAgentExecution && (reasoningSegments?.length ? reasoningSegments.map((seg, segIndex) => (
+                          {!showAgentExecution && (reasoningSegments?.length ? reasoningSegments.map(seg => (
                             <ReasoningText
                               key={seg.id}
                               text={seg.raw}
                               draft={false}
-                              active={message.status === "streaming" && !message.content && segIndex === reasoningSegments.length - 1}
                             />
                           )) : reasoning?.trim() && (
-                            <ReasoningText text={reasoning} draft={false} active={message.status === "streaming" && !message.content} />
+                            <ReasoningText text={reasoning} draft={false} />
                           ))}
                           {!showAgentExecution && draft?.trim() && <ReasoningText text={draft} draft />}
                           {showAgentExecution ? (
@@ -3415,6 +3486,8 @@ export function AiChatPage() {
                               draft={draft}
                               reasoning={reasoning}
                               reasoningSegments={reasoningSegments}
+                              replySurfaces={message.replySurfaces}
+                              onUiAction={appendSelectionToComposer}
                               imageOwner={{ conversationId: message.conversationId, messageId: source.id }}
                               segment={message.sourceReply ? "afterSteering" : undefined}
                               display={processDisplay}
@@ -3435,7 +3508,7 @@ export function AiChatPage() {
                             <div className="ai-chat-command-message">
                               <UserMessageContent content={sent.content} prefix={
                                 sent.command ? <span className="ai-chat-command-token"><ComposerCommandIcon id={sent.command.id} />{sent.command.label}</span>
-                                  : sent.skill ? <span className="ai-chat-command-token"><Sparkles size={18} />{sent.skill}</span>
+                                  : sent.skill ? <span className="ai-chat-command-token"><Sparkles size={18} />{skillInvocationLabel(sent.skill)}</span>
                                   : null
                               } />
                             </div>
@@ -3463,7 +3536,13 @@ export function AiChatPage() {
                       {pendingCompression && message.id === latestAssistantMessage?.id
                         && renderContextCompressionStatus()}
                       <ChatMessageToolbar
-                        replyActions={replyContextActions}
+                        onOpenSources={sources => {
+                          if (!showSources(sources)) {
+                            toast.warning(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
+                            return;
+                          }
+                          setCompanionView(view => view === "closed" ? "split" : view);
+                        }}
                         message={source}
                         latest={message.id === latestAssistantMessage?.id}
                         busy={isGenerating || translating}
@@ -3547,6 +3626,7 @@ export function AiChatPage() {
                   models={chatModels}
                   replyDraft={replyDraft} projectDraft={projectDraft}
                   tabs={companionTabs}
+                  messages={storedMessages}
                   onActiveTabChange={(tabId) => {
                     setModelMenuSurface(null);
                     setCommandMenuDismissed(true);
@@ -3560,7 +3640,10 @@ export function AiChatPage() {
                     setPromptPickerOpen(false);
                     const tab = companionTabs.find(item => item.id === tabId);
                     const preview = tab?.kind === "browser" ? tab.browser.history.slice().reverse().find(webPreviewUrl) : undefined;
-                    if (preview) void commandData(commands.closeAiWebPreview(preview)).catch(() => {});
+                    if (preview && !companionTabs.some(other => other.id !== tabId && other.kind === "browser"
+                      && other.browser.history.includes(preview))) {
+                      void commandData(commands.closeAiWebPreview(preview)).catch(() => {});
+                    }
                     closeCompanionTab(tabId);
                   }}
                   onUpdateTab={updateCompanionTab}

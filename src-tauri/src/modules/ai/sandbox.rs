@@ -475,12 +475,13 @@ struct FileChanges<'a> {
 }
 
 impl<'a> FileChanges<'a> {
-    fn paths(&self) -> BTreeSet<&'a String> {
+    fn paths(&self, include: impl Fn(&str) -> bool) -> BTreeSet<&'a String> {
         self.before
             .keys()
             .chain(self.after.keys())
             .chain(self.old_catalog.keys())
             .chain(self.catalog.keys())
+            .filter(|path| include(path))
             .collect()
     }
 
@@ -548,7 +549,12 @@ fn image_path(path: &str) -> bool {
     )
 }
 
-// Count net changes against the task origin, including staged edits and /work.
+// The journal also backs downloads and external edits. Only the selected project
+// contributes to code statistics, including edits staged for verification.
+fn project_file(path: &str) -> bool {
+    path.starts_with("/project/")
+}
+
 fn change_summary(
     before: &Files,
     after: &Files,
@@ -562,7 +568,7 @@ fn change_summary(
         old_catalog,
         catalog,
     };
-    for path in changes.paths() {
+    for path in changes.paths(|path| project_file(path) || image_path(path)) {
         if let Some(file) = changes.changed_file(path)? {
             if image_path(path) {
                 *summary.image_count.get_or_insert(0) += 1;
@@ -578,6 +584,7 @@ fn change_summary(
         }
     }
     if summary.files > 0 {
+        summary.project_only = Some(true);
         summary.image_count.get_or_insert(0);
     }
     Ok(summary)
@@ -812,7 +819,12 @@ impl Sandbox {
         if name == "sandbox.source" {
             self.import(serde_json::from_str(data).map_err(|_| invalid())?)?;
         } else {
-            self.apply(&serde_json::from_str(data).map_err(|_| invalid())?);
+            let record = serde_json::from_str(data).map_err(|_| invalid())?;
+            if name == "skills.sync" {
+                self.apply_skill_sync(&record);
+            } else {
+                self.apply(&record);
+            }
         }
         Ok(())
     }
@@ -890,7 +902,7 @@ impl Sandbox {
         let mut items = Vec::with_capacity(PAGE_SIZE);
         let mut remaining_skip = offset;
         let mut next_offset = None;
-        for path in changes.paths() {
+        for path in changes.paths(project_file) {
             if image_path(path) {
                 continue;
             }
@@ -938,7 +950,7 @@ impl Sandbox {
     }
 
     pub(super) fn diff_text(&self, path: &str) -> AppResult<Option<AgentDiffText>> {
-        if image_path(path) {
+        if !project_file(path) || image_path(path) {
             return Err(diff_unavailable());
         }
         path_scope(path).map_err(|_| diff_unavailable())?;
@@ -1229,7 +1241,7 @@ impl Sandbox {
             .begin_operation(&key_id, "sandbox.change", &key)
             .await?
         {
-            self.apply(&serde_json::from_str::<Record>(&data).map_err(|_| invalid())?);
+            self.apply_skill_sync(&serde_json::from_str::<Record>(&data).map_err(|_| invalid())?);
             return Ok(());
         }
         let mut next = self.files.clone();
@@ -1283,8 +1295,23 @@ impl Sandbox {
                 false,
             )
             .await?;
-        self.apply(&record);
+        self.apply_skill_sync(&record);
         Ok(())
+    }
+
+    // The installer already wrote these files outside the sandbox transaction.
+    // Rebase only its actual changes so later edits to the same files still count.
+    fn apply_skill_sync(&mut self, record: &Record) {
+        self.apply(record);
+        for (path, data) in &record.delta {
+            self.origin_catalog.remove(path);
+            if let Some(data) = data {
+                self.origin_files.insert(path.clone(), data.clone());
+            } else {
+                self.origin_files.remove(path);
+                self.baseline.remove(path);
+            }
+        }
     }
 
     pub(super) async fn collect_skill_background(
@@ -2826,21 +2853,48 @@ mod diff_tests {
         assert!(sandbox.created_file("/project/old.jpg").is_err());
         assert!(sandbox.created_file("/work/../secret").is_err());
         let stats = listed.summary;
-        assert_eq!((stats.files, stats.added, stats.uncounted), (2, 1, 1));
-        assert_eq!(sandbox.diff_page(0).unwrap().items.len(), 2);
+        assert_eq!((stats.files, stats.added, stats.uncounted), (0, 0, 0));
+        assert!(sandbox.diff_page(0).unwrap().items.is_empty());
+        assert!(sandbox.diff_text("/work/main.ts").is_err());
+    }
+
+    #[test]
+    fn code_diff_excludes_work_skill_and_external_mounts() {
+        let mut sandbox = Sandbox::default();
+        sandbox.files = files(&[
+            ("/work/skill-env/python/library.py", b"library"),
+            ("/work/check.py", b"script"),
+            ("/external/outside.ts", b"outside"),
+            ("/work/report.md", b"deliverable"),
+        ]);
+        assert_eq!(sandbox.artifacts().unwrap().summary, Default::default());
+        assert!(sandbox.diff_page(0).unwrap().items.is_empty());
+        assert!(sandbox.diff_text("/external/outside.ts").is_err());
+        assert!(sandbox.created_file("/work/report.md").unwrap().is_some());
+
+        sandbox
+            .files
+            .insert("/project/main.ts".into(), STANDARD.encode(b"code"));
+        let stats = sandbox.artifacts().unwrap().summary;
+        assert_eq!(stats.project_only, Some(true));
+        assert_eq!((stats.files, stats.added, stats.removed), (1, 1, 0));
+        let page = sandbox.diff_page(0).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].path, "/project/main.ts");
+        assert!(page.next_offset.is_none());
     }
 
     #[test]
     fn net_line_counts_include_edits_creates_deletes_and_binary() {
         let old = files(&[
-            ("a", b"keep\nold\nend\n"),
-            ("gone", b"bye"),
-            ("bin", &[0, 4]),
+            ("/project/a", b"keep\nold\nend\n"),
+            ("/project/gone", b"bye"),
+            ("/project/bin", &[0, 4]),
         ]);
         let new = files(&[
-            ("a", b"keep\nnew\nend\n"),
-            ("new", b"1\n2\n"),
-            ("bin", &[0, 5]),
+            ("/project/a", b"keep\nnew\nend\n"),
+            ("/project/new", b"1\n2\n"),
+            ("/project/bin", &[0, 5]),
         ]);
         let stats = change_summary(&old, &new, &Catalog::new(), &Catalog::new()).unwrap();
         assert_eq!(
@@ -2881,6 +2935,11 @@ mod diff_tests {
             ]),
             ..Snapshot::default()
         };
+        let skill_path = "/project/.agents/skills/demo/SKILL.md";
+        let installed = Record {
+            delta: [(skill_path.to_owned(), Some(STANDARD.encode(b"installed")))].into(),
+            ..Record::default()
+        };
         let first = Record {
             staging: Some(true),
             delta: [
@@ -2905,6 +2964,7 @@ mod diff_tests {
         };
         for (key, name, data) in [
             ("sandbox-origin".to_owned(), "sandbox.origin", json!(origin)),
+            ("skill-sync-demo".to_owned(), "sandbox.change", json!(installed)),
             (mutation_key("first"), "sandbox.change", json!(first)),
             (mutation_key("second"), "sandbox.change", json!(second)),
         ] {
@@ -2921,6 +2981,10 @@ mod diff_tests {
         recovered.restore_saved(&journal).await.unwrap();
         assert!(recovered.is_staging());
         assert!(recovered.loaded);
+        assert!(recovered.diff_text(skill_path).is_err());
+        recovered.files.insert(skill_path.into(), STANDARD.encode(b"edited"));
+        let edited = recovered.diff_text(skill_path).unwrap().unwrap();
+        assert_eq!((edited.before.as_str(), edited.after.as_str()), ("installed", "edited"));
         assert_eq!(recovered.files["/project/b.ts"], STANDARD.encode(b"new\n"));
         assert_eq!(
             recovered.files["/project/a.ts"],

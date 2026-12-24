@@ -12,14 +12,14 @@ import {
 import { Collapsible } from "radix-ui";
 import Avatar from "boring-avatars";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
 import { agentFileIcon } from "./agent-file-icons";
 import { planModeMarkdown } from "./composer-commands";
 import { JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
 import { commandData, errorMessage } from "../local-terminal/ipc";
-import { commands, type AgentOutputRef, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
+import { commands, type AgentOutputRef, type AgentReplySurface, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   buildAgentExecutionLayout,
@@ -35,79 +35,30 @@ import {
   resolveToolDurationMs,
 } from "./message-time";
 
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { planningLabel, type ReasoningSegment } from "./reasoning-stream";
+
+const AgentBasicSurface = lazy(() => import("./AgentBasicSurface"));
 
 export function isGptModel(modelId?: string) {
   return /gpt/i.test(modelId ?? "");
 }
 
-function ReasoningMarquee({ text }: { text: string }) {
-  const singleLine = useMemo(() => text.replace(/\s+/gu, " ").trim(), [text]);
-  const viewportRef = useRef<HTMLSpanElement>(null);
-  const trackRef = useRef<HTMLSpanElement>(null);
-  const [shift, setShift] = useState(0);
-
-  useLayoutEffect(() => {
-    const viewport = viewportRef.current;
-    const track = trackRef.current;
-    if (!viewport || !track) return;
-
-    const measure = () => {
-      const containerWidth = viewport.clientWidth;
-      const contentWidth = track.scrollWidth;
-      const nextShift = containerWidth > 0 && contentWidth > containerWidth + 1
-        ? contentWidth - containerWidth
-        : 0;
-      setShift(current => (current === nextShift ? current : nextShift));
-    };
-
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    observer.observe(track);
-    return () => observer.disconnect();
-  }, [singleLine]);
-
-  const trackStyle = shift > 0
-    ? ({ "--ai-chat-reasoning-marquee-shift": `-${shift}px` } as CSSProperties)
-    : undefined;
-
-  return (
-    <span className="ai-chat-reasoning-marquee" ref={viewportRef} data-overflow={shift > 0 ? "true" : undefined}>
-      <span className="ai-chat-reasoning-marquee__track" ref={trackRef} style={trackStyle}>
-        {singleLine}
-      </span>
-    </span>
-  );
-}
-
-export function ReasoningText({ text, draft, active = true }: { text: string; draft: boolean; active?: boolean }) {
+export function ReasoningText({ text, draft }: { text: string; draft: boolean }) {
   if (!text.trim()) return null;
   if (draft) return (
     <span className="ai-chat-agent-current-stage" data-status="thinking" role="status">
-      <Shimmer as="span" className="ai-chat-thinking">{planningLabel(text) || "正在思考"}</Shimmer>
+      <Shimmer as="span" className="ai-chat-thinking">{stripUserSkillPrefix(planningLabel(text)) || "正在思考"}</Shimmer>
     </span>
   );
-  return (
-    <Collapsible.Root className="ai-chat-reasoning">
-      <Collapsible.Trigger
-        className="ai-chat-agent-current-stage ai-chat-agent-tool__trigger ai-chat-reasoning__trigger"
-        data-status="thinking"
-        data-marquee={active ? "true" : undefined}
-        aria-label={active ? "正在思考，点击展开思考过程" : undefined}
-      >
-        {active ? <ReasoningMarquee text={text} /> : "思考过程"}
-        <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
-      </Collapsible.Trigger>
-      <Collapsible.Content className="ai-chat-agent-tool__payload"><pre>{text}</pre></Collapsible.Content>
-    </Collapsible.Root>
-  );
+  return <div className="ai-chat-reasoning" aria-label="思考过程">{stripUserSkillPrefix(text)}</div>;
 }
 
 type AgentExecutionProps = {
   reasoning?: string | undefined;
   reasoningSegments?: readonly ReasoningSegment[] | undefined;
+  replySurfaces?: readonly AgentReplySurface[] | undefined;
+  onUiAction?: ((text: string) => void) | undefined;
   draft?: string | undefined;
   imageOwner?: ImageOwner;
   segment?: "beforeSteering" | "afterSteering" | undefined;
@@ -182,9 +133,9 @@ function PagedToolOutput({ reference, meta }: {
         {meta}
       </div>
       {result.isError ? <>
-        <p role="alert">{errorMessage(result.error)}</p>
+        <p role="alert">{stripUserSkillPrefix(errorMessage(result.error))}</p>
         <MessageAction tooltip="重新读取" onClick={() => void result.refetch()}><RotateCw aria-hidden="true" size={14} /></MessageAction>
-      </> : reference.isJson && result.data !== undefined ? <JsonCode>{result.data}</JsonCode> : <pre aria-busy={result.isPending}>{result.data ?? "正在读取…"}</pre>}
+      </> : reference.isJson && result.data !== undefined ? <JsonCode>{result.data}</JsonCode> : <pre aria-busy={result.isPending}>{stripUserSkillPrefix(result.data ?? "正在读取…")}</pre>}
     </section>
   );
 }
@@ -264,17 +215,19 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
   subagent?: { id: string; status: AgentToolCall["status"] } | undefined;
 }) {
   const fileIcon = file && agentFileIcon(file.name);
-  const text = file?.name ?? label;
+  const text = stripUserSkillPrefix(file?.name ?? label);
+  const title = subagent ? label : file?.path ?? command;
   const showLabel = !command || !isGroupItem;
-  const commandLine = command?.trim().replace(/[\r\n\u2028\u2029]+/g, " ");
+  const commandLine = command && stripUserSkillPrefix(command.trim().replace(/[\r\n\u2028\u2029]+/g, " "));
+  const accessibleLabel = commandLine ? `${label} ${commandLine}` : file ? label : undefined;
   return (
     <Collapsible.Trigger
       className="ai-chat-agent-tool__trigger"
       data-compact={compact || undefined}
       data-command={command ? (isGroupItem ? "row" : "summary") : undefined}
-      title={subagent ? label : file?.path ?? command}
+      title={title && stripUserSkillPrefix(title)}
       data-subagent={subagent ? "" : undefined}
-      aria-label={compact ? undefined : commandLine ? `${label} ${commandLine}` : file ? label : undefined}
+      aria-label={!compact && accessibleLabel ? stripUserSkillPrefix(accessibleLabel) : undefined}
     >
       {subagent
         ? <SubagentAvatar id={subagent.id} />
@@ -415,13 +368,13 @@ function CurrentStage({ stage }: {
   );
 }
 
-function ExecutionStages({ stages, streaming, animateText, activeReasoningId, now, compact }: {
+function ExecutionStages({ stages, streaming, animateText, now, compact, onUiAction }: {
   stages: AgentExecutionStage[];
   streaming: boolean;
   animateText: boolean;
-  activeReasoningId?: string | undefined;
   now: number;
   compact: boolean;
+  onUiAction?: ((text: string) => void) | undefined;
 }) {
   const rows: ReactNode[] = [];
   let tools: ToolStageModel[] = [];
@@ -443,6 +396,14 @@ function ExecutionStages({ stages, streaming, animateText, activeReasoningId, no
           </MessageResponse>
         </div>,
       );
+    } else if (stage.kind === "surface") {
+      finishRun();
+      const surface = stage.item.surface;
+      rows.push(
+        <Suspense key={surface.createSurface.surfaceId} fallback={<p role="status">正在加载交互式界面…</p>}>
+          <AgentBasicSurface message={surface} onUiAction={onUiAction} />
+        </Suspense>,
+      );
     } else if (stage.kind === "reasoning") {
       finishRun();
       rows.push(
@@ -450,7 +411,6 @@ function ExecutionStages({ stages, streaming, animateText, activeReasoningId, no
           key={`reasoning-${stage.id}`}
           text={stage.content}
           draft={false}
-          active={streaming && activeReasoningId === stage.id}
         />,
       );
     } else if (stage.kind === "current") {
@@ -478,10 +438,38 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
   );
 }
 
+export function SubagentExecution({ calls, status, callId }: {
+  calls: AgentToolCall[];
+  status: AiChatMessageStatus;
+  callId: string;
+}) {
+  const stage = useMemo(() =>
+    buildAgentExecutionLayout(calls, "", status).stages.find(
+      (stage): stage is ToolStageModel => stage.kind === "tool" && stage.call.id === callId,
+    ), [calls, status, callId]);
+  const live = status === "streaming" && stage?.call.status === "running";
+  const now = useProcessingNow(live);
+  if (!stage?.delegation) {
+    return <p className="ai-project-panel__message" role="status">没有找到该子智能体的执行记录。</p>;
+  }
+  return <div className="ai-chat-subagent-execution system-scroll-surface">
+    <header>
+      <SubagentAvatar id={callId} size={22} />
+      <h2>{stage.delegation.role}</h2>
+      <span>{subagentStatuses[stage.call.status]}</span>
+    </header>
+    <p data-selectable-text>{stripUserSkillPrefix(stage.delegation.objective)}</p>
+    <ToolRows tools={stage.delegation.tools} live={live} now={now} nested />
+    <ToolDetails tool={stage} now={now} />
+  </div>;
+}
+
 export function AgentExecution({
   draft,
   reasoning,
   reasoningSegments,
+  replySurfaces,
+  onUiAction,
   imageOwner,
   segment,
   display = "detailed",
@@ -517,8 +505,8 @@ export function AgentExecution({
     return [];
   }, [beforeSteering, reasoningSegments, reasoning]);
   const { stages, result } = useMemo(
-    () => buildAgentExecutionLayout(calls, content, status, taskStatus, effectiveReasoningSegments),
-    [calls, content, status, taskStatus, effectiveReasoningSegments],
+    () => buildAgentExecutionLayout(calls, content, status, taskStatus, effectiveReasoningSegments, replySurfaces),
+    [calls, content, status, taskStatus, effectiveReasoningSegments, replySurfaces],
   );
 
   const reconnecting = running && !!reconnectAttempt && (!taskStatus || taskStatus === "running");
@@ -529,9 +517,6 @@ export function AgentExecution({
   const progressing = running && (!taskStatus || taskStatus === "running");
   const showDraft = progressing && !beforeSteering && !!draft?.trim();
   const hasReasoning = effectiveReasoningSegments.length > 0;
-  const thinking = progressing && !reconnecting && !searchingWeb && stages.some(stage =>
-    stage.kind === "current" && (stage.state === "starting" || stage.state === "thinking"));
-  const activeReasoningId = thinking ? effectiveReasoningSegments.at(-1)?.id : undefined;
   const visibleStages = stages.flatMap((stage): AgentExecutionStage[] => {
     if (stage.kind !== "current") return [stage];
     if (beforeSteering || reconnecting) return [];
@@ -548,14 +533,15 @@ export function AgentExecution({
     </span>
   ) : null;
   const completed = status === "completed";
+  const showInline = !completed || hasReasoning || !!replySurfaces?.length;
   const execution = <ExecutionStages now={now}
     stages={visibleStages}
     streaming={progressing} animateText={progressing && !beforeSteering}
-    activeReasoningId={activeReasoningId} compact={compact} />;
+    compact={compact} onUiAction={onUiAction} />;
   return (
     <AgentImageOwner.Provider value={imageOwner}>
     <section aria-label="任务执行" className="ai-chat-agent-thinking">
-      {completed ? (visibleStages.length > 0 || hasReasoning) && (
+      {!showInline ? (visibleStages.length > 0 || hasReasoning) && (
         <Collapsible.Root>
           <Collapsible.Trigger className="ai-chat-agent-thinking__summary"
             aria-label={durationLabel === null ? undefined : `${durationLabel}，执行过程`}>
@@ -568,7 +554,7 @@ export function AgentExecution({
       ) : (
         !beforeSteering && <ProcessingDuration duration={durationLabel} />
       )}
-      {!completed && execution}
+      {showInline && execution}
       {showDraft && draft && <ReasoningText text={draft} draft />}
       {trailingStatus}
       <AgentResult content={result} streaming={running} />

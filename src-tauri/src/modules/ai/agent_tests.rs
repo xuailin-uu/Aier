@@ -1273,11 +1273,13 @@ async fn bounded_provider(
                         json!({"op":"collect","handle":handle,"waitMs":0})),
                     Some("check-while-running") if mode == "cancel" => call("terminal", "task",
                         json!({"op":"cancel","handle":handle})),
-                    Some("check-while-running") => call("independent-clock", "capability",
-                        json!({"op":"call","target":"time","input":{"timezone":"UTC"}})),
-                    Some("independent-clock") => call("terminal", "task",
+                    Some("check-while-running") => call("independent-plan", "plan",
+                        json!({"add":["Check the command receipt"]})),
+                    Some("independent-plan") => call("terminal", "task",
                         json!({"op":"collect","handle":handle})),
-                    Some("launch" | "terminal") => json!({"role":"assistant","content":"Observed the command outcome."}),
+                    Some("terminal") if mode != "cancel" => call("receipt-checked", "plan",
+                        json!({"complete":1})),
+                    Some("launch" | "terminal" | "receipt-checked") => json!({"role":"assistant","content":"Observed the command outcome."}),
                     _ => {
                         let args = match mode {
                             "known" => json!({"kind":"long","command":"sleep 7; printf 'long-tail' >&2; exit 7"}),
@@ -1439,7 +1441,7 @@ async fn bounded_provider(
             } else if verify {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"verify-1","type":"function","function":{"name":if concise {"bash"} else {"execute"},"arguments":json!({"command":format!("test \"$(cat {report_path})\" = 'offline fixture'")}).to_string()}}]})
             } else if (tool || recovery && after_plan
-                || external
+                || (external || last_prompt == "write report")
                     && body["messages"]
                         .as_array()
                         .unwrap()
@@ -1944,7 +1946,7 @@ async fn verify_project_agent_writes(wsl: Option<tempfile::TempDir>) {
         .tool_calls
         .iter()
         .find(|call| call.name == "write_file")
-        .unwrap();
+        .unwrap_or_else(|| panic!("missing project write: {:?}", message.tool_calls));
     let changes = written.change_summary.as_ref().unwrap();
     assert_eq!((changes.files, changes.added, changes.removed), (1, 1, 0));
     // Auxiliary model calls may precede the first tool-enabled conversation request.
@@ -1955,7 +1957,7 @@ async fn verify_project_agent_writes(wsl: Option<tempfile::TempDir>) {
             .enumerate()
             .find(|(_, body)| {
                 body["tools"].as_array().is_some_and(|tools| {
-                    tools.iter().any(|t| t["function"]["name"] == "write_file")
+                    tools.iter().any(|t| matches!(t["function"]["name"].as_str(), Some("write" | "write_file")))
                 }) && body["messages"].as_array().is_some_and(|messages| {
                     messages
                         .iter()
@@ -5207,9 +5209,9 @@ async fn long_wsl_commands_yield_to_the_graph_and_collect_once() {
             let page: Value = serde_json::from_str(check.output.as_deref().unwrap()).unwrap();
             assert_eq!(page["state"], "accepted", "{mode}: model made a request while the WSL process was running");
             if mode != "cancel" {
-                let clock = result.tool_calls.iter().find(|call| call.id == "independent-clock").unwrap();
-                assert_eq!(clock.status, AgentToolStatus::Completed);
-                assert!(clock.output.as_deref().unwrap().contains("UTC"));
+                let plan = result.tool_calls.iter().find(|call| call.id == "independent-plan").unwrap();
+                assert_eq!(plan.status, AgentToolStatus::Completed);
+                assert_eq!(plan.name, "write_todos");
             }
             let last = result.tool_calls.iter().find(|call| call.id == "terminal").unwrap();
             let receipt: Value = serde_json::from_str(last.output.as_deref().unwrap()).unwrap();
@@ -5221,7 +5223,10 @@ async fn long_wsl_commands_yield_to_the_graph_and_collect_once() {
                 assert_eq!(receipt["payload"]["exitCode"], if matches!(mode, "artifact" | "staged") { 0 } else { 7 });
                 assert!(receipt["payload"].to_string().contains(tail), "{mode}: {receipt}");
                 if matches!(mode, "artifact" | "staged") {
-                    assert_eq!(initial.change_summary.as_ref().unwrap().files, 1);
+                    assert_eq!(
+                        initial.change_summary.as_ref().unwrap().files,
+                        u32::from(mode == "staged")
+                    );
                     assert!(last.change_summary.is_none());
                 }
                 if mode == "staged" {

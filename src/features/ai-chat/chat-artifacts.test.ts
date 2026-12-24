@@ -20,6 +20,35 @@ describe("conversation artifacts", () => {
     ["C:\\project\\node_modules\\test\\README.md", null], ["dir/.env", null],
   ])("classifies %s", (path, expected) => expect(artifactCategory(path!)).toBe(expected));
 
+  it("reads a delivered snapshot with no project changes from the current conversation page", async () => {
+    const list = vi.spyOn(commands, "listAiChatMessages");
+    const noChanges = { files: 0, imageCount: 0, added: 0, removed: 0, uncounted: 0 };
+    vi.spyOn(commands, "readAiAgentArtifacts").mockResolvedValue({ status: "ok",
+      data: { summary: noChanges, files: ["/work/report.pdf"], images: [] } });
+    const page = await artifactPage("chat", 30, null, new AbortController().signal, {
+      items: [{ ...reply, toolCalls: [{ ...call, changeSummary: noChanges }] }],
+      hasMore: false, nextBeforeSequence: null,
+    });
+    expect(list).not.toHaveBeenCalled();
+    expect(page.items.map(file => file.path)).toEqual(["/work/report.pdf"]);
+  });
+
+  it("includes earlier delegations and sources without retaining unrelated conversations or reply bodies", async () => {
+    const delegation = { ...call, id: "subagent:1", name: "task", changeSummary: null,
+      arguments: JSON.stringify({ subagent_type: "researcher", description: "Check history" }) };
+    const search = { ...call, name: "web_search", changeSummary: null,
+      output: JSON.stringify([{ url: "https://example.org", title: "Source" }]) };
+    const older = { ...reply, toolCalls: [delegation, search] };
+    vi.spyOn(commands, "listAiChatMessages").mockResolvedValue({ status: "ok", data: {
+      items: [older, { ...older, conversationId: "other" }], hasMore: false, nextBeforeSequence: null,
+    } });
+    const { records } = await artifactPage("chat", 30, 6, new AbortController().signal);
+    expect(records).toHaveLength(1);
+    expect(records[0]).not.toHaveProperty("content");
+    expect(records[0]?.toolCalls[0]?.id).toBe("subagent:1");
+    expect(records[0]?.sources.map(source => source.url)).toEqual(["https://example.org"]);
+  });
+
   it("selects only final reply snapshots, skips uploads and returns the history cursor", async () => {
     const list = vi.spyOn(commands, "listAiChatMessages").mockResolvedValue({ status: "ok", data: {
       items: [{ ...reply, role: "user" }, { ...reply, status: "streaming" },

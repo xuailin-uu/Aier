@@ -4,7 +4,7 @@ import { FileText, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   ConfirmDialog, ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  SettingsEditor, SettingsEntry, SettingsGroup, SettingsRow, showSaveSuccessToast,
+  SettingsEditor, SettingsEntry, SettingsGroup, SettingsRow, Switch, showSaveSuccessToast,
 } from "../../components/ui";
 import { commands, type AgentEnvironmentEntry, type AiAgentSettings } from "../../lib/ipc/bindings";
 import { useAgentPreferences } from "../../stores/agent-preferences";
@@ -96,6 +96,11 @@ export function AiAgentSettingsPage() {
             </SelectContent>
           </Select>
         </SettingsRow>
+        {data && <SettingsRow title="自动使用交互式界面"
+          description="Agent 根据回复内容决定是否展示选项、表单等交互组件。">
+          <Switch aria-label="自动使用交互式界面" checked={data.renderUiEnabled ?? false}
+            disabled={busy} onCheckedChange={renderUiEnabled => save.mutate({ ...data, renderUiEnabled })} />
+        </SettingsRow>}
         {data && <SettingsRow title="Agent 运行参数" description={parameterSummary(data.parameters)}>
           <Button disabled={busy} className="settings-action settings-action--quiet"
             onClick={() => setEditor({ kind: "parameters" })}>配置参数</Button>
@@ -110,12 +115,12 @@ export function AiAgentSettingsPage() {
         {canReset && <Button disabled={busy || settings.isFetching} onClick={() => setResetting(true)}>恢复默认</Button>}
         <Button disabled={busy || settings.isFetching} onClick={() => void settings.refetch()}>重试</Button>
       </SettingsRow>}
-      {canReset && <ConfirmDialog open={resetting} title="恢复智能体默认配置？"
-        description="将覆盖无法读取的配置，清空用户级指令、运行参数改动、环境变量和协作模型选择。执行权限和通用设置保持不变。"
+      {canReset && <ConfirmDialog contentClassName="settings-confirm" open={resetting} title="恢复智能体默认配置？"
+        description="将覆盖无法读取的配置，清空用户级指令、运行参数改动、环境变量和协作模型选择，并关闭自动使用交互式界面。执行权限和通用设置保持不变。"
         confirmLabel="恢复默认" pending={busy} onOpenChange={setResetting}
         onConfirm={async () => {
           await save.mutateAsync({ instructions: "", environment: [], lightModelId: null,
-            standardModelId: null, advancedModelId: null }).catch(() => undefined);
+            standardModelId: null, advancedModelId: null, renderUiEnabled: false }).catch(() => undefined);
         }} />}
       {settings.isPending && <p role="status">正在读取智能体配置…</p>}
       {data && <>
@@ -163,7 +168,17 @@ export function AiAgentSettingsPage() {
           title={editor.kind === "instructions" ? "用户级指令 · AGENT.md" : "任务环境变量"}
           description={editor.kind === "instructions"
             ? "随主任务和子任务一同发送，优先于项目约定。当前请求和宿主权限仍然有效。留空可清除。"
-            : "最多 32 项。键名不区分大小写，描述仅供本机查看。不要填写凭据或覆盖系统路径。"}>
+            : "最多 32 项。键名不区分大小写，描述仅供本机查看。不要填写凭据或覆盖系统路径。"}
+          footer={
+            <div className="dialog-actions">
+              <Button className="settings-action settings-action--quiet" disabled={busy} onClick={() => setEditor(null)}>取消</Button>
+              <Button className="settings-action settings-action--primary" loading={busy} disabled={busy}
+                onClick={() => update(editor.kind === "instructions"
+                  ? { instructions: editor.text.trim() }
+                  : { environment: editor.rows.map(item => ({ ...item, key: item.key.trim() })) })}>保存</Button>
+            </div>
+          }
+        >
           {editor.kind === "instructions" ? (
             <label className="field-label">指令内容
               <textarea className="settings-field-control" maxLength={8192} rows={10}
@@ -210,13 +225,6 @@ export function AiAgentSettingsPage() {
               </Select>
             </div>
           </>}
-          <div className="dialog-actions">
-            <Button className="settings-action settings-action--quiet" disabled={busy} onClick={() => setEditor(null)}>取消</Button>
-            <Button className="settings-action settings-action--primary" loading={busy} disabled={busy}
-              onClick={() => update(editor.kind === "instructions"
-                ? { instructions: editor.text.trim() }
-                : { environment: editor.rows.map(item => ({ ...item, key: item.key.trim() })) })}>保存</Button>
-          </div>
         </SettingsEditor>
       )}
     </section>

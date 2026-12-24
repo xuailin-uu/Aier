@@ -30,6 +30,7 @@ import { contextUsage } from "./context-usage.js";
 import { completionReason, continuationPrompt, hasToolFragment, isPlainTextRequest, joinContinuation, verifyCompletion } from "./output-recovery.js";
 import type { ContextParts, OutputPolicy } from "./protocol.js";
 import { githubWorkflow, projectGitTool } from "./project-git.js";
+import { renderUiTool } from "./reply-ui.js";
 import { coreHistory, coreMcpEvidence, coreRejectionTarget, coreTools, describeCoreTools, dynamicMcpDeclarations, expandCore, mcpCatalogSummary, mcpDirectory, rememberCoreCalls } from "./core-tools.js";
 
 import questionPolicy from "./question-policy.json" with { type: "json" };
@@ -73,7 +74,7 @@ const basePrompt = (writable:boolean) => [
   "Use only tools registered for this turn.",
   "WSL execute runs in an isolated snapshot. Check pnpm, cargo and rustc with --version there. Missing node_modules, lockfiles or tools in that snapshot do not prove they are missing on the host. Check the project catalog and use authorized verification alternatives. Never treat a partial check as the full suite.",
   "When available, execute can access the WSL network. You can use selected MCP tools alongside project files.",
-  "Use native filesystem tools with absolute paths. A selected project supplies the default context for relative requests. Follow the user's actual target when they specify another project, directory, or drive. /work holds task artifacts, /project is the current project copy, and /external is an additional selected directory. Use /tmp for transient files.",
+  "Use native filesystem tools with absolute paths. A selected project supplies the default context for relative requests. Follow the user's actual target when they specify another project, directory, or drive. /work holds task artifacts, /project is the current project copy, and /external is an additional selected directory. Create and run one-off scripts in /tmp within the same execute call. Its files are discarded on exit. Reserve /work for deliverables and files needed across calls.",
   "When the user gives an absolute Windows drive path, read that exact path immediately. All WSL-mounted Windows drives are readable under /mnt/<lowercase drive>. For example C:\\Users\\Ada\\Desktop\\file.pdf maps to /mnt/c/Users/Ada/Desktop/file.pdf. In Bash quote the WSL path, or convert a single-quoted Windows path using wslpath -u. For a filename without a directory, use glob with no path to search the workspace first and then the mounted drives. If the scan is incomplete, narrow the directory before reporting a missing file.",
   ...(writable ? writeInstructions : []),
   'For whole-directory tasks, query the absolute-path keys and byte sizes in /inputs/project-files.json using execute and print only relevant entries. This index is available inside the shell. Use execute for moves or removals of existing files before starting any staged edit, when the task permits direct writeback. For catalogued files, a writable execute can submit file operations in /tmp/project-operations.json, for example [{"operation":"move","from":"/project/photo.jpg","path":"/project/all/jpg/photo.jpg"}]. Copy uses the same fields, and delete needs only operation and path. The host commits the manifest with the other changes from that command. During staging, use the file tools to create or edit candidates and use execute only to inspect or test the read-only project copy.',
@@ -318,6 +319,9 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
   }
   backend.params = params;
   const allowed = new Set(workflowTools);
+  const replyUi = config.renderUiEnabled && config.session?.task && !reviewPrompt && !planPrompt && !bashOnly
+    ? renderUiTool(control) : undefined;
+  if (replyUi) allowed.add(replyUi.name);
   if (hostExecute) allowed.add("execute");
   if (!maxDelegations) allowed.delete("task");
   const desktopSearch = config.desktopWebSearch && directMcp ? searchWebTool(control, backend) : undefined;
@@ -343,13 +347,14 @@ async function runGraph(config: Configuration, control: RunControl, dispatcher: 
   if (replacedMcpDir) allowed.add(replacedMcpDir.name);
   const tools = [...(concise ? baseWorkflowDefinitions.filter(tool => allowed.has(tool.name)) : workflowDefinitions),
     ...(replacedMcpDir ? [replacedMcpDir] : []), ...(desktopSearch ? [desktopSearch] : []),
-    ...(projectTool ? [projectTool] : []), ...(capabilityTool ? [capabilityTool] : [])];
+    ...(projectTool ? [projectTool] : []), ...(capabilityTool ? [capabilityTool] : []), ...(replyUi ? [replyUi] : [])];
   if (jobs && config.commandAutoBackground) {
     backend.trackBackgroundCommand = (handle, timeoutMs) => jobs.trackCommand(handle, timeoutMs);
   }
   const customExecute = hostExecute || ((concise || !!backend.trackBackgroundCommand) && allowed.has("execute"));
   // Use the same list for context budgeting and the provider request.
   const auxiliaryTools = new Set(directMcpNames);
+  if (replyUi) auxiliaryTools.add(replyUi.name);
   if (desktopSearch) auxiliaryTools.add(desktopSearch.name);
   if (concise && userText) {
     if (/定时|提醒我|每周|每天|\b(?:schedule|remind me)\b/i.test(userText)) auxiliaryTools.add("create_scheduled_task");

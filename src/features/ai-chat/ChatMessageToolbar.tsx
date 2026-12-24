@@ -1,5 +1,4 @@
-import type { ReplyContextActions } from "./ReplyContextMenu";
-import { WebSearchCitationLinks } from "./WebSearchSources";
+import { WebSearchCitationLinks, type Citation } from "./WebSearchSources";
 import { Check, Copy, FileDiff, GitBranch, Info, RotateCcw } from "lucide-react";
 import { Collapsible } from "radix-ui";
 
@@ -18,7 +17,7 @@ const fullMessageTime = new Intl.DateTimeFormat("zh-CN", {
 
 type Props = {
   message: AiChatMessage;
-  replyActions?: ReplyContextActions;
+  onOpenSources: (sources: readonly Citation[]) => void;
   latest: boolean;
   busy: boolean;
   copied: boolean;
@@ -40,7 +39,7 @@ export function renderMessageFailure(code: string | null | undefined, reason: st
   );
 }
 
-export function ChatMessageToolbar({ message, replyActions, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
+export function ChatMessageToolbar({ message, onOpenSources, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
   const interrupted = message.role === "assistant" && message.generationKind === "chat"
     && (message.status === "failed" || message.status === "cancelled");
   const hasResult = !!message.content || message.attachments.length > 0;
@@ -91,9 +90,9 @@ export function ChatMessageToolbar({ message, replyActions, latest, busy, copied
             </Collapsible.Trigger>
           )}
         </MessageActions>
-        {(showActions || failed || cancelled) && (
+        {(showActions || finishedAssistant) && (
           <div className="ai-chat-message__meta" data-interrupted={failed || cancelled}>
-            {finishedAssistant && <WebSearchCitationLinks message={message} actions={replyActions} />}
+            {finishedAssistant && <WebSearchCitationLinks message={message} onOpen={onOpenSources} />}
             {timeLabel && <time dateTime={timestamp} title={timeDescription} aria-label={timeDescription}>{timeLabel}</time>}
           </div>
         )}

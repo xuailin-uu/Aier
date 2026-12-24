@@ -44,8 +44,8 @@ export function useFileDraft() {
   const [store] = useState(createDraftStore);
   const dirty = useSyncExternalStore(store.subscribe, store.dirty, store.dirty);
   const [pending, setPending] = useState<{ proceed: () => void; names: string; keys: string[] } | null>(null);
-  const leave = useCallback((proceed: () => void, key?: string) => {
-    const targets = store.entries().filter(([id]) => key === undefined || key === id);
+  const leave = useCallback((proceed: () => void, key?: string | ((id: string) => boolean)) => {
+    const targets = store.entries().filter(([id]) => typeof key === "function" ? key(id) : key === undefined || key === id);
     if (targets.some(([, draft]) => draft.saving)) toast.info("正在保存文件，请稍后重试");
     else if (targets.length) setPending({
       proceed, keys: targets.map(([id]) => id), names: targets.map(([, draft]) => draft.name).join("、"),

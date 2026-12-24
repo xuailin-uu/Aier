@@ -1,6 +1,7 @@
-import { commands, type AgentToolCall, type FilePreview } from "../../lib/ipc/bindings";
+import { commands, type AgentToolCall, type AiChatMessage, type AiChatMessagePage, type FilePreview } from "../../lib/ipc/bindings";
 import { commandData } from "../local-terminal/ipc";
-import { buildAgentExecutionLayout, latestAgentFileChange } from "./agent-execution-model";
+import { buildAgentExecutionLayout, isSubagentCall, latestAgentFileChange } from "./agent-execution-model";
+import { messageSources } from "./WebSearchSources";
 
 export const artifactTypes = ["图片", "视频", "压缩包", "文档", "PDF", "其他"] as const;
 type Category = typeof artifactTypes[number];
@@ -79,11 +80,29 @@ function deliveredFiles(result: string, files: Map<string, Source>, add: (path: 
   for (const [path, source] of files) if (hits.has(path)) add(path, source, !!hits.get(path));
 }
 
-export async function artifactPage(conversationId: string, limit: number, beforeSequence: number | null, signal: AbortSignal) {
-  const page = await commandData(commands.listAiChatMessages({ conversationId, beforeSequence, limit }));
+export function summaryRecords(messages: readonly AiChatMessage[]) {
+  return messages.flatMap(({ id, conversationId, role, status, createdAt, webSearch, toolCalls }) => {
+    if (role !== "assistant") return [];
+    const sources = webSearch?.status === "completed" && webSearch.results.length
+      ? webSearch.results : messageSources({ webSearch, toolCalls });
+    const hasSubagent = toolCalls.some(isSubagentCall);
+    if (!hasSubagent && !sources.length) return [];
+    return [{
+      id, conversationId, status, createdAt,
+      toolCalls: hasSubagent ? toolCalls : [],
+      sources: sources.map(({ url, title, snippet }) => ({ url, title, snippet })),
+    }];
+  });
+}
+
+export type SummaryRecord = ReturnType<typeof summaryRecords>[number];
+
+export async function artifactPage(conversationId: string, limit: number, beforeSequence: number | null, signal: AbortSignal, latestPage?: AiChatMessagePage) {
+  const page = latestPage ?? await commandData(commands.listAiChatMessages({ conversationId, beforeSequence, limit }));
   const items = new Map<string, ChatArtifact>();
   let failed = 0;
-  for (const message of [...page.items].sort((a, b) => b.sequence - a.sequence)) {
+  const messages = page.items.filter(item => item.conversationId === conversationId).sort((a, b) => b.sequence - a.sequence);
+  for (const message of messages) {
     signal.throwIfAborted();
     if (message.role !== "assistant" || message.status !== "completed") continue;
     const add = (path: string, source: Source, explicit: boolean, mime?: string) => {
@@ -102,7 +121,7 @@ export async function artifactPage(conversationId: string, limit: number, before
     if (!change) {
       for (const call of message.toolCalls) legacyFiles(call, (path, source) => candidates.set(path, source));
     }
-    if (change && (change.summary.files || change.summary.imageCount)) {
+    if (change) {
       try {
         const snapshot = await commandData(commands.readAiAgentArtifacts(conversationId, message.id, change.callId));
         for (const path of [...snapshot.images, ...snapshot.files]) candidates.set(path, { kind: "snapshot", callId: change.callId });
@@ -110,7 +129,7 @@ export async function artifactPage(conversationId: string, limit: number, before
     }
     deliveredFiles(result, candidates, add);
   }
-  return { items: [...items.values()], failed, next: page.hasMore ? page.nextBeforeSequence : null };
+  return { items: [...items.values()], records: summaryRecords(messages), failed, next: page.hasMore ? page.nextBeforeSequence : null };
 }
 
 export async function artifactPreview({ conversationId, messageId, path, source }: ChatArtifact): Promise<FilePreview | null> {

@@ -16,27 +16,13 @@ export function AgentDiffContent(reference: AgentDiffReference) {
   );
 }
 
-function FileChangeCounts({ summary }: { summary: AgentChangeSummary }) {
-  return <>
-    <File aria-hidden="true" size={14} />
-    <span>{summary.files} 个文件已变更</span>
-    <span data-empty={summary.added === 0 || undefined} data-change="added" aria-label={"新增 " + summary.added + " 行"}>+{summary.added}</span>
-    <span data-empty={summary.removed === 0 || undefined} data-change="removed" aria-label={"删除 " + summary.removed + " 行"}>-{summary.removed}</span>
-  </>;
-}
-
 export const AgentFileChanges = memo(function AgentFileChanges({ conversationId, messageId, calls }: {
   conversationId: string;
   messageId: string;
   calls: AgentToolCall[];
 }) {
   const change = useAgentArtifacts(conversationId, messageId, calls);
-  if (!change || (change.summary.files === 0 && change.summary.imageCount)) return null;
-  if (change.summary.files === 0) {
-    return <output className="ai-chat-composer__changes" aria-label="本轮文件差异">
-      <FileChangeCounts summary={change.summary} />
-    </output>;
-  }
+  if (!change?.summary.files) return null;
   return <AgentDiffPopover reference={{ conversationId, messageId, callId: change.callId }} summary={change.summary} />;
 });
 
@@ -44,6 +30,10 @@ function AgentDiffPopover({ reference, summary }: {
   reference: AgentDiffReference;
   summary: AgentChangeSummary;
 }) {
+  const count = summary.files + " 个文件已变更";
+  const label = ["查看本轮代码差异", count];
+  if (summary.added) label.push(`新增 ${summary.added} 行`);
+  if (summary.removed) label.push(`删除 ${summary.removed} 行`);
   const [mode, setMode] = useState<"hover" | "pinned" | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -74,7 +64,7 @@ function AgentDiffPopover({ reference, summary }: {
     }}>
       <PopoverTrigger asChild>
         <button ref={trigger} type="button" className="ai-chat-composer__changes"
-          aria-label={`查看本轮代码差异，${summary.files} 个文件已变更，新增 ${summary.added} 行，删除 ${summary.removed} 行`}
+          aria-label={label.join("，")}
           title={summary.uncounted ? summary.uncounted + " 个二进制或未加载的文件仅计入文件数" : undefined}
           onPointerEnter={event => {
             if (event.pointerType === "touch") return;
@@ -89,7 +79,10 @@ function AgentDiffPopover({ reference, summary }: {
             setMode("pinned");
             panel.current?.focus({ preventScroll: true });
           }}>
-          <FileChangeCounts summary={summary} />
+          <File aria-hidden="true" size={14} />
+          <span>{count}</span>
+          {summary.added > 0 && <span data-change="added">+{summary.added}</span>}
+          {summary.removed > 0 && <span data-change="removed">-{summary.removed}</span>}
         </button>
       </PopoverTrigger>
       <PopoverContent ref={panel} side="top" collisionPadding={8} tabIndex={-1}

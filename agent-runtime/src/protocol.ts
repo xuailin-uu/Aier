@@ -100,6 +100,7 @@ export const configuration = z.strictObject({
   scheduledRun: z.boolean().optional(),
   delegationWebSearch: z.boolean().optional(),
   desktopWebSearch: z.boolean().optional(),
+  renderUiEnabled: z.boolean().optional(),
   skillsEnabled: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
   planModePrompt: z.string().min(1).max(16_384).optional(),

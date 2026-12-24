@@ -19,7 +19,7 @@ pub enum SideBrowserAction {
     Close,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SideBrowserLocation {
     tab_id: String,
@@ -88,8 +88,9 @@ pub async fn update<R: tauri::Runtime>(
 pub(crate) mod native {
     use super::*;
     use std::cell::RefCell;
+    use tauri::{Emitter, EventTarget};
     use uuid::Uuid;
-    use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
+    use wry::{PageLoadEvent, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
     struct Tab {
         id: Uuid,
@@ -222,6 +223,7 @@ pub(crate) mod native {
                         }
                         let instance = Uuid::new_v4();
                         let owner = parent.clone();
+                        let navigation_owner = parent.clone();
                         // Keep remote content in a child with its own controller and no Tauri IPC.
                         let view = WebViewBuilder::new()
                             .with_environment(platform.environment())
@@ -231,6 +233,33 @@ pub(crate) mod native {
                             .with_focused(false)
                             .with_navigation_handler(|url| {
                                 crate::modules::ai::message_links::validate_link(&url).is_ok()
+                            })
+                            .with_on_page_load_handler(move |event, url| {
+                                if !matches!(event, PageLoadEvent::Finished)
+                                    || crate::modules::ai::message_links::validate_link(&url).is_err()
+                                {
+                                    return;
+                                }
+                                let window = navigation_owner.clone();
+                                let _ = navigation_owner.run_on_main_thread(move || {
+                                    let location = BROWSER.with(|browser| {
+                                        let slot = browser.try_borrow().ok()?;
+                                        let tab = slot.tab.as_ref().filter(|tab| tab.instance == instance)?;
+                                        (tab.view.url().ok()? == url).then(|| SideBrowserLocation {
+                                            tab_id: format!("browser-{}", tab.id),
+                                            requested_url: tab.requested_url.clone(),
+                                            revision: tab.revision,
+                                            url,
+                                        })
+                                    });
+                                    if let Some(location) = location {
+                                        let _ = window.emit_to(
+                                            EventTarget::webview_window(window.label()),
+                                            "ai-side-browser-location",
+                                            location,
+                                        );
+                                    }
+                                });
                             })
                             .with_new_window_req_handler(move |url, _| {
                                 if crate::modules::ai::message_links::validate_link(&url).is_ok() {

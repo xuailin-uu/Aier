@@ -80,6 +80,9 @@ pub struct AgentChangeSummary {
     /// Missing on historical receipts whose totals still included images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_count: Option<u32>,
+    /// Older receipts also counted files in the task workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_only: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -304,6 +307,10 @@ pub(crate) enum AgentEvent {
     },
     TodoSnapshot {
         todos: serde_json::Value,
+    },
+    #[serde(skip)]
+    ReplySurfaceSnapshot {
+        reply_surfaces: Vec<super::agent_reply_ui::AgentReplySurface>,
     },
     TextSnapshot {
         text: String,
@@ -1191,6 +1198,7 @@ where
         delegation_web_search,
     } = launch;
     let params = chat.1.agent_settings.host_parameters()?;
+    let render_ui = chat.1.agent_settings.render_ui_enabled && !security_review && !plan_mode;
     let image_chat = image_model.map(|model| (chat.0, chat.1, model));
     let calls = journal.map(|(_, calls)| calls);
     let journal = journal.map(|(store, _)| store);
@@ -1532,10 +1540,42 @@ where
                         "计划模式只允许只读调查和澄清问题",
                     ));
                 }
+                AgentEvent::Tool { ref call, .. }
+                    if call.name == "render_ui" && (!render_ui || call.parent_call_id.is_some()) =>
+                {
+                    return Err(invalid_tool_order());
+                }
                 AgentEvent::Storage { id, request } => {
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
                     })?;
+                    if let StorageRequest::PublishSurface { call, surface } = request {
+                        use super::agent_reply_ui::{AgentReplySurface, BasicSurface};
+                        use sha2::{Digest, Sha256};
+
+                        let result: AppResult<String> = async {
+                            active_tools.get_mut(&call)
+                                .filter(|tool| render_ui && tool.name == "render_ui"
+                                    && tool.parent.is_none() && tool.requests == 0)
+                                .ok_or_else(invalid_tool_order)?.requests += 1;
+                            let surface_id = format!("view-{:x}", Sha256::digest(format!("{}
+{call}", store.task)));
+                            let surface = BasicSurface::admit(surface, surface_id.clone())?;
+                            let (text, text_offset_utf16, tool_count) = chat.1.reply_surface_position();
+                            let reply_surfaces = store.persist_reply_surface(
+                                AgentReplySurface { surface, text_offset_utf16, tool_count },
+                                &text,
+                            ).await?;
+                            on_event(AgentEvent::ReplySurfaceSnapshot { reply_surfaces })?;
+                            Ok(surface_id)
+                        }.await;
+                        let value = match result {
+                            Ok(surface_id) => serde_json::json!({ "surfaceId": surface_id }),
+                            Err(error) => serde_json::json!({ "code": error.code, "message": error.message }),
+                        };
+                        send_storage_reply(&mut input, serde_json::json!({"id": id, "value": value})).await?;
+                        continue;
+                    }
                     if let StorageRequest::Background {
                         action,
                         active,
@@ -1961,6 +2001,7 @@ where
                             || name == "read_evidence"
                             || name == "search_web" && (desktop_web_search.is_some() || delegation_web_search.is_some())
                             || name == "extract_archive" && !security_review
+                            || name == "render_ui" && render_ui
                             || name == "skills" && skill_launch.is_some()
                             || name == "project_git"
                                 && project.is_some()
@@ -2665,7 +2706,7 @@ where
                             managing.store(true, std::sync::atomic::Ordering::Release);
                             let result = Box::pin(super::windows_command::dispatch(
                                 &scope,
-                                (&environment, params.windows_command_timeout_s),
+                                (&environment, params.windows_command_timeout_s, chat.0.agent_scratch()),
                                 &call_id,
                                 &arguments,
                                 user_message,

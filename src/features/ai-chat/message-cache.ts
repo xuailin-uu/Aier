@@ -26,15 +26,23 @@ function interleaveSteering(reply: AiChatMessage, steering: AiChatMessage[]): Di
   const rows: DisplayMessage[] = [];
   let textStart = 0;
   let toolStart = 0;
-  function fragment(textEnd: number, toolEnd: number): DisplayMessage {
+  let surfaceStart = 0;
+  const surfaces = reply.replySurfaces ?? [];
+  function fragment(textEnd: number, toolEnd: number, surfaceEnd: number): DisplayMessage {
     const content = reply.content.slice(textStart, textEnd);
     const toolCalls = reply.toolCalls.slice(toolStart, toolEnd).map(call =>
       textStart && call.textOffsetUtf16 !== null
         ? { ...call, textOffsetUtf16: Math.max(0, call.textOffsetUtf16 - textStart) }
         : call);
+    const replySurfaces = surfaces.slice(surfaceStart, surfaceEnd).map(item => ({
+      ...item,
+      textOffsetUtf16: Math.max(0, item.textOffsetUtf16 - textStart),
+      toolCount: Math.max(0, item.toolCount - toolStart),
+    }));
     textStart = textEnd;
     toolStart = toolEnd;
-    return { ...reply, sourceReply: reply, content, toolCalls };
+    surfaceStart = surfaceEnd;
+    return { ...reply, sourceReply: reply, content, toolCalls, replySurfaces };
   }
 
   for (const input of steering) {
@@ -42,13 +50,14 @@ function interleaveSteering(reply: AiChatMessage, steering: AiChatMessage[]): Di
     if (position) {
       const textEnd = Math.max(textStart, Math.min(position.textOffsetUtf16, reply.content.length));
       const toolEnd = Math.max(toolStart, Math.min(position.toolCount, reply.toolCalls.length));
-      if (textEnd > textStart || toolEnd > toolStart) {
-        rows.push({ ...fragment(textEnd, toolEnd), id: `${reply.id}-before-${input.id}`, beforeSteering: true });
+      const surfaceEnd = Math.max(surfaceStart, Math.min(position.chartCount ?? 0, surfaces.length));
+      if (textEnd > textStart || toolEnd > toolStart || surfaceEnd > surfaceStart) {
+        rows.push({ ...fragment(textEnd, toolEnd, surfaceEnd), id: `${reply.id}-before-${input.id}`, beforeSteering: true });
       }
     }
     rows.push(input);
   }
-  rows.push(fragment(reply.content.length, reply.toolCalls.length));
+  rows.push(fragment(reply.content.length, reply.toolCalls.length, surfaces.length));
   return rows;
 }
 

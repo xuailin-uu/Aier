@@ -122,6 +122,8 @@ mod tests {
         );
         let mut config = store.load().unwrap();
         assert!(config.instructions.is_empty());
+        assert!(!config.render_ui_enabled);
+        config.render_ui_enabled = true;
         config.instructions = "使用中文".into();
         config.parameters.insert("MAX_SUBAGENTS".into(), 2);
         store.save(&config).unwrap();
@@ -137,6 +139,12 @@ mod tests {
         let legacy: AiAgentSettings =
             serde_json::from_str(r#"{"instructions":"旧版","environment":[]}"#).unwrap();
         assert!(legacy.parameters.is_empty());
+        assert!(!legacy.render_ui_enabled);
+        assert!(store.load().unwrap().render_ui_enabled);
+        config.instructions = "使用中文".into();
+        config.render_ui_enabled = false;
+        store.save(&config).unwrap();
+        assert!(!store.load().unwrap().render_ui_enabled);
         legacy.validate().unwrap();
         std::fs::write(&store.path, "{}").unwrap();
         assert!(store.load().is_err());

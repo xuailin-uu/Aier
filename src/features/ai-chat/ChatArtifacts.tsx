@@ -1,17 +1,19 @@
 import { artifactDrag } from "./chat-drop-files";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowLeft, Download, ExternalLink, File, FileArchive, FileText, Film, Image, Search } from "lucide-react";
+import { Download, File, FileArchive, FileText, Film, Image, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ToggleGroup, ToggleGroupItem } from "../../components/ui/ToggleGroup";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { errorMessage } from "../local-terminal/ipc";
 import { isSubagentCall } from "./agent-execution-model";
 import { SubagentAvatar } from "./AgentThinking";
-import { artifactPage, artifactPreview, artifactTypes, downloadArtifact, type ChatArtifact } from "./chat-artifacts";
+import type { SummaryTarget } from "./companion-panel-model";
+import { type artifactPage, summaryRecords, type SummaryRecord, artifactPreview, artifactTypes, downloadArtifact, type ChatArtifact } from "./chat-artifacts";
 import { previewContent } from "./ReplyFilePreview";
-import { messageSources, SourceIcon, usePrefetchSourceIcons } from "./WebSearchSources";
+import { WebSourceList, usePrefetchSourceIcons } from "./WebSearchSources";
 
 const icons = { 图片: Image, 视频: Film, 压缩包: FileArchive, 文档: FileText, PDF: FileText, 其他: File };
 function useArtifactPreview(item: ChatArtifact, enabled = true) {
@@ -55,22 +57,21 @@ function DownloadButton({ item }: { item: ChatArtifact }) {
     }}><Download size={15} aria-hidden="true" /></button>;
 }
 
-function Detail({ item, back }: { item: ChatArtifact; back: () => void }) {
+export function ArtifactPreview({ item }: { item: ChatArtifact }) {
   const preview = useArtifactPreview(item);
-  return <>
-    <div className="chat-artifacts__row">
-      <button className="icon-button" type="button" aria-label="返回产物列表" onClick={back}><ArrowLeft size={16} /></button>
-      <span {...artifactDrag(item)} className="chat-artifacts__name" title={item.path}>{item.name}</span>
+  return <section className="ai-reply-preview" aria-label={item.name + " 产物预览"}>
+    <header className="ai-project-panel__bar">
+      <span {...artifactDrag(item)} title={item.path}>{item.name}</span>
       <DownloadButton item={item} />
-    </div>
-    <div className="ai-chat-agent-diff__preview">
+    </header>
+    <div className="ai-reply-preview__body">
       {preview.isPending ? <span role="status">正在加载预览…</span>
         : preview.isError ? <span role="alert">{errorMessage(preview.error)}</span>
         : !preview.data || preview.data.kind === "unsupported" || preview.data.mimeType === "text/x-hex"
           ? <p>此文件暂不支持预览，可下载后查看。</p>
           : previewContent(preview.data, item.name, preview.dataUpdatedAt)}
     </div>
-  </>;
+  </section>;
 }
 
 function ArtifactList({ items, select }: { items: ChatArtifact[]; select: (item: ChatArtifact) => void }) {
@@ -117,6 +118,7 @@ const subagentStatusLabels = {
 type SummarySubagentItem = {
   id: string;
   callId: string;
+  message: SummaryRecord;
   role: string;
   objective: string;
   status: keyof typeof subagentStatusLabels;
@@ -126,14 +128,12 @@ type SummarySubagentItem = {
 type SummarySourceItem = {
   url: string;
   title: string;
-  host: string;
   snippet: string;
 };
 
-function collectSubagents(messages: readonly AiChatMessage[]): SummarySubagentItem[] {
+function collectSubagents(messages: readonly SummaryRecord[]): SummarySubagentItem[] {
   const items: SummarySubagentItem[] = [];
-  for (const message of [...messages].reverse()) {
-    if (message.role !== "assistant") continue;
+  for (const message of messages) {
     for (const call of [...message.toolCalls].reverse()) {
       if (!isSubagentCall(call)) continue;
       let role = "子智能体";
@@ -147,7 +147,7 @@ function collectSubagents(messages: readonly AiChatMessage[]): SummarySubagentIt
           objective = args.description.split(/\r?\n/u).map(line => line.trim()).find(line => line && !line.startsWith("Skills:")) ?? objective;
         }
       } catch { /* Keep fallback labels for malformed historical payloads. */ }
-      items.push({ id: `${message.id}:${call.id}`, callId: call.id, role, objective, status: call.status, createdAt: message.createdAt });
+      items.push({ id: `${message.id}:${call.id}`, callId: call.id, message, role, objective, status: call.status, createdAt: message.createdAt });
     }
   }
   return items;
@@ -161,19 +161,14 @@ function sourceHostLabel(url: string): string {
   }
 }
 
-function collectWebSources(messages: readonly AiChatMessage[]): SummarySourceItem[] {
+function collectWebSources(messages: readonly SummaryRecord[]): SummarySourceItem[] {
   const seen = new Map<string, SummarySourceItem>();
-  for (const message of [...messages].reverse()) {
-    if (message.role !== "assistant") continue;
-    const rows = message.webSearch?.status === "completed" && message.webSearch.results.length > 0
-      ? message.webSearch.results
-      : messageSources(message);
-    for (const row of rows) {
+  for (const message of messages) {
+    for (const row of message.sources) {
       if (!row.url || seen.has(row.url)) continue;
       seen.set(row.url, {
         url: row.url,
         title: row.title || sourceHostLabel(row.url),
-        host: sourceHostLabel(row.url),
         snippet: row.snippet || "",
       });
     }
@@ -204,26 +199,28 @@ function SummaryTabs({
   );
 }
 
-export default function ChatArtifacts({ conversationId, pageSize, revision, messages = [] }: {
-  conversationId: string; pageSize: number; revision: string; messages?: readonly AiChatMessage[];
+export default function ChatArtifacts({ pages, pending, failed, retry, messages, onOpenItem }: {
+  pages: Awaited<ReturnType<typeof artifactPage>>[] | undefined;
+  pending: boolean;
+  failed: boolean;
+  retry: () => void;
+  messages: readonly AiChatMessage[];
+  onOpenItem: (target: SummaryTarget) => void;
 }) {
   const [section, setSection] = useState<SummarySection>("artifacts");
   const [search, setSearch] = useState("");
   const [type, setType] = useState("全部");
-  const [selected, setSelected] = useState<ChatArtifact>();
-  const { data, hasNextPage, fetchNextPage, isFetching, error, refetch } = useInfiniteQuery({
-    queryKey: ["chat-artifacts", conversationId, revision], initialPageParam: null as number | null,
-    queryFn: ({ pageParam, signal }) => artifactPage(conversationId, pageSize, pageParam, signal),
-    getNextPageParam: page => page.next, gcTime: 0, retry: false, refetchOnWindowFocus: false,
-  });
-  useEffect(() => {
-    if (hasNextPage && !isFetching && !error) void fetchNextPage();
-  }, [hasNextPage, isFetching, error, fetchNextPage, data]);
-  const items = useMemo(() => data?.pages.flatMap(page => page.items) ?? [], [data]);
-  const subagents = useMemo(() => collectSubagents(messages), [messages]);
-  const sources = useMemo(() => collectWebSources(messages), [messages]);
+  const items = useMemo(() => pages?.flatMap(page => page.items) ?? [], [pages]);
+  const records = useMemo(() => {
+    // The visible history can overlap the background scan and carries live tool updates.
+    const visible = new Set(messages.map(message => message.id));
+    const history = pages?.flatMap(page => page.records.filter(row => !visible.has(row.id))) ?? [];
+    return [...summaryRecords([...messages].reverse()), ...history];
+  }, [messages, pages]);
+  const subagents = useMemo(() => collectSubagents(records), [records]);
+  const sources = useMemo(() => collectWebSources(records), [records]);
   usePrefetchSourceIcons(useMemo(() => sources.map(item => item.url), [sources]));
-  const hasArtifacts = items.length > 0;
+  const hasArtifacts = items.length > 0 || pending || failed || !!pages?.some(page => page.failed);
   const availableSections = useMemo<SummarySection[]>(() => {
     const next: SummarySection[] = [];
     if (hasArtifacts) next.push("artifacts");
@@ -238,17 +235,11 @@ export default function ChatArtifacts({ conversationId, pageSize, revision, mess
   const active = types.includes(type) ? type : "全部";
   const term = search.trim().toLowerCase();
   const filtered = items.filter(item => (active === "全部" || item.category === active) && item.path.toLowerCase().includes(term));
-  if (activeSection === "artifacts" && selected) return <Detail item={selected} back={() => setSelected(undefined)} />;
-  if (!activeSection) {
-    return isFetching ? <span role="status">正在加载会话摘要…</span>
-      : error || data?.pages.some(page => page.failed) ? <div role="alert">
-        部分产物加载失败 <button className="button button--quiet" type="button" onClick={() => void refetch()}>重试</button>
-      </div> : <p role="status">当前会话暂无产物、子智能体或网页来源</p>;
-  }
+  if (!activeSection) return <p role="status">当前会话暂无产物、子智能体或网页来源</p>;
   return <>
     <SummaryTabs
       value={activeSection}
-      onChange={next => { setSection(next); setSelected(undefined); }}
+      onChange={setSection}
       hasArtifacts={hasArtifacts}
       hasSubagents={subagents.length > 0}
       hasSources={sources.length > 0}
@@ -263,45 +254,31 @@ export default function ChatArtifacts({ conversationId, pageSize, revision, mess
         <ToggleGroup type="single" aria-label="产物类型" value={active} onValueChange={value => value && setType(value)}>
           {types.map(value => <ToggleGroupItem key={value} value={value}>{value}</ToggleGroupItem>)}
         </ToggleGroup>
-        {filtered.length > 0 && <ArtifactList key={active + ":" + term} items={filtered} select={setSelected} />}
-        {isFetching ? <span role="status">正在加载会话产物…</span>
-          : error || data?.pages.some(page => page.failed) ? <div role="alert">
-            部分产物加载失败 <button className="button button--quiet" type="button" onClick={() => void refetch()}>重试</button>
+        {filtered.length > 0 && <ArtifactList key={active + ":" + term} items={filtered} select={item => onOpenItem({ kind: "artifact", title: item.name, item })} />}
+        {pending ? <span role="status">正在加载会话产物…</span>
+          : failed || pages?.some(page => page.failed) ? <div role="alert">
+            部分产物加载失败 <button className="button button--quiet" type="button" onClick={retry}>重试</button>
           </div> : !filtered.length && <p role="status">未找到匹配的产物</p>}
       </>
     ) : activeSection === "subagents" ? (
       <div className="chat-artifacts__list" role="list" aria-label="子智能体列表">
         {subagents.map(item => (
           <div className="chat-artifacts__row" key={item.id} role="listitem">
-            <div className="chat-artifacts__open" title={item.objective}>
+            <button type="button" className="chat-artifacts__open" title={stripUserSkillPrefix(item.objective)}
+              onClick={() => onOpenItem({ kind: "subagent", message: item.message, callId: item.callId, title: item.role })}>
               <span className="chat-artifacts__thumbnail" aria-hidden="true">
                 <SubagentAvatar id={item.callId} size={22} className="chat-artifacts__avatar" />
               </span>
               <span className="chat-artifacts__name">
-                {item.role} · {item.objective}
+                {stripUserSkillPrefix(item.role)} · {stripUserSkillPrefix(item.objective)}
                 <small>{subagentStatusLabels[item.status]} · {new Date(item.createdAt).toLocaleString()}</small>
               </span>
-            </div>
+            </button>
           </div>
         ))}
       </div>
     ) : (
-      <div className="chat-artifacts__list" role="list" aria-label="网页来源列表">
-        {sources.map(item => (
-          <div className="chat-artifacts__row" key={item.url} role="listitem">
-            <a className="chat-artifacts__open" href={item.url} target="_blank" rel="noopener noreferrer" title={item.url}>
-              <span className="chat-artifacts__thumbnail" aria-hidden="true">
-                <SourceIcon url={item.url} size={18} />
-              </span>
-              <span className="chat-artifacts__name">
-                {item.title}
-                <small>{item.host}{item.snippet ? ` · ${item.snippet}` : ""}</small>
-              </span>
-              <ExternalLink size={14} aria-hidden="true" />
-            </a>
-          </div>
-        ))}
-      </div>
+      <WebSourceList sources={sources} onOpen={url => onOpenItem({ kind: "browser", url })} />
     )}
   </>;
 }

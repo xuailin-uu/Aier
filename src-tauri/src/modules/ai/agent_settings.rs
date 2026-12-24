@@ -17,6 +17,8 @@ pub struct AgentEnvironmentEntry {
 pub struct AiAgentSettings {
     pub instructions: String,
     #[serde(default)]
+    pub render_ui_enabled: bool,
+    #[serde(default)]
     pub parameters: BTreeMap<String, u32>,
     pub environment: Vec<AgentEnvironmentEntry>,
     pub light_model_id: Option<String>,

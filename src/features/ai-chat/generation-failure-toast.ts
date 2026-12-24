@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 
 import { severeToastClassName } from "../../components/ui/Sonner";
+import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 
 export type AiTextGenerationFailure = {
   code: string;
@@ -129,7 +130,8 @@ function fallbackFailureTitle(code: string): string {
 }
 
 export function messageFailureReason(code: string | null | undefined, message: string | null | undefined): string {
-  if (message && !/^(?:(?:Agent|智能体|任务)\s*执行失败|(?:(?:Agent|AI|智能体)\s*)?(?:回复)?生成失败)[。！!]?$/i.test(message.trim())) return message;
+  const displayMessage = stripUserSkillPrefix(message ?? "");
+  if (displayMessage.trim() && !/^(?:(?:Agent|智能体|任务)\s*执行失败|(?:(?:Agent|AI|智能体)\s*)?(?:回复)?生成失败)[。！!]?$/i.test(displayMessage.trim())) return displayMessage;
   if (!code) return "本轮回复已中断，具体原因未记录";
   if (code === "ai.agent_generation_failed") return "这条记录只保存了通用错误码，具体原因未知";
   return failureTitles[code] ?? fallbackFailureTitle(code);

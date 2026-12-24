@@ -14,16 +14,11 @@ import {
   SettingsEditor,
   SettingsEntry,
 } from "../../components/ui";
+import { skillDisplayName, skillInvocationLabel, skillSourceLabel, stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { commands, type InstalledSkill } from "../../lib/ipc/bindings";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
 import { commandData, errorMessage } from "./ipc";
-
-function sourceName(skill: InstalledSkill) {
-  if (skill.id.startsWith("project/")) return "项目";
-  if (skill.id.startsWith("user/")) return "用户";
-  return "自定义目录";
-}
 
 export function InstalledSkillsPanel() {
   const [groupId, setGroupId] = useState<string | null>(null);
@@ -44,7 +39,7 @@ export function InstalledSkillsPanel() {
   });
   const term = search.trim().toLowerCase();
   const filtered = (skills.data ?? []).filter((skill) =>
-    [skill.id, skill.name, skill.description, sourceName(skill)].some((text) => text.toLowerCase().includes(term)),
+    [skill.id, skill.name, skill.description, skillSourceLabel(skill.id)].some((text) => text.toLowerCase().includes(term)),
   );
   const result = pageItems(filtered, page);
   const refreshing = skills.isFetching || groups.isFetching;
@@ -57,7 +52,7 @@ export function InstalledSkillsPanel() {
             aria-label="搜索已安装的技能"
             placeholder="搜索技能名称、标识或描述"
             value={search}
-            onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+            onChange={(event) => { setSearch(stripUserSkillPrefix(event.target.value)); setPage(1); }}
           />
         </label>
         <Select
@@ -85,7 +80,7 @@ export function InstalledSkillsPanel() {
       </div>
       {groups.error && (
         <p className="settings-notice settings-notice--error" role="alert">
-          无法读取项目列表。{errorMessage(groups.error)}
+          无法读取项目列表。{stripUserSkillPrefix(errorMessage(groups.error))}
         </p>
       )}
       {skills.isPending ? (
@@ -94,7 +89,7 @@ export function InstalledSkillsPanel() {
         </div>
       ) : skills.error ? (
         <div className="settings-state" role="alert">
-          <p>{errorMessage(skills.error)}</p>
+          <p>{stripUserSkillPrefix(errorMessage(skills.error))}</p>
           <Button className="settings-action settings-action--quiet" onClick={() => void skills.refetch()}>重试</Button>
         </div>
       ) : filtered.length === 0 ? (
@@ -108,12 +103,14 @@ export function InstalledSkillsPanel() {
             <SettingsEntry
               key={skill.id}
               icon={<BookOpenText size={20} />}
-              name={skill.name}
-              detail={<span title={skill.description}>{skill.description || skill.id}</span>}
+              name={skillDisplayName(skill.name)}
+              detail={<span title={stripUserSkillPrefix(skill.description)}>
+                {stripUserSkillPrefix(skill.description) || skillDisplayName(skill.id)}
+              </span>}
               editLabel="查看详情"
               onEdit={() => setSelected(skill)}
             >
-              <span className="settings-entry__status">{sourceName(skill)}</span>
+              <span className="settings-entry__status">{skillSourceLabel(skill.id)}</span>
             </SettingsEntry>
           ))}
           <AiSettingsPagination
@@ -126,19 +123,19 @@ export function InstalledSkillsPanel() {
       )}
       {selected && (
         <SettingsEditor
-          title={selected.name}
+          title={skillDisplayName(selected.name)}
           icon={<BookOpenText size={19} />}
-          description={sourceName(selected) + " · 已安装的技能"}
+          description={skillSourceLabel(selected.id) + " · 已安装的技能"}
           busy={false}
           onClose={() => setSelected(null)}
         >
           <div className="installed-skill-details">
-            {selected.description && <p>{selected.description}</p>}
+            {selected.description && <p>{stripUserSkillPrefix(selected.description)}</p>}
             <p>{selected.id.startsWith("project/")
-              ? "在该项目的智能体对话中输入以下引用即可使用此技能。"
-              : "在智能体对话中输入以下引用即可使用此技能。"}</p>
+              ? "在该项目的智能体对话中输入 $ 选择此技能，也可以复制引用后粘贴。"
+              : "在智能体对话中输入 $ 选择此技能，也可以复制引用后粘贴。"}</p>
             <div>
-              <code>{`$${selected.id}`}</code>
+              <code>{skillInvocationLabel(`$${selected.id}`)}</code>
               <CopyButton
                 text={`$${selected.id}`}
                 idleLabel="复制引用"

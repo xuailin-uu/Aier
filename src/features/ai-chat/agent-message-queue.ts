@@ -1,6 +1,6 @@
 import { arrayMove } from "@dnd-kit/sortable";
 import { isComposerSkillInvocation } from "./composer-commands";
-import type { AgentCommandPermission, ExtraBodySelection } from "../../lib/ipc/bindings";
+import type { AgentCommandPermission, ExtraBodySelection, StartAiChatGenerationRequest, TranslationProviderKind } from "../../lib/ipc/bindings";
 
 export type QueuedMessage = {
   id: string;
@@ -10,6 +10,10 @@ export type QueuedMessage = {
   mcpPluginIds: string[];
   commandPermission?: AgentCommandPermission;
   extraBodySelections: ExtraBodySelection[];
+  command?:
+    | { kind: "generation"; options: Pick<StartAiChatGenerationRequest,
+        "generationKind" | "webSearchEnabled" | "webSearchOptions" | "contextCompression" | "imageGenerationOptions"> }
+    | { kind: "translation"; provider: TranslationProviderKind; targetLanguage: string };
   immediate: boolean;
   draft?: string | undefined;
   dragging?: boolean;
@@ -21,10 +25,10 @@ const maxQueuedTextBytes = maxQueuedMessages * 64 * 1024;
 const textEncoder = new TextEncoder();
 
 export function canSteerQueuedMessage(
-  item: Pick<QueuedMessage, "content" | "modelConfigId">,
+  item: Pick<QueuedMessage, "content" | "modelConfigId" | "command">,
   activeModelConfigId: string | null,
 ) {
-  return !isComposerSkillInvocation(item.content)
+  return !item.command && !isComposerSkillInvocation(item.content)
     && (item.modelConfigId === null || item.modelConfigId === activeModelConfigId);
 }
 

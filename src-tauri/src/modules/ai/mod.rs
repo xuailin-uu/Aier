@@ -3,6 +3,7 @@ pub(crate) mod agent_memory;
 pub mod agent_questions;
 mod agent_repair;
 mod agent_retry;
+pub(crate) mod agent_reply_ui;
 pub mod agent_settings;
 mod agent_trace;
 mod attachments;

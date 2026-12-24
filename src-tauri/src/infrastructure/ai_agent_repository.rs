@@ -6,6 +6,7 @@ mod steering;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::ai::{
     agent::AgentTodo,
+    agent_reply_ui::{AgentReplySurface, MAX_REPLY_SURFACE_BYTES, MAX_REPLY_SURFACES, basic_surfaces},
     chat::AgentCommandPermission,
     domain::ExtraBodySelection,
 };
@@ -69,6 +70,7 @@ pub(crate) enum StorageRequest {
     DirectoryRules,
     MemorySearch { query: String, offset: usize },
     MemoryRead { id: String },
+    PublishSurface { call: String, surface: Value },
     Steering {
         seen: u32,
         finish: bool,
@@ -355,6 +357,64 @@ impl AgentJournal {
         Ok(())
     }
 
+    pub(crate) async fn persist_reply_surface(
+        &self,
+        surface: AgentReplySurface,
+        text: &str,
+    ) -> AppResult<Vec<AgentReplySurface>> {
+        let mut tx = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .app_error("ai.chat_write_failed", "无法开始保存回复组件")?;
+        let existing: String = sqlx::query_scalar(
+            "SELECT m.charts_json FROM ai_chat_messages m JOIN ai_agent_runs r ON r.assistant_id=m.id
+             WHERE r.task_id=? AND r.thread_id=? AND m.conversation_id=r.thread_id
+               AND m.agent_task_id=r.task_id AND m.status='streaming'",
+        ).bind(&self.task).bind(&self.thread).fetch_optional(&mut *tx).await
+            .app_error("ai.chat_read_failed", "无法读取当前回复的组件")?
+            .ok_or_else(|| AppErrorDto::new("ai.agent_task_mismatch", "回复组件不属于当前任务"))?;
+        let mut saved: Vec<Value> = serde_json::from_str(&existing)
+            .app_error("ai.chat_read_failed", "无法读取已保存的回复组件")?;
+        let mut reply_surfaces: Vec<_> = basic_surfaces(saved.clone()).map(|(_, item)| item).collect();
+        if let Some(previous) = reply_surfaces
+            .iter()
+            .find(|item| item.surface.id() == surface.surface.id())
+        {
+            if previous.surface != surface.surface {
+                return Err(AppErrorDto::new(
+                    "ai.agent_ui_conflict",
+                    "同一调用已保存了不同的回复组件",
+                ));
+            }
+            return Ok(reply_surfaces);
+        }
+        if reply_surfaces.len() >= MAX_REPLY_SURFACES {
+            return Err(AppErrorDto::new(
+                "ai.agent_ui_limit",
+                "每条回复最多显示两组交互界面",
+            ));
+        }
+        saved.push(serde_json::to_value(&surface)
+            .app_error("ai.chat_write_failed", "无法编码回复组件")?);
+        reply_surfaces.push(surface);
+        let snapshot = serde_json::to_string(&saved)
+            .app_error("ai.chat_write_failed", "无法编码回复组件快照")?;
+        if snapshot.len() > MAX_REPLY_SURFACE_BYTES {
+            return Err(AppErrorDto::new(
+                "ai.agent_ui_limit",
+                "本条回复的组件数据超过上限",
+            ));
+        }
+        sqlx::query("UPDATE ai_chat_messages SET charts_json=?,content=? WHERE agent_task_id=? AND conversation_id=? AND status='streaming'")
+            .bind(snapshot).bind(text).bind(&self.task).bind(&self.thread)
+            .execute(&mut *tx).await.app_error("ai.chat_write_failed", "无法保存回复组件")?;
+        tx.commit()
+            .await
+            .app_error("ai.chat_write_failed", "无法提交回复组件")?;
+        Ok(reply_surfaces)
+    }
+
     pub async fn fail(&self, assistant: &str, error: &AppErrorDto) -> AppResult<()> {
         sqlx::query("UPDATE ai_chat_messages SET status = 'failed', agent_failure_code = ?, agent_failure_message = ?, updated_at = ?,
                 tool_calls_json = (
@@ -395,7 +455,8 @@ impl AgentJournal {
             StorageRequest::MemorySnapshot
             | StorageRequest::DirectoryRules
             | StorageRequest::MemoryRead { .. }
-            | StorageRequest::MemorySearch { .. } => {
+            | StorageRequest::MemorySearch { .. }
+            | StorageRequest::PublishSurface { .. } => {
                 return Err(invalid());
             }
             StorageRequest::PutEvidence { call, content } => {
@@ -792,7 +853,8 @@ impl AgentJournal {
     pub async fn sandbox_receipts(&self, include_origin: bool) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT name,receipt FROM ai_agent_operations
+            "SELECT CASE WHEN name='sandbox.change' AND call_id GLOB 'skill-sync-*'
+                         THEN 'skills.sync' ELSE name END, receipt FROM ai_agent_operations
             WHERE task_id=? AND (name IN ('sandbox.source','sandbox.change') OR (? AND name='sandbox.origin'))
             AND json_type(receipt)='array' ORDER BY rowid",
         )
@@ -819,7 +881,8 @@ impl AgentJournal {
         anchor: String,
     ) -> impl futures::Stream<Item = Result<Packed, sqlx::Error>> + 'a {
         sqlx::query_as(
-            "SELECT entry.name,
+            "SELECT CASE WHEN entry.name='sandbox.change' AND entry.call_id GLOB 'skill-sync-*'
+                         THEN 'skills.sync' ELSE entry.name END,
                  CASE entry.name WHEN 'sandbox.change' THEN json_set(entry.receipt->>0,'$.result',NULL)
                    ELSE entry.receipt->>0 END
              FROM ai_chat_messages m
@@ -1120,6 +1183,50 @@ impl AgentJournal {
 #[cfg(test)]
 mod agent_storage_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reply_surface_receipt_is_durable_idempotent_and_task_owned() {
+        use crate::modules::ai::agent_reply_ui::BasicSurface;
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE ai_agent_runs(task_id TEXT PRIMARY KEY, thread_id TEXT, assistant_id TEXT);
+             CREATE TABLE ai_chat_messages(id TEXT PRIMARY KEY, conversation_id TEXT, agent_task_id TEXT, status TEXT, content TEXT, charts_json TEXT);
+             INSERT INTO ai_agent_runs VALUES('task', 'thread', 'reply');
+             INSERT INTO ai_chat_messages VALUES('reply', 'thread', 'task', 'streaming', '', '[]');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let journal = AgentJournal::new(&pool, "thread", "task");
+        let make_surface = |text| AgentReplySurface {
+            surface: BasicSurface::admit(json!({
+                "version": "1.0",
+                "createSurface": {
+                    "surfaceId": "view",
+                    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                    "components": [{"id": "root", "component": "Text", "text": text}],
+                    "dataModel": {}
+                }
+            }), "view-stable-call".into()).unwrap(),
+            text_offset_utf16: 2,
+            tool_count: 1,
+        };
+        let surface = make_surface("content");
+        let unauthorized = AgentJournal::new(&pool, "another-thread", "task");
+        assert_eq!(unauthorized.persist_reply_surface(surface.clone(), "bad").await.unwrap_err().code, "ai.agent_task_mismatch");
+        assert_eq!(journal.persist_reply_surface(surface.clone(), "🙂").await.unwrap(), [surface.clone()]);
+        assert_eq!(journal.persist_reply_surface(surface.clone(), "ignored replay").await.unwrap(), [surface.clone()]);
+        assert_eq!(journal.persist_reply_surface(make_surface("different content"), "bad").await.unwrap_err().code,
+            "ai.agent_ui_conflict");
+        let (raw, text): (String, String) = sqlx::query_as("SELECT charts_json,content FROM ai_chat_messages WHERE id='reply'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(basic_surfaces(serde_json::from_str(&raw).unwrap()).collect::<Vec<_>>(), [(0, surface)]);
+        assert_eq!(text, "🙂");
+    }
 
     #[tokio::test]
     async fn agent_checkpoint_accounting_crosses_both_former_quotas_and_requires_its_owner() {
