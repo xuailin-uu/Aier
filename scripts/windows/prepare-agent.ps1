@@ -39,6 +39,9 @@ try {
   } else {
     if ([IO.Path]::GetPathRoot($repo) -ine 'D:\') { throw 'Windows Agent packaging requires a Windows checkout on D:.' }
     $destination = Join-Path $repo 'src-tauri\binaries\tools-desktop-agent-ts'
+    if ($Mode -eq 'bundle') {
+      & (Join-Path $PSScriptRoot 'prepare-conpty.ps1') -Destination (Join-Path $repo 'src-tauri\binaries\conpty') -Offline:($env:TOOLBOX_CONPTY_OFFLINE -eq '1')
+    }
   }
   $stamp = Join-Path $stage 'inputs.sha256'
   $ready = (Test-Path -LiteralPath (Join-Path $destination 'runtime.mjs')) -and (Test-Path -LiteralPath (Join-Path $destination 'node.exe')) -and (Test-Path -LiteralPath (Join-Path $destination 'skills-cli\bin\cli.mjs'))

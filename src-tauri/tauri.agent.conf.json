@@ -10,6 +10,8 @@
       }
     },
     "resources": {
+      "binaries/conpty/conpty.dll": "conpty.dll",
+      "binaries/conpty/OpenConsole.exe": "OpenConsole.exe",
       "binaries/tools-desktop-agent-ts/": "tools-desktop-agent-ts/"
     }
   }

@@ -77,7 +77,8 @@ function Assert-FixtureLocation($Expected = $manifest) {
     throw 'The installed executable reports a different product version.'
   }
   foreach ($artifact in $Expected.artifacts) {
-    if ($artifact.path -cnotmatch '^tools-desktop-agent-ts/[a-zA-Z0-9./_-]+$') { continue }
+    if ($artifact.path -cnotin @('conpty.dll', 'OpenConsole.exe') -and
+        $artifact.path -cnotmatch '^tools-desktop-agent-ts/[a-zA-Z0-9./_-]+$') { continue }
     if ($artifact.path.Split('/') -contains '..') { throw 'Invalid resource path in the manifest.' }
     $installed = Join-Path $installDirectory $artifact.path
     if ((Get-FileHash -LiteralPath $installed).Hash -ine $artifact.sha256) {

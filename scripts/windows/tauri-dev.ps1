@@ -36,6 +36,8 @@ function Test-ViteServer {
 
 $wslDevScript = "$linuxProjectRoot/scripts/windows/wsl-vite-dev.sh"
 $wslDevCommand = "wsl.exe -d Ubuntu-22.04 --cd $linuxProjectRoot --exec /bin/bash $wslDevScript"
+# portable-pty looks beside the executable before using the system ConPTY.
+& (Join-Path $PSScriptRoot 'prepare-conpty.ps1') -Destination (Join-Path $env:CARGO_TARGET_DIR 'debug')
 Write-Host "Preparing the Windows TypeScript Agent runtime..."
 $env:TOOLBOX_AGENT_DEV_DIR = & (Join-Path $PSScriptRoot 'prepare-agent.ps1') -Mode dev
 Write-Host "Preparing cached bundled frontend before opening the native window..."

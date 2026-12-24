@@ -180,12 +180,15 @@ try {
     if (-not $ownsReleaseLock) { throw 'Another desktop release build is active.' }
     $started = [DateTime]::UtcNow
     $priorReleaseFlag = $env:TOOLBOX_RELEASE_BUILD
+    $priorConPtyOffline = $env:TOOLBOX_CONPTY_OFFLINE
     try {
       $env:TOOLBOX_RELEASE_BUILD = '1'
+      $env:TOOLBOX_CONPTY_OFFLINE = if ($OfflineDependencies) { "1" } else { "0" }
       & $env:ComSpec /d /s /c "call `"$pnpm`" tauri:build --ci $configArgument"
       if ($LASTEXITCODE -ne 0) { throw "Tauri build failed with code $LASTEXITCODE." }
     } finally {
       $env:TOOLBOX_RELEASE_BUILD = $priorReleaseFlag
+      $env:TOOLBOX_CONPTY_OFFLINE = $priorConPtyOffline
     }
 
     $buildOutput = Join-Path $env:CARGO_TARGET_DIR 'release'
@@ -199,6 +202,9 @@ try {
     $artifacts = @(
       Copy-ReleaseFile (Join-Path $buildOutput $binaryName) $binaryName
       Copy-ReleaseFile $setup.FullName $installerName
+      foreach ($name in @('conpty.dll', 'OpenConsole.exe')) {
+        Copy-ReleaseFile (Join-Path $projectRoot "src-tauri\binaries\conpty\$name") $name
+      }
       foreach ($relative in $resourceFiles) {
         $bundleRoot = Join-Path $projectRoot 'src-tauri\binaries\tools-desktop-agent-ts'
         Copy-ReleaseFile (Join-Path $bundleRoot $relative) "tools-desktop-agent-ts/$relative"
