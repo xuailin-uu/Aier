@@ -15,7 +15,8 @@ import { scheduleStartupWarmup } from "./lib/startup-warmup";
 import "./styles/tokens.css";
 import "./styles/app.css";
 
-if (isTauri()) {
+const tray = new URLSearchParams(location.search).get("tray") === "1";
+if (!tray && isTauri()) {
   let reporting = false;
   function report(kind: FrontendDiagnosticKind, error: unknown) {
     if (reporting) return;
@@ -59,29 +60,36 @@ const queryClient = new QueryClient({
   },
 });
 
-const releaseUiPerformance = installUiPerformance(queryClient, async (samples) => {
-  const result = await commands.recordFrontendPerformance(samples);
-  if (result.status === "error") throw result.error;
-});
-import.meta.hot?.dispose(releaseUiPerformance);
-const releaseStartupWarmup = scheduleStartupWarmup(queryClient);
-window.addEventListener("pagehide", releaseStartupWarmup, { once: true });
-import.meta.hot?.dispose(() => { window.removeEventListener("pagehide", releaseStartupWarmup); releaseStartupWarmup(); });
-
 if (!rootElement) {
   throw new Error("应用根节点不存在");
 }
 
-const disposeControlInput = installControlInput();
-import.meta.hot?.dispose(disposeControlInput);
+if (tray) {
+  const root = createRoot(rootElement);
+  void import("./components/shell/TrayMenu").then(({ TrayMenu }) => {
+    root.render(<QueryClientProvider client={queryClient}><TrayMenu /></QueryClientProvider>);
+  });
+} else {
+  // The compact tray panel consists entirely of tab-accessible actions.
+  const disposeControlInput = installControlInput();
+  import.meta.hot?.dispose(disposeControlInput);
+  const initialPath = resumeWorkspace();
+  const releaseUiPerformance = installUiPerformance(queryClient, async (samples) => {
+    const result = await commands.recordFrontendPerformance(samples);
+    if (result.status === "error") throw result.error;
+  }, initialPath);
+  import.meta.hot?.dispose(releaseUiPerformance);
+  const releaseStartupWarmup = scheduleStartupWarmup(queryClient);
+  window.addEventListener("pagehide", releaseStartupWarmup, { once: true });
+  import.meta.hot?.dispose(() => { window.removeEventListener("pagehide", releaseStartupWarmup); releaseStartupWarmup(); });
 
-const initialPath = resumeWorkspace();
-createRoot(rootElement).render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <App />
-      </MemoryRouter>
-    </QueryClientProvider>
-  </StrictMode>,
-);
+  createRoot(rootElement).render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[initialPath]}>
+          <App />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+}

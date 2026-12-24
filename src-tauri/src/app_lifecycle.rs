@@ -262,64 +262,174 @@ fn show_update_stop<R: Runtime>(app: &AppHandle<R>, error: &AppErrorDto) {
         });
 }
 
+#[cfg(any(test, all(windows, feature = "desktop")))]
+#[derive(Debug, PartialEq, Eq)]
+enum TrayAction {
+    Restore,
+    Exit,
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+impl TrayAction {
+    fn parse(payload: &str) -> Option<Self> {
+        let value = serde_json::from_str::<String>(payload).ok()?;
+        match value.as_str() {
+            "new" | "open" | "settings" => Some(Self::Restore),
+            "exit" => Some(Self::Exit),
+            other => {
+                let id = other.strip_prefix("conversation:")?;
+                (!id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b)))
+                .then_some(Self::Restore)
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn handle_tray_action<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
+    if action == TrayAction::Exit
+        && app.state::<AppState>().window_close_guard.sleeping()
+        && app.get_webview_window("main").is_none()
+    {
+        app.state::<AppState>().shutdown();
+        app.exit(0);
+        return;
+    }
+    restore(app);
+    if action == TrayAction::Exit
+        && let Some(main) = app.get_webview_window("main")
+    {
+        let state = app.state::<AppState>();
+        state
+            .window_close_guard
+            .exit
+            .store(true, std::sync::atomic::Ordering::Release);
+        if main.close().is_err() {
+            state.window_close_guard.consume_exit();
+        }
+    }
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+fn tray_axis(cursor: f64, origin: i32, span: u32, preferred: f64) -> (i32, u32) {
+    let size = (preferred.round() as u32).min(span);
+    let offset = (cursor.round() as i64 - i64::from(origin) - i64::from(size))
+        .clamp(0, i64::from(span - size));
+    (origin.saturating_add_unsigned(offset as u32), size)
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn show_tray_popup<R: Runtime>(
+    app: &AppHandle<R>,
+    click: tauri::PhysicalPosition<f64>,
+) -> tauri::Result<()> {
+    use tauri::{Listener, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+    const LABEL: &str = "tray-popup";
+    if let Some(popup) = app.get_webview_window(LABEL) {
+        return popup.set_focus();
+    }
+    let Some(monitor) = app.monitor_from_point(click.x, click.y)? else {
+        restore(app);
+        return Ok(());
+    };
+    let work = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let (x, width) = tray_axis(click.x, work.position.x, work.size.width, 320.0 * scale);
+    let (y, height) = tray_axis(click.y, work.position.y, work.size.height, 480.0 * scale);
+    let popup = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html?tray=1".into()))
+        .title("Aier")
+        .visible(false)
+        .decorations(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .resizable(false)
+        .disable_drag_drop_handler()
+        .build()?;
+    let handle = app.clone();
+    let source = popup.clone();
+    let action_listener = popup.listen("tray-action", move |event| {
+        let Some(action) = TrayAction::parse(event.payload()) else {
+            return;
+        };
+        handle.unlisten(event.id());
+        let app = handle.clone();
+        let source = source.clone();
+        // Restoring a hibernated main WebView inside a synchronous event can deadlock WebView2.
+        tauri::async_runtime::spawn_blocking(move || {
+            handle_tray_action(&app, action);
+            let _ = source.destroy();
+        });
+    });
+    let handle = app.clone();
+    popup.on_window_event(move |event| match event {
+        WindowEvent::Focused(false) => {
+            if let Some(window) = handle.get_webview_window(LABEL) {
+                let _ = window.destroy();
+            }
+        }
+        WindowEvent::Destroyed => handle.unlisten(action_listener),
+        _ => {}
+    });
+    let result = popup
+        .set_position(tauri::PhysicalPosition::new(x, y))
+        .and_then(|_| popup.set_size(tauri::PhysicalSize::new(width, height)))
+        .and_then(|_| popup.show())
+        .and_then(|_| popup.set_focus());
+    if result.is_err() {
+        let _ = popup.destroy();
+    }
+    result
+}
+
 #[cfg(all(windows, feature = "desktop"))]
 pub fn hide_in_tray<R: Runtime>(
     window: &tauri::WebviewWindow<R>,
     can_hibernate: bool,
 ) -> tauri::Result<()> {
-    use tauri::{
-        menu::{Menu, MenuItem},
-        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
     };
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
     let app = window.app_handle();
     if app.tray_by_id("ai-schedules").is_none() {
-        let show = MenuItem::with_id(app, "schedules-show", "打开Aier", true, None::<&str>)?;
-        let quit = MenuItem::with_id(app, "schedules-exit", "退出", true, None::<&str>)?;
-        let menu = Menu::with_items(app, &[&show, &quit])?;
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
             .tooltip("Aier · 后台运行")
-            .menu(&menu)
             .show_menu_on_left_click(false);
         if let Some(icon) = app.default_window_icon() {
             tray = tray.icon(icon.clone())
         }
-        tray.on_menu_event(|app, event| match event.id().as_ref() {
-            "schedules-show" => {
-                restore(app);
+        let opening = Arc::new(AtomicBool::new(false));
+        tray.on_tray_icon_event(move |tray, event| {
+            let TrayIconEvent::Click {
+                button,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } = event
+            else {
+                return;
+            };
+            if !matches!(button, MouseButton::Left | MouseButton::Right)
+                || opening.swap(true, Ordering::AcqRel)
+            {
+                return;
             }
-            "schedules-exit" => {
-                if app.state::<AppState>().window_close_guard.sleeping()
-                    && app.get_webview_window("main").is_none()
-                {
-                    app.state::<AppState>().shutdown();
-                    app.exit(0);
-                    return;
+            let app = tray.app_handle().clone();
+            let opening = opening.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if button == MouseButton::Left {
+                    restore(&app);
+                } else if show_tray_popup(&app, position).is_err() {
+                    tracing::warn!("could not open tray popup");
+                    restore(&app);
                 }
-                restore(app);
-                if let Some(main) = app.get_webview_window("main") {
-                    let state = app.state::<AppState>();
-                    state
-                        .window_close_guard
-                        .exit
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    if main.close().is_err() {
-                        state.window_close_guard.consume_exit();
-                    }
-                }
-            }
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                }
-            ) {
-                restore(tray.app_handle());
-            }
+                opening.store(false, Ordering::Release);
+            });
         })
         .build(app)?;
     }
@@ -515,6 +625,35 @@ pub(crate) fn restore<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_accepts_only_menu_actions() {
+        for action in ["settings", "new", "open", "conversation:abc-1"] {
+            assert_eq!(
+                TrayAction::parse(&format!(r#""{action}""#)),
+                Some(TrayAction::Restore)
+            );
+        }
+        assert_eq!(TrayAction::parse(r#""exit""#), Some(TrayAction::Exit));
+        for bad in [
+            "exit",
+            "null",
+            r#""conversation:""#,
+            r#""conversation:../x""#,
+            r#""other""#,
+        ] {
+            assert_eq!(TrayAction::parse(bad), None);
+        }
+    }
+
+    #[test]
+    fn tray_stays_in_work_area_on_scaled_and_negative_monitors() {
+        assert_eq!(tray_axis(-12.0, -1920, 1920, 320.0 * 1.5), (-492, 480));
+        assert_eq!(tray_axis(-1919.0, -1920, 1920, 320.0), (-1920, 320));
+        assert_eq!(tray_axis(1079.0, 0, 1040, 480.0), (560, 480));
+        assert_eq!(tray_axis(450.0, 36, 420, 480.0), (36, 420));
+    }
+
     #[test]
     fn close_guard_owns_one_token_and_stale_cleanup_cannot_remove_new_listener() {
         let guard = WindowCloseGuard::default();

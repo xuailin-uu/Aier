@@ -1,6 +1,9 @@
+import { listenTrayNavigation } from "../../lib/tray-navigation";
 import { useEffect, useLayoutEffect, useState, type ReactNode, useRef, type MouseEvent } from "react";
 import { Copy, Minus, PanelLeftClose, PanelLeftOpen, Square, X } from "lucide-react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useUiStore, type ThemePreference } from "../../stores/ui-store";
@@ -13,6 +16,8 @@ import { beginUiNavigation } from "../../lib/ui-performance";
 import { unhandledFileDropGuards } from "../../lib/native-drag";
 import { preloadWorkspaceRoute } from "../../lib/workspace-preload";
 import { workspaceTabPath } from "../../lib/workspace-navigation";
+import { commands } from "../../lib/ipc/bindings";
+import { taskCompletionActivatedEvent, taskCompletionDestination } from "../../lib/task-completion-navigation";
 import { ReleaseUpdateControl, useReleaseUpdates } from "../../features/release-updates";
 import { useWindowTitlebar } from "./use-window-titlebar";
 
@@ -30,7 +35,7 @@ function resolveTheme(theme: ThemePreference, media: MediaQueryList): ResolvedTh
   return theme;
 }
 
-function useApplyTheme(): ResolvedTheme {
+export function useApplyTheme(): ResolvedTheme {
   const theme = useUiStore((state) => state.theme);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(theme, window.matchMedia("(prefers-color-scheme: dark)")),
@@ -58,6 +63,35 @@ export function AppShell(props: AppShellProps) {
 }
 function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
   const protection = useWorkspaceProtection();
+  const navigate = useNavigate();
+  const navigateToCompletion = useRef<(destination: string) => void>(() => {});
+  navigateToCompletion.current = destination => {
+    const path = destination.split("?")[0];
+    const { split, closeSplit } = useWorkspaceTabsStore.getState();
+    const hidden = protection.paths().filter(guarded => guarded !== path && split?.path !== guarded);
+    void protection.request(hidden, () => {
+      if (split?.path === path) closeSplit();
+      navigate(destination);
+    }, "navigate");
+  };
+  useEffect(() => {
+    if (!isTauri()) return;
+    const stopTray = listenTrayNavigation(destination => navigateToCompletion.current(destination));
+    let disposed = false;
+    const consume = async () => {
+      const result = await commands.takeTaskCompletionActivation();
+      if (!disposed && result.status === "ok" && result.data) {
+        navigateToCompletion.current(taskCompletionDestination(result.data.target));
+      }
+    };
+    const listener = listen(taskCompletionActivatedEvent, () => { void consume().catch(() => undefined); });
+    void listener.then(() => { if (!disposed) return consume(); }).catch(() => undefined);
+    return () => {
+      stopTray();
+      disposed = true;
+      void listener.then(unlisten => unlisten()).catch(() => undefined);
+    };
+  }, []);
   const queryClient = useQueryClient();
   const approvedAnchor = useRef(false);
   function protectLink(event: MouseEvent<HTMLDivElement>) {

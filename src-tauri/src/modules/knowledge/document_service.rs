@@ -266,6 +266,13 @@ impl KnowledgeDocumentService {
             format!("knowledge:{}:{}", doc.knowledge_base_id, doc.id),
             "knowledge-document",
         );
+        self.tasks.set_completion_target(
+            &registration.id,
+            crate::tasks::TaskCompletionTarget::KnowledgeDocument {
+                knowledge_base_id: doc.knowledge_base_id.clone(),
+                document_id: doc.id.clone(),
+            },
+        );
         let cancellation = registration.cancellation.clone();
         let (done_tx, done_rx) = watch::channel(false);
         active.insert(

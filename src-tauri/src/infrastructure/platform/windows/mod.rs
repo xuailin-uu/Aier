@@ -28,3 +28,6 @@ pub(crate) use process_metrics::{creation_time, installer_bundle_id, installer_p
 #[cfg(windows)]
 pub(crate) mod recycle_bin;
 pub(crate) mod side_browser;
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) mod task_notifications;

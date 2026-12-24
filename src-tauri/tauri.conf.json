@@ -26,7 +26,7 @@
       }
     ],
     "security": {
-      "capabilities": ["main-window"],
+      "capabilities": ["main-window", "tray-popup"],
       "csp": {
         "default-src": "'self' customprotocol: asset:",
         "connect-src": "ipc: http://ipc.localhost",

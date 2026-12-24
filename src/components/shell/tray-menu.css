@@ -1,0 +1,41 @@
+.tray-menu {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  color: var(--popover-foreground);
+  background: var(--tray-panel-background);
+  border: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+.tray-menu :is(header, footer, button, h2) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tray-menu header, .tray-menu footer { padding: var(--space-2); }
+.tray-menu header { padding-left: var(--space-3); border-bottom: 1px solid var(--border); }
+.tray-menu :is(header span, small, p, h2) { color: var(--muted-foreground); font-size: var(--text-xs); }
+.tray-menu header button, .tray-menu kbd { margin-left: auto; }
+.tray-menu button:not(.button) {
+  cursor: pointer;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+}
+.tray-menu button:not(.button):hover:enabled { background: var(--tray-task-hover); }
+.tray-menu button:not(.button):active:enabled { background: var(--tray-task-active); }
+.tray-menu button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.tray-menu button:disabled { opacity: .55; cursor: default; }
+.tray-menu .button--primary { margin: var(--space-2); height: 36px; }
+.tray-menu kbd { background: color-mix(in srgb, currentColor 18%, transparent); padding-inline: var(--space-1); border-radius: var(--radius-xs); }
+.tray-menu h2 { padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); font-weight: 600; }
+.tray-menu h2 span { padding-inline: var(--space-2); background: var(--muted); border-radius: var(--radius-full); }
+.tray-menu .tray-tasks { min-height: 0; flex: 1; overflow: auto; padding-inline: var(--space-1) var(--ui-scrollbar-content-gap); }
+.tray-menu .tray-tasks button { width: 100%; text-align: left; }
+.tray-menu .tray-tasks svg { flex: none; color: var(--primary); }
+.tray-menu .tray-tasks :is(span, small) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.tray-menu small { display: block; }
+.tray-menu p { margin-top: var(--space-8); text-align: center; line-height: 2; }
+.tray-menu footer { justify-content: space-between; border-top: 1px solid var(--border); }
+.tray-menu [role="alert"] { color: var(--destructive); padding-inline: var(--space-2); }
+.tray-menu .tray-tasks [data-waiting=true] { color: var(--warning); }
+.tray-menu .tray-tasks aside { flex: none; margin-left: auto; text-align: right; font-size: var(--text-xs); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }

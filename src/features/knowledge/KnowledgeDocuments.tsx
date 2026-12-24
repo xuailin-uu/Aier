@@ -1,5 +1,6 @@
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
-import { useDeferredValue, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { notificationDocumentParam, notificationKnowledgeBaseParam } from "../../lib/task-completion-navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Progress from "antd/es/progress";
 import { createPortal } from "react-dom";
@@ -36,6 +37,16 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
   const key = ["knowledge", "documents", id] as const;
   const query = useQuery({ queryKey: key, gcTime: 0, enabled: active, queryFn: () => commandData(commands.listKnowledgeDocuments({ knowledgeBaseId: id })), refetchInterval: (query) => active && query.state.data?.some((doc) => doc.status === "waiting" || doc.status === "processing") ? 2000 : false });
   const documents = query.data ?? emptyDocuments;
+  const handledNotification = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || !query.isSuccess || handledNotification.current === location.key) return;
+    const search = new URLSearchParams(location.search);
+    const target = search.get(notificationDocumentParam);
+    if (!target || search.get(notificationKnowledgeBaseParam) !== id) return;
+    handledNotification.current = location.key;
+    if (documents.some(document => document.id === target)) setTraceId(target);
+    else toast.info("该文档已删除或无法读取。");
+  }, [active, documents, id, location.key, location.search, query.isSuccess]);
   const queueQuery = useQuery({ queryKey: queueKey, gcTime: 0, enabled: active, refetchInterval: 2000, queryFn: () => commandData(commands.getKnowledgeDocumentQueueProgress()) });
   const progress = queueQuery.data;
   const completedPercent = progress?.total ? progress.completed / progress.total * 100 : 0;

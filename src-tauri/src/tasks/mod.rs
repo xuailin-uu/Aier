@@ -4,6 +4,46 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
 
+#[derive(Clone, Debug, serde::Serialize, specta::Type, PartialEq, Eq)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TaskCompletionTarget {
+    Agent {
+        conversation_id: String,
+    },
+    CloudDocuments,
+    KnowledgeDocument {
+        knowledge_base_id: String,
+        document_id: String,
+    },
+}
+
+#[derive(Clone, Debug, serde::Serialize, specta::Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCompletion {
+    pub task_id: String,
+    pub target: TaskCompletionTarget,
+}
+
+#[derive(Default)]
+pub(crate) struct TaskCompletionNavigation(parking_lot::Mutex<Option<TaskCompletion>>);
+
+impl TaskCompletionNavigation {
+    pub(crate) fn take(&self) -> Option<TaskCompletion> {
+        self.0.lock().take()
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn activate(&self, completion: TaskCompletion) {
+        self.0.lock().replace(completion);
+    }
+}
+
+type CompletionSink = Arc<dyn Fn(TaskCompletion) + Send + Sync>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
     Starting,
@@ -30,11 +70,13 @@ pub struct TaskRegistration {
     pub state: TaskState,
     pub cancellation: CancellationToken,
     blocks_update: bool,
+    completion_target: Option<TaskCompletionTarget>,
 }
 
 #[derive(Clone, Default)]
 pub struct TaskRegistry {
     tasks: Arc<RwLock<HashMap<String, TaskRegistration>>>,
+    completion_sink: Arc<RwLock<Option<CompletionSink>>>,
 }
 
 impl TaskRegistry {
@@ -75,6 +117,7 @@ impl TaskRegistry {
             state: TaskState::Starting,
             cancellation: CancellationToken::new(),
             blocks_update,
+            completion_target: None,
         };
         self.tasks
             .write()
@@ -82,9 +125,55 @@ impl TaskRegistry {
         registration
     }
 
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn set_completion_sink(
+        &self,
+        sink: impl Fn(TaskCompletion) + Send + Sync + 'static,
+    ) {
+        *self.completion_sink.write() = Some(Arc::new(sink));
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn clear_completion_sink(&self) {
+        self.completion_sink.write().take();
+    }
+
+    pub(crate) fn set_completion_target(&self, task_id: &str, target: TaskCompletionTarget) {
+        if let Some(task) = self.tasks.write().get_mut(task_id)
+            && task.state.is_active()
+            && task.completion_target.is_none()
+        {
+            task.completion_target = Some(target);
+        }
+    }
+
     pub fn set_state(&self, task_id: &str, state: TaskState) {
-        if let Some(task) = self.tasks.write().get_mut(task_id) {
+        let completion = {
+            let mut tasks = self.tasks.write();
+            let Some(task) = tasks.get_mut(task_id) else {
+                return;
+            };
+            let was_success_eligible = task.state.is_active() && !task.cancellation.is_cancelled();
             task.state = state;
+            if state.is_active() {
+                None
+            } else {
+                let target = task.completion_target.take();
+                if state == TaskState::Completed && was_success_eligible {
+                    target.map(|target| TaskCompletion {
+                        task_id: task.id.clone(),
+                        target,
+                    })
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(completion) = completion {
+            let sink = self.completion_sink.read().clone();
+            if let Some(sink) = sink {
+                sink(completion);
+            }
         }
     }
 
@@ -134,6 +223,53 @@ impl TaskRegistry {
 #[cfg(test)]
 mod tests {
     use super::{TaskRegistry, TaskState};
+
+    #[test]
+    fn only_successful_registered_tasks_dispatch_once_with_their_target() {
+        use super::{TaskCompletion, TaskCompletionTarget};
+
+        let registry = TaskRegistry::default();
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let collected = events.clone();
+        registry.set_completion_sink(move |event| collected.lock().push(event));
+        let targets = [
+            TaskCompletionTarget::Agent {
+                conversation_id: "conversation-a".into(),
+            },
+            TaskCompletionTarget::CloudDocuments,
+            TaskCompletionTarget::KnowledgeDocument {
+                knowledge_base_id: "base-c".into(),
+                document_id: "document-c".into(),
+            },
+        ];
+
+        let mut expected = Vec::new();
+        for target in targets {
+            let task = registry.register("owner", "test");
+            registry.set_completion_target(&task.id, target.clone());
+            registry.set_state(&task.id, TaskState::Running);
+            registry.set_state(&task.id, TaskState::Completed);
+            registry.set_state(&task.id, TaskState::Completed);
+            registry.remove(&task.id);
+            expected.push(TaskCompletion {
+                task_id: task.id,
+                target,
+            });
+        }
+        for terminal in [TaskState::Failed, TaskState::Cancelled] {
+            let task = registry.register("owner", "test");
+            registry.set_completion_target(&task.id, TaskCompletionTarget::CloudDocuments);
+            registry.set_state(&task.id, terminal);
+            registry.set_state(&task.id, TaskState::Completed);
+        }
+        let cancelled = registry.register("owner", "test");
+        registry.set_completion_target(&cancelled.id, TaskCompletionTarget::CloudDocuments);
+        registry.cancel(&cancelled.id);
+        registry.set_state(&cancelled.id, TaskState::Completed);
+        let unregistered = registry.register("owner", "test");
+        registry.set_state(&unregistered.id, TaskState::Completed);
+        assert_eq!(*events.lock(), expected);
+    }
 
     #[test]
     fn cancel_is_idempotent() {

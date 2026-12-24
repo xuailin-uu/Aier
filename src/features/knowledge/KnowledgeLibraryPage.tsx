@@ -1,7 +1,9 @@
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import ConfigProvider from "antd/es/config-provider";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useDeferredValue, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { notificationKnowledgeBaseParam } from "../../lib/task-completion-navigation";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import {  BookOpen, ChevronLeft, ChevronRight, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, Search, SlidersHorizontal, Star, Trash2 } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -108,6 +110,21 @@ export function KnowledgeLibraryPage() {
     },
   });
   const pending = mutation.isPending || configPending;
+  const location = useLocation();
+  const handledNotification = useRef<string | null>(null);
+  useEffect(() => {
+    if (location.pathname !== "/ai/knowledge" || !query.isSuccess || dirty || pending || creating) return;
+    const id = new URLSearchParams(location.search).get(notificationKnowledgeBaseParam);
+    if (!id || handledNotification.current === location.key) return;
+    handledNotification.current = location.key;
+    if (!bases.some(base => base.id === id)) {
+      toast.info("该知识库已删除或无法读取。");
+      return;
+    }
+    setManagementPage("documents");
+    setSection("general");
+    setSelectedId(id);
+  }, [bases, creating, dirty, location.key, location.pathname, location.search, pending, query.isSuccess]);
 
   function open(base: KnowledgeBase, target: KnowledgeSection | "documents" = "documents") { setDirty(false); setManagementPage(target === "documents" ? "documents" : "configuration"); setSection(target === "documents" ? "general" : target); setSelectedId(base.id); }
   function navigateSection(value: KnowledgeSection) {

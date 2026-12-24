@@ -121,7 +121,11 @@ impl CloudDocumentService {
         })
         .await
     }
-    async fn sync_job<T, F, Fut>(&self, action: F) -> AppResult<T>
+    async fn sync_job<T, F, Fut>(
+        &self,
+        notify: impl FnOnce(&T) -> bool + Send + 'static,
+        action: F,
+    ) -> AppResult<T>
     where
         T: Send + 'static,
         F: FnOnce(CancellationToken) -> Fut + Send + 'static,
@@ -148,6 +152,12 @@ impl CloudDocumentService {
                 let _permit = permit;
                 let _completion = completion;
                 let result = action(registration.cancellation).await;
+                if result.as_ref().is_ok_and(notify) {
+                    _completion.tasks.set_completion_target(
+                        &_completion.id,
+                        crate::tasks::TaskCompletionTarget::CloudDocuments,
+                    );
+                }
                 _completion.tasks.set_state(
                     &_completion.id,
                     match &result {
@@ -179,7 +189,7 @@ impl CloudDocumentService {
     ) -> AppResult<CloudSyncSettings> {
         let service = self.clone();
         let saved = self
-            .sync_job(move |_| async move {
+            .sync_job(|_| false, move |_| async move {
                 let root = service.app_data.clone();
                 let protector = service.protector.clone();
                 service
@@ -220,7 +230,7 @@ impl CloudDocumentService {
         request: SaveCloudSyncSettingsRequest,
     ) -> AppResult<()> {
         let service = self.clone();
-        self.sync_job(move |cancel| async move {
+        self.sync_job(|_| false, move |cancel| async move {
             let (settings, password) = service.sync_credentials(Some(request)).await?;
             let mut dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
                 .paced(service.clone());
@@ -254,12 +264,17 @@ impl CloudDocumentService {
         let manual = progress.is_some();
         let service = self.clone();
         let report = self
-            .sync_job(move |cancel| async move {
-                let (settings, password) = service.sync_credentials(None).await?;
-                let dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
-                    .paced(service.clone());
-                exchange_with_progress(&service, dav, progress).await
-            })
+            .sync_job(
+                move |report: &CloudSyncReport| {
+                    manual || report.uploaded > 0 || report.downloaded > 0 || report.conflicts > 0
+                },
+                move |cancel| async move {
+                    let (settings, password) = service.sync_credentials(None).await?;
+                    let dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
+                        .paced(service.clone());
+                    exchange_with_progress(&service, dav, progress).await
+                },
+            )
             .await?;
         if manual {
             self.auto_sync_notify.notify_one();
