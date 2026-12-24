@@ -282,6 +282,7 @@ pub async fn probe_ssh_latency(
 pub(crate) struct HostVerifier {
     expected: Option<String>,
     observed: Arc<Mutex<Option<String>>>,
+    verified_key: Option<Arc<Mutex<Option<String>>>>,
 }
 impl client::Handler for HostVerifier {
     type Error = russh::Error;
@@ -292,6 +293,9 @@ impl client::Handler for HostVerifier {
         let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         let accepted = self.expected.as_ref() == Some(&fingerprint);
         *self.observed.lock() = Some(fingerprint);
+        if accepted && let Some(verified_key) = &self.verified_key {
+            *verified_key.lock() = key.public_key().to_openssh().ok();
+        }
         Ok(accepted)
     }
 }
@@ -386,6 +390,7 @@ pub async fn test_ssh(
             HostVerifier {
                 expected: expected.clone(),
                 observed,
+                verified_key: None,
             },
         )
         .await
@@ -540,6 +545,7 @@ impl SshTcpTunnelListener {
                 HostVerifier {
                     expected: Some(expected_fingerprint.clone()),
                     observed,
+                    verified_key: None,
                 },
             )
             .await
@@ -3539,6 +3545,7 @@ pub struct SshShell {
     channel: russh::Channel<client::Msg>,
     remote_files: Option<SharedSshRemoteFiles>,
     initial_cwd: Option<String>,
+    verified_host_key: Option<String>,
     integration_nonce: Option<String>,
     integration_file: Option<String>,
     socket_guard: Option<SocketGuard>,
@@ -3603,6 +3610,10 @@ async fn open_pty_channel(
 }
 
 impl SshShell {
+    pub(crate) fn verified_host_key(&self) -> Option<&str> {
+        self.verified_host_key.as_deref()
+    }
+
     pub fn initial_cwd(&self) -> Option<String> {
         self.initial_cwd.clone()
     }
@@ -3724,6 +3735,7 @@ pub async fn open_ssh_shell(
     let observed = Arc::new(Mutex::new(None));
     let fingerprint = observed.clone();
     let expected = expected_fingerprint.clone();
+    let verified_key = Arc::new(Mutex::new(None));
     let exchange = async {
         let config = client::Config {
             inactivity_timeout: None,
@@ -3741,6 +3753,7 @@ pub async fn open_ssh_shell(
             HostVerifier {
                 expected: Some(expected.clone()),
                 observed,
+                verified_key: Some(verified_key.clone()),
             },
         )
         .await
@@ -3897,6 +3910,7 @@ pub async fn open_ssh_shell(
                 channel,
                 remote_files,
                 initial_cwd,
+                verified_host_key: verified_key.lock().clone(),
                 integration_nonce,
                 integration_file,
                 socket_guard: Some(guard),

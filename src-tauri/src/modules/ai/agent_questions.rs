@@ -247,6 +247,15 @@ impl QuestionSession {
         )
     }
 
+    pub(crate) fn ssh_command(details: String) -> AppResult<Self> {
+        Self::operation(
+            "允许执行这条 SSH 命令吗？".into(),
+            details,
+            "以所选远程账户的权限执行这条命令。",
+            "跳过本次 SSH 命令。",
+        )
+    }
+
     pub(crate) fn project_git(description: &str, details: String) -> AppResult<Self> {
         Self::operation(
             format!("允许{description}吗？"),
@@ -348,13 +357,22 @@ impl QuestionSession {
         )
     }
 
+    // The tray needs only the kind of pending input, never the prompt or authorization image.
+    pub(super) fn pending_approval(&self) -> Option<bool> {
+        let batch = self.batch.lock();
+        self.awaiting_answer(&batch)
+            .then_some(batch.command_details.is_some())
+    }
+
     pub fn snapshot(&self) -> Option<AgentQuestionBatch> {
         let batch = self.batch.lock();
-        (self
-            .deadline
+        self.awaiting_answer(&batch).then(|| batch.clone())
+    }
+
+    fn awaiting_answer(&self, batch: &AgentQuestionBatch) -> bool {
+        self.deadline
             .is_none_or(|deadline| Instant::now() < deadline)
-            && batch.answers.iter().any(Option::is_none))
-        .then(|| batch.clone())
+            && batch.answers.iter().any(Option::is_none)
     }
 
     fn validate_answer(question: &AgentQuestion, answer: &AgentQuestionAnswer) -> AppResult<()> {

@@ -1,3 +1,6 @@
+mod remote_projects;
+pub use remote_projects::*;
+
 use super::{
     ConnectionTestResult, PrivateKeyMutation, ProbeTerminalAssetLatenciesRequest,
     SelectedPrivateKeyFile, TerminalAssetLatency, TestTerminalConnectionRequest,
@@ -45,7 +48,7 @@ use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc},
     task::JoinSet,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use zeroize::Zeroizing;
 
 const MAX_CONCURRENT_ASSET_LATENCY_PROBES: usize = 4;
@@ -70,6 +73,8 @@ struct Inner {
     latency_slots: Arc<Semaphore>,
     remote_file_slots: Arc<Semaphore>,
     remote_command_slots: Arc<Semaphore>,
+    remote_project_tasks: TaskTracker,
+    remote_project_jobs: remote_projects::RemoteProjectJobs,
     sessions: Mutex<HashMap<String, Arc<SshTerminalSession>>>,
     terminal_slots: Arc<Semaphore>,
     stopped: CancellationToken,
@@ -81,6 +86,9 @@ struct Inner {
 struct SshTerminalSession {
     id: String,
     pane_id: String,
+    asset_id: String,
+    host_key_fingerprint: String,
+    verified_host_key: Option<String>,
     task_id: String,
     cancellation: CancellationToken,
     commands: mpsc::Sender<SshTerminalCommand>,
@@ -167,6 +175,8 @@ impl TerminalConnectionService {
             latency_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_ASSET_LATENCY_PROBES)),
             remote_file_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_FILE_OPERATIONS)),
             remote_command_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_COMMANDS)),
+            remote_project_tasks: TaskTracker::new(),
+            remote_project_jobs: remote_projects::RemoteProjectJobs::default(),
             sessions: Mutex::new(HashMap::new()),
             terminal_slots,
             stopped: CancellationToken::new(),
@@ -218,6 +228,7 @@ impl TerminalConnectionService {
         self.0.latency_slots.close();
         self.0.remote_file_slots.close();
         self.0.remote_command_slots.close();
+        self.0.remote_project_tasks.close();
         self.0.terminal_slots.close();
         for token in self.0.active.lock().values() {
             token.cancel();
@@ -231,6 +242,7 @@ impl TerminalConnectionService {
         self.0.files.lock().clear();
     }
     pub async fn wait_for_shutdown(&self) {
+        self.0.remote_project_tasks.wait().await;
         loop {
             let notified = self.0.released.notified();
             if self.0.active.lock().is_empty() && self.0.latency_active.lock().is_empty() {
@@ -1208,8 +1220,9 @@ impl TerminalConnectionService {
             task
         };
         let repository = self.0.repository.clone();
+        let asset_lookup_id = asset_id.clone();
         let prepared = match self
-            .blocking(move || repository.prepare_ssh_asset(&asset_id))
+            .blocking(move || repository.prepare_ssh_asset(&asset_lookup_id))
             .await
         {
             Ok(prepared) => prepared,
@@ -1219,6 +1232,7 @@ impl TerminalConnectionService {
             }
         };
         let username = prepared.username.clone();
+        let host_key_fingerprint = prepared.host_key_fingerprint.clone();
         let host = prepared.host.clone();
         let port = prepared.port;
         let shell = match ssh::open_ssh_shell(
@@ -1253,6 +1267,9 @@ impl TerminalConnectionService {
         let session = Arc::new(SshTerminalSession {
             id: session_id.clone(),
             pane_id: request.pane_id,
+            asset_id,
+            host_key_fingerprint,
+            verified_host_key: shell.verified_host_key().map(str::to_owned),
             task_id: registration.id.clone(),
             cancellation: registration.cancellation,
             commands: sender,
@@ -2448,5 +2465,341 @@ mod tests {
             service.approve_file(source).err().unwrap().code,
             "ssh.selection_limit"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires an isolated loopback OpenSSH fixture and SSH_AUTH_SOCK"]
+    async fn remote_project_uses_pinned_openssh_and_never_replays_a_disconnected_command() {
+        use crate::contracts::ShellKind;
+        use std::os::unix::fs::symlink;
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::watch;
+        use uuid::Uuid;
+
+        let fixture = PathBuf::from(std::env::var_os("AIER_SSH_FIXTURE").unwrap());
+        let server_port: u16 = std::fs::read_to_string(fixture.join("port"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let public_key = russh::keys::PublicKey::from_openssh(
+            std::fs::read_to_string(fixture.join("host.pub"))
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        let server_fingerprint = public_key
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_port = listener.local_addr().unwrap().port();
+        let (generation, active_connections) = watch::channel(CancellationToken::new());
+        let stop_relay = CancellationToken::new();
+        let relay_stop = stop_relay.clone();
+        let relay = tokio::spawn(async move {
+            let mut forwarding = JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = relay_stop.cancelled() => break,
+                    joined = forwarding.join_next(), if !forwarding.is_empty() => {
+                        joined.unwrap().unwrap();
+                    }
+                    incoming = listener.accept() => {
+                        let (mut incoming, _) = incoming.unwrap();
+                        let active = active_connections.borrow().clone();
+                        forwarding.spawn(async move {
+                            let Ok(mut outgoing) = TcpStream::connect(("127.0.0.1", server_port)).await else {
+                                return;
+                            };
+                            tokio::select! {
+                                _ = active.cancelled() => {}
+                                _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing) => {}
+                            }
+                        });
+                    }
+                }
+            }
+            forwarding.shutdown().await;
+        });
+        let (_data, repository, service) = setup();
+        let selected = service.approve_file(fixture.join("client")).unwrap();
+        let key = service
+            .mutate_key(mutation(0, "fixture", Some(selected.token)))
+            .await
+            .unwrap();
+        let mut ssh = input(SshAuthentication::PrivateKey {
+            key_id: key.private_keys[0].id.clone(),
+        });
+        let TerminalAssetTarget::Ssh {
+            port,
+            username,
+            host_key_fingerprint,
+            ..
+        } = &mut ssh.target
+        else {
+            unreachable!();
+        };
+        *port = relay_port;
+        *username = "root".into();
+        *host_key_fingerprint = Some(server_fingerprint);
+        let library = repository
+            .mutate(MutateTerminalAssetRequest {
+                expected_revision: key.revision,
+                mutation: TerminalAssetMutation::Create { input: ssh },
+                password: None,
+            })
+            .unwrap();
+        let asset_id = &library.assets[0].id;
+        let remote = tempfile::tempdir_in(&fixture).unwrap();
+        let root = remote.path().join("aier project's root");
+        let child = root.join("nested dir");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(root.join("README.txt"), "事实".repeat(1400)).unwrap();
+        std::fs::write(remote.path().join("private.txt"), "outside").unwrap();
+        symlink(remote.path(), root.join("outside")).unwrap();
+        symlink(remote.path().join("private.txt"), root.join("linked.txt")).unwrap();
+        let root = root.to_str().unwrap();
+        service
+            .start_terminal(
+                StartTerminalSessionRequest {
+                    database_connection_id: None,
+                    database_cli_database: None,
+                    pane_id: Uuid::new_v4().to_string(),
+                    shell_kind: ShellKind::Bash,
+                    starting_directory: Some(root.into()),
+                    separate_wsl_prompt: false,
+                    terminal_asset_id: Some(asset_id.clone()),
+                    columns: 80,
+                    rows: 24,
+                },
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .unwrap();
+        let choices = service.remote_project_connections();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(&choices[0].asset_id, asset_id);
+        let listing = service
+            .remote_project_directories(RemoteProjectDirectoriesRequest {
+                asset_id: asset_id.clone(),
+                directory: Some(root.into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(listing.directory, root);
+        assert!(listing.entries.iter().any(|item| item == "nested dir"));
+        let binding = service.bind_remote_project(asset_id, root).await.unwrap();
+        let cancellation = CancellationToken::new();
+        let project_files = service
+            .list_remote_reference(&binding, "", None, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(
+            project_files
+                .entries
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.is_directory))
+                .collect::<Vec<_>>(),
+            [("README.txt", false), ("nested dir", true)]
+        );
+        let many = child.join("pages");
+        std::fs::create_dir(&many).unwrap();
+        for index in 0..70 {
+            std::fs::write(many.join(format!("item-{index:02}")), "").unwrap();
+        }
+        let first = service
+            .list_remote_reference(&binding, "nested dir/pages", None, &cancellation)
+            .await
+            .unwrap();
+        assert_eq!(first.entries.len(), 64);
+        assert_eq!(first.next_after.as_deref(), Some("item-63"));
+        let second = service
+            .list_remote_reference(
+                &binding,
+                "nested dir/pages",
+                first.next_after.as_deref(),
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.entries.len(), 6);
+        assert_eq!(second.entries[0].name, "item-64");
+        assert_eq!(second.next_after, None);
+        let page = service
+            .read_remote_reference(&binding, "README.txt", 0, &cancellation)
+            .await
+            .unwrap();
+        let next = page.next_offset.unwrap();
+        assert_eq!(next, page.text.len() as u64);
+        let page2 = service
+            .read_remote_reference(&binding, "README.txt", next, &cancellation)
+            .await
+            .unwrap();
+        let page3 = service
+            .read_remote_reference(
+                &binding,
+                "README.txt",
+                page2.next_offset.unwrap(),
+                &cancellation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            format!("{}{}{}", page.text, page2.text, page3.text),
+            "事实".repeat(1400)
+        );
+        assert_eq!(
+            service
+                .read_remote_reference(&binding, "linked.txt", 0, &cancellation)
+                .await
+                .unwrap_err()
+                .code,
+            "ssh.remote_reference_scope_denied"
+        );
+        assert_eq!(
+            service
+                .read_remote_reference(&binding, "outside/private.txt", 0, &cancellation)
+                .await
+                .unwrap_err()
+                .code,
+            "ssh.remote_reference_scope_denied"
+        );
+
+        let run = |operation_id: String,
+                   command: &str,
+                   directory: &str,
+                   group: &str,
+                   timeout_ms,
+                   background| {
+            RemoteProjectCommand::Run {
+                operation_id,
+                command: command.into(),
+                directory: Some(directory.into()),
+                username: Some("root".into()),
+                group: Some(group.into()),
+                permission: Some(RemoteProjectPermission::Account),
+                timeout_ms: Some(timeout_ms),
+                background,
+            }
+        };
+        let owner = Uuid::new_v4().to_string();
+        let execute =
+            |command| service.run_remote_project(&owner, &binding, command, cancellation.clone());
+        let new_id = || Uuid::new_v4().to_string();
+        let foreground = execute(run(
+            new_id(),
+            "id -un; pwd; exit 255",
+            "nested dir",
+            "root",
+            1000,
+            false,
+        ))
+        .await
+        .unwrap();
+        assert!(
+            matches!(foreground, RemoteProjectCommandResult::Completed { exit_code: 255, stdout, .. }
+            if stdout == format!("root\n{}\n", child.display()))
+        );
+        let large = format!(
+            "read value || printf 'stdin closed\\n'\n#{}\nprintf 'complete\\n'",
+            "x".repeat(220_000)
+        );
+        let large = execute(run(new_id(), &large, ".", "root", 1000, false))
+            .await
+            .unwrap();
+        assert!(
+            matches!(large, RemoteProjectCommandResult::Completed { exit_code: 0, stdout, .. }
+            if stdout == "stdin closed\ncomplete\n")
+        );
+        let denied = execute(run(new_id(), "touch bad", "outside", "root", 1000, false))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "ssh.remote_scope_denied");
+        let denied = execute(run(new_id(), "touch bad", ".", "wrong-group", 1000, false))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "ssh.remote_group_denied");
+        assert!(!PathBuf::from(root).join("bad").exists());
+        let timeout = execute(run(new_id(), "sleep 10", ".", "root", 25, false))
+            .await
+            .unwrap();
+        assert!(matches!(
+            timeout,
+            RemoteProjectCommandResult::Completed { exit_code: 124, .. }
+        ));
+
+        let operation_id = new_id();
+        let started = execute(run(
+            operation_id.clone(),
+            "printf 'ran\n' >> receipt; while [ ! -f release ]; do sleep 0.1; done",
+            ".",
+            "root",
+            40000,
+            true,
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            started,
+            RemoteProjectCommandResult::Running { .. }
+        ));
+        let receipt_path = PathBuf::from(root).join("receipt");
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !receipt_path.exists() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        generation.send_replace(CancellationToken::new()).cancel();
+        let no_replay = execute(run(
+            operation_id.clone(),
+            "printf 'duplicate\n' >> receipt",
+            ".",
+            "root",
+            1000,
+            false,
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            no_replay,
+            RemoteProjectCommandResult::ExecutionUnknown {
+                reason: remote_projects::RemoteExecutionUnknownReason::ConnectionLost,
+                ..
+            }
+        ));
+        std::fs::write(PathBuf::from(root).join("release"), "").unwrap();
+        let status = execute(RemoteProjectCommand::Status {
+            operation_id: operation_id.clone(),
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            status,
+            RemoteProjectCommandResult::ExecutionUnknown { .. }
+        ));
+        let foreign = service
+            .run_remote_project(
+                &new_id(),
+                &binding,
+                RemoteProjectCommand::Status { operation_id },
+                cancellation.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(foreign.code, "ssh.remote_operation_unknown");
+        let recovered = execute(run(new_id(), "cat receipt", ".", "root", 1000, false))
+            .await
+            .unwrap();
+        assert!(
+            matches!(recovered, RemoteProjectCommandResult::Completed { exit_code: 0, stdout, .. } if stdout == "ran\n")
+        );
+
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        stop_relay.cancel();
+        relay.await.unwrap();
     }
 }

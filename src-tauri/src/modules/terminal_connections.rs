@@ -1,5 +1,9 @@
 mod service;
-pub use service::TerminalConnectionService;
+pub use service::{
+    RemoteProjectBinding, RemoteProjectCommand, RemoteProjectCommandResult,
+    RemoteProjectConnection, RemoteProjectDirectoriesRequest, RemoteProjectDirectoryListing,
+    TerminalConnectionService,
+};
 
 use super::terminal_assets::TerminalAssetInput;
 use serde::{Deserialize, Serialize};

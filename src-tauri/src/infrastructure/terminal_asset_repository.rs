@@ -55,6 +55,10 @@ impl TerminalAssetRepository {
         repository
     }
 
+    pub(crate) fn remote_project_runtime_directory(&self) -> PathBuf {
+        self.directory.join("remote-project-runtime")
+    }
+
     pub fn list(&self) -> AppResult<TerminalAssetLibrary> {
         let _guard = self.lock.lock();
         Ok(self.load()?.library)
