@@ -95,3 +95,25 @@ describe("UI performance diagnostics", () => {
     client.clear();
   });
 });
+
+it("waits for the overview query before reporting the new home page", async () => {
+  const m = await import("./ui-performance");
+  const client = new QueryClient();
+  cleanup = m.installUiPerformance(client, async () => undefined, "/overview");
+  let finish!: () => void;
+  const observer = new QueryObserver(client, {
+    queryKey: ["ai-usage-analytics"],
+    queryFn: () => new Promise<string>(resolve => { finish = () => resolve("loaded"); }),
+  });
+  const unsubscribe = observer.subscribe(() => undefined);
+  m.commitUiRoute("/overview");
+  await paint();
+  expect(m.uiPerformanceSamples().some(s => s.phase === "startupPresented")).toBe(false);
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
+  await paint();
+  expect(m.uiPerformanceSamples().find(s => s.phase === "startupPresented"))
+    .toMatchObject({ route: "/overview", succeeded: true });
+  unsubscribe();
+  client.clear();
+});

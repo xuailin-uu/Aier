@@ -6,6 +6,7 @@ import { workspaceEmptyPath } from "../lib/workspace-navigation";
 import { workspaceFeatureLoaders } from "../lib/workspace-preload";
 import { WorkspaceEmptyPage } from "../routes/WorkspaceEmptyPage";
 
+const OverviewPage = lazyThemedFeature(workspaceFeatureLoaders["/overview"], module => module.OverviewPage);
 const ApiCapturePage = lazyThemedFeature(workspaceFeatureLoaders["/api"], module => module.ApiCapturePage);
 const DatabasePage = lazyThemedFeature(workspaceFeatureLoaders["/database"], module => module.DatabasePage);
 const SchedulePage = lazyThemedFeature(workspaceFeatureLoaders["/schedule"], module => module.SchedulePage);
@@ -29,6 +30,8 @@ type WorkspaceRouteViewProps = {
 
 export const WorkspaceRouteView = memo(function WorkspaceRouteView({ path }: WorkspaceRouteViewProps) {
   switch (path) {
+    case "/overview":
+      return featureContent(path, <OverviewPage />, "正在加载概览…");
     case "/api":
       return featureContent(path, <ApiCapturePage />, "正在加载接口…");
     case "/database":

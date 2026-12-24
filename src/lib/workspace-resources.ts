@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { workspaceNavigationItem, workspaceEmptyPath } from "./workspace-navigation";
+import { defaultHomePath, workspaceNavigationItem } from "./workspace-navigation";
 import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
 
 const listeners = new Set<() => void>();
@@ -56,18 +56,18 @@ export function resumeWorkspace() {
   try {
     const raw = localStorage.getItem(resumeKey);
     localStorage.removeItem(resumeKey);
-    if (!raw || raw.length > 2048) return workspaceEmptyPath;
+    if (!raw || raw.length > 2048) return defaultHomePath;
     const { path, tabPaths, split } = JSON.parse(raw);
     const valid = (x: unknown): x is string => typeof x === "string" && Boolean(workspaceNavigationItem(x));
-    if (!Array.isArray(tabPaths) || tabPaths.length > 12 || !tabPaths.every(valid)) return workspaceEmptyPath;
+    if (!Array.isArray(tabPaths) || tabPaths.length > 12 || !tabPaths.every(valid)) return defaultHomePath;
     const store = useWorkspaceTabsStore.getState();
     for (const tab of tabPaths) store.openTab(tab);
     if (split && tabPaths.includes(split.path) && (split.direction === "right" || split.direction === "down")) {
       store.splitTab(split.path, split.direction);
       if (Number.isFinite(split.ratio)) store.setSplitRatio(split.ratio);
     }
-    return valid(path) || path === "/system/network" || path === "/system/environment" ? path : workspaceEmptyPath;
-  } catch { return workspaceEmptyPath; }
+    return valid(path) || path === "/system/network" || path === "/system/environment" ? path : defaultHomePath;
+  } catch { return defaultHomePath; }
 }
 
 export function useWindowVisibility() {

@@ -69,6 +69,8 @@ fn valid_route(route: &str) -> bool {
     matches!(
         route,
         "/workspace/empty"
+            | "/overview"
+            | "/settings/ai/usage"
             | "/api"
             | "/database"
             | "/ai/chat"

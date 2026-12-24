@@ -21,14 +21,13 @@ let sending = false;
 let navigation: Navigation | undefined;
 let activeRoute = "/workspace/empty";
 let frame: number | undefined;
-let startupFrame: number | undefined;
-let startupReported = false;
+let startupPath: string | undefined;
 let queryClient: QueryClient | undefined;
 
 export function performanceRoute(path: string): string | null {
   const route = path.split(/[?#]/, 1)[0] ?? "";
   if (route === "/settings") return "/settings/appearance";
-  return /^\/(?:workspace\/empty|api|database|schedule|ai\/(?:chat|knowledge|prompt)|files\/(?:explorer|drafts)|terminal\/local|system\/(?:ports|network|environment)|settings(?:\/(?:appearance|sync|developer|ai\/(?:general|agent|providers|models|mcp-market|plugins|web-search|translation|vector-databases|parser-engines)))?)$/.test(route) ? route : null;
+  return /^\/(?:overview|workspace\/empty|api|database|schedule|ai\/(?:chat|knowledge|prompt)|files\/(?:explorer|drafts)|terminal\/local|system\/(?:ports|network|environment)|settings(?:\/(?:appearance|sync|developer|ai\/(?:general|agent|usage|providers|models|mcp-market|plugins|web-search|translation|vector-databases|parser-engines)))?)$/.test(route) ? route : null;
 }
 
 async function flush() {
@@ -80,7 +79,10 @@ export function beginUiNavigation(path: string) {
   const route = performanceRoute(path);
   if (!route || route === activeRoute && !navigation) return;
   if (navigation?.route === route) return;
-  if (navigation) clearTimeout(navigation.timeout);
+  if (navigation) {
+    if (navigation.route === startupPath) startupPath = undefined;
+    clearTimeout(navigation.timeout);
+  }
   if (frame !== undefined) { cancelAnimationFrame(frame); frame = undefined; }
   activeRoute = route;
   const started = performance.now();
@@ -98,7 +100,12 @@ function scheduleReady() {
     frame = requestAnimationFrame(() => {
       frame = undefined;
       if (navigation !== current || current.queries.size || current.overflow) return;
-      record("routeReady", current.route, performance.now() - current.started, !current.failed);
+      if (current.route === startupPath) {
+        startupPath = undefined;
+        record("startupPresented", current.route, performance.now(), !current.failed);
+      } else {
+        record("routeReady", current.route, performance.now() - current.started, !current.failed);
+      }
       clearTimeout(current.timeout);
       navigation = undefined;
     });
@@ -106,16 +113,9 @@ function scheduleReady() {
 }
 
 export function commitUiRoute(path: string) {
-  if (path === "/workspace/empty" && !startupReported) {
-    startupReported = true;
-    startupFrame = requestAnimationFrame(() => {
-      startupFrame = requestAnimationFrame(() => { startupFrame = undefined; record("startupPresented", path, performance.now()); });
-    });
-    return;
-  }
   if (!navigation || navigation.route !== path || navigation.committed) return;
   navigation.committed = true;
-  record("routeCommit", path, performance.now() - navigation.started);
+  if (path !== startupPath) record("routeCommit", path, performance.now() - navigation.started);
   for (const query of queryClient?.getQueryCache().getAll() ?? []) {
     if (query.state.fetchStatus === "fetching" && query.getObserversCount() > 0) {
       if (navigation.queries.size < MAX_QUERIES) navigation.queries.add(query.queryHash);
@@ -125,10 +125,13 @@ export function commitUiRoute(path: string) {
   scheduleReady();
 }
 
-export function installUiPerformance(client: QueryClient, send: Sink): () => void {
+export function installUiPerformance(client: QueryClient, send: Sink, initialPath = "/workspace/empty"): () => void {
   queryClient = client; sink = send;
   window.__toolboxUiPerformanceSamples = uiPerformanceSamples;
-  record("startupEntry", "/workspace/empty", performance.now());
+  startupPath = performanceRoute(initialPath) ?? "/workspace/empty";
+  record("startupEntry", startupPath, performance.now());
+  activeRoute = "";
+  beginUiNavigation(startupPath);
   const unsubscribe = client.getQueryCache().subscribe(event => {
     const current = navigation;
     if (!current) return;
@@ -157,8 +160,7 @@ export function installUiPerformance(client: QueryClient, send: Sink): () => voi
     delete window.__toolboxUiPerformanceSamples;
     if (navigation) clearTimeout(navigation.timeout);
     if (frame !== undefined) cancelAnimationFrame(frame);
-    if (startupFrame !== undefined) cancelAnimationFrame(startupFrame);
-    frame = undefined; startupFrame = undefined; navigation = undefined; queryClient = undefined; sink = undefined; queue.length = 0;
+    frame = undefined; startupPath = undefined; navigation = undefined; queryClient = undefined; sink = undefined; queue.length = 0;
   };
   window.addEventListener("pagehide", dispose, { once: true });
   return dispose;

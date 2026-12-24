@@ -25,6 +25,8 @@ describe("设置页全文搜索", () => {
     ["/settings/ai/agent", "根因分析"],
     ["/settings/ai/agent", "agent.md"],
     ["/settings/ai/agent", "按模型类型筛选"],
+    ["/settings/ai/usage", "调用记录"],
+    ["/settings/ai/usage", "首字延迟"],
     ["/settings/ai/providers", "anthropic messages"],
     ["/settings/ai/models", "extra_body"],
     ["/settings/ai/models", "支持的维度列表"],

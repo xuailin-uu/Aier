@@ -8,6 +8,7 @@ import {
   FileText,
   FolderSearch2,
   BookOpen,
+  LayoutDashboard,
   MessageSquare,
   Network,
   Sparkles,
@@ -24,12 +25,15 @@ export type NavigationItem = {
 export type NavigationGroup = {
   children: readonly NavigationItem[];
   icon: LucideIcon;
-  id: "ai" | "files" | "schedule" | "terminal" | "system" | "database" | "api";
+  id: "overview" | "ai" | "files" | "schedule" | "terminal" | "system" | "database" | "api";
   label: string;
   path?: string;
 };
 
+export const defaultHomePath = "/overview";
+
 export const navigationGroups: readonly NavigationGroup[] = [
+  { id: "overview", label: "概览", icon: LayoutDashboard, path: "/overview", children: [] },
   { id: "api", label: "接口", icon: RadioTower, path: "/api", children: [] },
   { id: "database", label: "数据库", icon: Database, path: "/database", children: [] },
   {
@@ -97,6 +101,7 @@ export const routeLabels = new Map<string, string>([
   ["/settings/sync", "同步设置"],
   ["/settings/developer", "开发者模式"],
   ["/settings/ai/agent", "智能体配置"],
+  ["/settings/ai/usage", "使用分析"],
   ["/settings/ai/providers", "模型供应商"],
   ["/settings/ai/models", "模型池"],
   ["/settings/ai/web-search", "联网搜索"],

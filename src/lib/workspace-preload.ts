@@ -19,6 +19,7 @@ export function loadPromptFeature(): Promise<PromptFeatureModule> {
 // Shared by navigation intent and React.lazy. This finite registry loads code
 // only; hovering a route must not mount it or start terminals/network tasks.
 export const workspaceFeatureLoaders = {
+  "/overview": () => traceModuleLoad("/overview", () => import("../features/overview")),
   "/api": () => traceModuleLoad("/api", () => import("../features/api-capture")),
   "/database": () => traceModuleLoad("/database", () => import("../features/database")),
   "/schedule": () => traceModuleLoad("/schedule", () => import("../features/schedule")),

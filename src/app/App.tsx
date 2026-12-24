@@ -7,12 +7,13 @@ import { listen } from "@tauri-apps/api/event";
 import { AppShell } from "../components/shell";
 import { Toaster } from "../components/ui/Sonner";
 import {
+  defaultHomePath,
   systemSections,
   workspaceEmptyPath,
   workspaceNavigationItems,
 } from "../lib/workspace-navigation";
 import {
-  AiProvidersPage, AiGeneralSettingsPage, AiAgentSettingsPage, McpMarketPage, McpPluginsPage,
+  AiProvidersPage, AiGeneralSettingsPage, AiAgentSettingsPage, AiUsageAnalyticsPage, McpMarketPage, McpPluginsPage,
   AiModelsPage, WebSearchSettingsPage, TranslationSettingsPage,
   VectorDatabaseSettingsPage, ParserEngineSettingsPage,
 } from "../features/ai-settings/pages";
@@ -106,6 +107,14 @@ export function App() {
               }
             />
             <Route
+              path="ai/usage"
+              element={
+                <Suspense fallback={<SettingsRouteFallback />}>
+                  <RoutePerformance path="/settings/ai/usage"><AiUsageAnalyticsPage /></RoutePerformance>
+                </Suspense>
+              }
+            />
+            <Route
               path="ai/providers"
               element={
                 <Suspense fallback={<SettingsRouteFallback />}>
@@ -171,7 +180,8 @@ export function App() {
             />
           </Route>
         </Route>
-        <Route path="*" element={<Navigate to={workspaceEmptyPath} replace />} />
+        <Route path="/" element={<Navigate to={defaultHomePath} replace />} />
+        <Route path="*" element={<Navigate to={defaultHomePath} replace />} />
       </Routes>
       <Toaster />
     </>

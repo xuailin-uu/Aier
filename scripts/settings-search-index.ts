@@ -9,6 +9,7 @@ const sources: Record<string, string[]> = {
   "/settings/developer": ["../../routes/DeveloperSettingsPage.tsx"],
   "/settings/ai/general": ["AiGeneralSettingsPage.tsx", "MemorySettings.tsx", "project-terminal-preference.ts"],
   "/settings/ai/agent": ["AiAgentSettingsPage.tsx", "AgentParameterEditor.tsx", "AgentModelSelector.tsx", "ModelFilters.tsx"],
+  "/settings/ai/usage": ["../ai-usage/AiUsageAnalyticsPage.tsx", "../ai-usage/UsageLogTable.tsx", "../ai-usage/UsageLogDetailModal.tsx"],
   "/settings/ai/providers": ["AiProvidersPage.tsx", "RemoteModelDialog.tsx", "provider-form.ts"],
   "/settings/ai/models": ["AiModelsPage.tsx", "RemoteModelDialog.tsx", "ModelFilters.tsx", "model-config.ts", "provider-form.ts"],
   "/settings/ai/plugins": ["McpPluginsPage.tsx", "McpInstallDialog.tsx", "McpConfigFields.tsx", "mcp-manual-install.ts"],
