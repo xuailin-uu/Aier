@@ -643,6 +643,8 @@ a {
 .tab-strip:not(.tab-strip--intrinsic) > :is([role=tablist], .terminal-tabs__list) { column-gap: var(--tab-strip-gap); }
 
 .tab-strip--intrinsic {
+  /* Measure the available row independently of which triggers are currently hidden. */
+  inline-size: 100%;
   position: relative;
   flex: 0 1 auto;
   align-items: stretch;

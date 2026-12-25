@@ -45,24 +45,24 @@ export function List({ children, ...props }: ComponentProps<typeof Tabs.List>) {
     if (!parent || !element) return;
     const triggers = Array.from(element.querySelectorAll<HTMLElement>("[data-tab-value]"));
     const measure = () => {
-      if (!parent.clientWidth) return;
+      // Keep fractional CSS pixels on both sides of the fit comparison.
+      const stripWidth = parent.getBoundingClientRect().width;
+      if (!stripWidth) return;
       const css = getComputedStyle(element);
       const gap = parseFloat(css.columnGap) || 0;
-      const available = parent.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
+      const available = stripWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
         - parseFloat(css.borderLeftWidth) - parseFloat(css.borderRightWidth);
       const entries = triggers.map(button => ({ value: button.dataset.tabValue!, width: button.getBoundingClientRect().width + gap }));
       const width = entries.reduce((sum, entry) => sum + entry.width, -gap);
-      const overflow = width > available || entries.length > 8;
+      const overflow = width > available;
       const stripStyle = getComputedStyle(parent);
       const moreWidth = parseFloat(stripStyle.getPropertyValue("--tab-strip-more-width")) + parseFloat(stripStyle.columnGap);
       const activeEntry = entries.find(entry => entry.value === active) ?? entries[0];
       let remaining = available - moreWidth - (activeEntry?.width ?? 0) + gap;
-      let count = 1;
       const next = overflow ? entries.filter(entry => {
         if (entry === activeEntry) return false;
-        if (count < 8 && entry.width <= remaining) {
+        if (entry.width <= remaining) {
           remaining -= entry.width;
-          count += 1;
           return false;
         }
         return true;

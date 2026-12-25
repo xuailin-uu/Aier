@@ -30,6 +30,7 @@ import {
 import { AlertDialog, Dialog } from "radix-ui";
 import { toast } from "sonner";
 
+import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { SearchField } from "../../components/ui/SearchField";
 import { commands } from "../../lib/ipc/bindings";
 import type {
@@ -131,27 +132,14 @@ export function NetworkPage() {
   };
 
   return (
-    <div className="network-page" ref={pageRef}>
+    <Tabs.Root className="network-page" ref={pageRef} value={section} onValueChange={value => {
+      if (value === "monitor" || value === "proxy") setSection(value);
+    }}>
       <header className="network-header">
-        <nav className="network-tabs" aria-label="网络功能">
-          {(
-            [
-              ["monitor", Activity, "流量与配置"],
-              ["proxy", ShieldCheck, "代理检测"],
-            ] as const
-          ).map(([id, Icon, label]) => (
-            <button
-              className={section === id ? "is-active" : undefined}
-              type="button"
-              aria-current={section === id ? "page" : undefined}
-              key={id}
-              onClick={() => setSection(id)}
-            >
-              <Icon size={14} aria-hidden="true" />
-              {label}
-            </button>
-          ))}
-        </nav>
+        <Tabs.List aria-label="网络功能">
+          <Tabs.Trigger value="monitor"><Activity size={14} aria-hidden="true" />流量与配置</Tabs.Trigger>
+          <Tabs.Trigger value="proxy"><ShieldCheck size={14} aria-hidden="true" />代理检测</Tabs.Trigger>
+        </Tabs.List>
         <div className="network-header-actions">
           <button className="icon-button" type="button" aria-label="刷新网络信息" title="刷新网络信息" aria-busy={manualRefreshing} disabled={manualRefreshing} onClick={() => void refresh()}>
             <RefreshCw size={16} aria-hidden="true" />
@@ -176,7 +164,7 @@ export function NetworkPage() {
       </header>
 
       <main className="network-content">
-        {section === "monitor" && (
+        <Tabs.Content value="monitor">
           <MonitorPanel
             active={visible}
             snapshot={snapshot.data}
@@ -185,8 +173,8 @@ export function NetworkPage() {
             error={snapshot.isError && !snapshot.data ? networkErrorMessage(snapshot.error) : null}
             onRetry={() => void snapshot.refetch()}
           />
-        )}
-        {section === "proxy" && (
+        </Tabs.Content>
+        <Tabs.Content value="proxy">
           <ProxyPanel
             active={visible}
             source={egressSource}
@@ -197,9 +185,9 @@ export function NetworkPage() {
             refreshing={manualRefreshing}
             onRefresh={() => void refresh()}
           />
-        )}
+        </Tabs.Content>
       </main>
-    </div>
+    </Tabs.Root>
   );
 }
 

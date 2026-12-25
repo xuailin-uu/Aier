@@ -33,6 +33,14 @@
 
 ## 前端规范
 
+### 固定水平页签检查
+
+| 规则 | 执行位置与失败条件 |
+| --- | --- |
+| 固定面板复用 `ResponsiveTabs`，默认带背景水平排列。系统 → 网络的「流量与配置」「代理检测」在可用宽度足够时必须并排完整显示。固定页签仅在真实溢出时收起，扩宽后自动展开。禁止依据已折叠内容反推可用宽度、混用整数与小数测量、按数量强制折叠或用 CSS 隐藏更多按钮。 | `src/components/ui/ResponsiveTabs.tsx` 与 `src/styles/app.css` 统一测量和布局。`pnpm check:tabs` 在 `pnpm check` 和 GitHub Actions 的推送、PR 检查中执行。网络页误折叠、缺少分段背景、分屏恢复失败、小数边界误判、宽栏只显示前八项或真实溢出后丢失当前项和菜单均须报错。 |
+
+### 通用前端要求
+
 - pnpm 是唯一包管理器；仅允许根目录 `pnpm-lock.yaml`，禁止 npm/npx/Yarn/Bun、其他锁文件及混合来源的 `node_modules`。
 - `node_modules/` 仅由锁定版本 pnpm 生成，禁止提交、复制或手改；依赖变更必须有任务理由并提交匹配锁文件。
 - 同一工作区的依赖安装、检查与构建必须全程使用同一操作系统环境、同一 Node/pnpm 可执行文件和同一 pnpm store；禁止在 Windows CMD 与 WSL 之间复用或交替修改 `node_modules/`。WSL 环境只可生成该环境下的前端验证产物；Windows 桌面发行产物必须将仓库置于 Windows 文件系统，并在 Windows CMD 中从锁文件安装后全程使用同一套 Windows Node/pnpm 构建。
