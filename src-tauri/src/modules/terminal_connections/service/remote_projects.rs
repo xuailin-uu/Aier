@@ -1,19 +1,22 @@
 use super::TerminalConnectionService;
 use crate::{
     error::{AppErrorDto, AppResult},
+    infrastructure::ssh::{self, SharedSshSession, SshTransport},
     modules::terminal_assets::TerminalAssetTarget,
     tasks::TaskState,
 };
 use parking_lot::Mutex;
-use russh::keys::{HashAlg, PublicKey};
+use russh::{
+    ChannelMsg,
+    keys::{HashAlg, PublicKey},
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::{collections::VecDeque, path::PathBuf, process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
-    sync::watch,
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
 };
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -21,7 +24,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DIRECTORY_OUTPUT_BYTES: usize = 1024 * 1024;
 const COMMAND_PREVIEW_BYTES: usize = 32 * 1024;
 const RECEIPT_CAPACITY: usize = 64;
-const HOST_KEY_ALIAS: &str = "aier-remote-project";
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -152,73 +154,104 @@ fn invalid_directory() -> AppErrorDto {
 }
 
 impl TerminalConnectionService {
-    pub fn remote_project_connections(&self) -> Vec<RemoteProjectConnection> {
-        let mut connections: Vec<_> = self
-            .0
-            .sessions
-            .lock()
-            .values()
-            .filter(|session| {
-                !session.cancellation.is_cancelled() && session.verified_host_key.is_some()
-            })
-            .map(|session| RemoteProjectConnection {
-                asset_id: session.asset_id.clone(),
-                label: format!("{}@{}", session.username, session.host),
-                host: session.host.clone(),
-                port: session.port,
-                username: session.username.clone(),
-                current_directory: session.cwd.read().clone(),
-            })
-            .collect();
-        connections.sort_by(|left, right| {
-            (
-                &left.label,
-                left.port,
-                &left.asset_id,
-                &left.current_directory,
-            )
-                .cmp(&(
-                    &right.label,
-                    right.port,
-                    &right.asset_id,
-                    &right.current_directory,
-                ))
-        });
-        connections.dedup_by(|left, right| left.asset_id == right.asset_id);
-        connections
+    pub async fn remote_project_connections(&self) -> AppResult<Vec<RemoteProjectConnection>> {
+        let repository = self.0.repository.clone();
+        self.blocking(move || {
+            let mut connections = Vec::new();
+            for asset in repository.list()?.assets {
+                if let TerminalAssetTarget::Ssh {
+                    host,
+                    port,
+                    username,
+                    ..
+                } = asset.input.target
+                {
+                    connections.push(RemoteProjectConnection {
+                        asset_id: asset.id,
+                        label: asset.input.name,
+                        host,
+                        port,
+                        username,
+                        current_directory: None,
+                    });
+                }
+            }
+            connections.sort_by(|a, b| (&a.label, &a.asset_id).cmp(&(&b.label, &b.asset_id)));
+            Ok(connections)
+        })
+        .await
     }
 
-    fn remote_project_source(
+    // Test and bind with the asset's own authentication, without opening a PTY.
+    // For an existing project, recheck the exact prepared snapshot before dialing.
+    async fn asset_channel(
         &self,
         asset_id: &str,
-    ) -> AppResult<(RemoteProjectBinding, Option<String>)> {
-        let sessions = self.0.sessions.lock();
-        let session = sessions
-            .values()
-            .filter(|session| session.asset_id == asset_id && !session.cancellation.is_cancelled())
-            .min_by(|left, right| left.id.cmp(&right.id))
-            .ok_or_else(|| {
-                remote_error(
-                    "remote_source_missing",
-                    "该终端 SSH 连接已关闭，请重新连接后选择",
-                )
+        expected: Option<&RemoteProjectBinding>,
+        cancel: &CancellationToken,
+        caller: &CancellationToken,
+    ) -> AppResult<(RemoteProjectBinding, ProjectChannel)> {
+        let repository = self.0.repository.clone();
+        let id = asset_id.to_owned();
+        let prepared = self
+            .blocking(move || repository.prepare_ssh_asset(&id))
+            .await?;
+        if let Some(previous) = expected
+            && (previous.host != prepared.host
+                || previous.port != prepared.port
+                || previous.username != prepared.username
+                || previous.host_key_fingerprint != prepared.host_key_fingerprint)
+        {
+            return Err(remote_error(
+                "remote_source_changed",
+                "SSH 主机、用户或指纹已改变，请重新绑定项目",
+            ));
+        }
+        let mut source = RemoteProjectBinding {
+            asset_id: asset_id.to_owned(),
+            host: prepared.host.clone(),
+            port: prepared.port,
+            username: prepared.username.clone(),
+            directory: String::new(),
+            host_key_fingerprint: prepared.host_key_fingerprint.clone(),
+            host_public_key: String::new(),
+        };
+        let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+        let token = cancel.child_token();
+        let connect = ssh::open_ssh_transport(prepared, deadline, &token);
+        tokio::pin!(connect);
+        let transport = tokio::select! {
+            biased;
+            _ = self.0.stopped.cancelled() => { token.cancel(); connect.await }
+            _ = caller.cancelled() => { token.cancel(); connect.await }
+            result = &mut connect => result,
+        }?;
+        let opened = async {
+            source.host_public_key = transport.verified_host_key.clone().ok_or_else(|| {
+                remote_error("host_key_untrusted", "SSH 未提供已核验的主机公钥")
             })?;
-        let host_public_key = session
-            .verified_host_key
-            .clone()
-            .ok_or_else(|| remote_error("host_key_untrusted", "SSH 终端未提供已核验的主机公钥"))?;
-        Ok((
-            RemoteProjectBinding {
-                asset_id: session.asset_id.clone(),
-                host: session.host.clone(),
-                port: session.port,
-                username: session.username.clone(),
-                directory: String::new(),
-                host_key_fingerprint: session.host_key_fingerprint.clone(),
-                host_public_key,
-            },
-            session.cwd.read().clone(),
-        ))
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(ssh::cancelled()),
+                _ = caller.cancelled() => Err(ssh::cancelled()),
+                _ = self.0.stopped.cancelled() => Err(ssh::cancelled()),
+                result = tokio::time::timeout_at(deadline, transport.session.channel_open_session()) =>
+                    result.map_err(|_| ssh::timed_out())?.map_err(|_| remote_error("session_rejected", "服务器拒绝创建 SSH 项目通道")),
+            }
+        }.await;
+        match opened {
+            Ok(channel) => Ok((
+                source,
+                ProjectChannel {
+                    channel,
+                    owned: Some(transport),
+                },
+            )),
+            Err(error) => {
+                transport.close().await?;
+                Err(error)
+            }
+        }
     }
 
     async fn verify_remote_asset(&self, binding: &RemoteProjectBinding) -> AppResult<()> {
@@ -294,21 +327,22 @@ impl TerminalConnectionService {
         &self,
         request: RemoteProjectDirectoriesRequest,
     ) -> AppResult<RemoteProjectDirectoryListing> {
-        let (source, current) = self.remote_project_source(&request.asset_id)?;
-        let directory = request.directory.or(current).unwrap_or_else(|| ".".into());
-        self.browse_remote_source(source, directory).await
+        let directory = request.directory.unwrap_or_else(|| ".".into());
+        self.browse_remote_source(request.asset_id, directory)
+            .await
+            .map(|(_, listing)| listing)
     }
 
     async fn browse_remote_source(
         &self,
-        source: RemoteProjectBinding,
+        asset_id: String,
         directory: String,
-    ) -> AppResult<RemoteProjectDirectoryListing> {
+    ) -> AppResult<(RemoteProjectBinding, RemoteProjectDirectoryListing)> {
+        if directory.is_empty() || directory.contains('\0') {
+            return Err(invalid_directory());
+        }
         let permit = self.remote_project_permit()?;
-        let task = self
-            .0
-            .tasks
-            .register(&source.asset_id, "ssh-project-browse");
+        let task = self.0.tasks.register(&asset_id, "ssh-project-browse");
         let cancel = task.cancellation.clone();
         self.0.tasks.set_state(&task.id, TaskState::Running);
         let service = self.clone();
@@ -317,7 +351,7 @@ impl TerminalConnectionService {
             .spawn(async move {
                 let _permit = permit;
                 let result = service
-                    .list_remote_directories(&source, &directory, &cancel)
+                    .list_remote_directories(&asset_id, &directory, &cancel)
                     .await;
                 service.finish_remote_project_task(&task.id, result.is_ok(), cancel.is_cancelled());
                 result
@@ -328,15 +362,11 @@ impl TerminalConnectionService {
 
     async fn list_remote_directories(
         &self,
-        source: &RemoteProjectBinding,
+        asset_id: &str,
         directory: &str,
         cancel: &CancellationToken,
-    ) -> AppResult<RemoteProjectDirectoryListing> {
-        if directory.is_empty() || directory.contains('\0') {
-            return Err(invalid_directory());
-        }
-        self.verify_remote_asset(source).await?;
-        let known_hosts = self.known_hosts(source).await?;
+    ) -> AppResult<(RemoteProjectBinding, RemoteProjectDirectoryListing)> {
+        let (mut source, channel) = self.asset_channel(asset_id, None, cancel, cancel).await?;
         let shell = shell_invocation(
             r#"CDPATH= cd -P -- "$1" || exit 71
 [ -r "$PWD" ] && [ -x "$PWD" ] || exit 71
@@ -348,23 +378,25 @@ for directory in "$PWD"/* "$PWD"/.[!.]* "$PWD"/..?*; do
 done"#,
             &[directory],
         );
-        let output = capture(
-            openssh(source, &known_hosts.path().join("hosts"))?.arg("sh -s"),
-            Some(&shell),
-            cancel,
-            &self.0.stopped,
-            None,
-            CONNECT_TIMEOUT,
-            DIRECTORY_OUTPUT_BYTES,
-        )
-        .await
-        .map_err(CaptureError::connection_error)?;
+        let output = channel
+            .capture(
+                shell,
+                cancel,
+                &self.0.stopped,
+                cancel,
+                CONNECT_TIMEOUT,
+                DIRECTORY_OUTPUT_BYTES,
+            )
+            .await
+            .map_err(CaptureError::connection_error)?;
         match output.code {
             Some(71) => return Err(invalid_directory()),
             Some(0) => {}
-            _ => return Err(connection_failure(&output.stderr.head)),
+            _ => return Err(connection_failure()),
         }
-        parse_directory_listing(output.stdout)
+        let listing = parse_directory_listing(output.stdout)?;
+        source.directory = listing.directory.clone();
+        Ok((source, listing))
     }
 
     pub async fn bind_remote_project(
@@ -372,14 +404,18 @@ done"#,
         asset_id: &str,
         directory: &str,
     ) -> AppResult<RemoteProjectBinding> {
-        let (mut source, _) = self.remote_project_source(asset_id)?;
         if !directory.starts_with('/') {
             return Err(invalid_directory());
         }
-        let listing = self
-            .browse_remote_source(source.clone(), directory.into())
+        let (source, _) = self
+            .browse_remote_source(asset_id.to_owned(), directory.into())
             .await?;
-        source.directory = listing.directory;
+        if source.directory != directory {
+            return Err(remote_error(
+                "remote_directory_changed",
+                "远程目录已改变，请重新选择",
+            ));
+        }
         Ok(source)
     }
 
@@ -529,34 +565,6 @@ done"#,
         self.0.tasks.remove(id);
     }
 
-    async fn known_hosts(&self, binding: &RemoteProjectBinding) -> AppResult<tempfile::TempDir> {
-        let root = self.0.repository.remote_project_runtime_directory();
-        // Use the exact public key that the terminal verified. Strip any key comment.
-        let public = PublicKey::from_openssh(&binding.host_public_key)
-            .map_err(|_| remote_error("host_key_untrusted", "远程项目主机公钥无效"))?;
-        let encoded = public
-            .to_openssh()
-            .map_err(|_| remote_error("host_key_untrusted", "无法编码远程主机公钥"))?;
-        let key = encoded
-            .split_whitespace()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" ");
-        self.blocking(move || {
-            let storage_error =
-                |_| remote_error("known_hosts_failed", "无法写入远程项目的主机公钥文件");
-            std::fs::create_dir_all(&root).map_err(storage_error)?;
-            let known_hosts = tempfile::tempdir_in(root).map_err(storage_error)?;
-            std::fs::write(
-                known_hosts.path().join("hosts"),
-                format!("{HOST_KEY_ALIAS} {key}\n"),
-            )
-            .map_err(storage_error)?;
-            Ok(known_hosts)
-        })
-        .await
-    }
-
     pub async fn list_remote_reference(
         &self,
         binding: &RemoteProjectBinding,
@@ -665,20 +673,20 @@ dd if="./$3" iflag=nofollow,nonblock,skip_bytes,count_bytes skip="$4" count="$5"
     ) -> AppResult<Captured> {
         let _permit = self.remote_project_permit()?;
         self.verify_remote_asset(binding).await?;
-        let known_hosts = self.known_hosts(binding).await?;
+        let channel = self.bound_channel(binding, cancel, cancel).await?;
         let arguments = [&[binding.directory.as_str(), directory], extra].concat();
         let invocation = shell_invocation(&format!("{SCOPED_DIRECTORY}\n{script}"), &arguments);
-        let output = capture(
-            openssh(binding, &known_hosts.path().join("hosts"))?.arg("sh -s"),
-            Some(&invocation),
-            cancel,
-            &self.0.stopped,
-            None,
-            CONNECT_TIMEOUT,
-            capacity,
-        )
-        .await
-        .map_err(CaptureError::connection_error)?;
+        let output = channel
+            .capture(
+                invocation,
+                cancel,
+                &self.0.stopped,
+                cancel,
+                CONNECT_TIMEOUT,
+                capacity,
+            )
+            .await
+            .map_err(CaptureError::connection_error)?;
         match output.code {
             Some(0) => Ok(output.stdout),
             Some(1 | 71) => Err(remote_error(
@@ -690,8 +698,58 @@ dd if="./$3" iflag=nofollow,nonblock,skip_bytes,count_bytes skip="$4" count="$5"
                 "远程服务器缺少所需的 Bash/GNU 文件读取工具",
             )),
             Some(74) => Err(invalid_directory()),
-            _ => Err(connection_failure(&output.stderr.head)),
+            _ => Err(connection_failure()),
         }
+    }
+
+    // A new exec channel never shares the terminal's PTY, cwd or stdin.
+    fn project_session(&self, binding: &RemoteProjectBinding) -> Option<SharedSshSession> {
+        self.0
+            .sessions
+            .lock()
+            .values()
+            .find(|s| {
+                s.asset_id == binding.asset_id
+                    && s.host == binding.host
+                    && s.port == binding.port
+                    && s.username == binding.username
+                    && s.host_key_fingerprint == binding.host_key_fingerprint
+                    && s.verified_host_key.as_deref() == Some(&binding.host_public_key)
+                    && !s.cancellation.is_cancelled()
+                    && !s.ssh_session.is_closed()
+            })
+            .map(|s| s.ssh_session.clone())
+    }
+
+    async fn bound_channel(
+        &self,
+        binding: &RemoteProjectBinding,
+        cancel: &CancellationToken,
+        turn_cancel: &CancellationToken,
+    ) -> AppResult<ProjectChannel> {
+        // A stale handle may still look open. Only opening a channel can fall back:
+        // no exec request or command bytes have been sent at this point.
+        let channel = if let Some(session) = self.project_session(binding) {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(CaptureError::Cancelled.connection_error()),
+                _ = turn_cancel.cancelled() => return Err(CaptureError::Cancelled.connection_error()),
+                _ = self.0.stopped.cancelled() => return Err(CaptureError::Cancelled.connection_error()),
+                opened = tokio::time::timeout(CONNECT_TIMEOUT, session.channel_open_session()) =>
+                    opened.map_err(|_| CaptureError::TimedOut.connection_error())?.ok(),
+            }
+        } else {
+            None
+        };
+        if let Some(channel) = channel {
+            return Ok(ProjectChannel {
+                channel,
+                owned: None,
+            });
+        }
+        self.asset_channel(&binding.asset_id, Some(binding), cancel, turn_cancel)
+            .await
+            .map(|(_, channel)| channel)
     }
 
     async fn execute_remote_project(
@@ -702,26 +760,10 @@ dd if="./$3" iflag=nofollow,nonblock,skip_bytes,count_bytes skip="$4" count="$5"
         cancel: &CancellationToken,
         turn_cancel: &CancellationToken,
     ) -> AppResult<RemoteProjectCommandResult> {
+        let started = Instant::now();
         self.verify_remote_asset(binding).await?;
-        let known_hosts = self.known_hosts(binding).await?;
-        let host_file = known_hosts.path().join("hosts");
-        let connected = capture(
-            openssh(binding, &host_file)?.arg("true"),
-            None,
-            cancel,
-            &self.0.stopped,
-            Some(turn_cancel),
-            CONNECT_TIMEOUT,
-            COMMAND_PREVIEW_BYTES,
-        )
-        .await
-        .map_err(CaptureError::connection_error)?;
-        if connected.code != Some(0) {
-            return Err(connection_failure(&connected.stderr.head));
-        }
-        if cancel.is_cancelled() || turn_cancel.is_cancelled() || self.0.stopped.is_cancelled() {
-            return Err(CaptureError::Cancelled.connection_error());
-        }
+        let channel = self.bound_channel(binding, cancel, turn_cancel).await?;
+        let reused = channel.owned.is_none();
         let marker = loop {
             let marker = format!("__aier_{}_exit__", Uuid::new_v4().simple());
             if !invocation.command.contains(&marker) {
@@ -732,28 +774,35 @@ dd if="./$3" iflag=nofollow,nonblock,skip_bytes,count_bytes skip="$4" count="$5"
         let remote_deadline = CONNECT_TIMEOUT
             + Duration::from_millis(invocation.timeout_ms.into())
             + Duration::from_secs(2);
-        let mut command = openssh(binding, &known_hosts.path().join("hosts"))?;
-        let output = capture(
-            command.arg("sh -s"),
-            Some(&script),
-            cancel,
-            &self.0.stopped,
-            Some(turn_cancel),
-            remote_deadline,
-            COMMAND_PREVIEW_BYTES,
-        )
-        .await;
+        let output = channel
+            .capture(
+                script,
+                cancel,
+                &self.0.stopped,
+                turn_cancel,
+                remote_deadline,
+                COMMAND_PREVIEW_BYTES,
+            )
+            .await;
+        let first_output_ms = output
+            .as_ref()
+            .ok()
+            .and_then(|out| {
+                [out.stdout.first, out.stderr.first]
+                    .into_iter()
+                    .flatten()
+                    .min()
+            })
+            .map(|first| first.duration_since(started).as_millis() as u64);
+        tracing::info!(target: "ai_agent::diagnostics", %operation_id, reused, first_output_ms,
+            elapsed_ms = started.elapsed().as_millis() as u64, "SSH project command");
         match output {
             Ok(output) => interpret_receipt(output, operation_id, &marker),
-            Err(error) => match error {
-                CaptureError::Unavailable => Err(error.connection_error()),
-                CaptureError::TimedOut | CaptureError::Cancelled | CaptureError::Io => {
-                    Ok(RemoteProjectCommandResult::ExecutionUnknown {
-                        operation_id,
-                        reason: error.unknown_reason(),
-                    })
-                }
-            },
+            // Once an exec request may have been sent, transport errors never authorize replay.
+            Err(error) => Ok(RemoteProjectCommandResult::ExecutionUnknown {
+                operation_id,
+                reason: error.unknown_reason(),
+            }),
         }
     }
 }
@@ -951,119 +1000,16 @@ fn shell_invocation(script: &str, args: &[&str]) -> String {
     format!("sh -c {}", args.join(" "))
 }
 
-fn openssh(binding: &RemoteProjectBinding, known_hosts: &std::path::Path) -> AppResult<Command> {
-    let mut process = Command::new(openssh_executable()?);
-    let path = known_hosts
-        .to_string_lossy()
-        .replace('\\', "/")
-        .replace('%', "%%");
-    let known_hosts = format!("UserKnownHostsFile=\"{}\"", path.replace('"', "\\\""));
-    let key_type = binding
-        .host_public_key
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| remote_error("host_key_untrusted", "远程项目主机公钥无效"))?;
-    let algorithms = match key_type {
-        "ssh-rsa" => "rsa-sha2-512,rsa-sha2-256",
-        "ssh-ed25519" | "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521" => {
-            key_type
-        }
-        _ => {
-            return Err(remote_error(
-                "host_key_untrusted",
-                "远程项目主机公钥算法不受支持",
-            ));
-        }
-    };
-    process.args([
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "LogLevel=ERROR",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "GlobalKnownHostsFile=none",
-        "-o",
-        "UpdateHostKeys=no",
-        "-o",
-        "KnownHostsCommand=none",
-        "-o",
-        "ControlPath=none",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "ForwardAgent=no",
-        "-o",
-        "PermitLocalCommand=no",
-        "-o",
-        "RemoteCommand=none",
-        "-o",
-        "ProxyCommand=none",
-        "-o",
-        "CanonicalizeHostname=no",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=15",
-        "-o",
-        "ServerAliveCountMax=2",
-        "-o",
-        &format!("HostKeyAlias={HOST_KEY_ALIAS}"),
-        "-o",
-        &format!("HostKeyAlgorithms={algorithms}"),
-        "-o",
-        &known_hosts,
-        "-o",
-        &format!("HostName={}", binding.host.trim_matches(['[', ']'])),
-        "-p",
-        &binding.port.to_string(),
-        "-l",
-        &binding.username,
-        "--",
-        binding.host.trim_matches(['[', ']']),
-    ]);
-    #[cfg(windows)]
-    process.creation_flags(0x08000000);
-    Ok(process)
-}
-
-#[cfg(windows)]
-fn openssh_executable() -> AppResult<PathBuf> {
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .map(|root| root.join("System32").join("OpenSSH").join("ssh.exe"))
-        .ok_or_else(|| CaptureError::Unavailable.connection_error())
-}
-
-#[cfg(not(windows))]
-fn openssh_executable() -> AppResult<PathBuf> {
-    Ok(PathBuf::from("/usr/bin/ssh"))
-}
-
-fn connection_failure(stderr: &[u8]) -> AppErrorDto {
-    let stderr = String::from_utf8_lossy(stderr);
-    if stderr.contains("Permission denied") {
-        remote_error(
-            "authentication_rejected",
-            "OpenSSH 认证失败，请检查系统 OpenSSH 配置和 SSH agent",
-        )
-    } else if stderr.contains("Host key verification failed")
-        || stderr.contains("HOST IDENTIFICATION HAS CHANGED")
-    {
-        remote_error("host_key_changed", "OpenSSH 未能验证终端已确认的主机公钥")
-    } else {
-        remote_error(
-            "connect_failed",
-            "OpenSSH 无法连接所选服务器，请检查地址、端口和 OpenSSH 配置",
-        )
-    }
+fn connection_failure() -> AppErrorDto {
+    remote_error(
+        "remote_io_failed",
+        "SSH 远程目录读取失败，请检查目录权限和远端 Shell",
+    )
 }
 
 #[derive(Debug)]
 enum CaptureError {
-    Unavailable,
+    Cleanup,
     TimedOut,
     Cancelled,
     Io,
@@ -1072,10 +1018,10 @@ enum CaptureError {
 impl CaptureError {
     fn connection_error(self) -> AppErrorDto {
         match self {
-            Self::Unavailable => remote_error("openssh_unavailable", "未能启动系统 OpenSSH 客户端"),
+            Self::Cleanup => remote_error("cleanup_failed", "SSH 项目连接未能及时释放"),
             Self::TimedOut => remote_error("remote_timeout", "SSH 连接或目录读取超时"),
             Self::Cancelled => remote_error("cancelled", "SSH 操作已取消"),
-            Self::Io => remote_error("remote_io_failed", "无法读取 OpenSSH 连接结果"),
+            Self::Io => remote_error("remote_io_failed", "无法读取 SSH 连接结果"),
         }
     }
 
@@ -1083,130 +1029,128 @@ impl CaptureError {
         match self {
             Self::TimedOut => RemoteExecutionUnknownReason::TimedOut,
             Self::Cancelled => RemoteExecutionUnknownReason::Cancelled,
-            Self::Unavailable | Self::Io => RemoteExecutionUnknownReason::ConnectionLost,
+            Self::Cleanup | Self::Io => RemoteExecutionUnknownReason::ConnectionLost,
         }
     }
 }
 
+#[derive(Default)]
 struct Captured {
     head: Vec<u8>,
     tail: Vec<u8>,
     truncated: bool,
+    first: Option<Instant>,
 }
 
+impl Captured {
+    fn push(&mut self, bytes: &[u8], capacity: usize) {
+        const TAIL_BYTES: usize = 128;
+        if bytes.is_empty() {
+            return;
+        }
+        self.first.get_or_insert_with(Instant::now);
+        let room = capacity.saturating_sub(self.head.len()).min(bytes.len());
+        self.head.extend_from_slice(&bytes[..room]);
+        self.truncated |= room < bytes.len();
+        // Keep the exit marker even when the displayed stderr prefix is full.
+        let tail = &bytes[bytes.len().saturating_sub(TAIL_BYTES)..];
+        self.tail
+            .drain(..(self.tail.len() + tail.len()).saturating_sub(TAIL_BYTES));
+        self.tail.extend_from_slice(tail);
+    }
+}
+
+#[derive(Default)]
 struct SshOutput {
     code: Option<i32>,
     stdout: Captured,
     stderr: Captured,
 }
 
-async fn drain(mut stream: impl AsyncRead + Unpin, capacity: usize) -> std::io::Result<Captured> {
-    const TAIL_BYTES: usize = 128;
-    let mut captured = Captured {
-        head: Vec::new(),
-        tail: Vec::new(),
-        truncated: false,
-    };
-    let mut bytes = [0; 8192];
-    loop {
-        let size = stream.read(&mut bytes).await?;
-        if size == 0 {
-            break;
-        }
-        let room = capacity.saturating_sub(captured.head.len()).min(size);
-        captured.head.extend_from_slice(&bytes[..room]);
-        captured.truncated |= room < size;
-        if size >= TAIL_BYTES {
-            captured.tail.clear();
-            captured
-                .tail
-                .extend_from_slice(&bytes[size - TAIL_BYTES..size]);
-        } else {
-            let overflow = (captured.tail.len() + size).saturating_sub(TAIL_BYTES);
-            captured.tail.drain(..overflow);
-            captured.tail.extend_from_slice(&bytes[..size]);
-        }
-    }
-    Ok(captured)
+struct ProjectChannel {
+    channel: russh::Channel<russh::client::Msg>,
+    owned: Option<SshTransport>,
 }
 
-async fn capture(
-    command: &mut Command,
-    script: Option<&str>,
-    cancel: &CancellationToken,
-    stop: &CancellationToken,
-    caller: Option<&CancellationToken>,
-    timeout: Duration,
-    capacity: usize,
-) -> Result<SshOutput, CaptureError> {
-    if cancel.is_cancelled()
-        || stop.is_cancelled()
-        || caller.is_some_and(CancellationToken::is_cancelled)
-    {
-        return Err(CaptureError::Cancelled);
-    }
-    let mut child = command
-        .stdin(if script.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| CaptureError::Unavailable)?;
-    let pipe = child.stdin.take();
-    let stdout = child.stdout.take().ok_or(CaptureError::Io)?;
-    let stderr = child.stderr.take().ok_or(CaptureError::Io)?;
-    let collected = async {
-        let write_input = async {
-            if let (Some(mut pipe), Some(script)) = (pipe, script) {
-                let sent = async {
-                    pipe.write_all(script.as_bytes()).await?;
-                    pipe.write_all(b"\n").await?;
-                    pipe.shutdown().await
-                }
-                .await;
-                if let Err(error) = sent
-                    && error.kind() != std::io::ErrorKind::BrokenPipe
-                {
-                    return Err(error);
+impl ProjectChannel {
+    async fn capture(
+        self,
+        mut script: String,
+        cancel: &CancellationToken,
+        stop: &CancellationToken,
+        caller: &CancellationToken,
+        timeout: Duration,
+        capacity: usize,
+    ) -> Result<SshOutput, CaptureError> {
+        let (mut reader, writer) = self.channel.split();
+        let collect = async {
+            writer
+                .exec(true, "sh -s")
+                .await
+                .map_err(|_| CaptureError::Io)?;
+            loop {
+                match reader.wait().await {
+                    Some(ChannelMsg::Success) => break,
+                    Some(ChannelMsg::Failure | ChannelMsg::Close | ChannelMsg::Eof) | None => {
+                        return Err(CaptureError::Io);
+                    }
+                    _ => {}
                 }
             }
-            Ok(())
+            script.push('\n');
+            let send = async {
+                writer.data_bytes(script.into_bytes()).await?;
+                writer.eof().await
+            };
+            tokio::pin!(send);
+            let mut sent = false;
+            let mut output = SshOutput::default();
+            loop {
+                // Drain output while sending, including early exits that stop reading stdin.
+                let msg = tokio::select! {
+                    result = &mut send, if !sent => {
+                        result.map_err(|_| CaptureError::Io)?;
+                        sent = true;
+                        continue;
+                    }
+                    msg = reader.wait() => msg,
+                };
+                match msg {
+                    Some(ChannelMsg::Data { data }) => output.stdout.push(&data, capacity),
+                    Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        output.stderr.push(&data, capacity)
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        output.code = i32::try_from(exit_status).ok()
+                    }
+                    Some(ChannelMsg::Close) | None => return Ok(output),
+                    Some(ChannelMsg::Failure) => return Err(CaptureError::Io),
+                    _ => {}
+                }
+            }
         };
-        let (status, stdout, stderr, ()) = tokio::try_join!(
-            child.wait(),
-            drain(stdout, capacity),
-            drain(stderr, capacity),
-            write_input,
-        )
-        .map_err(|_| CaptureError::Io)?;
-        Ok(SshOutput {
-            code: status.code(),
-            stdout,
-            stderr,
-        })
-    };
-    let result = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Err(CaptureError::Cancelled),
-        _ = stop.cancelled() => Err(CaptureError::Cancelled),
-        _ = cancelled_if_present(caller) => Err(CaptureError::Cancelled),
-        result = tokio::time::timeout(timeout, collected) => result.unwrap_or(Err(CaptureError::TimedOut)),
-    };
-    if result.is_err() {
-        let _ = child.kill().await;
-    }
-    result
-}
-
-async fn cancelled_if_present(cancellation: Option<&CancellationToken>) {
-    if let Some(cancellation) = cancellation {
-        cancellation.cancelled().await;
-    } else {
-        std::future::pending::<()>().await;
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(CaptureError::Cancelled),
+            _ = stop.cancelled() => Err(CaptureError::Cancelled),
+            _ = caller.cancelled() => Err(CaptureError::Cancelled),
+            result = tokio::time::timeout(timeout, collect) => result.unwrap_or(Err(CaptureError::TimedOut)),
+        };
+        if result.is_err() {
+            drop(reader);
+            let _ = tokio::time::timeout(CONNECT_TIMEOUT, writer.close()).await;
+        }
+        if let Some(transport) = self.owned
+            && transport.close().await.is_err()
+        {
+            // A completed command must retain its receipt even on cleanup failure.
+            if result.as_ref().is_ok_and(|output| output.code.is_some()) {
+                tracing::warn!("SSH project connection cleanup timed out after command completion");
+            } else {
+                return Err(CaptureError::Cleanup);
+            }
+        }
+        result
     }
 }
 

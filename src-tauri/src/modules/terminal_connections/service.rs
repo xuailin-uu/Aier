@@ -103,7 +103,7 @@ struct SshTerminalSession {
     remote_files: tokio::sync::Mutex<Option<ssh::SharedSshRemoteFiles>>,
     transfer: Mutex<Option<CancellationToken>>,
     cwd: RwLock<Option<String>>,
-    cwd_synchronized: bool,
+    cwd_synchronized: AtomicBool,
     finished: AtomicBool,
     finished_notify: Notify,
     _session_slot: OwnedSemaphorePermit,
@@ -443,6 +443,7 @@ impl TerminalConnectionService {
         let started = Instant::now();
         let (session, remote_files, _permit) = self.remote_file_context(session_id).await?;
         let context_ms = elapsed_millis(started);
+        let synchronized = session.cwd_synchronized.load(Ordering::Acquire);
         let current = session.cwd.read().clone();
         let cancellation = session.cancellation.clone();
         let operation = async {
@@ -489,7 +490,7 @@ impl TerminalConnectionService {
             initial_ref: display_path.clone(),
             display_path,
             provider_kind: FileProviderKind::Ssh,
-            synchronized: session.cwd_synchronized,
+            synchronized,
         })
     }
 
@@ -1262,7 +1263,7 @@ impl TerminalConnectionService {
         let initial_cwd = shell.initial_cwd();
         let ssh_session = shell.session_handle();
         let remote_files = shell.remote_files();
-        let cwd_synchronized = shell.integration_nonce().is_some();
+        let cwd_tracking = shell.integration_nonce().is_some();
         let (sender, receiver) = mpsc::channel(64);
         let session = Arc::new(SshTerminalSession {
             id: session_id.clone(),
@@ -1284,7 +1285,7 @@ impl TerminalConnectionService {
             remote_files: tokio::sync::Mutex::new(remote_files),
             transfer: Mutex::new(None),
             cwd: RwLock::new(initial_cwd.clone()),
-            cwd_synchronized,
+            cwd_synchronized: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             finished_notify: Notify::new(),
             _session_slot: session_slot,
@@ -1304,7 +1305,7 @@ impl TerminalConnectionService {
             initial_cwd,
             capabilities: ShellCapabilities {
                 command_blocks: false,
-                cwd_tracking: cwd_synchronized,
+                cwd_tracking,
                 exit_code: false,
                 bracketed_paste: false,
             },
@@ -1804,6 +1805,7 @@ impl SshTerminalSession {
     fn send(self: &Arc<Self>, payload: TerminalStreamPayload) -> bool {
         if let TerminalStreamPayload::ShellState { cwd: Some(cwd), .. } = &payload {
             *self.cwd.write() = Some(cwd.clone());
+            self.cwd_synchronized.store(true, Ordering::Release);
         }
         if !self.channel_connected.load(Ordering::Acquire) {
             return false;
@@ -2467,9 +2469,51 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn remote_project_lists_saved_ssh_assets_without_sessions_and_checks_trust() {
+        let (_data, repository, service) = setup();
+        let library = repository
+            .mutate(MutateTerminalAssetRequest {
+                expected_revision: 0,
+                mutation: TerminalAssetMutation::Create {
+                    input: input(SshAuthentication::None),
+                },
+                password: None,
+            })
+            .unwrap();
+        let mut folder = input(SshAuthentication::None);
+        folder.name = "Group".into();
+        folder.target = TerminalAssetTarget::Directory;
+        repository
+            .mutate(MutateTerminalAssetRequest {
+                expected_revision: library.revision,
+                mutation: TerminalAssetMutation::Create { input: folder },
+                password: None,
+            })
+            .unwrap();
+        let choices = service.remote_project_connections().await.unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].asset_id, library.assets[0].id);
+        assert_eq!(choices[0].label, "test asset");
+        let id = &choices[0].asset_id;
+        assert_eq!(
+            service
+                .bind_remote_project(id, "relative")
+                .await
+                .unwrap_err()
+                .code,
+            "ssh.remote_directory_invalid"
+        );
+        assert_eq!(
+            service.bind_remote_project(id, "/").await.unwrap_err().code,
+            "ssh.host_key_untrusted"
+        );
+        assert!(service.0.sessions.lock().is_empty());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    #[ignore = "requires an isolated loopback OpenSSH fixture and SSH_AUTH_SOCK"]
+    #[ignore = "requires an isolated loopback OpenSSH fixture"]
     async fn remote_project_uses_pinned_openssh_and_never_replays_a_disconnected_command() {
         use crate::contracts::ShellKind;
         use std::os::unix::fs::symlink;
@@ -2497,6 +2541,8 @@ mod tests {
         let (generation, active_connections) = watch::channel(CancellationToken::new());
         let stop_relay = CancellationToken::new();
         let relay_stop = stop_relay.clone();
+        let handshakes = Arc::new(AtomicU32::new(0));
+        let accepted = handshakes.clone();
         let relay = tokio::spawn(async move {
             let mut forwarding = JoinSet::new();
             loop {
@@ -2507,6 +2553,7 @@ mod tests {
                     }
                     incoming = listener.accept() => {
                         let (mut incoming, _) = incoming.unwrap();
+                        accepted.fetch_add(1, Ordering::Relaxed);
                         let active = active_connections.borrow().clone();
                         forwarding.spawn(async move {
                             let Ok(mut outgoing) = TcpStream::connect(("127.0.0.1", server_port)).await else {
@@ -2560,26 +2607,20 @@ mod tests {
         symlink(remote.path(), root.join("outside")).unwrap();
         symlink(remote.path().join("private.txt"), root.join("linked.txt")).unwrap();
         let root = root.to_str().unwrap();
-        service
-            .start_terminal(
-                StartTerminalSessionRequest {
-                    database_connection_id: None,
-                    database_cli_database: None,
-                    pane_id: Uuid::new_v4().to_string(),
-                    shell_kind: ShellKind::Bash,
-                    starting_directory: Some(root.into()),
-                    separate_wsl_prompt: false,
-                    terminal_asset_id: Some(asset_id.clone()),
-                    columns: 80,
-                    rows: 24,
-                },
-                Channel::new(|_| Ok(())),
-            )
-            .await
-            .unwrap();
-        let choices = service.remote_project_connections();
+        // Discovery, browsing, binding and file reads must all work without a terminal.
+        assert!(service.0.sessions.lock().is_empty());
+        let choices = service.remote_project_connections().await.unwrap();
         assert_eq!(choices.len(), 1);
         assert_eq!(&choices[0].asset_id, asset_id);
+        assert_eq!(choices[0].label, "test asset");
+        let home = service
+            .remote_project_directories(RemoteProjectDirectoriesRequest {
+                asset_id: asset_id.clone(),
+                directory: None,
+            })
+            .await
+            .unwrap();
+        assert!(home.directory.starts_with('/'));
         let listing = service
             .remote_project_directories(RemoteProjectDirectoriesRequest {
                 asset_id: asset_id.clone(),
@@ -2666,6 +2707,24 @@ mod tests {
             "ssh.remote_reference_scope_denied"
         );
 
+        assert!(service.0.sessions.lock().is_empty());
+        service
+            .start_terminal(
+                StartTerminalSessionRequest {
+                    database_connection_id: None,
+                    database_cli_database: None,
+                    pane_id: Uuid::new_v4().to_string(),
+                    shell_kind: ShellKind::Bash,
+                    starting_directory: Some(root.into()),
+                    separate_wsl_prompt: false,
+                    terminal_asset_id: Some(asset_id.clone()),
+                    columns: 80,
+                    rows: 24,
+                },
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .unwrap();
         let run = |operation_id: String,
                    command: &str,
                    directory: &str,
@@ -2687,6 +2746,7 @@ mod tests {
         let execute =
             |command| service.run_remote_project(&owner, &binding, command, cancellation.clone());
         let new_id = || Uuid::new_v4().to_string();
+        let before = handshakes.load(Ordering::Relaxed);
         let foreground = execute(run(
             new_id(),
             "id -un; pwd; exit 255",
@@ -2728,6 +2788,59 @@ mod tests {
             timeout,
             RemoteProjectCommandResult::Completed { exit_code: 124, .. }
         ));
+
+        // Cancelling one channel must not tear down the shared terminal or other commands.
+        let turn_cancel = CancellationToken::new();
+        let running = service.run_remote_project(
+            &owner,
+            &binding,
+            run(
+                new_id(),
+                "touch cancel-started; sleep 2",
+                ".",
+                "root",
+                5000,
+                false,
+            ),
+            turn_cancel.clone(),
+        );
+        let cancel_when_started = async {
+            let marker = PathBuf::from(root).join("cancel-started");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+            turn_cancel.cancel();
+        };
+        let (cancelled, ()) = tokio::join!(running, cancel_when_started);
+        assert!(matches!(
+            cancelled.unwrap(),
+            RemoteProjectCommandResult::ExecutionUnknown {
+                reason: remote_projects::RemoteExecutionUnknownReason::Cancelled,
+                ..
+            }
+        ));
+        let streams = execute(run(
+            new_id(),
+            "printf 'out'; head -c 40000 /dev/zero >&2; exit 7",
+            ".",
+            "root",
+            1000,
+            false,
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(streams, RemoteProjectCommandResult::Completed {
+            exit_code: 7, stdout, stderr, output_truncated: true, ..
+        } if stdout == "out" && stderr.len() == 32 * 1024));
+        assert_eq!(
+            handshakes.load(Ordering::Relaxed),
+            before,
+            "use the open terminal"
+        );
 
         let operation_id = new_id();
         let started = execute(run(
@@ -2790,13 +2903,26 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(foreign.code, "ssh.remote_operation_unknown");
-        let recovered = execute(run(new_id(), "cat receipt", ".", "root", 1000, false))
-            .await
-            .unwrap();
+        let recovered = execute(run(
+            new_id(),
+            "cat receipt; printf 'Permission denied' >&2; exit 255",
+            ".",
+            "root",
+            1000,
+            false,
+        ))
+        .await
+        .unwrap();
         assert!(
-            matches!(recovered, RemoteProjectCommandResult::Completed { exit_code: 0, stdout, .. } if stdout == "ran\n")
+            matches!(recovered, RemoteProjectCommandResult::Completed { exit_code: 255, stdout, stderr, .. }
+                if stdout == "ran\n" && stderr == "Permission denied")
         );
 
+        assert_eq!(
+            handshakes.load(Ordering::Relaxed),
+            before + 1,
+            "one cold connection after disconnect"
+        );
         service.shutdown();
         service.wait_for_shutdown().await;
         stop_relay.cancel();

@@ -196,6 +196,58 @@ fn profile(kind: ShellKind, display_name: &str, available: bool) -> ShellProfile
 }
 
 #[cfg(windows)]
+fn installed_git_bash() -> Option<PathBuf> {
+    use winreg::RegKey;
+    use winreg::enums::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+    };
+
+    let registered = [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .flat_map(|hive| {
+            [KEY_WOW64_64KEY, KEY_WOW64_32KEY]
+                .into_iter()
+                .filter_map(move |view| {
+                    RegKey::predef(hive)
+                        .open_subkey_with_flags(r"SOFTWARE\GitForWindows", KEY_READ | view)
+                        .ok()?
+                        .get_value::<OsString, _>("InstallPath")
+                        .ok()
+                        .map(PathBuf::from)
+                })
+        });
+    let standard = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|path| PathBuf::from(path).join("Git"))
+        .chain(std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs/Git")));
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    find_git_bash(registered.chain(standard), std::env::split_paths(&paths))
+}
+
+// System32/bash.exe starts WSL. Require Bash and Git from the same installation,
+// even when PATH contains only Git/cmd or the portable distribution's usr/bin.
+#[cfg(any(windows, test))]
+fn find_git_bash(
+    roots: impl Iterator<Item = PathBuf>,
+    paths: impl Iterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    let candidates = paths.flat_map(|path| {
+        let parent = path.parent().map(Path::to_path_buf);
+        let grandparent = parent.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        [Some(path), parent, grandparent].into_iter().flatten()
+    });
+    let mut seen = std::collections::HashSet::new();
+    roots.chain(candidates).find_map(|root| {
+        if !root.is_absolute() || is_unc_path(&root) || !seen.insert(root.clone()) {
+            return None;
+        }
+        let bash = root.join("bin/bash.exe");
+        (bash.is_file() && root.join("cmd/git.exe").is_file()).then_some(bash)
+    })
+}
+
+#[cfg(windows)]
 pub(crate) fn executable_for(kind: ShellKind) -> Option<OsString> {
     let system_root =
         std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
@@ -208,17 +260,7 @@ pub(crate) fn executable_for(kind: ShellKind) -> Option<OsString> {
     };
     match kind {
         ShellKind::PowerShell7 => find_on_path("pwsh.exe"),
-        ShellKind::Bash => ["ProgramFiles", "ProgramFiles(x86)"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(PathBuf::from)
-            .map(|path| path.join("Git/bin/bash.exe"))
-            .find(|path| path.is_file())
-            .map(PathBuf::into_os_string)
-            .or_else(|| {
-                find_on_path("bash.exe")
-                    .filter(|path| !Path::new(path).starts_with(Path::new(&system_root)))
-            }),
+        ShellKind::Bash => installed_git_bash().map(PathBuf::into_os_string),
         ShellKind::WindowsPowerShell => {
             fixed(&["System32", "WindowsPowerShell", "v1.0", "powershell.exe"])
         }
@@ -412,6 +454,29 @@ mod tests {
         wsl_bash_integration_script, wsl_distribution_for_path,
     };
     use crate::contracts::ShellKind;
+
+    #[test]
+    fn git_bash_discovery_skips_wsl_and_resolves_custom_installations() {
+        use super::find_git_bash;
+        let fixture = tempfile::tempdir().unwrap();
+        let system = fixture.path().join("Windows/System32");
+        let git = fixture.path().join("Tools with spaces/Portable");
+        for directory in [&system, &git.join("bin"), &git.join("cmd")] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        std::fs::write(system.join("bash.exe"), []).unwrap();
+        std::fs::write(git.join("bin/bash.exe"), []).unwrap();
+        let lookup = |roots: Vec<std::path::PathBuf>, paths: Vec<std::path::PathBuf>| {
+            find_git_bash(roots.into_iter(), paths.into_iter())
+        };
+        assert_eq!(lookup(vec![], vec![system.clone(), git.join("bin")]), None);
+        std::fs::write(git.join("cmd/git.exe"), []).unwrap();
+        let expected = Some(git.join("bin/bash.exe"));
+        assert_eq!(lookup(vec![git.clone()], vec![]), expected);
+        for subdir in ["cmd", "bin", "usr/bin", "mingw64/bin"] {
+            assert_eq!(lookup(vec![], vec![system.clone(), git.join(subdir)]), expected);
+        }
+    }
 
     #[test]
     fn uses_the_distribution_from_the_project_unc_path() {

@@ -1111,40 +1111,6 @@ where
         expect_status(&response, id)
     }
 
-    async fn write_private_file(&mut self, path: &str, data: &[u8]) -> Result<(), SftpError> {
-        if data.len() > 16 * 1024 {
-            return Err(SftpError::Limit);
-        }
-        let (id, response) = self
-            .send_request(SFTP_OPEN, |payload| {
-                put_string(payload, path.as_bytes())?;
-                put_u32(
-                    payload,
-                    SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_TRUNCATE,
-                );
-                put_u32(payload, SFTP_ATTR_PERMISSIONS);
-                put_u32(payload, 0o600);
-                Ok(())
-            })
-            .await?;
-        let mut reader = response_reader(&response, id, SFTP_HANDLE)?;
-        let handle = reader.read_string_bytes()?.to_vec();
-        let write_result = async {
-            let (id, response) = self
-                .send_request(SFTP_WRITE, |payload| {
-                    put_string(payload, &handle)?;
-                    put_u64(payload, 0);
-                    put_string(payload, data)
-                })
-                .await?;
-            expect_status(&response, id)
-        }
-        .await;
-        let close_result = self.close_handle(&handle).await;
-        write_result?;
-        close_result
-    }
-
     async fn create_directory(&mut self, path: &str) -> Result<(), SftpError> {
         let (id, response) = self
             .send_request(SFTP_MKDIR, |payload| {
@@ -2348,18 +2314,6 @@ impl SshRemoteFiles {
             .map_err(|error| error.app_error("无法完成远程文件上传"))
     }
 
-    async fn write_private_file(&mut self, path: &str, data: &[u8]) -> AppResult<()> {
-        validate_remote_path(path, true)?;
-        self.client
-            .write_private_file(path, data)
-            .await
-            .map_err(|error| error.app_error("无法准备 SSH Shell 集成"))
-    }
-
-    async fn remove_file_best_effort(&mut self, path: &str) {
-        let _ = self.client.remove_file(path).await;
-    }
-
     async fn close(&mut self) {
         self.client.close().await;
     }
@@ -3516,10 +3470,14 @@ async fn read_scp_ack<S: AsyncRead + Unpin>(stream: &mut S) -> AppResult<()> {
     }
 }
 
-fn remote_bash_integration_script(nonce: &str, initial_cwd: &str) -> String {
-    let cwd = shell_single_quote(initial_cwd);
-    format!(
-        r#"rm -f -- "${{BASH_SOURCE[0]}}"
+fn remote_shell_command(nonce: &str, initial_cwd: Option<&str>) -> String {
+    // Leave stdin attached to the PTY. A quoted here-document on a separate fd
+    // keeps the bootstrap out of terminal history and needs no SFTP write.
+    let cwd = initial_cwd.map_or_else(|| "\"$HOME\"".to_string(), shell_single_quote);
+    let bootstrap = format!(
+        r#"if command -v bash >/dev/null 2>&1 && [ -d /dev/fd ]; then
+  exec bash --noprofile --rcfile /dev/fd/3 -i 3<<'TOOLS_DESKTOP_RC'
+exec 3<&-
 if [[ -r "$HOME/.bashrc" ]]; then
   source "$HOME/.bashrc"
 fi
@@ -3530,11 +3488,14 @@ __tools_desktop_emit_cwd() {{
 if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
   PROMPT_COMMAND+=(__tools_desktop_emit_cwd)
 else
-  PROMPT_COMMAND="${{PROMPT_COMMAND:+$PROMPT_COMMAND; }}__tools_desktop_emit_cwd"
+  PROMPT_COMMAND="${{PROMPT_COMMAND-}}"$'\n''__tools_desktop_emit_cwd'
 fi
 PS1="${{PS1-}}"'\[\033]633;B;{nonce}\007\]'
-"#,
-    )
+TOOLS_DESKTOP_RC
+fi
+exec "${{SHELL:-/bin/sh}}" -i"#,
+    );
+    format!("exec sh -c {}", shell_single_quote(&bootstrap))
 }
 
 pub mod modem;
@@ -3547,7 +3508,6 @@ pub struct SshShell {
     initial_cwd: Option<String>,
     verified_host_key: Option<String>,
     integration_nonce: Option<String>,
-    integration_file: Option<String>,
     socket_guard: Option<SocketGuard>,
     released: Arc<tokio::sync::Notify>,
 }
@@ -3667,12 +3627,8 @@ impl SshShell {
 
     pub async fn close(mut self) -> AppResult<()> {
         if let Some(remote_files) = self.remote_files.take() {
-            let integration_file = self.integration_file.take();
             let _ = tokio::time::timeout(CLEANUP_TIMEOUT, async {
                 let mut remote_files = remote_files.lock().await;
-                if let Some(path) = integration_file {
-                    remote_files.remove_file_best_effort(&path).await;
-                }
                 remote_files.close().await;
             })
             .await;
@@ -3698,13 +3654,43 @@ impl SshShell {
     }
 }
 
-pub async fn open_ssh_shell(
+// An authenticated connection owns its socket until a terminal takes it over
+// or a single non-interactive project operation finishes.
+pub(crate) struct SshTransport {
+    pub session: client::Handle<HostVerifier>,
+    pub verified_host_key: Option<String>,
+    guard: SocketGuard,
+    released: Arc<tokio::sync::Notify>,
+}
+
+impl SshTransport {
+    pub async fn close(self) -> AppResult<()> {
+        let _ = tokio::time::timeout(
+            CLEANUP_TIMEOUT,
+            self.session.disconnect(
+                russh::Disconnect::ByApplication,
+                "Project operation finished",
+                "en",
+            ),
+        )
+        .await;
+        drop(self.session);
+        drop(self.guard);
+        wait_for_ssh_release(self.released).await
+    }
+}
+
+async fn wait_for_ssh_release(released: Arc<tokio::sync::Notify>) -> AppResult<()> {
+    tokio::time::timeout(CLEANUP_TIMEOUT, released.notified())
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.cleanup_failed", "SSH 终端连接未能及时释放"))
+}
+
+pub(crate) async fn open_ssh_transport(
     connection: PreparedSshAsset,
-    starting_directory: Option<String>,
-    columns: u16,
-    rows: u16,
-    cancellation: CancellationToken,
-) -> AppResult<SshShell> {
+    deadline: tokio::time::Instant,
+    cancellation: &CancellationToken,
+) -> AppResult<SshTransport> {
     let PreparedSshAsset {
         host,
         port,
@@ -3712,7 +3698,6 @@ pub async fn open_ssh_shell(
         host_key_fingerprint: expected_fingerprint,
         authentication,
     } = connection;
-    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
     let stream = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Err(cancelled()),
@@ -3806,6 +3791,43 @@ pub async fn open_ssh_shell(
                 "服务器拒绝认证，请检查用户名、密码或私钥",
             ));
         }
+        Ok(session)
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(cancelled()),
+        value = tokio::time::timeout_at(deadline, exchange) => value.unwrap_or_else(|_| Err(timed_out())),
+    };
+    match result {
+        Ok(session) => Ok(SshTransport {
+            session,
+            verified_host_key: verified_key.lock().clone(),
+            guard,
+            released,
+        }),
+        Err(error) => {
+            drop(guard);
+            wait_for_ssh_release(released).await?;
+            Err(error)
+        }
+    }
+}
+
+pub async fn open_ssh_shell(
+    connection: PreparedSshAsset,
+    starting_directory: Option<String>,
+    columns: u16,
+    rows: u16,
+    cancellation: CancellationToken,
+) -> AppResult<SshShell> {
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    let SshTransport {
+        mut session,
+        verified_host_key,
+        guard,
+        released,
+    } = open_ssh_transport(connection, deadline, &cancellation).await?;
+    let exchange = async {
         let mut remote_files =
             match tokio::time::timeout(SFTP_START_TIMEOUT, SshRemoteFiles::connect(&session)).await
             {
@@ -3819,10 +3841,7 @@ pub async fn open_ssh_shell(
                     None
                 }
             };
-        let mut initial_cwd = None;
-        let mut integration_nonce = None;
-        let mut integration_file = None;
-        if let Some(files) = remote_files.as_mut()
+        let initial_cwd = if let Some(files) = remote_files.as_mut()
             && let Ok(home) = files.canonical_directory(".").await
         {
             let requested = starting_directory.as_deref().unwrap_or(&home);
@@ -3830,50 +3849,28 @@ pub async fn open_ssh_shell(
                 .resolve_directory(&home, requested)
                 .await
                 .unwrap_or_else(|_| home.clone());
-            initial_cwd = Some(directory.clone());
-            let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let bootstrap_path = join_remote_path(&home, &format!(".tools-desktop-{nonce}.bash"));
-            let bootstrap = remote_bash_integration_script(&nonce, &directory);
-            if files
-                .write_private_file(&bootstrap_path, bootstrap.as_bytes())
-                .await
-                .is_ok()
-            {
-                integration_nonce = Some(nonce);
-                integration_file = Some(bootstrap_path);
-            }
-        }
+            Some(directory)
+        } else {
+            None
+        };
 
         let mut channel =
             open_pty_channel(&mut session, columns, rows, deadline, &cancellation).await?;
-        let integrated = if let Some(path) = integration_file.as_deref() {
-            let command = format!(
-                "exec bash --noprofile --rcfile {} -i",
-                shell_single_quote(path),
-            );
-            let requested = channel.exec(true, command.as_bytes()).await.is_ok();
-            requested
-                && wait_for_channel_success(
-                    &mut channel,
-                    deadline,
-                    &cancellation,
-                    AppErrorDto::new(
-                        "ssh.shell_integration_rejected",
-                        "服务器拒绝启动带目录同步的 SSH Shell",
-                    ),
-                )
-                .await
-                .is_ok()
-        } else {
-            false
-        };
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let command = remote_shell_command(&nonce, initial_cwd.as_deref());
+        let integrated = channel.exec(true, command.as_bytes()).await.is_ok()
+            && wait_for_channel_success(
+                &mut channel,
+                deadline,
+                &cancellation,
+                AppErrorDto::new(
+                    "ssh.shell_integration_rejected",
+                    "服务器拒绝启动带目录同步的 SSH Shell",
+                ),
+            )
+            .await
+            .is_ok();
         if !integrated {
-            if let Some(path) = integration_file.take()
-                && let Some(files) = remote_files.as_mut()
-            {
-                files.remove_file_best_effort(&path).await;
-            }
-            integration_nonce = None;
             let _ = channel.close().await;
             channel =
                 open_pty_channel(&mut session, columns, rows, deadline, &cancellation).await?;
@@ -3893,8 +3890,7 @@ pub async fn open_ssh_shell(
             channel,
             remote_files.map(|files| Arc::new(tokio::sync::Mutex::new(files))),
             initial_cwd,
-            integration_nonce,
-            integration_file,
+            integrated.then_some(nonce),
         ))
     };
     let result = tokio::select! {
@@ -3903,25 +3899,20 @@ pub async fn open_ssh_shell(
         value = tokio::time::timeout_at(deadline, exchange) => value.unwrap_or_else(|_| Err(timed_out())),
     };
     match result {
-        Ok((session, channel, remote_files, initial_cwd, integration_nonce, integration_file)) => {
-            Ok(SshShell {
-                pending_output: Vec::new(),
-                session: Arc::new(session),
-                channel,
-                remote_files,
-                initial_cwd,
-                verified_host_key: verified_key.lock().clone(),
-                integration_nonce,
-                integration_file,
-                socket_guard: Some(guard),
-                released,
-            })
-        }
+        Ok((session, channel, remote_files, initial_cwd, integration_nonce)) => Ok(SshShell {
+            pending_output: Vec::new(),
+            session: Arc::new(session),
+            channel,
+            remote_files,
+            initial_cwd,
+            verified_host_key,
+            integration_nonce,
+            socket_guard: Some(guard),
+            released,
+        }),
         Err(error) => {
             drop(guard);
-            tokio::time::timeout(CLEANUP_TIMEOUT, released.notified())
-                .await
-                .map_err(|_| AppErrorDto::new("ssh.cleanup_failed", "SSH 终端连接未能及时释放"))?;
+            wait_for_ssh_release(released).await?;
             Err(error)
         }
     }
@@ -4978,12 +4969,63 @@ ps() {
     }
 
     #[test]
-    fn remote_bash_integration_emits_nonce_scoped_cwd_markers() {
-        let script = remote_bash_integration_script("trusted", "/home/a'b");
-        assert!(script.contains("633;R;trusted"));
-        assert!(script.contains("PROMPT_COMMAND"));
-        assert!(script.contains("builtin cd -- '/home/a'\\''b'"));
-        assert!(script.starts_with("rm -f"));
+    fn remote_shell_does_not_require_a_writable_home() {
+        let command = remote_shell_command("trusted", None);
+        assert!(command.contains("--rcfile /dev/fd/3"));
+        assert!(!command.contains(".tools-desktop-"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remote_bash_reports_real_directories_after_success_failed_cd_and_return() {
+        use crate::modules::terminal::{IntegrationParser, ParsedTerminalItem};
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let start = home.join("目录 'a'; $HOME");
+        std::fs::create_dir_all(&start).unwrap();
+        for hook in ["PROMPT_COMMAND=':;'", "PROMPT_COMMAND=(':')"] {
+            std::fs::write(home.join(".bashrc"), hook).unwrap();
+            let command = remote_shell_command("trusted", start.to_str());
+            let mut child = Command::new("sh")
+                .args(["-c", &command])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .env("HISTFILE", "/dev/null")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"cd ..\ncd missing-directory\ncd -\nexit 0\n")
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let mut parser = IntegrationParser::new("trusted".into());
+            let paths: Vec<_> = output
+                .stdout
+                .chunks(3)
+                .flat_map(|part| parser.push(part))
+                .filter_map(|item| match item {
+                    ParsedTerminalItem::Payload(
+                        crate::contracts::TerminalStreamPayload::ShellState {
+                            cwd: Some(cwd), ..
+                        },
+                    ) => Some(PathBuf::from(cwd)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(paths, [&start, &home, &home, &start].map(PathBuf::from));
+        }
+        std::fs::remove_file(home.join(".bashrc")).unwrap();
+        std::fs::remove_dir(start).unwrap();
+        std::fs::remove_dir(home).unwrap();
     }
 
     #[tokio::test]

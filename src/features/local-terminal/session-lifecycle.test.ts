@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
+import { createSessionDirectoryTracker, trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
 
 describe("terminal pane lifecycle", () => {
   it("waits for the previous session release before allowing a replacement", async () => {
@@ -44,5 +44,30 @@ describe("terminal pane lifecycle", () => {
 
     finishFirstRelease?.();
     await expect(finalReplacement).resolves.toBeUndefined();
+  });
+});
+
+describe("terminal directory tracking", () => {
+  it("confirms the first SSH prompt once and ignores late startup data", () => {
+    const changes: string[] = [];
+    const track = createSessionDirectoryTracker("/home", true, (cwd) => changes.push(cwd));
+    track("/home", "initial");
+    track(null, "shell");
+    track("/home", "shell");
+    track("/home", "shell");
+    track("/tmp", "shell");
+    track("/home", "initial");
+    track("/tmp", "shell");
+    track("/home", "shell");
+    expect(changes).toEqual(["/home", "/tmp", "/home"]);
+  });
+
+  it("keeps local and reconnected sessions independent", () => {
+    const changes: string[] = [];
+    const notify = (cwd: string) => changes.push(cwd);
+    createSessionDirectoryTracker("/home", false, notify)("/home", "shell");
+    createSessionDirectoryTracker("/home", true, notify)("/home", "shell");
+    createSessionDirectoryTracker("/home", true, notify)("/home", "shell");
+    expect(changes).toEqual(["/home", "/home"]);
   });
 });

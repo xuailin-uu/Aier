@@ -1032,12 +1032,8 @@ export function FileTree({
         )}
       </div>
 
-      {!scope.synchronized && (
-        <div className="file-tree__notice">
-          {remote
-            ? "远程 Shell 不支持目录标记，文件树可浏览但无法跟随 cd 自动同步"
-            : "当前 Shell 为原始模式，文件浏览目录未自动同步"}
-        </div>
+      {!remote && !scope.synchronized && (
+        <div className="file-tree__notice">当前 Shell 为原始模式，文件浏览目录未自动同步</div>
       )}
       {(scopeError || message) && <div className="file-tree__error" role="status">{scopeError || message}</div>}
       {clipboard && (

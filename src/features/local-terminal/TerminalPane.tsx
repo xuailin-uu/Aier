@@ -35,7 +35,7 @@ import { terminalTheme } from "./CommandBlockList";
 import { AppCommandError, commandData, errorMessage } from "./ipc";
 import { encodePaste, isMultilinePaste, terminalClipboardAction } from "./paste-policy";
 import { commandHistoryRecorder, encodeCommandInsertion, recentCommandsForShell } from "./recent-commands";
-import { trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
+import { createSessionDirectoryTracker, trackPaneRelease, waitForPaneRelease } from "./session-lifecycle";
 import { PastePreviewDialog } from "./TerminalDialogs";
 import { TerminalInputQueue } from "./terminal-input-queue";
 import {
@@ -128,7 +128,6 @@ export const TerminalPane = memo(function TerminalPane({
   const hostRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<TerminalRuntime | null>(null);
   const sessionIdRef = useRef<string | null>(null);
-  const latestCwdRef = useRef<string | null>(pane.lastKnownCwd);
   const inputRef = useRef<TerminalInputQueue | null>(null);
   const releaseSessionRef = useRef<(() => Promise<void>) | null>(null);
   const [fontReady, setFontReady] = useState(terminalFontReady);
@@ -197,42 +196,6 @@ export const TerminalPane = memo(function TerminalPane({
         .catch(() => toast.error("终端历史命令保存失败", { id: "terminal-history-save" }));
     },
     [pane.shellKind, queryClient, databaseConnectionId],
-  );
-
-  const handleStreamEvent = useCallback(
-    (event: TerminalStreamEvent) => {
-      switch (event.type) {
-        case "started":
-          runtimeRef.current?.applyRendererTraits(event.rendererTraits);
-          if (event.cwd && event.cwd !== latestCwdRef.current) {
-            latestCwdRef.current = event.cwd;
-            onCwdChange(event.cwd);
-          }
-          break;
-        case "output":
-          runtimeRef.current?.writeProcessData(event.sessionId, event.data);
-          break;
-        case "shellState":
-          if (event.cwd && event.cwd !== latestCwdRef.current) {
-            latestCwdRef.current = event.cwd;
-            onCwdChange(event.cwd);
-          }
-          break;
-        case "exited":
-          runtimeRef.current?.writeSystemMessage(
-            event.exitCode === null
-              ? "\r\nShell 已退出\r\n"
-              : `\r\nShell 已退出（${event.exitCode}）\r\n`,
-          );
-          break;
-        case "failed":
-          runtimeRef.current?.writeSystemMessage(
-            `\r\n[${event.error.code}] ${event.error.message}\r\n`,
-          );
-          break;
-      }
-    },
-    [onCwdChange],
   );
 
   useLayoutEffect(() => {
@@ -336,6 +299,9 @@ export const TerminalPane = memo(function TerminalPane({
       attributeFilter: ["data-theme"],
     });
     const recordHistory = commandHistoryRecorder(pane.shellKind, recordCommand);
+    const trackDirectory = createSessionDirectoryTracker(
+      pane.lastKnownCwd, Boolean(pane.terminalAssetId), onCwdChange,
+    );
     const channel = new Channel<TerminalStreamEvent>();
     channel.onmessage = (event) => {
       if (cancelled || event.sequence <= lastSequence) return;
@@ -347,7 +313,30 @@ export const TerminalPane = memo(function TerminalPane({
       if (event.type === "exited" || event.type === "failed") endSession();
       if (separateWslPrompt && event.type === "shellState") runtime.handleWslPhase(event.phase);
       if (!databaseConnectionId) recordHistory(event);
-      handleStreamEvent(event);
+      switch (event.type) {
+        case "started":
+          runtime.applyRendererTraits(event.rendererTraits);
+          trackDirectory(event.cwd, "initial");
+          break;
+        case "output":
+          runtime.writeProcessData(event.sessionId, event.data);
+          break;
+        case "shellState":
+          trackDirectory(event.cwd, "shell");
+          break;
+        case "exited":
+          runtime.writeSystemMessage(
+            event.exitCode === null
+              ? "\r\nShell 已退出\r\n"
+              : `\r\nShell 已退出（${event.exitCode}）\r\n`,
+          );
+          break;
+        case "failed":
+          runtime.writeSystemMessage(
+            `\r\n[${event.error.code}] ${event.error.message}\r\n`,
+          );
+          break;
+      }
     };
 
     const start = async () => {
@@ -379,10 +368,7 @@ export const TerminalPane = memo(function TerminalPane({
         input.connect(result.sessionId);
         setConnected(true);
         setCapabilities(result.capabilities);
-        if (result.initialCwd && result.initialCwd !== latestCwdRef.current) {
-          latestCwdRef.current = result.initialCwd;
-          onCwdChange(result.initialCwd);
-        }
+        trackDirectory(result.initialCwd, "initial");
         onSessionReady(pane.id, result.sessionId, result.capabilities);
       } catch (error) {
         if (!cancelled) {

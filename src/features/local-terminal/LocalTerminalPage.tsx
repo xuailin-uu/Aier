@@ -629,10 +629,12 @@ const SessionFileTree = memo(function SessionFileTree({
   const refetchScope = scopeQuery.refetch;
 
   useEffect(() => {
-    if (handledCwdRevisionRef.current === cwdRevision) return;
+    // TanStack Query shares the first pending fetch. Keep a newer revision
+    // pending until that request settles, then fetch only the latest scope.
+    if (scopeQuery.isFetching || handledCwdRevisionRef.current === cwdRevision) return;
     handledCwdRevisionRef.current = cwdRevision;
     void refetchScope();
-  }, [cwdRevision, refetchScope]);
+  }, [cwdRevision, refetchScope, scopeQuery.isFetching]);
 
   return (
     <div className="terminal-file-tree-session" hidden={!visible} aria-hidden={!visible}>

@@ -23,3 +23,21 @@ export function trackPaneRelease(paneId: string, release: Promise<unknown>): voi
     }
   });
 }
+
+export function createSessionDirectoryTracker(
+  previous: string | null,
+  remote: boolean,
+  onChange: (cwd: string) => void,
+) {
+  let current = previous;
+  let confirmed = false;
+  return (cwd: string | null, source: "initial" | "shell") => {
+    if (!cwd || (confirmed && source === "initial")) return;
+    // Even an unchanged first SSH prompt confirms that the shell hook works.
+    const firstRemotePrompt = remote && !confirmed && source === "shell";
+    if (source === "shell") confirmed = true;
+    if (!firstRemotePrompt && current === cwd) return;
+    current = cwd;
+    onChange(cwd);
+  };
+}
