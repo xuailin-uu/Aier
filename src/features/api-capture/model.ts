@@ -24,8 +24,8 @@ export function captureColumnLayout(viewportWidth: number, overrides: Partial<Re
   }
   return { widths, trailingWidth: remaining, tableWidth: 26 + Object.values(widths).reduce((sum, width) => sum + width, 0) + remaining };
 }
-export type CaptureFilters = { search: string; transport: string; protocol: string; content: string; status: string; favorites: boolean; methods: string[]; statuses: string[]; servers: string[]; applications: string[]; resources: string[] };
-export const initialFilters: CaptureFilters = { search: "", transport: "all", protocol: "all", content: "all", status: "all", favorites: false, methods: [], statuses: [], servers: [], applications: [], resources: [] };
+export type CaptureFilters = { search: string; transport: string; protocol: string; content: string; status: string; methods: string[]; statuses: string[]; servers: string[]; applications: string[]; resources: string[] };
+export const initialFilters: CaptureFilters = { search: "", transport: "all", protocol: "all", content: "all", status: "all", methods: [], statuses: [], servers: [], applications: [], resources: [] };
 export function contentKind(value: string): string {
   const type = value.toLowerCase();
   if (type.includes("json")) return "json";
@@ -38,13 +38,16 @@ export function contentKind(value: string): string {
   if (type.startsWith("text/")) return "text";
   return "binary";
 }
+export function captureScope(records: readonly CaptureSummary[], favorites: boolean) {
+  return favorites ? records.filter(row => row.favorite) : records;
+}
+
 export function filterCaptures(records: readonly CaptureSummary[], filters: CaptureFilters) {
   const search = filters.search.trim().toLowerCase();
   return records.filter(r => {
     const ws = r.protocol === "WebSocket";
     const transport = ws ? "websocket" : r.contentType.includes("text/event-stream") ? "sse" : r.url.startsWith("https:") ? "https" : "http";
     return (!search || `${r.method} ${r.url} ${r.status ?? ""} ${r.serverAddress} ${r.application ?? ""}`.toLowerCase().includes(search))
-      && (!filters.favorites || r.favorite)
       && (!filters.methods.length || filters.methods.includes(r.method))
       && (!filters.statuses.length || filters.statuses.includes(r.status === null ? "pending" : String(r.status)))
       && (!filters.servers.length || filters.servers.includes(serverIp(r.serverAddress)))

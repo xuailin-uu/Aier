@@ -5,7 +5,7 @@
 .api-capture .capture-navigation__actions { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }
 .api-capture .capture-navigation__actions > .icon-button { width: var(--capture-navigation-action-size); height: var(--capture-navigation-action-size); color: var(--split-pane-muted-foreground); }
 .api-capture .capture-navigation__actions > .icon-button:is(:hover, :active):not(:disabled) { background: var(--split-pane-button-hover); color: var(--foreground); }
-.api-capture .capture-navigation__actions > .icon-button:is([aria-pressed=true], [aria-current=page]):not(:disabled) { background: var(--split-pane-item-selected); color: var(--foreground); }
+.api-capture .capture-navigation__actions > .icon-button:is([aria-expanded=true], [aria-current=page]):not(:disabled) { background: var(--split-pane-item-selected); color: var(--foreground); }
 .api-capture .capture-navigation__actions > .icon-button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
 .api-capture .capture-navigation__actions > .icon-button:disabled { background: transparent; color: var(--split-pane-muted-foreground); opacity: var(--control-disabled-opacity); cursor: default; }
 .api-capture .capture-navigation__menus, .api-capture .capture-navigation__history { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -41,9 +41,10 @@
 .api-capture .capture-proxy-bar .capture-running-dot[data-running=true] { background: var(--capture-running-indicator); }
 .api-capture .button { min-height: var(--control-height-sm); white-space: nowrap; gap: var(--space-1); }
 .capture-filter-bar { display: flex; align-items: center; flex: 0 0 auto; min-width: 0; padding: var(--space-2) var(--space-3); gap: var(--space-2); border-bottom: 1px solid var(--border-subtle); }
-.capture-filters { min-width: 0; flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: 0; }
-.capture-filters .capture-filter-group { display: flex; align-items: center; gap: var(--space-1); flex: 0 0 auto; }
-.capture-filters .capture-filter-group + .capture-filter-group { padding-left: var(--space-1); }
+.capture-filters { min-width: 0; flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); overflow: clip; }
+.capture-filters .capture-filter-group { position: relative; display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; max-width: 100%; }
+/* The divider sits in the gap so the first group on a wrapped line has no leading rule. */
+.capture-filters .capture-filter-group::before { content: ""; position: absolute; inset-inline-start: calc(var(--space-3) / -2); height: var(--capture-filter-divider-height); border-inline-start: 1px solid var(--capture-filter-divider); }
 .capture-filters button { border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--muted-foreground); padding: var(--space-1) var(--space-2); white-space: nowrap; font-size: var(--api-ui-font-size); font-weight: var(--weight-medium); cursor: pointer; }
 .capture-filters button:hover:not(:disabled) { background: var(--split-pane-item-hover); color: var(--foreground); }
 .capture-filters button:active:not(:disabled), .capture-filters button[data-state=on] { background: var(--split-pane-item-selected); color: var(--foreground); }
@@ -92,6 +93,8 @@
 .capture-json-tree .ant-tree { background: var(--split-pane-content-background); color: var(--foreground); font-family: var(--font-mono); font-size: var(--text-xs); }
 .capture-json-tree .ant-tree-node-content-wrapper:hover { background: var(--split-pane-item-hover); }
 .capture-settings { display: flex; flex-direction: column; min-width: 0; height: 100%; overflow: hidden; }
+.capture-settings > .tab-strip { flex: none; border-bottom: 1px solid var(--border-subtle); margin-inline: var(--space-4); }
+.capture-settings .capture-settings__tabs { height: var(--capture-settings-tab-height); gap: var(--space-4); }
 .capture-settings__panel { width: 100%; max-width: var(--capture-settings-width); padding: var(--space-3) var(--space-5); overflow: auto; }
 .capture-settings__row { display: grid; grid-template-columns: 6rem minmax(0, 1fr) var(--control-height-sm); align-items: center; gap: var(--space-3); min-height: 3.5rem; padding: var(--space-3) 0; border-bottom: 1px solid var(--border-subtle); font-size: var(--text-sm); }
 .capture-settings__row > span:first-child { color: var(--muted-foreground); }
@@ -128,8 +131,6 @@
 .api-capture .icon-button:is(.button--destructive, .icon-button--destructive) { background: var(--delete-action-background); color: var(--delete-action-foreground); }
 .api-capture .icon-button:is(.button--destructive, .icon-button--destructive):is(:hover, :active):not(:disabled) { background: var(--delete-action-background); color: var(--delete-action-foreground); filter: brightness(.96); }
 
-.capture-filters .capture-filter-group { flex-wrap: nowrap; }
-
 .api-capture .capture-system-proxy[aria-pressed=true], .api-capture .capture-system-proxy[aria-pressed=true]:hover:not(:disabled) { background: var(--split-pane-item-selected); color: var(--foreground); }
 .api-capture .icon-button:is(.button--destructive, .icon-button--destructive):disabled { background: var(--delete-action-background); color: var(--delete-action-foreground); }
 
@@ -150,7 +151,6 @@
 .capture-column-filter[data-filtered=true]:hover { background: var(--split-pane-item-selected); }
 .capture-filter-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-1); margin-left: auto; }
 .capture-filter-actions .icon-button { flex: 0 0 var(--control-height-sm); }
-.api-capture .capture-more-filters[data-filtered=true], .api-capture .capture-more-filters[data-filtered=true]:hover:not(:disabled) { background: var(--split-pane-item-selected); color: var(--foreground); }
 .capture-filter-menu { max-width: min(24rem, calc(100vw - var(--space-8))); max-height: min(24rem, var(--radix-dropdown-menu-content-available-height)); }
 .capture-filter-menu [data-slot="dropdown-menu-checkbox-item"] { overflow-wrap: anywhere; }
 

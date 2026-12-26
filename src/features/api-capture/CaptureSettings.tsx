@@ -25,7 +25,7 @@ export function CaptureSettings({ active = true }: { active?: boolean }) {
     } catch (error) { toast.error(captureError(error)); } finally { setPending(false); }
   }
   return <Tabs.Root hidden={!active} className="capture-settings" defaultValue="https" onValueChange={value => { if (value === "environment") setEnvironmentsOpened(true); }} aria-label="接口配置">
-    <Tabs.List className="capture-settings__tabs" aria-label="配置分类"><Tabs.Trigger value="https"><ShieldCheck size={16} />HTTPS 证书</Tabs.Trigger><Tabs.Trigger value="history"><Clock size={16} />历史缓存</Tabs.Trigger><Tabs.Trigger value="environment">环境变量</Tabs.Trigger></Tabs.List>
+    <Tabs.List variant="underline" className="capture-settings__tabs" aria-label="配置分类"><Tabs.Trigger value="https"><ShieldCheck size={16} />HTTPS 证书</Tabs.Trigger><Tabs.Trigger value="history"><Clock size={16} />历史缓存</Tabs.Trigger><Tabs.Trigger value="environment">环境变量</Tabs.Trigger></Tabs.List>
     <Tabs.Content value="https" className="capture-settings__panel">
       <div className="capture-settings__row"><span>证书状态</span><strong className="capture-certificate-status" data-installed={certificate.data?.installed}>{!isTauri() ? "仅 Windows 可用" : certificate.isPending ? "检查中…" : certificate.error ? "检查失败" : certificate.data?.installed ? "已安装" : "未安装"}</strong><button type="button" className="icon-button" title="刷新证书状态" aria-label="刷新证书状态" disabled={!isTauri() || certificate.isFetching || pending} onClick={() => void certificate.refetch()}><RefreshCw size={16} /></button></div>
       {certificate.error && <p role="alert" className="capture-settings__error">{captureError(certificate.error)}</p>}

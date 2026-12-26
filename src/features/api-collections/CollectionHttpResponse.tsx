@@ -36,7 +36,7 @@ export function CollectionHttpResponseView({ value, empty }: { value?: ResponseV
   return <section className="collection-http-response" aria-label="HTTP 响应">
     {value ? <Tabs.Root className="collection-response-tabs" value={tab} onValueChange={setTab}>
       <div className="capture-inspector__tabbar">
-        <Tabs.List aria-label="HTTP 响应数据">
+        <Tabs.List variant="underline" aria-label="HTTP 响应数据">
           <Tabs.Trigger value="body">响应体</Tabs.Trigger>
           <Tabs.Trigger value="headers">响应头 ({value.headers.length})</Tabs.Trigger>
           <Tabs.Trigger value="raw">原始</Tabs.Trigger>

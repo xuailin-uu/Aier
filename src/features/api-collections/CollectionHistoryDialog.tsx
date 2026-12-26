@@ -78,7 +78,7 @@ function ArchivedRequestConfiguration({ detail }: { detail: CollectionHistoryDet
   return <div className="collection-configuration">
     <Tabs.Root value={section} onValueChange={setSection}>
       <div className="collection-config-tabbar">
-        <Tabs.List aria-label="接口配置">
+        <Tabs.List variant="underline" aria-label="接口配置">
           <Tabs.Trigger value="parameters">参数 ({parameters.length})</Tabs.Trigger>
           <Tabs.Trigger value="headers">请求头 ({requestHeaders.length})</Tabs.Trigger>
           <Tabs.Trigger value="body">请求体</Tabs.Trigger>

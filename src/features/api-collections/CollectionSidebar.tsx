@@ -142,7 +142,10 @@ export function CollectionSidebar({ search, active, busy, selected, onOpen, onCr
     return <ContextMenu><CollectionDragTitle node={node} FolderIcon={FolderIcon} ancestors={entry.ancestors ?? []} disabled={!dragEnabled}
       placement={dragEnabled && dropTarget?.id === node.id ? dropTarget.placement : undefined}>
       {container ? <FolderIcon className="collection-folder" size={16} /> : <span className="collection-method" data-method={node.kind === "websocket" ? "WS" : node.method}>{node.kind === "websocket" ? "WS" : node.method}</span>}
-      <span className="collection-tree-name" title={entry.path ? `${entry.path} / ${node.name}` : node.name}>{node.name}{entry.path && <small className="collection-search-path">{entry.path}</small>}</span>
+      <span className="collection-tree-name" title={entry.path ? `${entry.path} / ${node.name}` : node.name}>
+        <span className="collection-tree-label">{node.name}</span>
+        {entry.path && <small className="collection-search-path">{entry.path}</small>}
+      </span>
       {container && <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="icon-button split-pane-list-action collection-tree-add" aria-label={`在 ${node.name} 中新建`} title="新建接口或文件夹" disabled={busy} onClick={event => event.stopPropagation()}><Plus size={14} /></button></DropdownMenuTrigger><DropdownMenuContent align="start" onClick={event => event.stopPropagation()}><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "http")}><Send size={14} />新建 HTTP</DropdownMenuItem><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "websocket")}><Radio size={14} />新建 WebSocket</DropdownMenuItem><DropdownMenuItem disabled={busy} onSelect={() => onCreate(node.id, "folder")}><FolderPlus size={14} />新建文件夹</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
       {node.kind === "collection" && <button type="button" className="icon-button split-pane-list-action" aria-label={`配置 ${node.name}`} title="集合配置" onClick={event => { event.stopPropagation(); onOpen(node); }}><Settings2 size={14} /></button>}
     </CollectionDragTitle><ContextMenuContent onClick={event => event.stopPropagation()}>

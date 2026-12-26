@@ -8,7 +8,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { Activity, Globe, X, ChevronDown, ChevronRight, Copy, ExternalLink, ListChecks, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { toast } from "sonner";
-import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, TextEntryDialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, showSaveSuccessToast } from "../../components/ui";
+import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, ToggleGroup, ToggleGroupItem, TextEntryDialog, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, showSaveSuccessToast } from "../../components/ui";
 import { commands, type CaptureHistoryEntry, type CollectionRequestHistoryEntry } from "../../lib/ipc/bindings";
 import { CaptureInspector } from "./CaptureInspector";
 import { captureData, captureError } from "./api";
@@ -92,8 +92,16 @@ export function ApiHistoryWorkspace({ kind, sidebarSlot, active, onKindChange }:
   function toggleDay(day: string) { setCollapsed(previous => { const next = new Set(previous); if (next.has(day)) next.delete(day); else next.add(day); return next; }); }
   const sidebar = <section className="api-history-sidebar" aria-label={kind === "debug" ? "调试历史" : "接口请求历史"}>
     <div className="api-history-tools">
-      <button type="button" className="button button--secondary" aria-pressed={managing} disabled={pending} onClick={() => { setManaging(value => !value); setChecked(new Set()); }}><ListChecks size={14} />{managing ? "完成" : "批量管理"}</button>
-      <span className="api-history-spacer" /><button type="button" className="icon-button" title="刷新历史" aria-label="刷新历史" disabled={!isTauri() || query.isFetching || pending} onClick={() => void refresh()}><RefreshCw size={14} /></button>
+      <ToggleGroup className="capture-history-switch" type="single" value={kind} aria-label="历史记录类型"
+        onValueChange={value => { if (value === "debug" || value === "api") onKindChange(value); }}>
+        <ToggleGroupItem value="debug">调试</ToggleGroupItem>
+        <ToggleGroupItem value="api">接口</ToggleGroupItem>
+      </ToggleGroup>
+      <span className="api-history-spacer" />
+      <button type="button" className="icon-button" aria-pressed={managing} disabled={pending}
+        title={managing ? "完成批量管理" : "批量管理"} aria-label={managing ? "完成批量管理" : "批量管理"}
+        onClick={() => { setManaging(value => !value); setChecked(new Set()); }}><ListChecks size={16} /></button>
+      <button type="button" className="icon-button" title="刷新历史" aria-label="刷新历史" disabled={!isTauri() || query.isFetching || pending} onClick={() => void refresh()}><RefreshCw size={16} /></button>
     </div>
     {managing && <div className="api-history-tools"><label className="api-history-check"><input type="checkbox" aria-label={kind === "debug" ? "全选调试历史" : "全选已加载接口历史"} ref={input => { if (input) input.indeterminate = checked.size > 0 && !allChecked; }} checked={allChecked} disabled={!pageIds.length || pending} onChange={event => setChecked(new Set(event.target.checked ? pageIds : []))} />{kind === "debug" ? "全选" : "全选已加载"}</label><span className="api-history-spacer" /><button type="button" className="button button--destructive" disabled={!checked.size || pending} onClick={() => setDeleting([...checked])}><Trash2 size={14} />删除 ({checked.size})</button></div>}
     {query.error && !query.data ? <div className="api-history-message" role="alert">{captureError(query.error)}</div> : <div ref={scroll} className="api-history-scroll">

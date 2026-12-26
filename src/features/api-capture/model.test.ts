@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CaptureSummary, NetworkAdapterSnapshot } from "../../lib/ipc/bindings";
-import { captureUrlSegments, parseReplayOptions, captureSelectionRange, matchingCaptureIds, copyCaptureRows, captureColumns, captureColumnLayout, captureAddresses, contentKind, cookiePairs, filterCaptures, initialFilters, queryPairs, displayCaptureUrl, serverIp } from "./model";
+import { captureUrlSegments, parseReplayOptions, captureSelectionRange, matchingCaptureIds, copyCaptureRows, captureColumns, captureColumnLayout, captureAddresses, contentKind, cookiePairs, captureScope, filterCaptures, initialFilters, queryPairs, displayCaptureUrl, serverIp } from "./model";
 const sample: CaptureSummary = { collectionSource: null, id: 1, method: "GET", url: "https://localhost/items?q=hello", protocol: "HTTP/2", status: 200, state: "completed", serverAddress: "127.0.0.1:443", durationMs: 42, size: 128, contentType: "application/json", startedAt: "2026-10-29T00:00:00Z", favorite: false, highlight: "none", application: "browser.exe" };
 describe("capture filters", () => {
   it("combines text, transport, protocol, body and status filters", () => {
@@ -15,8 +15,13 @@ describe("capture filters", () => {
     expect(filterCaptures([{ ...record, status: null }], { ...initialFilters, status: String(group) })).toEqual([]);
   });
   it("supports session favorites independently of filtering", () => {
-    expect(filterCaptures([sample], { ...initialFilters, favorites: true })).toEqual([]);
-    expect(filterCaptures([{ ...sample, favorite: true }], { ...initialFilters, favorites: true })).toHaveLength(1);
+    const favorite = { ...sample, id: 2, favorite: true };
+    const records = [sample, favorite];
+    const saved = captureScope(records, true);
+    expect(filterCaptures(saved, { ...initialFilters, status: "4" })).toEqual([]);
+    expect(filterCaptures(saved, initialFilters)).toEqual([favorite]);
+    expect(captureScope(records, false)).toEqual(records);
+    expect(captureScope([sample], true)).toEqual([]);
   });
   it("recognizes streaming and upgraded requests", () => {
     expect(filterCaptures([{ ...sample, contentType: "text/event-stream" }], { ...initialFilters, transport: "sse" })).toHaveLength(1);

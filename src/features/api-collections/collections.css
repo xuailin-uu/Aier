@@ -1,11 +1,23 @@
 .api-collections { display: flex; flex: 1; min-height: 0; min-width: 0; height: 100%; background: var(--split-pane-content-background); color: var(--foreground); font-size: var(--api-ui-font-size); }
 .api-collections[hidden] { display: none; }
 .collection-sidebar { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.collection-sidebar .collection-search-path { display: block; color: var(--muted-foreground); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; }
-.collection-sidebar[data-search=true] :is(.collection-tree-title,.ant-tree-node-content-wrapper) { height: var(--collection-search-row-height); }
+.collection-sidebar[data-search=true] :is(.collection-tree-title, .ant-tree-node-content-wrapper) { height: var(--collection-search-row-height); }
+.collection-sidebar[data-search=true] .ant-tree .ant-tree-switcher { display: none; }
+.collection-sidebar[data-search=true] .collection-tree-title { gap: var(--space-2); }
+.collection-sidebar[data-search=true] .collection-tree-name { display: flex; flex-direction: column; justify-content: center; line-height: 1.35; }
+.collection-sidebar .collection-search-path { color: var(--muted-foreground); font-size: var(--text-xs); }
+.collection-sidebar[data-search=true] .collection-method { width: var(--collection-search-method-width); }
+.collection-sidebar[data-search=true] .collection-folder { flex: none; }
 .collection-sidebar button:disabled { opacity: var(--control-disabled-opacity); cursor: default; }
 .collection-sidebar .collection-tree-viewport { flex: 1; min-height: 0; overflow: hidden; }
 .collection-sidebar .ant-tree { background: transparent; font-size: var(--text-sm); }
+/* Ant Tree overlays the virtual scrollbar on the right edge of each result. */
+.collection-sidebar .ant-tree-list:has(.ant-tree-list-scrollbar-vertical) .ant-tree-list-holder-inner {
+  padding-inline-end: calc(var(--ui-scrollbar-size) + var(--ui-scrollbar-content-gap));
+}
+.collection-sidebar .ant-tree-list-scrollbar-thumb { --rc-virtual-list-scrollbar-bg: var(--ui-scrollbar-thumb); }
+.collection-sidebar .ant-tree-list-scrollbar-thumb:hover { --rc-virtual-list-scrollbar-bg: var(--ui-scrollbar-thumb-hover); }
+.collection-sidebar .ant-tree-list-scrollbar-thumb:active { --rc-virtual-list-scrollbar-bg: var(--ui-scrollbar-thumb-active); }
 .collection-sidebar .ant-tree-node-content-wrapper { flex: 1; min-width: 0; height: var(--collection-row-height); padding-inline: var(--space-1); border-radius: var(--radius-sm); }
 .collection-sidebar .ant-tree .ant-tree-treenode { margin: 0; padding-inline-start: var(--space-2); border-radius: var(--radius-sm); }
 .collection-sidebar .ant-tree .ant-tree-treenode:is(:hover, .ant-tree-treenode-active) { background: var(--split-pane-item-hover); }
@@ -27,7 +39,8 @@
 }
 .collection-sidebar .collection-tree-title[data-drop-target="before"]::after { top: 0; }
 .collection-sidebar .collection-tree-title[data-drop-target="after"]::after { bottom: 0; }
-.collection-sidebar .collection-tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.collection-sidebar .collection-tree-name { flex: 1; min-width: 0; }
+.collection-sidebar :is(.collection-tree-label, .collection-search-path) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .collection-sidebar .collection-tree-title .icon-button { width: var(--collection-row-height); height: var(--collection-row-height); min-height: 0; background: transparent; }
 .collection-sidebar .collection-tree-add { opacity: 0; }
 .collection-sidebar .ant-tree-treenode:hover .collection-tree-add,
@@ -139,7 +152,7 @@
 .api-collections .collection-response-status[data-status-group="4"] { color: var(--api-response-client-error); }
 .api-collections .collection-response-status[data-status-group="5"] { color: var(--api-response-server-error); }
 .api-collections .collection-http-response > .collection-response-tabs { container: http-response / inline-size; }
-.api-collections .collection-response-tabs .capture-inspector__tabbar { flex: none; align-items: flex-start; }
+.api-collections .collection-response-tabs .capture-inspector__tabbar { flex: none; align-items: center; }
 @container http-response (max-width: 24rem) {
   .api-collections .collection-response-tabs .capture-inspector__tabbar { padding-inline: var(--space-2); gap: var(--space-1); }
   .api-collections .collection-response-status { min-height: var(--control-height-sm); gap: var(--space-1); }
