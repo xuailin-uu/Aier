@@ -1,8 +1,14 @@
-import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronDown } from "lucide-react";
+import { useState } from "react";
 
+import {
+  ModelSelector, ModelSelectorContent, ModelSelectorEmpty, ModelSelectorInput,
+  ModelSelectorItem, ModelSelectorList, ModelSelectorName, ModelSelectorTrigger,
+} from "../../components/ai-elements/model-selector";
+
+import { AiEntityIcon, AiIconName, AiSettingsPagination } from "../ai-settings";
 import { SearchField } from "../../components/ui/SearchField";
 import {
-  ElementPagination,
   Select,
   SelectContent,
   SelectItem,
@@ -23,6 +29,7 @@ import {
   outcomeLabel,
   sourceLabel,
   statusTone,
+  type AiUsageAnalyticsResponse,
   type AiUsageLogItem,
   type AiUsageLogQuery,
 } from "./analytics-data";
@@ -34,6 +41,7 @@ type UsageLogTableProps = {
   error: string | undefined;
   query: AiUsageLogQuery;
   models: string[];
+  shares: AiUsageAnalyticsResponse["modelShares"];
   onQueryChange: (patch: Partial<AiUsageLogQuery>) => void;
   onSelectDetail: (item: AiUsageLogItem) => void;
 };
@@ -45,9 +53,17 @@ export function UsageLogTable({
   error,
   query,
   models,
+  shares,
   onQueryChange,
   onSelectDetail,
 }: UsageLogTableProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const modelInfo = new Map(shares.map((model) => [model.modelName, model]));
+  const selectedModel = query.model ? modelInfo.get(query.model) : undefined;
+  const selectModel = (model: string | null) => {
+    setPickerOpen(false);
+    onQueryChange({ model, page: 1 });
+  };
   const sortBy = query.sortBy ?? "createdAt";
   const sortDir = query.sortDir ?? "desc";
 
@@ -81,20 +97,35 @@ export function UsageLogTable({
             value={query.search ?? ""}
             onValueChange={value => onQueryChange({ search: value || null, page: 1 })}
           />
-          <Select
-            value={query.model ?? "__all__"}
-            onValueChange={(value) => onQueryChange({ model: value === "__all__" ? null : value, page: 1 })}
-          >
-            <SelectTrigger className="usage-filter-select" aria-label="按模型筛选">
-              <SelectValue placeholder="全部模型" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部模型</SelectItem>
-              {[...new Set([...models, query.model])].filter((name): name is string => Boolean(name)).map((name) => (
-                <SelectItem key={name} value={name}>{name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <ModelSelector open={pickerOpen} onOpenChange={setPickerOpen}>
+            <ModelSelectorTrigger className="agent-model-trigger usage-filter-select" aria-label="按模型筛选">
+              {query.model && (
+                <AiEntityIcon icon={selectedModel?.modelIcon} kind="model" modelId={selectedModel?.modelId ?? query.model} />
+              )}
+              <span>{query.model ?? "全部模型"}</span>
+              <ChevronDown size={14} aria-hidden="true" />
+            </ModelSelectorTrigger>
+            <ModelSelectorContent title="按模型筛选" className="agent-model-picker" initialModelId={query.model}>
+              <ModelSelectorInput placeholder="搜索历史调用模型" />
+              <ModelSelectorList aria-label="历史调用模型">
+                <ModelSelectorEmpty>没有匹配的调用模型</ModelSelectorEmpty>
+                {[...new Set([...models, query.model])].map((name) => {
+                  if (!name) return null;
+                  const info = modelInfo.get(name);
+                  return (
+                    <ModelSelectorItem key={name} value={name} onSelect={() => selectModel(name)}>
+                      <AiEntityIcon icon={info?.modelIcon} kind="model" modelId={info?.modelId ?? name} />
+                      <ModelSelectorName>{name}</ModelSelectorName>
+                      {query.model === name && <Check size={16} aria-label="已选择" />}
+                    </ModelSelectorItem>
+                  );
+                })}
+              </ModelSelectorList>
+              <div className="agent-model-picker__footer">
+                <button type="button" aria-pressed={!query.model} onClick={() => selectModel(null)}>全部模型</button>
+              </div>
+            </ModelSelectorContent>
+          </ModelSelector>
           <Select
             value={query.statusClass ?? "__all__"}
             onValueChange={(value) => onQueryChange({ statusClass: value === "__all__" ? null : value, page: 1 })}
@@ -181,7 +212,9 @@ export function UsageLogTable({
                   <TableRow key={`${item.isLegacy ? "m" : "l"}-${item.id}`}>
                     <TableCell>
                       <div className="usage-cell-model">
-                        <strong>{item.modelName}</strong>
+                        <AiIconName icon={item.modelIcon} kind="model" modelId={item.modelId ?? item.modelName}>
+                          <strong>{item.modelName}</strong>
+                        </AiIconName>
                         <small>{item.providerName || "—"}</small>
                       </div>
                     </TableCell>
@@ -250,17 +283,13 @@ export function UsageLogTable({
         </Table>
       </div>
 
-      {total > (query.pageSize ?? 20) && (
-        <div className="usage-log-pagination">
-          <ElementPagination
-            currentPage={query.page ?? 1}
-            pageSize={query.pageSize ?? 20}
-            total={total}
-            layout="total, prev, pager, next"
-            onCurrentChange={(page: number) => onQueryChange({ page })}
-          />
-        </div>
-      )}
+      <AiSettingsPagination
+        ariaLabel="调用记录分页"
+        currentPage={query.page ?? 1}
+        pageSize={query.pageSize ?? 20}
+        total={total}
+        onCurrentPageChange={(page) => onQueryChange({ page })}
+      />
     </section>
   );
 }

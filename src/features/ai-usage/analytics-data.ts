@@ -22,7 +22,7 @@ export type {
   AiUsageRange,
 };
 
-export const usageRangeOptions: readonly { value: AiUsageRange; label: string }[] = [
+export const usageRangeOptions: readonly { value: Extract<AiUsageRange, string>; label: string }[] = [
   { value: "today", label: "今日" },
   { value: "days7", label: "近 7 天" },
   { value: "days30", label: "近 30 天" },
@@ -151,16 +151,24 @@ export function latencyTone(ms: number | null | undefined): "good" | "warn" | "s
   return "slow";
 }
 
-export function formatJsonIfPossible(raw: string | null | undefined): string {
-  if (!raw) return "";
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+type CallPayload = Pick<AiUsageLogDetail, "responseBody" | "failureMessage"> & {
+  item: Pick<AiUsageLogItem, "isLegacy" | "outcome" | "statusCode" | "errorCode" | "inputTokens" | "outputTokens">;
+};
+
+export function usageResponseJson({ item, responseBody, failureMessage }: CallPayload): string {
+  if (responseBody?.trim()) {
     try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2);
+      return JSON.stringify(JSON.parse(responseBody), null, 2);
     } catch {
-      return raw;
+      // A truncated response is still useful. Keep it copyable as valid JSON.
     }
   }
-  return raw;
+  return JSON.stringify({
+    source: item.isLegacy ? "message" : "call_log",
+    status: item.outcome,
+    http_status: item.statusCode,
+    error: item.errorCode || failureMessage ? { code: item.errorCode, message: failureMessage } : null,
+    usage: { input_tokens: item.inputTokens, output_tokens: item.outputTokens },
+    ...(responseBody && { body: responseBody }),
+  }, null, 2);
 }

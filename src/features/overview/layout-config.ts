@@ -4,21 +4,7 @@ export const OVERVIEW_LAYOUT_STORAGE_KEY = "developer-toolbox.overview-layout.v1
 
 export type OverviewWidgetSpan = 3 | 4 | 6 | 8 | 12;
 
-export type OverviewWidgetType =
-  | "kpi-agent-runs"
-  | "kpi-model-calls"
-  | "kpi-tool-calls"
-  | "kpi-tokens"
-  | "kpi-ttft"
-  | "chart-token-trend"
-  | "chart-model-share"
-  | "chart-project-share"
-  | "chart-tool-ranking"
-  | "chart-latency-trend"
-  | "widget-today-todos"
-  | "widget-workspace-assets"
-  | "widget-recent-logs"
-  | "widget-quick-actions";
+export type OverviewWidgetType = z.infer<typeof widgetTypeSchema>;
 
 export type OverviewWidgetCategory = "指标卡片" | "图表分析" | "日程与工作台" | "快捷操作";
 
@@ -99,7 +85,23 @@ export const OVERVIEW_WIDGET_CATALOG: readonly OverviewWidgetMeta[] = [
   {
     type: "chart-tool-ranking",
     title: "工具执行排行",
-    description: "横向柱状图对比高频工具的成功与失败次数。",
+    description: "对比核心工具的成功与失败次数，排除 MCP 和沙箱等内部操作。",
+    category: "图表分析",
+    defaultSpan: 6,
+    allowedSpans: [4, 6, 8, 12],
+  },
+  {
+    type: "chart-mcp-tool-ranking",
+    title: "MCP 工具调用排行",
+    description: "按 MCP 工具对比调用成功和失败次数。",
+    category: "图表分析",
+    defaultSpan: 6,
+    allowedSpans: [4, 6, 8, 12],
+  },
+  {
+    type: "chart-skill-ranking",
+    title: "技能使用排行",
+    description: "按技能激活次数统计，重复读取技能文件不重复计数。",
     category: "图表分析",
     defaultSpan: 6,
     allowedSpans: [4, 6, 8, 12],
@@ -186,6 +188,8 @@ const widgetTypeSchema = z.enum([
   "chart-model-share",
   "chart-project-share",
   "chart-tool-ranking",
+  "chart-mcp-tool-ranking",
+  "chart-skill-ranking",
   "chart-latency-trend",
   "widget-today-todos",
   "widget-workspace-assets",
@@ -204,12 +208,21 @@ const layoutSchema = z.object({
   ).min(0),
 });
 
+function uniqueWidgets(items: OverviewWidgetInstance[]) {
+  const seen = new Set<OverviewWidgetType>();
+  return items.filter(({ type }) => {
+    if (seen.has(type)) return false;
+    seen.add(type);
+    return true;
+  });
+}
+
 export function loadOverviewLayout(): OverviewWidgetInstance[] {
   try {
     const raw = localStorage.getItem(OVERVIEW_LAYOUT_STORAGE_KEY);
     if (!raw) return DEFAULT_OVERVIEW_LAYOUT.map((item) => ({ ...item }));
     const parsed = layoutSchema.parse(JSON.parse(raw));
-    return parsed.items;
+    return uniqueWidgets(parsed.items);
   } catch {
     return DEFAULT_OVERVIEW_LAYOUT.map((item) => ({ ...item }));
   }
@@ -219,7 +232,7 @@ export function saveOverviewLayout(items: OverviewWidgetInstance[]): boolean {
   try {
     localStorage.setItem(
       OVERVIEW_LAYOUT_STORAGE_KEY,
-      JSON.stringify({ version: 1, items }),
+      JSON.stringify({ version: 1, items: uniqueWidgets(items) }),
     );
     return true;
   } catch {

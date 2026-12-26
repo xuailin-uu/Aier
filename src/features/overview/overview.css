@@ -517,6 +517,19 @@
   background: var(--secondary);
 }
 
+.ov-catalog-card .button {
+  flex: none;
+  height: var(--control-height-sm);
+  font-size: var(--text-xs);
+}
+
+.ov-catalog-card .button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--space-1);
+}
+
+.ov-catalog-card .button:enabled:active { opacity: 0.85; }
+
 .ov-catalog-card strong {
   display: inline-flex;
   align-items: center;

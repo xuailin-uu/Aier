@@ -24,6 +24,20 @@ describe("overview layout config", () => {
     expect(loadOverviewLayout()).toEqual([]);
   });
 
+  it("keeps the first position and width of a repeated widget across loading and saving", () => {
+    const first = { id: "first", type: "chart-model-share", span: 6 } as const;
+    const other = { id: "second", type: "chart-skill-ranking", span: 4 } as const;
+    const items = [first, other, { ...first, id: "duplicate", span: 8 as const }];
+    let saved = JSON.stringify({ version: 1, items });
+    vi.stubGlobal("localStorage", {
+      getItem: () => saved,
+      setItem: (_key: string, value: string) => { saved = value; },
+    });
+    expect(loadOverviewLayout()).toEqual([first, other]);
+    expect(saveOverviewLayout(items)).toBe(true);
+    expect(JSON.parse(saved).items).toEqual([first, other]);
+  });
+
   it("reports failed writes and recovers unreadable layouts", () => {
     vi.stubGlobal("localStorage", {
       getItem: () => "{",

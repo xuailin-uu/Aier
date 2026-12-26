@@ -20,8 +20,6 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  ToggleGroup,
-  ToggleGroupItem,
 } from "../../components/ui";
 import {
   formatTokenTotal,
@@ -31,7 +29,6 @@ import {
   formatLatencyMs,
   formatPercent,
   formatTokenCount,
-  usageRangeOptions,
   useAiUsageAnalytics,
   useAiUsageLogs,
   type AiUsageLogItem,
@@ -39,12 +36,14 @@ import {
   type AiUsageAnalyticsResponse,
 } from "./analytics-data";
 import {
-  LatencyTrendChart,
-  ModelShareChart,
-  ProjectShareChart,
-  TokenTrendChart,
-  ToolRankingChart,
-} from "./usage-charts";
+  chartPanels,
+  ModelShareSwitch,
+  UsageChart,
+  UsageSkeleton,
+  useUsageCharts,
+  type ModelShareMetric,
+} from "./chart-panel";
+import { UsageRangePicker } from "./UsageRangePicker";
 import { UsageLogDetailModal } from "./UsageLogDetailModal";
 import { UsageLogTable } from "./UsageLogTable";
 import "./usage-analytics.css";
@@ -69,39 +68,26 @@ export function AiUsageAnalyticsPage() {
   const analyticsQuery = useAiUsageAnalytics({ range, model: null, projectGroupId, outcome: null });
   const logsQuery = useAiUsageLogs(logQuery);
   const data = analyticsQuery.data;
+  const charts = useUsageCharts(desktop);
+  const [metric, setMetric] = useState<ModelShareMetric>("tokens");
+  const loading = analyticsQuery.isFetching || charts.isFetching;
 
   const refresh = () => {
+    if (charts.isError) void charts.refetch();
     void analyticsQuery.refetch();
     void logsQuery.refetch();
   };
 
-  const handleRangeChange = (next: string) => {
-    if (next === "today" || next === "days7" || next === "days30" || next === "all") {
-      setLogQuery((prev) => ({ ...prev, range: next, page: 1 }));
-    }
-  };
-
   return (
-    <section className="ai-usage-page" data-ready={analyticsQuery.isSuccess && logsQuery.isSuccess} aria-labelledby="ai-usage-heading">
+    <section className="ai-usage-page" data-ready={analyticsQuery.isSuccess && logsQuery.isSuccess && charts.isSuccess && !loading} aria-labelledby="ai-usage-heading">
       <div className="usage-page-header">
         <div>
           <h2 id="ai-usage-heading">使用分析</h2>
           <p>AI 调用与性能遥测</p>
         </div>
         <div className="usage-header-controls">
-          <ToggleGroup
-            type="single"
-            className="usage-range-group"
-            aria-label="统计时间范围"
-            value={range}
-            onValueChange={handleRangeChange}
-          >
-            {usageRangeOptions.map((opt) => (
-              <ToggleGroupItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
+          <UsageRangePicker range={range} label="统计时间范围"
+            onChange={next => setLogQuery(prev => ({ ...prev, range: next, page: 1 }))} />
 
           {desktop && (
             <Select
@@ -127,8 +113,10 @@ export function AiUsageAnalyticsPage() {
           )}
 
           <Button
-            className="usage-refresh-btn"
-            disabled={!desktop || analyticsQuery.isFetching || logsQuery.isFetching}
+            className="settings-action"
+            size="small"
+            nativeType="button"
+            disabled={!desktop || loading || logsQuery.isFetching}
             onClick={refresh}
           >
             <RefreshCw size={14} aria-hidden="true" />
@@ -137,10 +125,8 @@ export function AiUsageAnalyticsPage() {
         </div>
       </div>
 
-      {!desktop ? (
+      {!desktop && (
         <div className="usage-env-banner" role="status">请在桌面端查看本机的使用记录。</div>
-      ) : analyticsQuery.isPending && (
-        <div className="usage-env-banner" role="status">正在读取使用分析…</div>
       )}
 
       {analyticsQuery.isError && (
@@ -149,7 +135,29 @@ export function AiUsageAnalyticsPage() {
         </div>
       )}
 
-      {data && <UsageSummary data={data} />}
+      {charts.isError && <div className="usage-env-banner is-error" role="alert">图表加载失败，请刷新重试。</div>}
+
+      {data ? <UsageSummary data={data} charts={charts.data} /> : desktop && analyticsQuery.isPending && (
+        <div className="usage-kpi-grid">
+          {Array.from({ length: 8 }, (_, index) => (
+            <UsageSkeleton key={index} height={92} label="正在加载使用指标" />
+          ))}
+        </div>
+      )}
+
+      {desktop && (data || analyticsQuery.isPending) && !charts.isError && (
+        <div className="usage-charts-grid">
+          {chartPanels.map(({ type, title }) => (
+            <article key={type} className={type === "chart-token-trend" ? "usage-card usage-card--wide" : "usage-card"}>
+              <header className="usage-card__header">
+                <h3>{title}</h3>
+                {type === "chart-model-share" && <ModelShareSwitch metric={metric} onChange={setMetric} />}
+              </header>
+              <UsageChart type={type} charts={charts.data} data={loading ? undefined : data} metric={metric} />
+            </article>
+          ))}
+        </div>
+      )}
 
       {desktop && (
         <UsageLogTable
@@ -159,6 +167,7 @@ export function AiUsageAnalyticsPage() {
           error={logsQuery.error?.message}
           query={logQuery}
           models={data?.filters.models ?? []}
+          shares={data?.modelShares ?? []}
           onQueryChange={(patch) => setLogQuery((prev) => ({ ...prev, ...patch }))}
           onSelectDetail={setSelectedLog}
         />
@@ -169,105 +178,77 @@ export function AiUsageAnalyticsPage() {
   );
 }
 
-function UsageSummary({ data }: { data: AiUsageAnalyticsResponse }) {
+function UsageSummary({ data, charts }: {
+  data: AiUsageAnalyticsResponse;
+  charts: ReturnType<typeof useUsageCharts>["data"];
+}) {
   const s = data.summary;
   return (
-    <>
-      <div className="usage-kpi-grid" aria-label="核心使用指标">
-        <KpiCard
-          tone="blue"
-          icon={<Bot size={18} aria-hidden="true" />}
-          label="Agent 执行次数"
-          value={formatExactCount(s.agentRuns)}
-          meta={`${s.agentRunning} 运行中 · ${s.agentCancelled} 取消`}
-        />
-        <KpiCard
-          tone="green"
-          icon={<CheckCircle2 size={18} aria-hidden="true" />}
-          label="Agent 成功率"
-          value={formatPercent(s.agentSuccessRate)}
-          meta={`${s.agentCompleted} 成功 / ${s.agentFailed} 失败`}
-        />
-        <KpiCard
-          tone="purple"
-          icon={<Cpu size={18} aria-hidden="true" />}
-          label="模型调用次数"
-          value={formatExactCount(s.modelCalls)}
-          meta={modelCallBreakdown(data)}
-        />
-        <KpiCard
-          tone="cyan"
-          icon={<Wrench size={18} aria-hidden="true" />}
-          label="工具执行次数"
-          value={formatExactCount(s.toolCalls)}
-          meta={`${s.uniqueToolCount} 种工具参与执行`}
-        />
-        <KpiCard
-          tone="amber"
-          icon={<Activity size={18} aria-hidden="true" />}
-          label="消耗 Token 总量"
-          value={formatTokenTotal(s.totalInputTokens, s.totalOutputTokens)}
-          meta={`入 ${formatTokenCount(s.totalInputTokens)} / 出 ${formatTokenCount(s.totalOutputTokens)}`}
-        />
-        <KpiCard
-          tone="rose"
-          icon={<Clock size={18} aria-hidden="true" />}
-          label="平均首字延迟 (TTFT)"
-          value={formatLatencyMs(s.avgFirstTokenMs)}
-          meta={s.avgTotalDurationMs !== null ? `平均总耗时 ${formatLatencyMs(s.avgTotalDurationMs)}` : "暂无耗时记录"}
-        />
-        <KpiCard
-          tone="blue"
-          icon={<Gauge size={18} aria-hidden="true" />}
-          label="吞吐指标"
-          value={formatUsageRate(s.rpm, "RPM")}
-          meta={s.tpm !== null ? `${formatUsageRate(s.tpm, "TPM")}${s.avgOutputTps !== null ? ` · ${s.avgOutputTps.toFixed(1)} tok/s` : ""}` : "需要更多时间样本"}
-        />
-        <KpiCard
-          tone="green"
-          icon={<KeyRound size={18} aria-hidden="true" />}
-          label="已配置资源"
-          value={`${s.modelCount} 模型`}
-          meta={`${s.providerCount} 供应商 · ${s.apiKeyCount} Key · ${s.enabledMcpCount} MCP`}
-        />
-      </div>
-
-      <div className="usage-charts-grid">
-        <article className="usage-card usage-card--wide">
-          <header className="usage-card__header">
-            <h3>Token 使用趋势</h3>
-          </header>
-          <TokenTrendChart data={data.trend} height={185} />
-        </article>
-
-        <article className="usage-card">
-          <header className="usage-card__header">
-            <h3>模型使用占比</h3>
-          </header>
-          <ModelShareChart data={data.modelShares} height={132} />
-        </article>
-
-        <article className="usage-card">
-          <header className="usage-card__header">
-            <h3>项目会话数占比</h3>
-          </header>
-          <ProjectShareChart data={data.projectShares} height={132} />
-        </article>
-
-        <article className="usage-card">
-          <header className="usage-card__header">
-            <h3>工具执行排行</h3>
-          </header>
-          <ToolRankingChart data={data.toolRanking} height={184} />
-        </article>
-
-        <article className="usage-card">
-          <header className="usage-card__header">
-            <h3>首字延迟与总耗时趋势</h3>
-          </header>
-          <LatencyTrendChart data={data.trend} height={184} />
-        </article>
-      </div>
-    </>
+    <div className="usage-kpi-grid" aria-label="核心使用指标">
+      <KpiCard
+        tone="blue"
+        trend={charts && <charts.UsageSparkline data={data} metric="agentRuns" />}
+        icon={<Bot size={18} aria-hidden="true" />}
+        label="Agent 执行次数"
+        value={formatExactCount(s.agentRuns)}
+        meta={`${s.agentRunning} 运行中 · ${s.agentCancelled} 取消`}
+      />
+      <KpiCard
+        tone="green"
+        trend={charts && <charts.UsageSparkline data={data} metric="successRate" />}
+        icon={<CheckCircle2 size={18} aria-hidden="true" />}
+        label="Agent 成功率"
+        value={formatPercent(s.agentSuccessRate)}
+        meta={`${s.agentCompleted} 成功 / ${s.agentFailed} 失败`}
+      />
+      <KpiCard
+        tone="purple"
+        trend={charts && <charts.UsageSparkline data={data} metric="modelCalls" />}
+        icon={<Cpu size={18} aria-hidden="true" />}
+        label="模型调用次数"
+        value={formatExactCount(s.modelCalls)}
+        meta={modelCallBreakdown(data)}
+      />
+      <KpiCard
+        tone="cyan"
+        trend={charts && <charts.UsageSparkline data={data} metric="toolCalls" />}
+        icon={<Wrench size={18} aria-hidden="true" />}
+        label="工具执行次数"
+        value={formatExactCount(s.toolCalls)}
+        meta={`${s.uniqueToolCount} 种工具参与执行`}
+      />
+      <KpiCard
+        tone="amber"
+        trend={charts && <charts.UsageSparkline data={data} metric="tokens" />}
+        icon={<Activity size={18} aria-hidden="true" />}
+        label="消耗 Token 总量"
+        value={formatTokenTotal(s.totalInputTokens, s.totalOutputTokens)}
+        meta={`入 ${formatTokenCount(s.totalInputTokens)} / 出 ${formatTokenCount(s.totalOutputTokens)}`}
+      />
+      <KpiCard
+        tone="rose"
+        trend={charts && <charts.UsageSparkline data={data} metric="avgFirstTokenMs" />}
+        icon={<Clock size={18} aria-hidden="true" />}
+        label="平均首字延迟 (TTFT)"
+        value={formatLatencyMs(s.avgFirstTokenMs)}
+        meta={s.avgTotalDurationMs !== null ? `平均总耗时 ${formatLatencyMs(s.avgTotalDurationMs)}` : "暂无耗时记录"}
+      />
+      <KpiCard
+        tone="blue"
+        trend={charts && <charts.UsageSparkline data={data} metric="rpm" />}
+        icon={<Gauge size={18} aria-hidden="true" />}
+        label="吞吐指标"
+        value={formatUsageRate(s.rpm, "RPM")}
+        meta={s.tpm !== null ? `${formatUsageRate(s.tpm, "TPM")}${s.avgOutputTps !== null ? ` · ${s.avgOutputTps.toFixed(1)} tok/s` : ""}` : "需要更多时间样本"}
+      />
+      <KpiCard
+        tone="green"
+        trend={charts && <charts.UsageSparkline data={data} metric="modelsAdded" />}
+        icon={<KeyRound size={18} aria-hidden="true" />}
+        label="已配置资源"
+        value={`${s.modelCount} 模型`}
+        meta={`${s.providerCount} 供应商 · ${s.apiKeyCount} Key · ${s.enabledMcpCount} MCP`}
+      />
+    </div>
   );
 }

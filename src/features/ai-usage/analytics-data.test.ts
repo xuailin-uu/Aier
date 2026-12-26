@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatTokenTotal,
   formatUsageRate,
-  formatJsonIfPossible,
+  usageResponseJson,
   formatLatencyMs,
   formatPercent,
   formatTokenCount,
@@ -36,10 +36,20 @@ describe("ai usage analytics formatting", () => {
     expect(statusTone(null)).toBe("muted");
   });
 
-  it("pretty-prints valid JSON response bodies and keeps non-JSON intact", () => {
-    expect(formatJsonIfPossible('{"a":1}')).toBe('{\n  "a": 1\n}');
-    expect(formatJsonIfPossible("plain text")).toBe("plain text");
-    expect(formatJsonIfPossible(null)).toBe("");
+  it("keeps a structured response separate from message-derived execution state", () => {
+    const item = { isLegacy: true, outcome: "failed", statusCode: null, errorCode: "ai.cancelled",
+      inputTokens: 0, outputTokens: null };
+    const detail = { item, failureMessage: "已取消", responseBody: null };
+    expect(JSON.parse(usageResponseJson(detail))).toEqual({
+      source: "message", status: "failed", http_status: null,
+      error: { code: "ai.cancelled", message: "已取消" },
+      usage: { input_tokens: 0, output_tokens: null },
+    });
+    const http = { ...detail, item: { ...item, isLegacy: false, statusCode: 429 } };
+    expect(usageResponseJson({ ...http, responseBody: '{"status":"failed"}' })).toBe('{\n  "status": "failed"\n}');
+    expect(JSON.parse(usageResponseJson({ ...http, responseBody: '{"error":' }))).toMatchObject({
+      source: "call_log", status: "failed", http_status: 429, body: '{"error":',
+    });
   });
 
   it("keeps missing token counts distinct from zero", () => {

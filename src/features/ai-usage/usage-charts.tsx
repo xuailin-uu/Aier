@@ -1,19 +1,126 @@
 import { useCallback, useMemo, useState } from "react";
-import type { EChartsOption } from "echarts";
+import dayjs from "dayjs";
+import type { BarSeriesOption, EChartsOption } from "echarts";
 
 import { EChartBox, type ChartPalette } from "../../components/charts/EChartBox";
+import { AiEntityIcon } from "../ai-settings/chat";
+import type { ModelShareMetric } from "./chart-panel";
 import type { AiUsageAnalyticsResponse } from "./analytics-data";
-import { formatLatencyMs, formatPercent, formatTokenCount } from "./analytics-data";
+import { formatLatencyMs, formatPercent, formatTokenCount, formatUsageRate } from "./analytics-data";
 
-type TrendSeriesKey = "input" | "output" | "cacheCreation" | "cacheRead" | "cacheHitRate";
+const sparkMetrics = {
+  agentRuns: ["Agent 执行次数", "blue"],
+  successRate: ["Agent 成功率", "green"],
+  modelCalls: ["模型调用次数", "purple"],
+  toolCalls: ["工具执行次数", "cyan"],
+  tokens: ["Token 总量", "amber"],
+  avgFirstTokenMs: ["平均首字延迟", "rose"],
+  rpm: ["每分钟请求数", "blue"],
+  modelsAdded: ["现有模型新增数", "green"],
+} as const;
 
-const TREND_SERIES_META: readonly { key: TrendSeriesKey; label: string; colorKey: keyof ChartPalette }[] = [
-  { key: "input", label: "Input", colorKey: "blue" },
-  { key: "output", label: "Output", colorKey: "green" },
-  { key: "cacheCreation", label: "Cache Creation", colorKey: "amber" },
-  { key: "cacheRead", label: "Cache Read", colorKey: "cyan" },
+type SparkMetric = keyof typeof sparkMetrics;
+type SparkData = Pick<AiUsageAnalyticsResponse, "trend" | "activity" | "range" | "generatedAt">;
+type Sample = [number, number | null];
+
+// The host sends local calendar labels. Plot them on a uniform calendar scale,
+// so a local day still occupies one interval across DST changes.
+function calendarTime(bucket: string) {
+  return Date.parse(bucket.length === 10 ? bucket + "T00:00Z" : bucket.replace(" ", "T") + "Z");
+}
+
+function hourlyRange(range: SparkData["range"]) {
+  return range === "today" || (typeof range === "object" && range.custom.start === range.custom.end);
+}
+
+export function sparkSamples(data: SparkData, metric: SparkMetric): Sample[] {
+  const { range } = data;
+  const custom = typeof range === "string" ? null : range.custom;
+  const hourly = hourlyRange(range);
+  const step = hourly ? 3_600_000 : 86_400_000;
+  const missing = metric === "successRate" || metric === "avgFirstTokenMs" || metric === "rpm" ? null : 0;
+  const values: Sample[] = metric === "tokens" || metric === "avgFirstTokenMs"
+    ? data.trend.map(p => {
+      const tokens = p.inputTokens === null || p.outputTokens === null ? null : p.inputTokens + p.outputTokens;
+      return [calendarTime(p.bucket), metric === "tokens" ? tokens : p.avgFirstTokenMs];
+    })
+    : data.activity.map(p => [calendarTime(p.bucket), p[metric]]);
+  const samples = values.filter(([time]) => Number.isFinite(time));
+  if (!samples.length) return [];
+
+  const now = dayjs(data.generatedAt);
+  const today = calendarTime(now.format("YYYY-MM-DD"));
+  const start = custom ? calendarTime(custom.start) : range === "all" ? samples[0]![0]
+    : range === "today" ? today : today - (range === "days7" ? 7 : 30) * step;
+  const end = custom ? calendarTime(custom.end) + (hourly ? 23 * step : 0)
+    : hourly ? today + now.hour() * step : today;
+  if (start < samples[0]![0]) samples.unshift([start, missing]);
+  if (end > samples[samples.length - 1]![0]) samples.push([end, missing]);
+
+  // Two gap edges suffice for a flat baseline even for multi-year ranges.
+  const result: Sample[] = [];
+  for (const sample of samples) {
+    const previous = result.at(-1);
+    if (previous && sample[0] - previous[0] > step) {
+      result.push([previous[0] + step, missing]);
+      if (sample[0] - previous[0] > 2 * step) result.push([sample[0] - step, missing]);
+    }
+    result.push(sample);
+  }
+  return result;
+}
+
+export function UsageSparkline({ data, metric }: { data: SparkData; metric: SparkMetric }) {
+  const [label, tone] = sparkMetrics[metric];
+  const samples = useMemo(() => sparkSamples(data, metric), [data, metric]);
+  const buildOption = useCallback((palette: ChartPalette): EChartsOption => {
+    const color = palette[tone];
+    return {
+      useUTC: true,
+      animation: false,
+      grid: { left: 3, right: 3, top: 4, bottom: 3 },
+      xAxis: { type: "time", show: false, min: "dataMin", max: "dataMax" },
+      yAxis: { type: "value", show: false, min: 0, ...(metric === "successRate" && { max: 100 }) },
+      tooltip: {
+        trigger: "axis", renderMode: "html", appendTo: "body",
+        backgroundColor: palette.popover, borderColor: palette.border,
+        textStyle: { color: palette.popoverForeground, fontSize: 12 },
+        formatter(params) {
+          const point = Array.isArray(params) ? params[0] : params;
+          if (!point || !Array.isArray(point.value)) return "";
+          const [time, value] = point.value;
+          const date = new Date(Number(time)).toISOString().slice(0, 16).replace("T", " ");
+          const formatted = typeof value !== "number" ? "—"
+            : metric === "successRate" ? formatPercent(value)
+            : metric === "avgFirstTokenMs" ? formatLatencyMs(value)
+            : metric === "rpm" ? formatUsageRate(value, "RPM") : value.toLocaleString();
+          return (hourlyRange(data.range) ? date : date.slice(0, 10)) + "<br/>" + label + "  " + formatted;
+        },
+      },
+      series: [{
+        type: "line", data: samples, smooth: 0.25, smoothMonotone: "x",
+        showSymbol: samples.length === 1 || samples.some(([, y]) => y === null),
+        symbol: "circle", symbolSize: 4, itemStyle: { color },
+        lineStyle: { color, width: 2 },
+        areaStyle: { color: { type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+          colorStops: [{ offset: 0, color }, { offset: 1, color: palette.card }],
+        }, opacity: 0.28 },
+      }],
+    };
+  }, [data.range, label, metric, samples, tone]);
+  if (!samples.some(([, value]) => value !== null)) return null;
+  return <EChartBox buildOption={buildOption} height="100%" ariaLabel={label + "趋势"} />;
+}
+
+const TREND_SERIES_META = [
+  { key: "inputTokens", label: "Input", colorKey: "blue" },
+  { key: "outputTokens", label: "Output", colorKey: "green" },
+  { key: "cacheCreationTokens", label: "Cache Creation", colorKey: "amber" },
+  { key: "cacheReadTokens", label: "Cache Read", colorKey: "cyan" },
   { key: "cacheHitRate", label: "Cache Hit Rate", colorKey: "purple" },
-];
+] as const;
+
+type TrendSeriesKey = typeof TREND_SERIES_META[number]["key"];
 
 export function TokenTrendChart({
   data,
@@ -22,89 +129,40 @@ export function TokenTrendChart({
   data: AiUsageAnalyticsResponse["trend"];
   height?: number;
 }) {
-  const [visible, setVisible] = useState<Record<TrendSeriesKey, boolean>>({
-    input: true,
-    output: true,
-    cacheCreation: true,
-    cacheRead: true,
-    cacheHitRate: true,
-  });
-
-  const hasCache = useMemo(
-    () => data.some((d) => (d.cacheCreationTokens ?? 0) > 0 || (d.cacheReadTokens ?? 0) > 0 || d.cacheHitRate !== null),
-    [data],
-  );
+  const [hidden, setHidden] = useState<TrendSeriesKey[]>([]);
+  const curves = useMemo(() => TREND_SERIES_META.map((item) => {
+    const available = data.some((point) => point[item.key] !== null);
+    return { ...item, available, active: available && !hidden.includes(item.key) };
+  }), [data, hidden]);
 
   const toggle = (key: TrendSeriesKey) => {
-    setVisible((prev) => ({ ...prev, [key]: !prev[key] }));
+    setHidden((prev) => prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]);
   };
 
   const buildOption = useCallback(
     (palette: ChartPalette): EChartsOption => {
       const labels = data.map((d) => d.bucket);
+      const showRate = curves.some((item) => item.key === "cacheHitRate" && item.active);
       const series: EChartsOption["series"] = [];
-      if (visible.input) {
+      for (const { key, label, colorKey, active } of curves) {
+        if (!active) continue;
+        const rate = key === "cacheHitRate";
+        const area = key === "inputTokens" || key === "outputTokens";
+        const color = palette[colorKey];
         series.push({
-          name: "Input",
+          name: label,
           type: "line",
           smooth: true,
           showSymbol: data.length <= 24,
-          symbolSize: 6,
-          data: data.map((d) => d.inputTokens),
-          lineStyle: { width: 2.2, color: palette.blue },
-          itemStyle: { color: palette.blue },
-          areaStyle: { color: palette.blue, opacity: 0.14 },
-        });
-      }
-      if (visible.output) {
-        series.push({
-          name: "Output",
-          type: "line",
-          smooth: true,
-          showSymbol: data.length <= 24,
-          symbolSize: 6,
-          data: data.map((d) => d.outputTokens),
-          lineStyle: { width: 2, color: palette.green },
-          itemStyle: { color: palette.green },
-          areaStyle: { color: palette.green, opacity: 0.08 },
-        });
-      }
-      if (visible.cacheCreation && hasCache) {
-        series.push({
-          name: "Cache Creation",
-          type: "line",
-          smooth: true,
-          showSymbol: data.length <= 24,
-          symbolSize: 5,
-          data: data.map((d) => d.cacheCreationTokens),
-          lineStyle: { width: 1.8, color: palette.amber },
-          itemStyle: { color: palette.amber },
-        });
-      }
-      if (visible.cacheRead && hasCache) {
-        series.push({
-          name: "Cache Read",
-          type: "line",
-          smooth: true,
-          showSymbol: data.length <= 24,
-          symbolSize: 5,
-          data: data.map((d) => d.cacheReadTokens),
-          lineStyle: { width: 1.8, color: palette.cyan },
-          itemStyle: { color: palette.cyan },
-        });
-      }
-      if (visible.cacheHitRate && hasCache) {
-        series.push({
-          name: "Cache Hit Rate",
-          type: "line",
-          yAxisIndex: 1,
-          tooltip: { valueFormatter: (v) => typeof v === "number" ? formatPercent(v) : "—" },
-          smooth: true,
-          showSymbol: data.length <= 24,
-          symbolSize: 5,
-          data: data.map((d) => d.cacheHitRate),
-          lineStyle: { width: 1.8, type: "dashed", color: palette.purple },
-          itemStyle: { color: palette.purple },
+          symbolSize: area ? 6 : 5,
+          data: data.map((d) => d[key]),
+          lineStyle: { width: area ? 2 : 1.8, type: rate ? "dashed" : "solid", color },
+          itemStyle: { color },
+          ...(area && { areaStyle: { color, opacity: key === "inputTokens" ? 0.14 : 0.08 } }),
+          ...(rate && {
+            yAxisIndex: 1,
+            tooltip: { valueFormatter: (v) => typeof v === "number" ? formatPercent(v) : "—" },
+          }),
         });
       }
 
@@ -119,7 +177,7 @@ export function TokenTrendChart({
           textStyle: { color: palette.popoverForeground, fontSize: 12 },
           valueFormatter: (value) => (typeof value === "number" ? formatTokenCount(value) : "—"),
         },
-        grid: { left: 52, right: hasCache ? 48 : 18, top: 18, bottom: 38 },
+        grid: { left: 52, right: showRate ? 48 : 18, top: 18, bottom: 38 },
         xAxis: {
           type: "category",
           data: labels,
@@ -142,7 +200,7 @@ export function TokenTrendChart({
             },
             splitLine: { lineStyle: { color: palette.border, opacity: 0.35, type: "dashed" } },
           },
-          ...(hasCache
+          ...(showRate
             ? [{
                 type: "value" as const,
                 min: 0,
@@ -159,18 +217,14 @@ export function TokenTrendChart({
         series,
       };
     },
-    [data, hasCache, visible],
+    [data, curves],
   );
-
-  if (data.length === 0) {
-    return <div className="empty-panel usage-chart-empty">当前时间范围内暂无 Token 趋势数据</div>;
-  }
 
   return (
     <div className="usage-trend">
       <div className="usage-legend-pills" role="group" aria-label="Token 曲线筛选">
-        {TREND_SERIES_META.filter((item) => hasCache || !item.key.startsWith("cache")).map((item) => {
-          const active = visible[item.key];
+        {curves.map((item) => {
+          const { active, available } = item;
           return (
             <button
               key={item.key}
@@ -178,6 +232,8 @@ export function TokenTrendChart({
               className={`usage-legend-pill${active ? " is-active" : ""}`}
               data-series={item.colorKey}
               aria-pressed={active}
+              disabled={!available}
+              title={available ? undefined : "当前时间范围内未采集此项"}
               onClick={() => toggle(item.key)}
             >
               <span className="usage-legend-pill__dot" aria-hidden="true" />
@@ -186,22 +242,26 @@ export function TokenTrendChart({
           );
         })}
       </div>
-      <EChartBox buildOption={buildOption} height={height} ariaLabel="Token 使用趋势折线图" />
+      {curves.some((item) => item.available) ? (
+        <EChartBox buildOption={buildOption} height={height} ariaLabel="Token 使用趋势折线图" />
+      ) : (
+        <div className="empty-panel usage-chart-empty">当前时间范围内暂无 Token 趋势数据</div>
+      )}
     </div>
   );
 }
 
 export function ModelShareChart({
   data,
+  metric,
   height = 220,
   compact = false,
 }: {
   data: AiUsageAnalyticsResponse["modelShares"];
+  metric: ModelShareMetric;
   height?: number;
   compact?: boolean;
 }) {
-  const [metric, setMetric] = useState<"tokens" | "calls">("tokens");
-
   const buildOption = useCallback(
     (palette: ChartPalette): EChartsOption => ({
       backgroundColor: "transparent",
@@ -256,22 +316,6 @@ export function ModelShareChart({
 
   return (
     <div className="usage-donut-panel">
-      <div className="usage-donut-panel__switch ui-segments" role="group" aria-label="模型占比统计口径">
-        <button
-          type="button"
-          aria-pressed={metric === "tokens"}
-          onClick={() => setMetric("tokens")}
-        >
-          按 Token
-        </button>
-        <button
-          type="button"
-          aria-pressed={metric === "calls"}
-          onClick={() => setMetric("calls")}
-        >
-          按调用次数
-        </button>
-      </div>
       <div className={`usage-donut-layout${compact ? " is-compact" : ""}`}>
         <div className="usage-donut-layout__chart">
           {metric === "tokens" && !data.some((item) => item.totalTokens) ? (
@@ -296,6 +340,7 @@ export function ModelShareChart({
                   <td>
                     <span className="usage-model-name" title={`${item.providerName ? `${item.providerName} · ` : ""}${item.modelName}`}>
                       <i className="usage-color-dot" data-idx={idx % 6} aria-hidden="true" />
+                      <AiEntityIcon kind="model" modelId={item.modelId ?? item.modelName} icon={item.modelIcon} size={15} />
                       <span>{item.modelName}</span>
                     </span>
                   </td>
@@ -392,14 +437,25 @@ export function ProjectShareChart({
 
 export function ToolRankingChart({
   data,
+  label,
   height = 240,
 }: {
   data: AiUsageAnalyticsResponse["toolRanking"];
+  label: string;
   height?: number;
 }) {
   const buildOption = useCallback(
     (palette: ChartPalette): EChartsOption => {
       const top = [...data].reverse();
+      const unconfirmed = top.map((d) => d.calls - d.completed - d.failed);
+      const bar = (name: string, color: string, counts: number[]): BarSeriesOption => ({
+        name,
+        type: "bar",
+        stack: "total",
+        barMaxWidth: 18,
+        itemStyle: { color, borderRadius: [0, 3, 3, 0] },
+        data: counts,
+      });
       return {
         backgroundColor: "transparent",
         tooltip: {
@@ -412,7 +468,7 @@ export function ToolRankingChart({
           textStyle: { color: palette.popoverForeground, fontSize: 12 },
         },
         legend: { top: 0, right: 0, textStyle: { color: palette.mutedForeground } },
-        grid: { left: 120, right: 24, top: 32, bottom: 26 },
+        grid: { left: 104, right: 18, top: 32, bottom: 26 },
         xAxis: {
           type: "value",
           minInterval: 1,
@@ -423,25 +479,12 @@ export function ToolRankingChart({
           type: "category",
           data: top.map((d) => d.toolName),
           axisLine: { lineStyle: { color: palette.border } },
-          axisLabel: { color: palette.foreground, fontSize: 12, width: 108, overflow: "truncate" },
+          axisLabel: { color: palette.foreground, fontSize: 12, width: 94, overflow: "truncate", interval: 0 },
         },
         series: [
-          {
-            name: "成功",
-            type: "bar",
-            stack: "total",
-            barMaxWidth: 18,
-            itemStyle: { color: palette.blue, borderRadius: [0, 3, 3, 0] },
-            data: top.map((d) => d.completed),
-          },
-          {
-            name: "失败",
-            type: "bar",
-            stack: "total",
-            barMaxWidth: 18,
-            itemStyle: { color: palette.rose, borderRadius: [0, 3, 3, 0] },
-            data: top.map((d) => d.failed),
-          },
+          bar("成功", palette.blue, top.map((d) => d.completed)),
+          bar("失败", palette.rose, top.map((d) => d.failed)),
+          ...(unconfirmed.some((n) => n > 0) ? [bar("未确认", palette.mutedForeground, unconfirmed)] : []),
         ],
       };
     },
@@ -449,12 +492,12 @@ export function ToolRankingChart({
   );
 
   if (data.length === 0) {
-    return <div className="empty-panel usage-chart-empty">暂无工具执行记录</div>;
+    return <div className="empty-panel usage-chart-empty">暂无{label}记录</div>;
   }
 
   return (
     <div className="usage-ranking" style={{ maxHeight: height }}>
-      <EChartBox buildOption={buildOption} height={Math.max(height, data.length * 25 + 58)} ariaLabel="工具调用排行图" />
+      <EChartBox buildOption={buildOption} height={Math.max(height, data.length * 25 + 58)} ariaLabel={`${label}排行图`} />
     </div>
   );
 }

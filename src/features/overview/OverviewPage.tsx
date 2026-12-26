@@ -22,6 +22,7 @@ import {
   FileText,
   LayoutGrid,
   MessageSquare,
+  PanelsTopLeft,
   Plus,
   Puzzle,
   RadioTower,
@@ -33,17 +34,16 @@ import {
 } from "lucide-react";
 
 import {
-  ToggleGroup,
-  ToggleGroupItem,
   showSaveSuccessToast,
   severeToastClassName,
 } from "../../components/ui";
 import {
-  LatencyTrendChart,
-  ModelShareChart,
-  ProjectShareChart,
-  TokenTrendChart,
-  ToolRankingChart,
+  ModelShareSwitch,
+  UsageChart,
+  UsageSkeleton,
+  useUsageCharts,
+  isUsageChart,
+  type ModelShareMetric,
   UsageLogDetailModal,
   formatDateTime,
   formatExactCount,
@@ -52,7 +52,7 @@ import {
   formatTokenCount,
   sourceLabel,
   statusTone,
-  usageRangeOptions,
+  UsageRangePicker,
   useAiUsageAnalytics,
   useAiUsageLogs,
   formatTokenTotal,
@@ -60,6 +60,7 @@ import {
   type AiUsageLogItem,
   type AiUsageRange,
 } from "../ai-usage";
+import { AiEntityIcon } from "../ai-settings/chat";
 import { readTodayScheduleSnapshot, toggleTodayTodo } from "../schedule";
 import {
   DEFAULT_OVERVIEW_LAYOUT,
@@ -80,12 +81,15 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const [range, setRange] = useState<AiUsageRange>("days7");
   const [editing, setEditing] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
   const [layout, setLayout] = useState<OverviewWidgetInstance[]>(loadOverviewLayout);
   const [selectedLog, setSelectedLog] = useState<AiUsageLogItem | null>(null);
   const [todos, setTodos] = useState(readTodayScheduleSnapshot);
 
   const analyticsQuery = useAiUsageAnalytics({ range, model: null, projectGroupId: null, outcome: null });
+  const [metric, setMetric] = useState<ModelShareMetric>("tokens");
+  const showCharts = layout.some((item) => isUsageChart(item.type) || item.type.startsWith("kpi-"));
+  const charts = useUsageCharts(desktop && showCharts);
   const showLogs = layout.some((item) => item.type === "widget-recent-logs");
   const logsQuery = useAiUsageLogs(
     {
@@ -133,10 +137,11 @@ export function OverviewPage() {
   };
 
   const handleAddWidget = (type: OverviewWidgetType) => {
+    if (layout.some((item) => item.type === type)) return;
     const meta = widgetMetaMap.get(type);
     if (!meta) return;
     const instance: OverviewWidgetInstance = {
-      id: `${type}-${Date.now().toString(36)}`,
+      id: type,
       type,
       span: meta.defaultSpan,
     };
@@ -161,6 +166,7 @@ export function OverviewPage() {
   const handleRefresh = () => {
     setTodos(readTodayScheduleSnapshot());
     if (!desktop) return;
+    if (showCharts && charts.isError) void charts.refetch();
     void analyticsQuery.refetch();
     if (showLogs) void logsQuery.refetch();
   };
@@ -175,7 +181,7 @@ export function OverviewPage() {
     return [...map.entries()];
   }, []);
 
-  const presentTypes = useMemo(() => new Set(layout.map((item) => item.type)), [layout]);
+  const activeWidgets = new Map(layout.map((item) => [item.type, item.id]));
 
   const renderWidgetContent = (instance: OverviewWidgetInstance): ReactNode => {
     switch (instance.type) {
@@ -233,6 +239,7 @@ export function OverviewPage() {
             {recentLogs.map((item) => (
               <div key={`${item.isLegacy ? "m" : "l"}-${item.id}`} className="ov-log-row">
                 <div className="ov-log-row__main">
+                  <AiEntityIcon icon={item.modelIcon} kind="model" modelId={item.modelId ?? item.modelName} />
                   <strong>{item.modelName}</strong>
                   <span className="usage-pill" data-tone={item.source === "agent" ? "primary" : "neutral"}>
                     {sourceLabel(item.source)}
@@ -273,19 +280,30 @@ export function OverviewPage() {
         );
     }
 
-    if (!data) {
+    if (!desktop) return <div className="ov-empty-inline">请在桌面端查看</div>;
+    if (!data && analyticsQuery.isError) return <div className="ov-empty-inline">读取失败</div>;
+    if (isUsageChart(instance.type)) {
+      if (charts.isError) return <div role="alert">图表加载失败，请刷新重试。</div>;
       return (
-        <div className="ov-empty-inline">
-          {!desktop ? "请在桌面端查看" : analyticsQuery.isError ? "读取失败" : "正在加载…"}
-        </div>
+        <UsageChart
+          type={instance.type}
+          charts={charts.data}
+          data={analyticsQuery.isFetching ? undefined : data}
+          metric={metric}
+          compact={instance.span <= 4}
+          overview
+        />
       );
     }
+
+    if (!data) return <UsageSkeleton label="正在加载使用指标" height={58} />;
     const s = data.summary;
     switch (instance.type) {
       case "kpi-agent-runs":
         return (
           <KpiCard
             tone="blue"
+            trend={charts.data && <charts.data.UsageSparkline data={data} metric="agentRuns" />}
             icon={<Bot size={20} aria-hidden="true" />}
             value={formatExactCount(s.agentRuns)}
             badge={s.agentSuccessRate !== null ? `成功率 ${formatPercent(s.agentSuccessRate)}` : "成功率 —"}
@@ -296,6 +314,7 @@ export function OverviewPage() {
         return (
           <KpiCard
             tone="purple"
+            trend={charts.data && <charts.data.UsageSparkline data={data} metric="modelCalls" />}
             icon={<Cpu size={20} aria-hidden="true" />}
             value={formatExactCount(s.modelCalls)}
             badge={range === "days7" || range === "days30" ? modelCallBreakdown(data) : undefined}
@@ -306,16 +325,18 @@ export function OverviewPage() {
         return (
           <KpiCard
             tone="cyan"
+            trend={charts.data && <charts.data.UsageSparkline data={data} metric="toolCalls" />}
             icon={<Wrench size={20} aria-hidden="true" />}
             value={formatExactCount(s.toolCalls)}
             badge={`${s.uniqueToolCount} 种工具`}
-            meta={data.toolRanking[0] ? `最高频：${data.toolRanking[0].toolName}` : "暂无工具执行记录"}
+            meta={data.toolRanking[0] ? `高频核心工具：${data.toolRanking[0].toolName}` : "暂无核心工具执行记录"}
           />
         );
       case "kpi-tokens":
         return (
           <KpiCard
             tone="amber"
+            trend={charts.data && <charts.data.UsageSparkline data={data} metric="tokens" />}
             icon={<Activity size={20} aria-hidden="true" />}
             value={formatTokenTotal(s.totalInputTokens, s.totalOutputTokens)}
             badge={s.tpm !== null ? `${formatTokenCount(s.tpm)} TPM` : undefined}
@@ -326,28 +347,13 @@ export function OverviewPage() {
         return (
           <KpiCard
             tone="rose"
+            trend={charts.data && <charts.data.UsageSparkline data={data} metric="avgFirstTokenMs" />}
             icon={<Clock size={20} aria-hidden="true" />}
             value={formatLatencyMs(s.avgFirstTokenMs)}
             badge={s.avgOutputTps !== null ? `${s.avgOutputTps.toFixed(1)} tok/s` : undefined}
             meta={s.avgTotalDurationMs !== null ? `平均总耗时 ${formatLatencyMs(s.avgTotalDurationMs)}` : "暂无耗时记录"}
           />
         );
-      case "chart-token-trend":
-        return <TokenTrendChart data={data.trend} height={208} />;
-      case "chart-model-share":
-        return (
-          <ModelShareChart
-            data={data.modelShares}
-            height={132}
-            compact={instance.span <= 4}
-          />
-        );
-      case "chart-project-share":
-        return <ProjectShareChart data={data.projectShares} height={132} />;
-      case "chart-tool-ranking":
-        return <ToolRankingChart data={data.toolRanking} height={220} />;
-      case "chart-latency-trend":
-        return <LatencyTrendChart data={data.trend} height={220} />;
       case "widget-workspace-assets":
         return (
           <div className="ov-assets-grid">
@@ -365,38 +371,21 @@ export function OverviewPage() {
   };
 
   return (
-    <div className="overview-page" data-ready={analyticsQuery.isSuccess && (!showLogs || logsQuery.isSuccess)}>
+    <div className="overview-page" data-ready={analyticsQuery.isSuccess && !analyticsQuery.isFetching && (!showCharts || charts.isSuccess) && (!showLogs || logsQuery.isSuccess)}>
       <header className="overview-header">
         <div className="overview-header__title">
           <h1>概览</h1>
-          <span className="usage-count-badge">12 列画布</span>
         </div>
         <div className="overview-header__actions">
-          <ToggleGroup
-            type="single"
-            className="usage-range-group"
-            aria-label="概览统计范围"
-            value={range}
-            onValueChange={(value) => {
-              if (value === "today" || value === "days7" || value === "days30" || value === "all") {
-                setRange(value);
-              }
-            }}
-          >
-            {usageRangeOptions.map((opt) => (
-              <ToggleGroupItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
+          <UsageRangePicker range={range} label="概览统计范围" onChange={setRange} />
 
           <button
             type="button"
             className="ov-btn"
-            onClick={() => setAddOpen(true)}
+            onClick={() => setManagerOpen(true)}
           >
-            <Plus size={14} aria-hidden="true" />
-            添加组件
+            <PanelsTopLeft size={14} aria-hidden="true" />
+            组件管理
           </button>
 
           <button
@@ -421,7 +410,7 @@ export function OverviewPage() {
             className="ov-btn"
             title="刷新数据"
             aria-label="刷新概览数据"
-            disabled={analyticsQuery.isFetching || logsQuery.isFetching}
+            disabled={analyticsQuery.isFetching || logsQuery.isFetching || charts.isFetching}
             onClick={handleRefresh}
           >
             <RefreshCw size={14} aria-hidden="true" />
@@ -440,9 +429,9 @@ export function OverviewPage() {
           <h2>概览画布为空</h2>
           <p>添加指标、图表、今日待办或快捷入口。</p>
           <div className="ov-empty-board__actions">
-            <button type="button" className="ov-btn is-primary" onClick={() => setAddOpen(true)}>
-              <Plus size={14} aria-hidden="true" />
-              添加组件
+            <button type="button" className="ov-btn is-primary" onClick={() => setManagerOpen(true)}>
+              <PanelsTopLeft size={14} aria-hidden="true" />
+              组件管理
             </button>
             <button type="button" className="ov-btn" onClick={handleResetLayout}>
               恢复默认布局
@@ -463,6 +452,7 @@ export function OverviewPage() {
                     title={meta.title}
                     allowedSpans={meta.allowedSpans}
                     editing={editing}
+                    headerAction={instance.type === "chart-model-share" && <ModelShareSwitch metric={metric} onChange={setMetric} />}
                     onResize={(nextSpan) => handleResize(instance.id, nextSpan)}
                     onRemove={() => handleRemove(instance.id)}
                   >
@@ -475,16 +465,16 @@ export function OverviewPage() {
         </DragDropContext>
       )}
 
-      <Dialog.Root open={addOpen} onOpenChange={setAddOpen}>
+      <Dialog.Root open={managerOpen} onOpenChange={setManagerOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
           <Dialog.Content className="dialog-content ov-catalog-dialog">
             <header className="usage-log-dialog__header">
               <div>
-                <Dialog.Title>添加概览组件</Dialog.Title>
-                <Dialog.Description>选择要添加到首页的组件，添加后可拖拽排序并调整列宽。</Dialog.Description>
+                <Dialog.Title>组件管理</Dialog.Title>
+                <Dialog.Description>添加或移除概览组件。每种组件只能添加一次。</Dialog.Description>
               </div>
-              <DialogCloseButton aria-label="关闭组件库" />
+              <DialogCloseButton aria-label="关闭组件管理" />
             </header>
             <div className="ov-catalog-body">
               {categories.map(([cat, items]) => (
@@ -492,23 +482,24 @@ export function OverviewPage() {
                   <h3>{cat}</h3>
                   <div className="ov-catalog-grid">
                     {items.map((item) => {
-                      const alreadyAdded = presentTypes.has(item.type);
+                      const activeId = activeWidgets.get(item.type);
                       return (
                         <article key={item.type} className="ov-catalog-card">
                           <div>
                             <strong>
                               {item.title}
-                              {alreadyAdded && <em className="usage-mini-tag">已在画布</em>}
+                              {activeId && <em className="usage-mini-tag">已在画布</em>}
                             </strong>
                             <p>{item.description}</p>
                           </div>
                           <button
                             type="button"
-                            className="ov-btn is-primary"
-                            onClick={() => handleAddWidget(item.type)}
+                            className={activeId ? "button button--destructive" : "button button--primary"}
+                            aria-label={`${activeId ? "移除" : "添加"}${item.title}`}
+                            onClick={() => activeId ? handleRemove(activeId) : handleAddWidget(item.type)}
                           >
-                            <Plus size={13} aria-hidden="true" />
-                            添加
+                            {activeId ? <Trash2 size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
+                            {activeId ? "移除" : "添加"}
                           </button>
                         </article>
                       );
@@ -537,6 +528,7 @@ function SortableWidgetCard({
   title,
   allowedSpans,
   editing,
+  headerAction,
   onResize,
   onRemove,
   children,
@@ -545,6 +537,7 @@ function SortableWidgetCard({
   title: string;
   allowedSpans: readonly OverviewWidgetSpan[];
   editing: boolean;
+  headerAction: ReactNode;
   onResize: (span: OverviewWidgetSpan) => void;
   onRemove: () => void;
   children: ReactNode;
@@ -573,6 +566,7 @@ function SortableWidgetCard({
           />
           <h2>{title}</h2>
         </div>
+        {headerAction}
         {editing && (
           <div className="ov-widget__controls">
             <div className="ui-segments" role="group" aria-label={`${title} 宽度`}>

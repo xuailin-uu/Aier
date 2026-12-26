@@ -1,11 +1,12 @@
 import { AlertTriangle } from "lucide-react";
 import { Dialog } from "radix-ui";
 
+import { AiIconName } from "../ai-settings";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { CopyButton } from "../../components/ui";
 import {
   formatDateTime,
-  formatJsonIfPossible,
+  usageResponseJson,
   formatLatencyMs,
   formatTokenCount,
   outcomeLabel,
@@ -24,7 +25,8 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
   const detailQuery = useAiUsageLogDetail(item);
   const detail = detailQuery.data;
   const active = detail?.item ?? item;
-  const formattedBody = formatJsonIfPossible(detail?.responseBody);
+  const diagnostic = detail && !detail.responseBody?.trim();
+  const payload = detail ? usageResponseJson(detail) : "";
 
   return (
     <Dialog.Root open={Boolean(item)} onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -51,7 +53,7 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
             <div className="usage-log-dialog__body">
               {active.isLegacy && (
                 <div className="usage-legacy-notice" role="status">
-                  这条记录来自历史消息，没有 HTTP 状态码或首字延迟。
+                  历史消息未保存 HTTP 响应体、状态码和首字延迟。执行状态取自消息记录。
                 </div>
               )}
 
@@ -61,7 +63,11 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
                 <MetaCell label="来源" value={sourceLabel(active.source)} />
                 <MetaCell label="结果" value={outcomeLabel(active.outcome)} />
                 <MetaCell label="供应商" value={active.providerName || "—"} />
-                <MetaCell label="模型" value={active.modelName} mono />
+                <MetaCell label="模型" value={
+                  <AiIconName icon={active.modelIcon} kind="model" modelId={active.modelId ?? active.modelName}>
+                    {active.modelName}
+                  </AiIconName>
+                } mono />
                 <MetaCell label="Key 标签" value={active.apiKeyLabel ?? "—"} mono />
                 <MetaCell label="请求类型" value={active.isStream ? "流式" : "非流式"} />
                 <MetaCell label="入站端点" value={active.inboundEndpoint ?? "—"} mono />
@@ -122,8 +128,8 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
                     <h4>关联工具调用 ({active.toolCallsCount})</h4>
                   </div>
                   <div className="usage-tool-chips">
-                    {detail.toolNames.map((name) => (
-                      <span key={name} className="usage-pill" data-tone="primary">{name}</span>
+                    {detail.toolNames.map((name, index) => (
+                      <span key={index} className="usage-pill" data-tone="primary">{name}</span>
                     ))}
                   </div>
                 </section>
@@ -132,11 +138,12 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
               <section className="usage-payload-section">
                 <div className="usage-payload-section__head">
                   <h4>
-                    {active.isLegacy ? "消息内容" : "响应体"}
-                    {active.responseTruncated && <em className="usage-mini-tag">已截断</em>}
+                    {diagnostic ? "执行状态" : "响应体"} · JSON
+                    {detail?.responseBody && <em className="usage-mini-tag">脱敏摘要</em>}
+                    {!active.isLegacy && active.responseTruncated && <em className="usage-mini-tag">已截断</em>}
                   </h4>
-                  {formattedBody && (
-                    <CopyButton text={formattedBody} aria-label="复制响应体" />
+                  {payload && (
+                    <CopyButton text={payload} aria-label={diagnostic ? "复制执行状态" : "复制响应体"} />
                   )}
                 </div>
                 {detailQuery.isError ? (
@@ -146,12 +153,25 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
                   </div>
                 ) : detailQuery.isPending ? (
                   <div className="usage-payload-empty">正在读取响应体…</div>
-                ) : formattedBody ? (
-                  <pre className="usage-payload-code">{formattedBody}</pre>
+                ) : payload ? (
+                  <pre className="usage-payload-code">{payload}</pre>
                 ) : (
                   <div className="usage-payload-empty">无响应体内容</div>
                 )}
               </section>
+
+              {detail?.messageContent && (
+                <section className="usage-payload-section">
+                  <div className="usage-payload-section__head">
+                    <h4>
+                      关联消息内容
+                      {active.isLegacy && active.responseTruncated && <em className="usage-mini-tag">已截断</em>}
+                    </h4>
+                    <CopyButton text={detail.messageContent} aria-label="复制关联消息" />
+                  </div>
+                  <pre className="usage-payload-code">{detail.messageContent}</pre>
+                </section>
+              )}
             </div>
           )}
 

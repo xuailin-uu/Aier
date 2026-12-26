@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Local, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{Row, SqlitePool};
@@ -12,7 +12,7 @@ const MAX_PAGE_SIZE: u32 = 100;
 const MAX_RESPONSE_PREVIEW_CHARS: usize = 160;
 const MAX_STORED_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AiUsageRange {
     Today,
@@ -20,31 +20,64 @@ pub enum AiUsageRange {
     #[default]
     Days30,
     All,
+    Custom {
+        start: String,
+        end: String,
+    },
+}
+
+struct UsageWindow {
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    by_hour: bool,
 }
 
 impl AiUsageRange {
-    fn start_cutoff_rfc3339(self, now: DateTime<Utc>) -> Option<String> {
-        match self {
-            Self::Today => {
-                let local_now = now.with_timezone(&Local);
-                let start_of_day = local_now.date_naive().and_hms_opt(0, 0, 0)?;
-                let local_dt = Local.from_local_datetime(&start_of_day).earliest()?;
-                Some(local_dt.with_timezone(&Utc).to_rfc3339())
+    fn window(&self, now: DateTime<Utc>) -> AppResult<UsageWindow> {
+        let invalid = || {
+            AppErrorDto::new(
+                "ai.invalid_usage_range",
+                "请选择有效日期，结束日期不能早于开始日期",
+            )
+        };
+        let parse = |text: &str| {
+            NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .ok()
+                .filter(|date| date.to_string() == text)
+                .ok_or_else(invalid)
+        };
+        let midnight = |date: NaiveDate| {
+            let time = date.and_hms_opt(0, 0, 0).ok_or_else(invalid)?;
+            Local
+                .from_local_datetime(&time)
+                .earliest()
+                .map(|dt| dt.to_utc())
+                .ok_or_else(invalid)
+        };
+        let (start, end, by_hour) = match self {
+            Self::Today => (
+                Some(midnight(now.with_timezone(&Local).date_naive())?),
+                None,
+                true,
+            ),
+            Self::Days7 => (Some(now - Duration::days(7)), None, false),
+            Self::Days30 => (Some(now - Duration::days(30)), None, false),
+            Self::All => (None, None, false),
+            Self::Custom { start, end } => {
+                let (start, end) = (parse(start)?, parse(end)?);
+                if start > end {
+                    return Err(invalid());
+                }
+                // Resolve both local midnights independently across daylight-saving changes.
+                let until = midnight(end.succ_opt().ok_or_else(invalid)?)?;
+                (Some(midnight(start)?), Some(until), start == end)
             }
-            Self::Days7 => Some((now - Duration::days(7)).to_rfc3339()),
-            Self::Days30 => Some((now - Duration::days(30)).to_rfc3339()),
-            Self::All => None,
-        }
-    }
-
-    fn start_cutoff_unix(self, now: DateTime<Utc>) -> Option<i64> {
-        self.start_cutoff_rfc3339(now)
-            .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
-            .map(|dt| dt.timestamp())
-    }
-
-    fn bucket_by_hour(self) -> bool {
-        matches!(self, Self::Today)
+        };
+        Ok(UsageWindow {
+            start,
+            end,
+            by_hour,
+        })
     }
 }
 
@@ -110,6 +143,8 @@ pub struct AiUsageSummary {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiUsageModelShareItem {
+    pub model_id: Option<String>,
+    pub model_icon: Option<super::domain::AiIcon>,
     pub model_name: String,
     pub provider_name: String,
     pub calls: u32,
@@ -147,12 +182,24 @@ pub struct AiUsageTrendPoint {
     pub bucket: String,
     pub input_tokens: f64,
     pub output_tokens: f64,
-    pub cache_creation_tokens: f64,
-    pub cache_read_tokens: f64,
+    pub cache_creation_tokens: Option<f64>,
+    pub cache_read_tokens: Option<f64>,
     pub cache_hit_rate: Option<f64>,
     pub requests: u32,
     pub avg_first_token_ms: Option<f64>,
     pub avg_total_duration_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsageActivityPoint {
+    pub bucket: String,
+    pub agent_runs: u32,
+    pub success_rate: Option<f64>,
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub rpm: Option<f64>,
+    pub models_added: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -197,7 +244,10 @@ pub struct AiUsageAnalyticsResponse {
     pub model_shares: Vec<AiUsageModelShareItem>,
     pub project_shares: Vec<AiUsageProjectShareItem>,
     pub tool_ranking: Vec<AiUsageToolRankItem>,
+    pub mcp_tool_ranking: Vec<AiUsageToolRankItem>,
+    pub skill_ranking: Vec<AiUsageToolRankItem>,
     pub trend: Vec<AiUsageTrendPoint>,
+    pub activity: Vec<AiUsageActivityPoint>,
     pub assets: WorkspaceAssetSummary,
     pub has_http_logs: bool,
     pub filters: AiUsageFilterOptions,
@@ -224,6 +274,8 @@ pub struct AiUsageLogItem {
     pub id: String,
     pub request_id: Option<String>,
     pub source: String,
+    pub model_id: Option<String>,
+    pub model_icon: Option<super::domain::AiIcon>,
     pub model_name: String,
     pub provider_name: String,
     pub api_key_label: Option<String>,
@@ -255,6 +307,36 @@ pub struct AiUsageLogItem {
     pub is_legacy: bool,
 }
 
+impl AiUsageLogItem {
+    fn with_protocol_route(mut self) -> Self {
+        // Prior chat logs saved the protocol suffix and the only HTTP status.
+        // Expand only recognized suffixes, keeping distinct gateway routes intact.
+        if self.source == "chat"
+            && self.inbound_endpoint.is_none()
+            && let Some(format) = self
+                .api_format
+                .as_deref()
+                .and_then(super::domain::AiApiFormat::from_storage_key)
+        {
+            let route = super::call_log::protocol_endpoint(format);
+            self.inbound_endpoint = Some(route.to_owned());
+            if matches!(
+                self.upstream_endpoint.as_deref(),
+                Some(
+                    "/responses"
+                        | "/messages"
+                        | "/chat/completions"
+                        | "/models/:streamGenerateContent"
+                )
+            ) {
+                self.upstream_endpoint = Some(route.to_owned());
+                self.upstream_status_code = self.upstream_status_code.or(self.status_code);
+            }
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiUsageLogPage {
@@ -268,6 +350,7 @@ pub struct AiUsageLogPage {
 #[serde(rename_all = "camelCase")]
 pub struct AiUsageLogDetail {
     pub item: AiUsageLogItem,
+    pub message_content: Option<String>,
     pub response_body: Option<String>,
     pub tool_names: Vec<String>,
     pub failure_message: Option<String>,
@@ -322,6 +405,7 @@ impl NewModelCallLog {
             model_name: model.display_name.clone(),
             api_key_label: model.api_key_label.clone(),
             is_stream: true,
+            inbound_endpoint: Some(super::call_log::protocol_endpoint(format).to_owned()),
             upstream_endpoint: Some(endpoint.to_owned()),
             created_at: Utc::now().to_rfc3339(),
             ..Default::default()
@@ -440,6 +524,29 @@ fn parse_model_snapshot(
         .and_then(serde_json::Value::as_str)
         .map(ToOwned::to_owned);
     (model, provider, key_label, api_format)
+}
+
+fn model_identity(
+    row: &sqlx::sqlite::SqliteRow,
+) -> (Option<String>, Option<super::domain::AiIcon>) {
+    let snapshot: Option<String> = row.try_get("model_snapshot").ok().flatten();
+    let Some(model) = snapshot
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+    else {
+        return (None, None);
+    };
+    // A subagent or summary can use a different model from the final message.
+    if let Ok(name) = row.try_get::<String, _>("model_name")
+        && model["displayName"] != name
+        && model["modelId"] != name
+    {
+        return (None, None);
+    }
+    let icon = model
+        .get("icon")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    (model["modelId"].as_str().map(str::to_owned), icon)
 }
 
 fn parse_tool_calls_count_and_names(raw: Option<&str>) -> (u32, Vec<String>) {
@@ -565,13 +672,40 @@ async fn load_assets(pool: &SqlitePool) -> AppResult<WorkspaceAssetSummary> {
 }
 
 #[derive(Default)]
+struct ActivityAccum {
+    runs: u32,
+    completed: u32,
+    finished: u32,
+    model_calls: u32,
+    run_tools: u32,
+    message_tools: u32,
+    models_added: u32,
+    first: Option<DateTime<Utc>>,
+    last: Option<DateTime<Utc>>,
+}
+
+impl ActivityAccum {
+    fn record_time(&mut self, time: DateTime<Utc>) {
+        self.first = Some(self.first.map_or(time, |first| first.min(time)));
+        self.last = Some(self.last.map_or(time, |last| last.max(time)));
+    }
+
+    fn minutes(&self) -> Option<f64> {
+        Some((self.last? - self.first?).num_seconds().max(60) as f64 / 60.0)
+    }
+}
+
+fn success_rate(completed: u32, finished: u32) -> Option<f64> {
+    (finished > 0).then(|| (f64::from(completed) / f64::from(finished) * 1000.0).round() / 10.0)
+}
+
+#[derive(Default)]
 struct TrendAccum {
     input_tokens: f64,
     output_tokens: f64,
-    cache_creation_tokens: f64,
-    cache_read_tokens: f64,
+    cache_creation_tokens: Option<f64>,
+    cache_read_tokens: Option<f64>,
     cache_eligible_tokens: f64,
-    cache_reported: bool,
     requests: u32,
     ttft_sum: f64,
     ttft_count: u32,
@@ -581,32 +715,47 @@ struct TrendAccum {
 
 #[derive(Default)]
 struct ModelAccum {
+    model_id: Option<String>,
+    model_icon: Option<super::domain::AiIcon>,
     provider_name: String,
     calls: u32,
     input_tokens: f64,
     output_tokens: f64,
 }
 
-#[derive(Default)]
-struct ToolAccum {
-    calls: u32,
-    completed: u32,
-    failed: u32,
-}
+mod rankings;
 
 pub async fn get_usage_analytics(
     pool: &SqlitePool,
     query: AiUsageQuery,
 ) -> AppResult<AiUsageAnalyticsResponse> {
     let now = Utc::now();
-    let cutoff = query.range.start_cutoff_rfc3339(now);
-    let cutoff_unix = query.range.start_cutoff_unix(now);
+    let window = query.range.window(now)?;
+    let cutoff = window.start.map(|dt| dt.to_rfc3339());
+    let until = window.end.map(|dt| dt.to_rfc3339());
+    let cutoff_unix = window.start.map(|dt| dt.timestamp());
+    let until_unix = window.end.map(|dt| dt.timestamp());
     let model_filter = normalize_filter(query.model.as_deref());
     let project_filter = normalize_filter(query.project_group_id.as_deref());
     let outcome_filter = normalize_filter(query.outcome.as_deref());
-    let by_hour = query.range.bucket_by_hour();
+    let by_hour = window.by_hour;
 
     let assets = load_assets(pool).await?;
+    let mut activity = BTreeMap::<String, ActivityAccum>::new();
+    let model_dates = sqlx::query_scalar::<_, String>(
+        "SELECT created_at FROM ai_models WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2)",
+    )
+    .bind(&cutoff)
+    .bind(&until)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    for date in model_dates {
+        activity
+            .entry(bucket_key(&date, by_hour))
+            .or_default()
+            .models_added += 1;
+    }
 
     // 1. Groups / projects
     let group_rows = sqlx::query(
@@ -633,10 +782,15 @@ pub async fn get_usage_analytics(
 
     // 2. Conversations per project group
     let conv_rows = sqlx::query(
-        "SELECT c.id, c.group_id,
-                (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.conversation_id = c.id) AS msg_count
-         FROM ai_chat_conversations c",
+        "SELECT c.id, c.group_id, COUNT(m.id) AS msg_count
+         FROM ai_chat_conversations c
+         LEFT JOIN ai_chat_messages m ON m.conversation_id = c.id
+            AND (?1 IS NULL OR m.created_at >= ?1) AND (?2 IS NULL OR m.created_at < ?2)
+         WHERE m.id IS NOT NULL OR ((?1 IS NULL OR c.created_at >= ?1) AND (?2 IS NULL OR c.created_at < ?2))
+         GROUP BY c.id",
     )
+    .bind(&cutoff)
+    .bind(&until)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -664,10 +818,12 @@ pub async fn get_usage_analytics(
          FROM ai_agent_runs r
          LEFT JOIN ai_chat_messages m ON m.id = r.assistant_id
          LEFT JOIN ai_chat_conversations c ON c.id = r.thread_id
-         WHERE (? IS NULL OR r.created_at >= ?)",
+         WHERE (? IS NULL OR r.created_at >= ?) AND (? IS NULL OR r.created_at < ?)",
     )
     .bind(cutoff_unix)
     .bind(cutoff_unix)
+    .bind(until_unix)
+    .bind(until_unix)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -717,9 +873,23 @@ pub async fn get_usage_analytics(
             _ => agent_completed += 1,
         }
         agent_model_calls = agent_model_calls.saturating_add(calls);
-        agent_tool_calls_sum = agent_tool_calls_sum.saturating_add(
-            u32::try_from(row.try_get::<i64, _>("tool_calls").unwrap_or(0).max(0)).unwrap_or(0),
-        );
+        let tools =
+            u32::try_from(row.try_get::<i64, _>("tool_calls").unwrap_or(0).max(0)).unwrap_or(0);
+        agent_tool_calls_sum = agent_tool_calls_sum.saturating_add(tools);
+        let timestamp = row.try_get::<i64, _>("created_at").map_err(db_err)?;
+        if let Some(started) = DateTime::from_timestamp(timestamp, 0) {
+            let point = activity
+                .entry(bucket_key(&started.to_rfc3339(), by_hour))
+                .or_default();
+            point.runs += 1;
+            point.finished += u32::from(status != "streaming");
+            point.completed += u32::from(!matches!(
+                status.as_str(),
+                "streaming" | "failed" | "cancelled"
+            ));
+            point.run_tools = point.run_tools.saturating_add(tools);
+            point.model_calls = point.model_calls.saturating_add(calls);
+        }
         *proj_runs.entry(gid).or_insert(0) += 1;
     }
 
@@ -727,10 +897,12 @@ pub async fn get_usage_analytics(
     let usage_rows = sqlx::query(
         "SELECT u.task_id, u.is_summary, u.input_tokens, u.output_tokens
          FROM ai_agent_model_usage u JOIN ai_agent_runs r ON r.task_id = u.task_id
-         WHERE (? IS NULL OR r.created_at >= ?)",
+         WHERE (? IS NULL OR r.created_at >= ?) AND (? IS NULL OR r.created_at < ?)",
     )
     .bind(cutoff_unix)
     .bind(cutoff_unix)
+    .bind(until_unix)
+    .bind(until_unix)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -762,16 +934,27 @@ pub async fn get_usage_analytics(
         *agent_step_output.entry(task_id).or_insert(0.0) += output;
     }
 
-    // 5. Tool ranking from ai_agent_operations + fallback to tool_calls_json
-    let mut tool_map: HashMap<String, ToolAccum> = HashMap::new();
-    let mut tasks_with_operations = HashSet::new();
+    // Only durable activations identify explicitly selected skills reliably. The
+    // timeline also contains their visible "skills" calls, so count them once.
+    let mut rankings = rankings::Rankings::default();
+    let mut activated_tasks = HashSet::new();
+    let mut operation_fallback = Vec::new();
+    let mut tasks_with_timeline = HashSet::new();
     let op_rows = sqlx::query(
-        "SELECT o.task_id, o.name, o.receipt
+        "SELECT o.task_id, o.name,
+                CASE WHEN o.name IN ('skills.activation', 'selected_mcp', 'mcp', 'skill', 'skills')
+                     THEN o.arguments END AS args,
+                CASE WHEN json_valid(o.receipt) THEN
+                    COALESCE(json_extract(o.receipt, '$[1]'), json_extract(o.receipt, '$.isError'),
+                             json_extract(o.receipt, '$.status') = 'failed', 0)
+                END AS failed
          FROM ai_agent_operations o JOIN ai_agent_runs r ON r.task_id = o.task_id
-         WHERE (? IS NULL OR r.created_at >= ?)",
+         WHERE (? IS NULL OR r.created_at >= ?) AND (? IS NULL OR r.created_at < ?) AND instr(o.name, 'sandbox') != 1",
     )
     .bind(cutoff_unix)
     .bind(cutoff_unix)
+    .bind(until_unix)
+    .bind(until_unix)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -781,16 +964,18 @@ pub async fn get_usage_analytics(
             continue;
         }
         let name: String = row.try_get("name").map_err(db_err)?;
-        tasks_with_operations.insert(task_id);
-        let receipt: Option<String> = row.try_get("receipt").ok().flatten();
-        let entry = tool_map.entry(name).or_default();
-        entry.calls += 1;
-        if let Some(text) = receipt {
-            if text.contains("\"isError\":true") || text.contains("\"status\":\"failed\"") {
-                entry.failed += 1;
-            } else {
-                entry.completed += 1;
+        let args: Option<String> = row.try_get("args").map_err(db_err)?;
+        let failed: Option<bool> = row.try_get("failed").map_err(db_err)?;
+        if name == "skills.activation" {
+            if let Some(raw) = args
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+                && let Some(id) = value["skillId"].as_str()
+            {
+                rankings.activation(id, failed);
+                activated_tasks.insert(task_id);
             }
+        } else {
+            operation_fallback.push((task_id, name, args, failed));
         }
     }
 
@@ -802,10 +987,12 @@ pub async fn get_usage_analytics(
                 c.group_id
          FROM ai_chat_messages m
          LEFT JOIN ai_chat_conversations c ON c.id = m.conversation_id
-         WHERE m.role = 'assistant' AND (? IS NULL OR m.created_at >= ?)",
+         WHERE m.role = 'assistant' AND (? IS NULL OR m.created_at >= ?) AND (? IS NULL OR m.created_at < ?)",
     )
     .bind(&cutoff)
     .bind(&cutoff)
+    .bind(&until)
+    .bind(&until)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -819,8 +1006,7 @@ pub async fn get_usage_analytics(
     let mut total_cache_creation_tokens = 0.0_f64;
     let mut total_cache_read_tokens = 0.0_f64;
     let mut msg_tool_calls_fallback = 0_u32;
-    let mut min_ts_seen: Option<DateTime<Utc>> = None;
-    let mut max_ts_seen: Option<DateTime<Utc>> = None;
+    let mut overall = ActivityAccum::default();
 
     // Track HTTP logs first so we never double-count messages that already have call log entries.
     let mut ttft_sum = 0.0_f64;
@@ -835,10 +1021,12 @@ pub async fn get_usage_analytics(
         "SELECT agent_task_id, source, api_format, model_name, provider_name, outcome, project_group_id,
                 input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
                 first_token_ms, total_duration_ms, created_at
-         FROM ai_model_call_logs WHERE (? IS NULL OR created_at >= ?)",
+         FROM ai_model_call_logs WHERE (? IS NULL OR created_at >= ?) AND (? IS NULL OR created_at < ?)",
     )
     .bind(&cutoff)
     .bind(&cutoff)
+    .bind(&until)
+    .bind(&until)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -884,16 +1072,10 @@ pub async fn get_usage_analytics(
             .max(0) as f64;
         let cache_create = row
             .try_get::<Option<i64>, _>("cache_creation_tokens")
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-            .max(0) as f64;
+            .map_err(db_err)?;
         let cache_read = row
             .try_get::<Option<i64>, _>("cache_read_tokens")
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-            .max(0) as f64;
+            .map_err(db_err)?;
         let ttft = row
             .try_get::<Option<i64>, _>("first_token_ms")
             .ok()
@@ -906,19 +1088,26 @@ pub async fn get_usage_analytics(
             .and_then(|v| u32::try_from(v.max(0)).ok());
 
         let task_id: Option<String> = row.try_get("agent_task_id").map_err(db_err)?;
-        match row.try_get::<String, _>("source").map_err(db_err)?.as_str() {
-            "chat" => chat_model_calls += 1,
-            "agent" | "summary"
-                if task_id
-                    .as_ref()
-                    .is_some_and(|id| calls_by_task.contains_key(id)) => {}
-            "agent" => agent_model_calls += 1,
-            _ => other_model_calls += 1,
+        let point = activity
+            .entry(bucket_key(&created_at, by_hour))
+            .or_default();
+        let source: String = row.try_get("source").map_err(db_err)?;
+        if !matches!(source.as_str(), "agent" | "summary")
+            || !task_id
+                .as_ref()
+                .is_some_and(|id| calls_by_task.contains_key(id))
+        {
+            point.model_calls += 1;
+            match source.as_str() {
+                "chat" => chat_model_calls += 1,
+                "agent" => agent_model_calls += 1,
+                _ => other_model_calls += 1,
+            }
         }
         total_input_tokens += input;
         total_output_tokens += output;
-        total_cache_creation_tokens += cache_create;
-        total_cache_read_tokens += cache_read;
+        total_cache_creation_tokens += cache_create.unwrap_or_default() as f64;
+        total_cache_read_tokens += cache_read.unwrap_or_default() as f64;
 
         if let Some(v) = ttft {
             ttft_sum += f64::from(v);
@@ -946,27 +1135,20 @@ pub async fn get_usage_analytics(
             .or_default();
         bucket.input_tokens += input;
         bucket.output_tokens += output;
-        bucket.cache_creation_tokens += cache_create;
-        bucket.cache_read_tokens += cache_read;
-        if row
-            .try_get::<Option<i64>, _>("cache_read_tokens")
-            .map_err(db_err)?
-            .is_some()
-            || row
-                .try_get::<Option<i64>, _>("cache_creation_tokens")
-                .map_err(db_err)?
-                .is_some()
-        {
+        if let Some(created) = cache_create {
+            *bucket.cache_creation_tokens.get_or_insert(0.0) += created as f64;
+        }
+        if let Some(read) = cache_read {
+            *bucket.cache_read_tokens.get_or_insert(0.0) += read as f64;
             // OpenAI already includes cached inputs in prompt_tokens. Anthropic reports
             // uncached, read and creation tokens separately.
-            bucket.cache_reported = true;
             bucket.cache_eligible_tokens += if row
                 .try_get::<Option<String>, _>("api_format")
                 .map_err(db_err)?
                 .as_deref()
                 == Some("anthropicMessages")
             {
-                input + cache_read + cache_create
+                input + read as f64 + cache_create.unwrap_or_default() as f64
             } else {
                 input
             };
@@ -982,8 +1164,8 @@ pub async fn get_usage_analytics(
         }
         if let Ok(dt) = DateTime::parse_from_rfc3339(&created_at) {
             let utc = dt.with_timezone(&Utc);
-            min_ts_seen = Some(min_ts_seen.map_or(utc, |prev| prev.min(utc)));
-            max_ts_seen = Some(max_ts_seen.map_or(utc, |prev| prev.max(utc)));
+            point.record_time(utc);
+            overall.record_time(utc);
         }
     }
 
@@ -1011,29 +1193,46 @@ pub async fn get_usage_analytics(
 
         let agent_task_id: Option<String> = row.try_get("agent_task_id").ok().flatten();
         let tool_json: Option<String> = row.try_get("tool_calls_json").ok().flatten();
-        let (tc_count, tc_names) = parse_tool_calls_count_and_names(tool_json.as_deref());
-        msg_tool_calls_fallback = msg_tool_calls_fallback.saturating_add(tc_count);
-
-        if !agent_task_id
-            .as_ref()
-            .is_some_and(|id| tasks_with_operations.contains(id))
+        if let Some(raw) = tool_json
+            && let Ok(serde_json::Value::Array(calls)) = serde_json::from_str(&raw)
+            && !calls.is_empty()
         {
-            for name in tc_names {
-                let entry = tool_map.entry(name).or_default();
-                entry.calls += 1;
-                if status == "failed" {
-                    entry.failed += 1;
-                } else {
-                    entry.completed += 1;
-                }
+            msg_tool_calls_fallback = msg_tool_calls_fallback.saturating_add(calls.len() as u32);
+            let point = activity
+                .entry(bucket_key(&created_at, by_hour))
+                .or_default();
+            point.message_tools = point.message_tools.saturating_add(calls.len() as u32);
+            if let Some(task) = &agent_task_id {
+                tasks_with_timeline.insert(task.clone());
+            }
+            let activated = agent_task_id
+                .as_ref()
+                .is_some_and(|id| activated_tasks.contains(id));
+            for call in calls {
+                let failed = match call["status"].as_str() {
+                    Some("failed" | "interrupted") => Some(true),
+                    Some("completed") => Some(false),
+                    _ => None,
+                };
+                rankings.record(&call, failed, activated);
             }
         }
 
         if row.try_get::<bool, _>("covered").map_err(db_err)? {
+            if let Some(entry) = model_map.get_mut(&model_name)
+                && entry.model_id.is_none()
+                && entry.provider_name == provider_name
+            {
+                (entry.model_id, entry.model_icon) = model_identity(&row);
+            }
             continue;
         }
 
+        let point = activity
+            .entry(bucket_key(&created_at, by_hour))
+            .or_default();
         if agent_task_id.is_none() {
+            point.model_calls += 1;
             if row
                 .try_get::<String, _>("generation_kind")
                 .map_err(db_err)?
@@ -1079,6 +1278,9 @@ pub async fn get_usage_analytics(
         if m_entry.provider_name.is_empty() && !provider_name.is_empty() {
             m_entry.provider_name = provider_name;
         }
+        if m_entry.model_id.is_none() {
+            (m_entry.model_id, m_entry.model_icon) = model_identity(&row);
+        }
         m_entry.calls += calls;
         m_entry.input_tokens += input;
         m_entry.output_tokens += output;
@@ -1092,8 +1294,8 @@ pub async fn get_usage_analytics(
 
         if let Ok(dt) = DateTime::parse_from_rfc3339(&created_at) {
             let utc = dt.with_timezone(&Utc);
-            min_ts_seen = Some(min_ts_seen.map_or(utc, |prev| prev.min(utc)));
-            max_ts_seen = Some(max_ts_seen.map_or(utc, |prev| prev.max(utc)));
+            point.record_time(utc);
+            overall.record_time(utc);
         }
     }
 
@@ -1101,23 +1303,13 @@ pub async fn get_usage_analytics(
         .saturating_add(chat_model_calls)
         .saturating_add(other_model_calls);
     let finished_runs = agent_completed + agent_failed + agent_cancelled;
-    let agent_success_rate = if finished_runs > 0 {
-        Some(((f64::from(agent_completed) / f64::from(finished_runs)) * 1000.0).round() / 10.0)
-    } else {
-        None
-    };
-
-    let (rpm, tpm) = match (min_ts_seen, max_ts_seen) {
-        (Some(start), Some(end)) => {
-            let minutes = ((end - start).num_seconds().max(60) as f64) / 60.0;
-            let total_tokens = total_input_tokens + total_output_tokens;
-            (
-                Some(f64::from(model_calls) / minutes),
-                Some(total_tokens / minutes),
-            )
-        }
-        _ => (None, None),
-    };
+    let agent_success_rate = success_rate(agent_completed, finished_runs);
+    let rpm = overall
+        .minutes()
+        .map(|minutes| f64::from(model_calls) / minutes);
+    let tpm = overall
+        .minutes()
+        .map(|minutes| (total_input_tokens + total_output_tokens) / minutes);
 
     // Build model shares
     let share_token_total: f64 = model_map
@@ -1130,6 +1322,8 @@ pub async fn get_usage_analytics(
         .map(|(model_name, m)| {
             let total = m.input_tokens + m.output_tokens;
             AiUsageModelShareItem {
+                model_id: m.model_id,
+                model_icon: m.model_icon,
                 model_name,
                 provider_name: m.provider_name,
                 calls: m.calls,
@@ -1191,29 +1385,25 @@ pub async fn get_usage_analytics(
             .then_with(|| b.agent_runs.cmp(&a.agent_runs))
     });
 
-    // Build tool ranking
-    let unique_tool_count = u32::try_from(tool_map.len()).unwrap_or(0);
-    let mut tool_ranking: Vec<AiUsageToolRankItem> = tool_map
-        .into_iter()
-        .map(|(tool_name, t)| AiUsageToolRankItem {
-            tool_name,
-            calls: t.calls,
-            completed: t.completed,
-            failed: t.failed,
-        })
-        .collect();
-    tool_ranking.sort_by(|a, b| b.calls.cmp(&a.calls));
+    for (task, name, args, failed) in operation_fallback {
+        if !tasks_with_timeline.contains(&task) {
+            let call = serde_json::json!({"name":name,"arguments":args});
+            rankings.record(&call, failed, activated_tasks.contains(&task));
+        }
+    }
+    let [tool_ranking, mcp_tool_ranking, skill_ranking] = rankings.finish();
+    let unique_tool_count =
+        (tool_ranking.len() + mcp_tool_ranking.len() + skill_ranking.len()) as u32;
 
     // Build trend series
     let trend: Vec<AiUsageTrendPoint> = trend_map
         .into_iter()
         .map(|(bucket, t)| {
             let cache_denom = t.cache_eligible_tokens;
-            let cache_hit_rate = if cache_denom > 0.0 && t.cache_reported {
-                Some((t.cache_read_tokens / cache_denom * 1000.0).round() / 10.0)
-            } else {
-                None
-            };
+            let cache_hit_rate = t
+                .cache_read_tokens
+                .filter(|_| cache_denom > 0.0)
+                .map(|read| (read / cache_denom * 1000.0).round() / 10.0);
             AiUsageTrendPoint {
                 bucket,
                 input_tokens: t.input_tokens,
@@ -1290,7 +1480,28 @@ pub async fn get_usage_analytics(
         model_shares,
         project_shares,
         tool_ranking,
+        mcp_tool_ranking,
+        skill_ranking,
         trend,
+        activity: activity
+            .into_iter()
+            .map(|(bucket, point)| AiUsageActivityPoint {
+                bucket,
+                agent_runs: point.runs,
+                success_rate: success_rate(point.completed, point.finished),
+                model_calls: point.model_calls,
+                // Choose the same source as the total, even if messages and runs cross midnight.
+                tool_calls: if agent_tool_calls_sum >= msg_tool_calls_fallback {
+                    point.run_tools
+                } else {
+                    point.message_tools
+                },
+                rpm: point
+                    .minutes()
+                    .map(|minutes| f64::from(point.model_calls) / minutes),
+                models_added: point.models_added,
+            })
+            .collect(),
         assets,
         has_http_logs,
         filters: AiUsageFilterOptions {
@@ -1305,7 +1516,9 @@ pub async fn list_usage_logs(
     query: AiUsageLogQuery,
 ) -> AppResult<AiUsageLogPage> {
     let now = Utc::now();
-    let cutoff = query.range.start_cutoff_rfc3339(now);
+    let window = query.range.window(now)?;
+    let cutoff = window.start.map(|dt| dt.to_rfc3339());
+    let until = window.end.map(|dt| dt.to_rfc3339());
     let search = normalize_filter(query.search.as_deref()).map(str::to_lowercase);
     let model_filter = normalize_filter(query.model.as_deref());
     let project_filter = normalize_filter(query.project_group_id.as_deref());
@@ -1327,18 +1540,21 @@ pub async fn list_usage_logs(
                 l.upstream_status_code, l.outcome, l.input_tokens, l.output_tokens,
                 l.cache_creation_tokens, l.cache_read_tokens, l.first_token_ms, l.total_duration_ms,
                 l.error_code, l.error_message, substr(l.response_body, 1, ?) AS response_body, l.response_truncated, l.created_at,
-                c.title AS conversation_title,
+                m.model_snapshot, c.title AS conversation_title,
                 g.name AS project_name,
                 (SELECT r.tool_calls FROM ai_agent_runs r WHERE r.task_id = l.agent_task_id) AS tool_calls
          FROM ai_model_call_logs l
+         LEFT JOIN ai_chat_messages m ON m.id = l.message_id AND m.role = 'assistant' AND m.conversation_id = l.conversation_id
          LEFT JOIN ai_chat_conversations c ON c.id = l.conversation_id
          LEFT JOIN ai_chat_groups g ON g.id = COALESCE(l.project_group_id, c.group_id)
-         WHERE (? IS NULL OR l.created_at >= ?)
+         WHERE (? IS NULL OR l.created_at >= ?) AND (? IS NULL OR l.created_at < ?)
          ORDER BY l.created_at DESC",
     )
     .bind((MAX_RESPONSE_PREVIEW_CHARS + 1) as i64)
     .bind(&cutoff)
     .bind(&cutoff)
+    .bind(&until)
+    .bind(&until)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -1376,59 +1592,65 @@ pub async fn list_usage_logs(
             .ok()
             .flatten()
             .and_then(|v| u16::try_from(v).ok());
-        records.push(AiUsageLogItem {
-            id: row.try_get("id").map_err(db_err)?,
-            request_id: row.try_get("request_id").ok().flatten(),
-            source: row.try_get("source").unwrap_or_else(|_| "chat".into()),
-            model_name: row
-                .try_get("model_name")
-                .unwrap_or_else(|_| "未知模型".into()),
-            provider_name: row.try_get("provider_name").unwrap_or_default(),
-            api_key_label: row.try_get("api_key_label").ok().flatten(),
-            api_format: row.try_get("api_format").ok().flatten(),
-            inbound_endpoint: row.try_get("inbound_endpoint").ok().flatten(),
-            upstream_endpoint: row.try_get("upstream_endpoint").ok().flatten(),
-            is_stream: row.try_get::<i64, _>("is_stream").unwrap_or(1) != 0,
-            status_code,
-            upstream_status_code,
-            outcome: row
-                .try_get("outcome")
-                .unwrap_or_else(|_| "completed".into()),
-            input_tokens: input,
-            output_tokens: output,
-            cache_creation_tokens: row
-                .try_get::<Option<i64>, _>("cache_creation_tokens")
-                .ok()
-                .flatten()
-                .map(|v| v.max(0) as f64),
-            cache_read_tokens: row
-                .try_get::<Option<i64>, _>("cache_read_tokens")
-                .ok()
-                .flatten()
-                .map(|v| v.max(0) as f64),
-            first_token_ms: ttft,
-            total_duration_ms: dur,
-            output_tps: compute_output_tps(output, ttft, dur),
-            error_code: row.try_get("error_code").ok().flatten(),
-            error_message: row.try_get("error_message").ok().flatten(),
-            response_preview: preview_text(body.as_deref()),
-            response_truncated: row.try_get::<i64, _>("response_truncated").unwrap_or(0) != 0,
-            conversation_id: row.try_get("conversation_id").ok().flatten(),
-            conversation_title: row.try_get("conversation_title").ok().flatten(),
-            project_group_id: row.try_get("project_group_id").ok().flatten(),
-            project_name: row.try_get("project_name").ok().flatten(),
-            agent_task_id: row.try_get("agent_task_id").ok().flatten(),
-            tool_calls_count: u32::try_from(
-                row.try_get::<Option<i64>, _>("tool_calls")
+        let (model_id, model_icon) = model_identity(&row);
+        records.push(
+            AiUsageLogItem {
+                model_id,
+                model_icon,
+                id: row.try_get("id").map_err(db_err)?,
+                request_id: row.try_get("request_id").ok().flatten(),
+                source: row.try_get("source").unwrap_or_else(|_| "chat".into()),
+                model_name: row
+                    .try_get("model_name")
+                    .unwrap_or_else(|_| "未知模型".into()),
+                provider_name: row.try_get("provider_name").unwrap_or_default(),
+                api_key_label: row.try_get("api_key_label").ok().flatten(),
+                api_format: row.try_get("api_format").ok().flatten(),
+                inbound_endpoint: row.try_get("inbound_endpoint").ok().flatten(),
+                upstream_endpoint: row.try_get("upstream_endpoint").ok().flatten(),
+                is_stream: row.try_get::<i64, _>("is_stream").unwrap_or(1) != 0,
+                status_code,
+                upstream_status_code,
+                outcome: row
+                    .try_get("outcome")
+                    .unwrap_or_else(|_| "completed".into()),
+                input_tokens: input,
+                output_tokens: output,
+                cache_creation_tokens: row
+                    .try_get::<Option<i64>, _>("cache_creation_tokens")
                     .ok()
                     .flatten()
-                    .unwrap_or(0)
-                    .max(0),
-            )
-            .unwrap_or(0),
-            created_at,
-            is_legacy: false,
-        });
+                    .map(|v| v.max(0) as f64),
+                cache_read_tokens: row
+                    .try_get::<Option<i64>, _>("cache_read_tokens")
+                    .ok()
+                    .flatten()
+                    .map(|v| v.max(0) as f64),
+                first_token_ms: ttft,
+                total_duration_ms: dur,
+                output_tps: compute_output_tps(output, ttft, dur),
+                error_code: row.try_get("error_code").ok().flatten(),
+                error_message: row.try_get("error_message").ok().flatten(),
+                response_preview: preview_text(body.as_deref()),
+                response_truncated: row.try_get::<i64, _>("response_truncated").unwrap_or(0) != 0,
+                conversation_id: row.try_get("conversation_id").ok().flatten(),
+                conversation_title: row.try_get("conversation_title").ok().flatten(),
+                project_group_id: row.try_get("project_group_id").ok().flatten(),
+                project_name: row.try_get("project_name").ok().flatten(),
+                agent_task_id: row.try_get("agent_task_id").ok().flatten(),
+                tool_calls_count: u32::try_from(
+                    row.try_get::<Option<i64>, _>("tool_calls")
+                        .ok()
+                        .flatten()
+                        .unwrap_or(0)
+                        .max(0),
+                )
+                .unwrap_or(0),
+                created_at,
+                is_legacy: false,
+            }
+            .with_protocol_route(),
+        );
     }
 
     // 2. Historical assistant messages not yet covered by ai_model_call_logs
@@ -1442,13 +1664,15 @@ pub async fn list_usage_logs(
          LEFT JOIN ai_chat_conversations c ON c.id = m.conversation_id
          LEFT JOIN ai_chat_groups g ON g.id = c.group_id
          WHERE m.role = 'assistant'
-           AND (? IS NULL OR m.created_at >= ?)
+           AND (? IS NULL OR m.created_at >= ?) AND (? IS NULL OR m.created_at < ?)
            AND NOT EXISTS (SELECT 1 FROM ai_model_call_logs l WHERE l.message_id = m.id)
          ORDER BY m.created_at DESC",
     )
     .bind((MAX_RESPONSE_PREVIEW_CHARS + 1) as i64)
     .bind(&cutoff)
     .bind(&cutoff)
+    .bind(&until)
+    .bind(&until)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -1489,7 +1713,10 @@ pub async fn list_usage_logs(
         let failure_code: Option<String> = row.try_get("agent_failure_code").ok().flatten();
         let failure_msg: Option<String> = row.try_get("agent_failure_message").ok().flatten();
 
+        let (model_id, model_icon) = model_identity(&row);
         records.push(AiUsageLogItem {
+            model_id,
+            model_icon,
             id,
             request_id: agent_task_id.clone(),
             source,
@@ -1527,11 +1754,6 @@ pub async fn list_usage_logs(
 
     // Apply filters
     records.retain(|item| {
-        if let Some(ref min_rfc) = cutoff
-            && item.created_at < *min_rfc
-        {
-            return false;
-        }
         if let Some(target_model) = model_filter
             && item.model_name != target_model
         {
@@ -1626,9 +1848,11 @@ pub async fn get_usage_log_detail(
                     l.upstream_status_code, l.outcome, l.input_tokens, l.output_tokens,
                     l.cache_creation_tokens, l.cache_read_tokens, l.first_token_ms, l.total_duration_ms,
                     l.error_code, l.error_message, l.response_body, l.response_truncated, l.created_at,
+                    m.model_snapshot, m.content AS message_content, m.tool_calls_json,
                     c.title AS conversation_title, g.name AS project_name,
                     (SELECT r.tool_calls FROM ai_agent_runs r WHERE r.task_id = l.agent_task_id) AS tool_calls
              FROM ai_model_call_logs l
+             LEFT JOIN ai_chat_messages m ON m.id = l.message_id AND m.role = 'assistant' AND m.conversation_id = l.conversation_id
              LEFT JOIN ai_chat_conversations c ON c.id = l.conversation_id
              LEFT JOIN ai_chat_groups g ON g.id = COALESCE(l.project_group_id, c.group_id)
              WHERE l.id = ?",
@@ -1661,7 +1885,13 @@ pub async fn get_usage_log_detail(
         let body: Option<String> = row.try_get("response_body").ok().flatten();
         let err_msg: Option<String> = row.try_get("error_message").ok().flatten();
         let agent_task_id: Option<String> = row.try_get("agent_task_id").ok().flatten();
-        let tool_names = if let Some(ref tid) = agent_task_id {
+        let tool_json: Option<String> = row.try_get("tool_calls_json").map_err(db_err)?;
+        let (_, mut names) = parse_tool_calls_count_and_names(tool_json.as_deref());
+        names.sort();
+        names.dedup();
+        let tool_names = if !names.is_empty() {
+            names
+        } else if let Some(ref tid) = agent_task_id {
             sqlx::query_scalar::<_, String>(
                 "SELECT DISTINCT name FROM ai_agent_operations WHERE task_id = ? ORDER BY name",
             )
@@ -1672,7 +1902,10 @@ pub async fn get_usage_log_detail(
         } else {
             Vec::new()
         };
+        let (model_id, model_icon) = model_identity(&row);
         let item = AiUsageLogItem {
+            model_id,
+            model_icon,
             id: row.try_get("id").map_err(db_err)?,
             request_id: row.try_get("request_id").ok().flatten(),
             source: row.try_get("source").unwrap_or_else(|_| "chat".into()),
@@ -1732,8 +1965,10 @@ pub async fn get_usage_log_detail(
             .unwrap_or(0),
             created_at: row.try_get("created_at").map_err(db_err)?,
             is_legacy: false,
-        };
+        }
+        .with_protocol_route();
         return Ok(AiUsageLogDetail {
+            message_content: row.try_get("message_content").map_err(db_err)?,
             item,
             response_body: body,
             tool_names,
@@ -1782,8 +2017,11 @@ pub async fn get_usage_log_detail(
     let failure_code: Option<String> = row.try_get("agent_failure_code").ok().flatten();
     let failure_msg: Option<String> = row.try_get("agent_failure_message").ok().flatten();
 
+    let (model_id, model_icon) = model_identity(&row);
     Ok(AiUsageLogDetail {
         item: AiUsageLogItem {
+            model_id,
+            model_icon,
             id: row.try_get("id").map_err(db_err)?,
             request_id: agent_task_id.clone(),
             source,
@@ -1825,7 +2063,8 @@ pub async fn get_usage_log_detail(
             created_at: row.try_get("created_at").map_err(db_err)?,
             is_legacy: true,
         },
-        response_body: bounded_body,
+        message_content: bounded_body,
+        response_body: None,
         tool_names,
         failure_message: failure_msg,
     })
@@ -1847,6 +2086,171 @@ mod tests {
             .await
             .expect("migrations");
         pool
+    }
+
+    fn custom(start: &str, end: &str) -> AiUsageRange {
+        AiUsageRange::Custom {
+            start: start.into(),
+            end: end.into(),
+        }
+    }
+
+    #[test]
+    fn custom_usage_validates_local_calendar_dates() {
+        let now = Utc::now();
+        for range in [
+            custom("2026-02-29", "2026-03-01"),
+            custom("2026-01-02", "2026-01-01"),
+            custom("", "2026-01-01"),
+        ] {
+            assert!(range.window(now).is_err());
+        }
+        let window = custom("2024-03-09", "2024-03-10").window(now).unwrap();
+        assert!(!window.by_hour);
+        assert_eq!(
+            window
+                .start
+                .unwrap()
+                .with_timezone(&Local)
+                .format("%F %T")
+                .to_string(),
+            "2024-03-09 00:00:00"
+        );
+        assert_eq!(
+            window
+                .end
+                .unwrap()
+                .with_timezone(&Local)
+                .format("%F %T")
+                .to_string(),
+            "2024-03-11 00:00:00"
+        );
+        assert!(AiUsageRange::All.window(now).unwrap().start.is_none());
+    }
+
+    #[tokio::test]
+    async fn custom_usage_scopes_logs_legacy_messages_and_runs_to_the_same_local_day() {
+        let pool = setup_pool().await;
+        let range: AiUsageRange =
+            serde_json::from_str(r#"{"custom":{"start":"2024-02-29","end":"2024-02-29"}}"#)
+                .unwrap();
+        let window = range.window(Utc::now()).unwrap();
+        assert!(window.by_hour);
+        let start = window.start.unwrap();
+        let end = window.end.unwrap();
+        let before = start - Duration::milliseconds(1);
+        let last = end - Duration::milliseconds(1);
+        for (id, time) in [
+            ("before", before),
+            ("first", start),
+            ("last", last),
+            ("excluded", end),
+        ] {
+            record_model_call_log(
+                &pool,
+                &NewModelCallLog {
+                    id: id.into(),
+                    source: "chat".into(),
+                    model_name: "Test".into(),
+                    outcome: "completed".into(),
+                    input_tokens: Some(10),
+                    first_token_ms: Some(0),
+                    created_at: time.to_rfc3339(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        sqlx::query("INSERT INTO ai_chat_conversations(id,title,created_at,updated_at) VALUES('c','Test',?1,?1),('outside','Old',?1,?1)")
+            .bind(before.to_rfc3339()).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,status,content,agent_task_id,created_at,updated_at) VALUES
+            ('u','c',0,'user','completed','hi',NULL,?1,?1),
+            ('in','c',1,'assistant','completed','ok','t',?1,?1),
+            ('out','c',2,'assistant','failed','no','later',?2,?2)")
+            .bind(start.to_rfc3339()).bind(end.to_rfc3339()).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO ai_agent_runs(task_id,thread_id,assistant_id,user_id,options,model_calls,tool_calls,created_at) VALUES
+            ('t','c','in','u','{}',3,2,?),('later','c','out','u','{}',9,7,?)")
+            .bind(start.timestamp()).bind(end.timestamp()).execute(&pool).await.unwrap();
+        let result = get_usage_analytics(
+            &pool,
+            AiUsageQuery {
+                range: range.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.summary.agent_runs, 1);
+        assert_eq!(result.summary.model_calls, 5);
+        assert_eq!(result.summary.tool_calls, 2);
+        assert_eq!(result.summary.conversation_count, 1);
+        assert_eq!(result.project_shares[0].messages, 2);
+        assert_eq!(result.summary.total_input_tokens, 20.0);
+        assert_eq!(result.activity.len(), 2);
+        assert_eq!(result.activity[0].bucket, "2024-02-29 00:00");
+        assert_eq!(result.activity[0].success_rate, Some(100.0));
+        assert_eq!(result.activity[0].model_calls, 4);
+        assert_eq!(result.activity[0].tool_calls, 2);
+        assert_eq!(result.activity[0].rpm, Some(4.0));
+        assert_eq!(result.activity[1].success_rate, None);
+        assert_eq!(result.trend[0].avg_first_token_ms, Some(0.0));
+        let logs = list_usage_logs(
+            &pool,
+            AiUsageLogQuery {
+                range,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(logs.total, 3);
+        assert!(
+            logs.items.iter().all(
+                |row| row.created_at >= start.to_rfc3339() && row.created_at < end.to_rfc3339()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn older_http_records_expand_only_the_protocol_route_and_keep_measured_values() {
+        let pool = setup_pool().await;
+        record_model_call_log(
+            &pool,
+            &NewModelCallLog {
+                id: "old".into(),
+                source: "chat",
+                model_name: "Alias".into(),
+                api_format: Some("responses".into()),
+                upstream_endpoint: Some("/responses".into()),
+                outcome: "completed",
+                status_code: Some(200),
+                output_tokens: Some(45),
+                first_token_ms: Some(75),
+                total_duration_ms: Some(1575),
+                created_at: Utc::now().to_rfc3339(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let page = list_usage_logs(
+            &pool,
+            AiUsageLogQuery {
+                search: Some("/v1/responses".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.total, 1);
+        let detail = get_usage_log_detail(&pool, "old", false).await.unwrap();
+        for row in [&page.items[0], &detail.item] {
+            assert_eq!(row.inbound_endpoint.as_deref(), Some("/v1/responses"));
+            assert_eq!(row.upstream_endpoint.as_deref(), Some("/v1/responses"));
+            assert_eq!(row.upstream_status_code, Some(200));
+            assert_eq!(row.output_tps, Some(30.0));
+        }
     }
 
     #[tokio::test]
@@ -1878,7 +2282,10 @@ mod tests {
             let data = get_usage_analytics(&pool, AiUsageQuery::default())
                 .await
                 .unwrap();
-            assert_eq!(data.trend.last().unwrap().cache_hit_rate, hit_rate);
+            let point = data.trend.last().unwrap();
+            assert_eq!(point.cache_hit_rate, hit_rate);
+            assert_eq!(point.cache_creation_tokens, creation.map(|v| v as f64));
+            assert_eq!(point.cache_read_tokens, read.map(|v| v as f64));
         }
         let data = get_usage_analytics(&pool, AiUsageQuery::default())
             .await
@@ -1900,7 +2307,7 @@ mod tests {
         sqlx::query("INSERT INTO ai_chat_messages(id, conversation_id, sequence, role, status, content, created_at, updated_at) VALUES('u1', 'c1', 0, 'user', 'completed', 'hi', ?, ?)")
             .bind(&now).bind(&now).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO ai_chat_messages(id, conversation_id, sequence, role, status, content, model_snapshot, input_tokens, output_tokens, agent_task_id, tool_calls_json, created_at, updated_at) VALUES('a1', 'c1', 1, 'assistant', 'completed', 'ok', ?, 1200, 300, 't1', ?, ?, ?)")
-            .bind(r#"{"displayName":"GPT-Test","providerName":"OpenAI","apiKeyLabel":"主力 Key","config":{"apiFormat":"responses"}}"#)
+            .bind(r#"{"displayName":"GPT-Test","modelId":"gpt-4o","icon":{"source":"lobe","value":"OpenAI"},"providerName":"OpenAI","apiKeyLabel":"主力 Key","config":{"apiFormat":"responses"}}"#)
             .bind(r#"[{"name":"read_file"}]"#)
             .bind(&now).bind(&now).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO ai_agent_runs(task_id, thread_id, assistant_id, user_id, options, model_calls, tool_calls, created_at) VALUES('t1', 'c1', 'a1', 'u1', '{}', 2, 1, ?)")
@@ -1955,10 +2362,21 @@ mod tests {
         .await
         .unwrap();
 
+        assert_eq!(
+            analytics.model_shares[0].model_id.as_deref(),
+            Some("gpt-4o")
+        );
+        assert_eq!(
+            analytics.model_shares[0].model_icon.as_ref().unwrap().value,
+            "OpenAI"
+        );
         assert_eq!(analytics.summary.agent_runs, 1);
         assert_eq!(analytics.summary.model_calls, 2);
         assert_eq!(analytics.summary.agent_success_rate, Some(100.0));
         assert_eq!(analytics.summary.tool_calls, 1);
+        assert_eq!(analytics.tool_ranking.len(), 1);
+        assert_eq!(analytics.tool_ranking[0].tool_name, "read");
+        assert_eq!(analytics.tool_ranking[0].calls, 1);
         assert_eq!(analytics.summary.total_input_tokens, 1200.0);
         assert_eq!(analytics.summary.total_output_tokens, 300.0);
         assert_eq!(analytics.summary.avg_first_token_ms, Some(520.0));
@@ -2005,6 +2423,9 @@ mod tests {
             Some("{\"status\":\"completed\"}")
         );
         assert_eq!(detail.tool_names, vec!["read_file".to_string()]);
+        assert_eq!(detail.message_content.as_deref(), Some("ok"));
+        assert_eq!(detail.item.model_id.as_deref(), Some("gpt-4o"));
+        assert_eq!(detail.item.model_icon.as_ref().unwrap().value, "OpenAI");
 
         sqlx::query("INSERT INTO ai_chat_messages(id, conversation_id, sequence, role, status, content, input_tokens, output_tokens, created_at, updated_at) VALUES('a2', 'c1', 2, 'assistant', 'completed', 'ok', 7, 5, ?, ?), ('a3', 'c1', 3, 'assistant', 'completed', 'ok', 3, 1, ?, ?)")
             .bind(&now).bind(&now).bind(&now).bind(&now).execute(&pool).await.unwrap();
@@ -2037,6 +2458,8 @@ mod tests {
         let legacy = get_usage_log_detail(&pool, "a3", true).await.unwrap();
         assert!(legacy.item.upstream_endpoint.is_none());
         assert!(legacy.item.status_code.is_none());
+        assert_eq!(legacy.message_content.as_deref(), Some("ok"));
+        assert!(legacy.response_body.is_none());
         assert!(get_usage_log_detail(&pool, "a3", false).await.is_err());
         assert_eq!(mixed.summary.model_calls, 4);
         assert_eq!(mixed.summary.chat_model_calls, 2);
@@ -2053,5 +2476,43 @@ mod tests {
         .unwrap();
         assert_eq!(model.summary.model_calls, 1);
         assert_eq!(model.summary.total_input_tokens, 7.0);
+
+        let timeline = serde_json::json!([
+            {"name":"execute","status":"completed"},
+            {"name":"run_script","status":"failed"},
+            {"name":"sandbox.change"},
+            {"name":"read_evidence"},
+            {"name":"selected_mcp","mcpTool":{"serviceName":"Docs","toolName":"search"},"status":"completed"},
+            {"name":"skills","arguments":{"request":{"action":"activate","id":"user/docs"}}},
+            {"name":"skills","arguments":{"request":{"action":"browse","id":"user/docs"}}}
+        ]);
+        sqlx::query("UPDATE ai_chat_messages SET tool_calls_json=? WHERE id='a1'")
+            .bind(timeline.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"INSERT INTO ai_agent_operations(task_id,call_id,name,arguments,receipt) VALUES
+             ('t1','o2','sandbox.origin','{}','["ok",false]'),
+             ('t1','o3','skills.activation','{"skillId":"user/docs"}','["ok",false]')"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ranks = get_usage_analytics(&pool, AiUsageQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(ranks.tool_ranking.len(), 1);
+        let top = &ranks.tool_ranking[0];
+        assert_eq!(
+            (top.tool_name.as_str(), top.calls, top.failed),
+            ("bash", 2, 1)
+        );
+        assert_eq!(ranks.mcp_tool_ranking.len(), 1);
+        assert_eq!(ranks.mcp_tool_ranking[0].tool_name, "Docs / search");
+        assert_eq!(ranks.skill_ranking.len(), 1);
+        assert_eq!(ranks.skill_ranking[0].tool_name, "user/docs");
+        assert_eq!(ranks.skill_ranking[0].calls, 1);
+        assert_eq!(ranks.skill_ranking[0].completed, 1);
     }
 }

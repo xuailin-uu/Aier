@@ -50,10 +50,45 @@
   font-size: var(--text-xs);
 }
 
-.usage-refresh-btn.el-button > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.usage-log-toolbar .agent-model-trigger {
+  max-width: 14rem;
+  justify-content: space-between;
+}
+
+/* The trigger measures the popup at multiple positions in a single frame. */
+.usage-date-popup.ant-picker-dropdown { transition-property: none; }
+
+:is(.overview-header__actions, .usage-header-controls) .usage-date-range {
+  width: var(--usage-date-range-width);
+  height: var(--control-height-sm);
+  padding-inline: var(--space-2);
+  background: var(--usage-panel-background);
+  border-color: var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+}
+
+:is(.overview-header__actions, .usage-header-controls) .usage-date-range input {
+  font-size: var(--text-xs);
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.overview-header__actions, .usage-header-controls) .usage-date-range input::placeholder,
+:is(.overview-header__actions, .usage-header-controls) .usage-date-range :is(.ant-picker-suffix, .ant-picker-separator) {
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+:is(.overview-header__actions, .usage-header-controls) .usage-date-range:hover {
+  border-color: var(--border-strong);
+}
+
+:is(.overview-header__actions, .usage-header-controls) .usage-date-range:focus-within {
+  border-color: var(--ring);
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: none;
 }
 
 .usage-env-banner {
@@ -78,7 +113,7 @@
   gap: var(--space-3);
 }
 
-@container (max-width: 58rem) {
+@container (max-width: 60rem) {
   .usage-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -122,7 +157,8 @@
 
 .usage-card__header {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
 }
@@ -139,6 +175,26 @@
   padding: var(--space-4);
   border-radius: var(--radius-md);
   border: 1px dashed var(--border);
+}
+
+.usage-skeleton {
+  min-width: 0;
+  line-height: 0;
+}
+
+.usage-skeleton .usage-donut-layout {
+  height: 100%;
+  grid-template-columns: 8rem minmax(0, 1fr);
+}
+
+.usage-skeleton .ant-skeleton-element {
+  justify-self: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-skeleton .ant-skeleton.ant-skeleton-active * {
+    animation: none;
+  }
 }
 
 /* Interactive legend pills for Token trend */
@@ -178,6 +234,14 @@
   color: var(--foreground);
 }
 
+.usage-legend-pill:disabled {
+  cursor: not-allowed;
+  opacity: var(--control-disabled-opacity);
+}
+
+.usage-legend-pill:enabled:hover { background: var(--split-pane-button-hover); }
+.usage-legend-pill:enabled:active { background: var(--split-pane-item-selected); }
+
 .usage-legend-pill:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
@@ -205,7 +269,6 @@
   min-width: 0;
 }
 
-.usage-donut-panel__switch { align-self: flex-end; }
 .usage-donut-layout,
 .usage-project-share {
   display: grid;
@@ -219,7 +282,7 @@
 }
 
 @container (max-width: 27rem) {
-  .usage-donut-layout:not(.is-compact) {
+  .usage-donut-panel .usage-donut-layout:not(.is-compact) {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -231,7 +294,11 @@
 }
 
 .usage-ranking {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .usage-donut-layout__table {
@@ -275,7 +342,9 @@
   max-width: 150px;
 }
 
-.usage-model-name > span {
+.usage-model-name > .ai-entity-icon { flex: none; }
+
+.usage-model-name > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -640,11 +709,6 @@
   text-align: center;
   padding: var(--space-8) var(--space-4);
   color: var(--muted-foreground);
-}
-
-.usage-log-pagination {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .dialog-content.usage-log-dialog {
