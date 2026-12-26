@@ -5,6 +5,7 @@ import {
 import { Tabs } from "radix-ui";
 import { cn } from "../../lib/cn";
 import { MoreTabs } from "./TabOverflow";
+import "./responsive-tabs.css";
 
 const TabSelection = createContext<{ value: string; select: (value: string) => void } | null>(null);
 
@@ -31,7 +32,9 @@ function tabTriggers(children: ReactNode): ReactElement<TriggerProps>[] {
   return result;
 }
 
-export function List({ children, ...props }: ComponentProps<typeof Tabs.List>) {
+type ListProps = ComponentProps<typeof Tabs.List> & { variant?: "segmented" | "underline" };
+
+export function List({ children, variant = "segmented", ...props }: ListProps) {
   const selection = useContext(TabSelection);
   const strip = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -74,9 +77,9 @@ export function List({ children, ...props }: ComponentProps<typeof Tabs.List>) {
     triggers.forEach(trigger => observer.observe(trigger));
     measure();
     return () => observer.disconnect();
-  }, [children, active]);
+  }, [children, active, variant]);
 
-  const className = cn("ui-segments", props.className);
+  const className = cn(variant === "underline" ? "ui-tabs-underline" : "ui-segments", props.className);
   if (!selection) return <Tabs.List {...props} className={className}>{children}</Tabs.List>;
   return <div ref={strip} className="tab-strip tab-strip--intrinsic">
     <Tabs.List {...props} className={className} ref={list}>{tabs.map(tab => cloneElement<TriggerProps>(tab, {

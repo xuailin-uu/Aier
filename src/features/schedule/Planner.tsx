@@ -1,4 +1,4 @@
-import * as Tabs from "../../components/ui/ResponsiveTabs";
+import { Tabs } from 'radix-ui';
 import {
   useMemo,
   useState,
@@ -736,7 +736,7 @@ function PlannerSource({ source }: { source: Source }) {
                 choose(Number(value));
                 root.current?.querySelector('.sideScroll')?.scrollTo(0, 0);
               }}>
-                <Tabs.List className="tabs" aria-label="分组集合待办状态">
+                <Tabs.List className="tabs ui-segments" aria-label="分组集合待办状态">
                   {tabs.map((title, index) => (
                     <Tabs.Trigger key={title} value={String(index)}>
                       {title}

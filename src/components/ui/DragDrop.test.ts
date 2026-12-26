@@ -7,6 +7,7 @@ const sortEntrypoints = [
   "../../features/ai-chat/AgentMessageQueuePanel.tsx",
   "../../features/ai-settings/AiModelsPage.tsx",
   "../../features/environment-variables/EnvironmentPathManager.tsx",
+  "../../features/port-processes/PortProcessesPage.tsx",
   "../../features/database/TableDesignDialog.tsx",
   "../../features/prompts/PromptLibraryPage.tsx",
   "../../features/overview/OverviewPage.tsx",

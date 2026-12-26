@@ -510,6 +510,69 @@
 }
 .settings-facets .model-filter-pill.ui-toggle-group__item .model-filter-pill__count { min-width: auto; min-height: 0; color: var(--muted-foreground); padding: 0; background: transparent; }
 .settings-entry .drag-handle { position: absolute; left: -25px; }
+.ai-settings--model-pool .model-test-selection,
+.ai-settings--model-pool .model-test-selection label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ai-settings--model-pool .model-test-selection {
+  flex-wrap: wrap;
+  min-height: var(--control-height);
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--settings-line);
+}
+.ai-settings--model-pool .model-test-selection label { color: var(--foreground); }
+.ai-settings--model-pool .model-test-selection .settings-action { margin-inline-start: auto; }
+.ai-settings--model-pool :is(.model-test-check, .model-test-selection input) {
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  margin: 0;
+  accent-color: var(--settings-primary);
+  cursor: pointer;
+}
+.ai-settings--model-pool :is(.model-test-check, .model-test-selection input):focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--space-1);
+}
+.ai-settings--model-pool :is(.model-test-check, .model-test-selection input):disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
+}
+.model-test-progress > progress {
+  flex: none;
+  width: 100%;
+  height: var(--model-test-progress-height);
+  appearance: none;
+  border: none;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: var(--muted);
+  accent-color: var(--settings-primary);
+}
+.model-test-progress > progress::-webkit-progress-bar { background: var(--muted); }
+.model-test-progress > progress::-webkit-progress-value { background: var(--settings-primary); }
+.model-test-progress .remote-model-list {
+  height: auto;
+  max-height: var(--remote-model-list-max-height);
+}
+.model-test-progress .remote-model-row { height: auto; min-height: var(--model-test-row-height); padding-block: var(--space-2); }
+.model-test-progress .model-test-details { flex: 1; min-width: 0; }
+.model-test-progress .model-test-details :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.model-test-progress .model-test-details strong { font-weight: var(--weight-medium); }
+.model-test-progress .model-test-details small { color: var(--muted-foreground); font-size: var(--text-xs); }
+.model-test-progress .model-test-details p { margin: var(--space-1) 0 0; overflow-wrap: anywhere; color: var(--destructive); font-size: var(--text-sm); }
+.model-test-progress [data-test-status] { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; color: var(--muted-foreground); }
+.model-test-progress [data-test-status="running"] { color: var(--settings-primary); }
+.model-test-progress [data-test-status="success"] svg { color: var(--success); }
+.model-test-progress [data-test-status="failed"] svg { color: var(--destructive); }
 .settings-entry__copy svg { display: inline; vertical-align: -2px; }
 .settings-entry .model-capabilities { display: flex; gap: 6px; }
 .settings-entry .model-capabilities > span[data-model-capability] {

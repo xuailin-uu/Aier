@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Folder, MoreHorizontal, Pencil, Plus, Tag, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import {
@@ -12,21 +12,25 @@ import type { PromptCategory, PromptTag } from "../../lib/ipc/bindings";
 import { promptErrorMessage, type MetadataAction } from "./ipc";
 
 type Props = {
-  kind: "category" | "tag";
-  items: readonly (PromptCategory | PromptTag)[];
+  toolbar?: ReactNode;
   counts: ReadonlyMap<string, number>;
   query: string;
   busy: boolean;
   onCommit: (action: MetadataAction) => Promise<void>;
-};
+} & (
+  | { kind: "category" | "tag"; items: readonly (PromptCategory | PromptTag)[] }
+  | { kind: "teamCategory"; items: readonly Pick<PromptCategory, "id" | "name">[] }
+);
 
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
 });
 
-export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit }: Props) {
-  const label = kind === "category" ? "分类" : "标签";
-  const Icon = kind === "category" ? Folder : Tag;
+export function PromptMetadataTable({ kind, items, counts, query, busy, toolbar, onCommit }: Props) {
+  const label = kind === "tag" ? "标签" : "分类";
+  const Icon = kind === "tag" ? Tag : Folder;
+  const team = kind === "teamCategory";
+  const columns = team ? 3 : 4;
   const [action, setAction] = useState<MetadataAction | null>(null);
   const [error, setError] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
@@ -89,16 +93,17 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
     setError("");
     try {
       await onCommit(action.type === "delete" ? action : { ...action, name: draft });
+      if (team) return finish();
       if (action.type === "delete") toast.success(`${label}已删除`);
       else showSaveSuccessToast(action.type === "create" ? `${label}已创建。` : `${label}名称已保存。`);
       finish();
     } catch (cause) {
-      setError(promptErrorMessage(cause));
+      if (!team) setError(promptErrorMessage(cause));
     }
   };
 
   const actionsDisabled = busy || action !== null;
-  const rowActions = (item: PromptCategory | PromptTag, menu: "context" | "dropdown") => {
+  const rowActions = (item: Props["items"][number], menu: "context" | "dropdown") => {
     const Item = menu === "context" ? ContextMenuItem : DropdownMenuItem;
     const Separator = menu === "context" ? ContextMenuSeparator : DropdownMenuSeparator;
     return (
@@ -120,7 +125,7 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
   };
 
   const editor = action && (
-    <TableCell colSpan={4}>
+    <TableCell colSpan={columns}>
       <form
         className="prompt-metadata-form"
         onSubmit={submit}
@@ -130,7 +135,9 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
       >
         {action.type === "delete" ? (
           <span role="status">
-            确认删除{label}“{target?.name}”？仅解除与 {counts.get(action.id) ?? 0} 条提示词的关联，提示词将保留。
+            确认删除{label}“{target?.name}”？{team
+              ? `仅解除与 ${counts.get(action.id) ?? 0} 个智能体的关联，智能体将保留。`
+              : `仅解除与 ${counts.get(action.id) ?? 0} 条提示词的关联，提示词将保留。`}
           </span>
         ) : (
           <input
@@ -138,7 +145,7 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
             aria-label={`${label}名称`}
             aria-invalid={!!error}
             placeholder={`输入${label}名称`}
-            maxLength={kind === "category" ? 40 : 32}
+            maxLength={team ? undefined : kind === "category" ? 40 : 32}
             value={action.name}
             disabled={busy}
             onChange={(event) => {
@@ -169,6 +176,7 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
           <h1>{label}管理</h1>
           <span aria-live="polite">{keyword ? `筛选结果 ${rows.length} / ${items.length} 项` : `共 ${items.length} 项`}</span>
         </div>
+        {toolbar}
         <button
           type="button"
           className="button button--primary ui-list-action"
@@ -187,20 +195,20 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
           <colgroup>
             <col />
             <col className="prompt-metadata-count" />
-            <col className="prompt-metadata-date" />
+            {!team && <col className="prompt-metadata-date" />}
             <col className="prompt-metadata-actions" />
           </colgroup>
           <TableHeader>
             <TableRow>
               <TableHead>{label}名称</TableHead>
-              <TableHead className="prompt-metadata-count">提示词数量</TableHead>
-              <TableHead className="prompt-metadata-date">更新时间</TableHead>
+              <TableHead className="prompt-metadata-count">{team ? "智能体数量" : "提示词数量"}</TableHead>
+              {!team && <TableHead className="prompt-metadata-date">更新时间</TableHead>}
               <TableHead className="prompt-metadata-actions">操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {separateEditor && <TableRow>{editor}</TableRow>}
-            {before > 0 && <tr aria-hidden="true"><td colSpan={4} style={{ height: before }} /></tr>}
+            {before > 0 && <tr aria-hidden="true"><td colSpan={columns} style={{ height: before }} /></tr>}
             {visible.map((entry) => {
               const item = rows[entry.index]!;
               if (actionId === item.id) {
@@ -210,7 +218,7 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
                   </TableRow>
                 );
               }
-              const updated = Date.parse(item.updatedAt);
+              const updated = "updatedAt" in item && typeof item.updatedAt === "string" ? Date.parse(item.updatedAt) : NaN;
               return (
                 <ContextMenu key={item.id}>
                   <ContextMenuTrigger asChild disabled={actionsDisabled}>
@@ -227,9 +235,9 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
                         </span>
                       </TableCell>
                       <TableCell className="prompt-metadata-count">{counts.get(item.id) ?? 0}</TableCell>
-                      <TableCell className="prompt-metadata-date">
+                      {!team && <TableCell className="prompt-metadata-date">
                         {Number.isNaN(updated) ? "—" : dateFormat.format(updated)}
-                      </TableCell>
+                      </TableCell>}
                       <TableCell>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild disabled={actionsDisabled}>
@@ -259,10 +267,10 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, onCommit
                 </ContextMenu>
               );
             })}
-            {after > 0 && <tr aria-hidden="true"><td colSpan={4} style={{ height: after }} /></tr>}
+            {after > 0 && <tr aria-hidden="true"><td colSpan={columns} style={{ height: after }} /></tr>}
             {!rows.length && !action && (
               <TableRow>
-                <TableCell className="prompt-metadata-empty" colSpan={4}>
+                <TableCell className="prompt-metadata-empty" colSpan={columns}>
                   {keyword ? `没有匹配的${label}` : `暂无${label}`}
                 </TableCell>
               </TableRow>

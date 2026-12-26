@@ -1,0 +1,43 @@
+.ui-tabs-underline {
+  display: flex;
+  align-items: stretch;
+  gap: var(--tabs-underline-gap);
+  height: var(--control-height);
+}
+
+.ui-tabs-underline > [role=tab] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1);
+  border: 0;
+  border-bottom: var(--tabs-underline-width) solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ui-tabs-underline > [role=tab]:enabled:is(:hover, :active):not([aria-selected=true]) {
+  background: var(--split-pane-item-hover);
+  color: var(--foreground);
+}
+
+.ui-tabs-underline > [role=tab][aria-selected=true] {
+  border-bottom-color: var(--tabs-underline-color);
+  color: var(--foreground);
+}
+
+.ui-tabs-underline > [role=tab]:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+
+.ui-tabs-underline > [role=tab]:disabled {
+  opacity: var(--control-disabled-opacity);
+  cursor: not-allowed;
+}

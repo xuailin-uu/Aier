@@ -274,11 +274,16 @@
   border-radius: 3px;
   margin: 0 8px 1px 0;
 }
-.planner-scope .tab-strip--intrinsic:has(> .tabs) {
-  margin: 0 var(--space-1) 6px;
+/* These three fixed statuses must not feed flex-expanded widths back into overflow measurement. */
+.planner-scope .sidebar-fixed .tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0 var(--space-1) var(--space-2);
 }
-.planner-scope .tab-strip--intrinsic > .tabs { flex-grow: 1; }
-.planner-scope .tabs > button { flex-grow: 1; padding-inline: var(--space-1); }
+.planner-scope .sidebar-fixed .tabs > button {
+  min-width: 0;
+  padding: 0 var(--space-1);
+}
 .planner-scope .tabs small {
   font-size: 11px;
   color: inherit;

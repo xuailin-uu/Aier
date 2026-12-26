@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, showSaveSuccessToast } from "../../components/ui";
 import { commands, type AiModel, type KnowledgeSettings, type KnowledgeSettingsPatch } from "../../lib/ipc/bindings";
+import { AgentModelSelector } from "../ai-settings/chat";
 import { commandData, knowledgeErrorMessage } from "./ipc";
 import { knowledgePatch, knowledgeSeparators, minerULanguages, parserFileLabels, resolveKnowledgeMinerU, validateKnowledgeSettings, type ResolvedKnowledgeMinerUSettings } from "./knowledge-settings";
 
@@ -56,10 +57,22 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
   const isLoading = (section === "models" && models.isPending) || (section === "storage" && storage.isPending) || (section === "parsing" && parsers.isPending);
   const loadError = section === "models" ? models.error : section === "storage" ? storage.error : section === "parsing" ? parsers.error : null;
   const allModels = models.data ?? [];
-  const modelOptions = (purpose: AiModel["purpose"]): Option[] => [
-    { value: "none", label: purpose === "rerank" ? "不使用重排序模型" : "暂不选择" },
-    ...allModels.filter((model) => model.purpose === purpose).map((model) => ({ value: model.id, label: `${model.providerName} / ${model.displayName || model.modelId}` })),
-  ];
+  const [picker, setPicker] = useState<AiModel["purpose"] | null>(null);
+  const modelField = (purpose: AiModel["purpose"], title: string, value: string | null, select: (id: string | null) => void) => (
+    <div className="knowledge-field">
+      <span>{title}</span>
+      <AgentModelSelector
+        title={title}
+        models={allModels.filter(model => model.purpose === purpose)}
+        value={value}
+        clearLabel={purpose === "rerank" ? "不使用重排序模型" : "暂不选择"}
+        disabled={mutation.isPending || isLoading || Boolean(loadError)}
+        open={picker === purpose}
+        onOpenChange={open => setPicker(open ? purpose : null)}
+        onSelect={id => { select(id); setPicker(null); }}
+      />
+    </div>
+  );
   const embedding = allModels.find((model) => model.id === draft.models.embeddingModelId);
   const update = <K extends Section>(key: K, value: KnowledgeSettings[K]) => { setError(null); setDraft((current) => ({ ...current, [key]: value })); };
   const chunks = draft.chunking;
@@ -78,10 +91,17 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
     {isLoading && <p role="status">正在读取可用配置…</p>}
     <fieldset disabled={mutation.isPending || isLoading || Boolean(loadError)}>
       {section === "models" && <>
-        <ConfigurationSelect label="LLM 大语言模型" value={draft.models.llmModelId ?? "none"} options={modelOptions("chat")} onChange={(value) => update("models", { ...draft.models, llmModelId: value === "none" ? null : value })} />
-        <ConfigurationSelect label="Embedding 模型" value={draft.models.embeddingModelId ?? "none"} options={modelOptions("embedding")} onChange={(value) => update("models", { ...draft.models, embeddingModelId: value === "none" ? null : value, embeddingDimensions: allModels.find((model) => model.id === value)?.config.embeddingDimensions[0] ?? null })} />
+        {modelField("chat", "LLM 大语言模型", draft.models.llmModelId, llmModelId =>
+          update("models", { ...draft.models, llmModelId }))}
+        {modelField("embedding", "Embedding 模型", draft.models.embeddingModelId, embeddingModelId =>
+          update("models", {
+            ...draft.models,
+            embeddingModelId,
+            embeddingDimensions: allModels.find(model => model.id === embeddingModelId)?.config.embeddingDimensions[0] ?? null,
+          }))}
         <ConfigurationSelect label="向量维度" value={draft.models.embeddingDimensions?.toString() ?? "none"} options={[{ value: "none", label: "请选择模型支持的维度" }, ...(embedding?.config.embeddingDimensions ?? []).map((value) => ({ value: String(value), label: `${value} 维` }))]} onChange={(value) => update("models", { ...draft.models, embeddingDimensions: value === "none" ? null : Number(value) })} help="维度来自模型池配置，必须与向量存储一致。更换 Embedding 模型后，已有文档需要重新索引。" />
-        <ConfigurationSelect label="重排序模型（可选）" value={draft.models.rerankModelId ?? "none"} options={modelOptions("rerank")} onChange={(value) => update("models", { ...draft.models, rerankModelId: value === "none" ? null : value })} />
+        {modelField("rerank", "重排序模型（可选）", draft.models.rerankModelId, rerankModelId =>
+          update("models", { ...draft.models, rerankModelId }))}
         <NumericField label="Embedding 单次最大批次" value={draft.models.embeddingBatchSize} min={1} max={256} onChange={(value) => update("models", { ...draft.models, embeddingBatchSize: value })} help="单次调用的文本数量上限；同时遵守模型提供方的限制。" />
         <p className="knowledge-help">没有可用模型或维度？前往<Link to="/settings/ai/models">模型池</Link>配置。</p>
       </>}
