@@ -156,9 +156,10 @@ export class BackgroundTasks {
       }).safeParse(result.payload).data : undefined;
       const failure = z.object({ error: z.string() }).safeParse(result.report).data?.error;
       const outcome = result.spec.kind === "hostCommand" ? {
+        desktopBashCall: result.spec.call,
         ...((wslRuntimeUnavailable(failure) || (payload && ((payload.notStarted && wslRuntimeUnavailable(payload.error))
           || (!payload.error && [126, 127].includes(payload.exitCode ?? -1)))))
-          && { desktopBashUnavailable: true, desktopBashFallbackOf: result.spec.call }),
+          && { desktopBashUnavailable: true }),
         ...(failure === "ai.agent_operation_uncertain" && { desktopUncertainCommand: result.spec.call }),
       } : undefined;
       return respond(result,args.action==="collect" && (result.state==="cancelled" ||

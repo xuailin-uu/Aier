@@ -40,7 +40,7 @@ const execution = z.object({ output: z.string(), exitCode: z.number().nullable()
   error: z.string().nullable().optional(), notStarted: z.boolean().optional() });
 const transfer = z.object({ error: z.enum(["file_not_found", "invalid_path", "is_directory", "permission_denied"]).nullable(),
   data: z.string().optional() });
-const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; driveSearchNext?: { path: string; pattern: string; matches: number }; receipt?: string; wslUnavailable?: boolean }>();
+const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; driveSearchNext?: { path: string; pattern: string; matches: number }; receipt?: string; wslUnavailable?: boolean; gitUnavailable?: boolean; promoted?: boolean }>();
 
 // BaseSandbox still normalizes offsets, resolves MIME types and parses
 // the response. Attach typed arguments only while it runs the matching tool.
@@ -63,7 +63,7 @@ export class DesktopSandbox extends BaseSandbox {
   constructor(private readonly control: RunControl, private readonly project: boolean) { super(); }
 
   async withCall<T>(call: { id: string; name: string }, run: () => Promise<T>) {
-    const scope = { ...call, partial: false, driveSearchTruncated: false, driveSearchNext: undefined as { path: string; pattern: string; matches: number } | undefined, receipt: undefined as string | undefined, wslUnavailable: false };
+    const scope = { ...call, partial: false, driveSearchTruncated: false, driveSearchNext: undefined as { path: string; pattern: string; matches: number } | undefined, receipt: undefined as string | undefined, wslUnavailable: false, gitUnavailable: false, promoted: false };
     const result = await activeCall.run(scope, run);
     return { result, ...scope };
   }
@@ -114,17 +114,19 @@ export class DesktopSandbox extends BaseSandbox {
     if (promoted.success && this.trackBackgroundCommand) {
       const { backgroundHandle, timeoutMs } = promoted.data;
       this.trackBackgroundCommand(backgroundHandle, timeoutMs);
+      const call = activeCall.getStore();
+      if (call) call.promoted = true;
       return { handle: backgroundHandle };
     }
     return { result: execution.parse(raw) };
   }
 
   commandTool() {
-    return tool(async ({ command, runtime = "wsl-bash", cwd, timeoutMs, description, commandClass, fallbackOf }, context) => {
+    return tool(async ({ command, runtime = "wsl-bash", cwd, timeoutMs, description, commandClass, retryOf, fallbackOf }, context) => {
       let result: z.infer<typeof execution>;
       if (runtime === "wsl-bash") {
         if (cwd !== undefined) throw new SandboxError("cwd is a Windows host option. In WSL use cd within the command.");
-        const outcome = await this.commandResult({ command, timeoutMs, commandClass });
+        const outcome = await this.commandResult({ command, timeoutMs, commandClass, retryOf });
         if (outcome.handle !== undefined) return "Command is running in the background. Continue independent work and collect this handle with the task tool: " + outcome.handle;
         result = outcome.result;
         const call = activeCall.getStore();
@@ -133,6 +135,10 @@ export class DesktopSandbox extends BaseSandbox {
         }
       } else {
         result = execution.parse(await this.request("runWindows", { command, runtime, cwd, timeoutMs, description, commandClass, fallbackOf }));
+        const call = activeCall.getStore();
+        if (call && runtime === "git-bash" && !result.error && [126, 127].includes(result.exitCode ?? 0)) {
+          call.gitUnavailable = true;
+        }
       }
       // Match the pinned SDK's execute response, including legacy calls that omit runtime.
       const parts = [result.output];
@@ -151,10 +157,11 @@ export class DesktopSandbox extends BaseSandbox {
       schema: z.strictObject({
         command: z.string().describe("Shell source, preserving quotes, pipes and native path syntax."),
         description: z.string().trim().min(1).max(180).optional().describe("For Windows commands that need confirmation, describe the action, target and effect on the user in one plain Chinese sentence. Mention changes or interruptions and any uncertainty. Do not paste the command."),
-        runtime: z.enum(["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]).optional(),
+        runtime: z.enum(["wsl-bash", "git-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]).optional(),
         cwd: z.string().max(512).optional().describe("Windows only: absolute local drive directory. Omit for direct diagnostic queries; other Windows commands default to the host user's profile."),
         timeoutMs: z.int().min(1).max(COMMAND_TIMEOUT_MAX_MS).optional().describe("Command deadline in milliseconds. Omit to use the configured default for the execution environment."),
         commandClass: commandClass.optional(),
+        retryOf: z.string().min(1).optional(),
         fallbackOf: z.string().min(1).max(128).optional(),
       }),
     });

@@ -56,8 +56,9 @@ for (const api of ["responses", "anthropicMessages"]) {
   test(`${api} sends the short Agent summary instructions to the provider`, async t => {
     const server = await provider(({ body }) => sse(api, { text: body.tools?.length ? "done" : summary }));
     t.after(() => server.close());
-    const result = await runSidecar(config(server.url, { format: api, contextLimit: 11000, messages: history }));
+    const result = await runSidecar(config(server.url, { format: api, callSlot: 0, contextLimit: 11000, messages: history }));
     assert.equal(result.text, "done");
+    assert.deepEqual(result.frames.filter(f => f.type === "modelCall").map(f => f.report.summary), [true, false]);
     const summaries = server.requests.filter(({ body }) => !body.tools?.length);
     assert.equal(summaries.length, 1);
     const key = api === "responses" ? "max_output_tokens" : "max_tokens";

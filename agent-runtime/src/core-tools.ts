@@ -11,7 +11,7 @@ const text = z.string();
 const offset = z.int().nonnegative();
 const object = z.record(z.string(), z.unknown());
 const historyCursor = z.strictObject({ path: text, line: offset });
-const runtime = z.enum(["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]);
+const runtime = z.enum(["wsl-bash", "git-bash", "windows-cmd", "windows-powershell", "windows-pwsh"]);
 const commandClass = z.enum(["long", "download", "proxy"]);
 const archivedMcpPrefix = "Full MCP result saved. Read pages with read_evidence ";
 const option = z.strictObject({
@@ -37,7 +37,7 @@ const schemas = {
     command: text.optional(),
     script: z.strictObject({ path: text, interpreter: z.enum(["python", "node", "bash"]), args: z.array(text).optional() }).optional(),
     runtime: runtime.optional(), cwd: text.optional(), timeoutMs: z.int().positive().optional(),
-    kind: commandClass.optional(), fallbackOf: text.optional(),
+    kind: commandClass.optional(), retryOf: text.optional(), fallbackOf: text.optional(),
   }),
   plan: z.strictObject({ add: z.array(text).min(1).optional(), complete: z.int().positive().optional(),
     reorderPending: z.array(z.int().positive()).min(2).optional() }),
@@ -82,7 +82,7 @@ const declarations = (Object.keys(routes) as Name[]).map(name => {
   return { type: "function" as const, function: { name, description: descriptions[name], parameters } };
 });
 
-export function coreTools(available: ReadonlySet<string>, windowsShell = false, memory = false) {
+export function coreTools(available: ReadonlySet<string>, windowsShell: boolean | "retry" | "git-bash" | "native" = false, memory = false) {
   // The pinned SDK prevents replacing an executable tool in wrapModelCall.
   // Provider definitions carry no invoker. Validated calls use the original graph tools.
   return declarations.filter(definition => routes[definition.function.name].some(route => available.has(route)))
@@ -104,10 +104,18 @@ export function coreTools(available: ReadonlySet<string>, windowsShell = false, 
       }
       if (name === "bash") {
         if (!available.has("run_script")) delete properties.script;
-        if (!windowsShell) {
+        if (windowsShell !== "retry") delete properties.retryOf;
+        if (!windowsShell || windowsShell === "retry") {
           delete properties.cwd;
           delete properties.runtime;
           delete properties.fallbackOf;
+        } else if (windowsShell === "git-bash") {
+          properties.runtime = { type: "string", enum: ["wsl-bash", "git-bash"] };
+          return { ...definition, function: { ...definition.function,
+            description: "Use installed Git Bash for the failed step with fallbackOf. Use Git Bash drive paths and a Windows cwd. New steps start in WSL.",
+            parameters: { ...parameters, properties } } };
+        } else if (windowsShell === "native") {
+          properties.runtime = { type: "string", enum: ["wsl-bash", "windows-cmd", "windows-powershell", "windows-pwsh"] };
         }
       }
       return { ...definition, function: { ...definition.function, parameters: { ...parameters, properties } } };
@@ -122,7 +130,7 @@ const route = (name: string, args: Record<string, unknown>): Route => (
 const error = (field: string, notice: string) => field + ": " + notice;
 
 export function expandCore(name: string, args: Record<string, unknown>, options: {
-  available: ReadonlySet<string>; project: boolean; plan: readonly Step[]; mcp: Configuration["mcpTools"]; reader: boolean; memory: boolean;
+  available: ReadonlySet<string>; project: boolean; plan: readonly Step[]; mcp: Configuration["mcpTools"]; reader: boolean; memory: boolean; gitFallback?: { id: string; command: string };
 }): Route | string {
   const { available, project, plan, mcp, reader, memory } = options;
   const scoped = (path: string) => {
@@ -177,18 +185,24 @@ export function expandCore(name: string, args: Record<string, unknown>, options:
       return select("edit_file", { file_path: scoped(path), old_string: oldText, new_string: newText });
     }
     case "bash": {
-      const { command, script, runtime, cwd, timeoutMs, kind, fallbackOf } = schemas.bash.parse(parsed.data);
-      if (script && command === undefined && runtime === undefined && cwd === undefined && fallbackOf === undefined) {
+      const { command, script, cwd, timeoutMs, kind, retryOf, ...shell } = schemas.bash.parse(parsed.data);
+      let { runtime, fallbackOf } = shell;
+      const git = options.gitFallback;
+      if (git && !script && !runtime && !retryOf && (fallbackOf === git.id || command === git.command)) {
+        runtime = "git-bash";
+        fallbackOf ??= git.id;
+      }
+      if (script && retryOf === undefined && command === undefined && runtime === undefined && cwd === undefined && fallbackOf === undefined) {
         return select("run_script", { file_path: scoped(script.path), runtime: script.interpreter, args: script.args,
           timeoutMs, commandClass: kind ?? "ordinary" });
       }
       if (script || !command?.trim()) return error("command", "Supply one Bash command or script.");
       const windows = runtime !== undefined && runtime !== "wsl-bash";
-      if (windows && !fallbackOf) return error("fallbackOf", "Run the equivalent WSL Bash step first. A Windows fallback requires its eligible failure ID.");
+      if (windows && (!fallbackOf || retryOf)) return error("fallbackOf", "Use the latest eligible fallback ID. retryOf is only for a corrected WSL retry.");
       if (!windows && (cwd !== undefined || fallbackOf !== undefined)) {
-        return error("cwd", "Use cd in Bash. cwd and fallbackOf apply only to an authorized Windows fallback.");
+        return error("cwd", "Use cd in Bash. cwd and fallbackOf apply only to Windows commands.");
       }
-      return select("execute", { command, runtime, cwd, timeoutMs, commandClass: kind ?? "ordinary", fallbackOf });
+      return select("execute", { command, runtime, cwd, timeoutMs, commandClass: kind ?? "ordinary", retryOf, fallbackOf });
     }
     case "plan": {
       const { add, complete, reorderPending } = schemas.plan.parse(parsed.data);

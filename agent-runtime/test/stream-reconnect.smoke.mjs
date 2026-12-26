@@ -55,6 +55,34 @@ test("a dropped HTTP body continues the visible draft with exponential backoff a
   }
 });
 
+for (const protocol of ["responses", "chatCompletions"]) {
+  test(protocol + " reconnects when the first SSE data frame is truncated", async t => {
+    const server = await provider((_, n) => n === 1
+      ? { data: 'data: {"type":"respon' } : sse(protocol, { text: complete }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format: protocol, callSlot: 0, runtimeParameters: { RETRY_BASE_MS: 100 } }));
+    assert.equal(result.frames.at(-1).type, "done");
+    assert.equal(result.text, complete);
+    assert.deepEqual(reconnects(result), [1, 0]);
+    assert.equal(result.frames.find(f => f.type === "modelCall").report.error, "ai.agent_missing_end");
+  });
+
+  test(protocol + " recovers a partial SSE JSON frame after visible text", async t => {
+    const server = await provider((_, n) => {
+      if (n > 1) return sse(protocol, { text: continuation });
+      const prefix = protocol === "responses" ? sse(protocol, { text: draft }).data.split("event: response.completed")[0]
+        : cutOff(draft).data;
+      return { data: prefix + 'data: {"type":"respon' };
+    });
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format: protocol, callSlot: 0, runtimeParameters: { RETRY_BASE_MS: 100 } }));
+    assert.equal(result.frames.at(-1).type, "done");
+    assert.equal(result.text, complete);
+    assert.deepEqual(reconnects(result), [1, 0]);
+    assert.equal(result.frames.find(f => f.type === "modelCall").report.error, "ai.agent_missing_end");
+  });
+}
+
 test("a missing SSE end keeps the visible draft when the user stops during backoff", async t => {
   const server = await provider(() => cutOff(draft));
   t.after(() => server.close());
@@ -206,8 +234,8 @@ test("a failed write receipt during recovery requires readback instead of repeat
   const name = "mcp__fixture__append";
   const server = await provider((_request, n) => {
     if (n === 2) return cutOff("");
-    if (n === 1 || n === 3) {
-      return sse(format, { calls: [{ id: n === 1 ? "uncertain" : "reissued", name, args: { value: 17 } }] });
+    if (n === 1 || n === 3 || n === 4) {
+      return sse(format, { calls: [{ id: n === 1 ? "uncertain" : "reissued-" + n, name, args: { value: 17 } }] });
     }
     return sse(format, { text: "原写入需要核验。" });
   });
@@ -222,7 +250,9 @@ test("a failed write receipt during recovery requires readback instead of repeat
   assert.equal(await readFile(filename, "utf8"), "17\n");
   assert.equal(result.frames.at(-1).type, "done");
   assert.deepEqual(reconnects(result), [1, 0]);
-  assert.equal(server.requests.length, 4);
-  const receipt = server.requests[3].body.messages.find(message => message.tool_call_id === "reissued");
-  assert.match(receipt?.content ?? "", /ai\.agent_operation_uncertain.*read-only tool/);
+  assert.equal(server.requests.length, 5);
+  for (const attempt of [3, 4]) {
+    const receipt = server.requests[attempt].body.messages.find(message => message.tool_call_id === "reissued-" + attempt);
+    assert.match(receipt?.content ?? "", /ai\.agent_operation_uncertain.*read-only tool/);
+  }
 });

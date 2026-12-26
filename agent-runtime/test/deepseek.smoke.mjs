@@ -68,16 +68,17 @@ test("DeepSeek thinking tool history survives SDK serialization without exposing
 });
 
 for (const [name, overrides, expected] of [
-  ["explicit max_tokens", { parameters: { ...thinking, max_tokens: 2048 } }, [2048, 2048]],
-  ["explicit max_output_tokens", { parameters: { max_output_tokens: 512 } }, [512, 512]],
-  ["explicit max_completion_tokens", { parameters: { max_completion_tokens: 1024 } }, [1024, 1024]],
-  ["small context", { contextLimit: 32000 }, [undefined, undefined]],
-  ["other endpoint", { baseUrl: "https://api.deepseek.com.example.invalid" }, [undefined, undefined]],
-  ["other model", { model: "fixture-model" }, [undefined, undefined]],
-  ["persistent length", {}, [undefined, undefined]],
+  ["explicit max_tokens", { parameters: { ...thinking, max_tokens: 2048 } }, 2048],
+  ["explicit max_output_tokens", { parameters: { max_output_tokens: 512 } }, 512],
+  ["explicit max_completion_tokens", { parameters: { max_completion_tokens: 1024 } }, 1024],
+  ["small context", { contextLimit: 32000 }, undefined],
+  ["other endpoint", { baseUrl: "https://api.deepseek.com.example.invalid" }, undefined],
+  ["other model", { model: "fixture-model" }, undefined],
+  ["persistent length", {}, undefined],
 ]) test("DeepSeek bounded truncation with " + name, async t => {
-  const result = await run(t, () => chat({ truncated: true }), overrides);
-  assert.deepEqual(result.limits, expected);
+  const result = await run(t, () => chat({ truncated: true }), { ...overrides, runtimeParameters: { RETRY_BASE_MS: 100 } });
+  assert.deepEqual(result.limits, Array(4).fill(expected));
+  assert.deepEqual(result.frames.filter(f => f.type === "reconnecting").map(f => f.attempt), [1, 2, 3, 0]);
   assert.equal(result.frames.at(-1).code, "ai.agent_output_limit");
 });
 

@@ -1,3 +1,4 @@
+import { completionReason } from "./output-recovery.js";
 import { googleBody, googleStream } from "./antigravity.js";
 import { textCost } from "./context-usage.js";
 import { attachRequestData } from "./input-files.js";
@@ -33,9 +34,102 @@ function sanitizeTrace(value: unknown): unknown {
     .map(([key, item]) => [key, sanitizeTrace(item)]));
 }
 
+type TerminalEvent = Extract<OpenAIClient.Responses.ResponseStreamEvent, {
+  type: "response.incomplete" | "response.completed" | "response.failed";
+}>;
+
+function unfinishedItem(item: OpenAIClient.Responses.ResponseOutputItem) {
+  return (item.type === "message" || item.type === "function_call") &&
+    item.status != null && item.status !== "completed";
+}
+
+function responseTerminal(event: TerminalEvent, unfinished: boolean) {
+  const { status, incomplete_details, output } = event.response;
+  const reason = incomplete_details?.reason;
+  const items = Array.isArray(output) ? output : [];
+  const messages = items.filter(item => item?.type === "message");
+  return {
+    event: event.type,
+    status: status === "completed" || status === "incomplete" || status === "failed" ? status : status == null ? "missing" : "other",
+    reason: reason === "max_output_tokens" || reason === "content_filter" ? reason : reason == null ? "missing" : "other",
+    messages: messages.length,
+    multiline: messages.some(message => Array.isArray(message.content) && message.content.some(
+      part => part?.type === "output_text" && typeof part.text === "string" && /[\r\n]/.test(part.text))),
+    incompleteItem: unfinished || items.some(item => item && unfinishedItem(item)),
+  };
+}
+
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
+  private decodingSse = false;
+  private call?: {
+    started: number;
+    status?: number;
+    firstTokenMs?: number;
+    firstReasoningMs?: number;
+    firstToolNameMs?: number;
+    firstToolArgsMs?: number;
+    terminal?: ReturnType<typeof responseTerminal>;
+  };
+  private sshPreparation: "pending" | "active" | undefined;
+
+  // The SDK is configured with maxRetries: 0. Every desktop retry opens a new attempt.
+  async observeCall<T extends AIMessage>(config: Configuration, summary: boolean, invoke: () => T | Promise<T>) {
+    this.decodingSse = false;
+    if (this.visible && !summary && config.remoteProject) this.sshPreparation = "pending";
+    const before = this.receivedBytes;
+    let response: T | undefined;
+    let failure: string | undefined;
+    try {
+      response = await invoke();
+      return response;
+    } catch (error) {
+      if (error instanceof SyntaxError && (this.decodingSse || this.receivedBytes > before) && !this.requestSignal?.aborted) {
+        failure = "ai.agent_missing_end";
+        throw new AgentFailure(failure, undefined, { cause: error });
+      }
+      failure = errorCode(this.requestSignal?.reason ?? error);
+      if (failure === "ai.agent_runtime_interrupted" && this.decodingSse && !this.requestSignal?.aborted) {
+        failure = "ai.agent_model_interrupted";
+        throw new AgentFailure(failure, undefined, { cause: error });
+      }
+      throw error;
+    } finally {
+      const call = this.call;
+      this.call = undefined;
+      const durationMs = call && Math.round(performance.now() - call.started);
+      const preparing = this.sshPreparation === "active";
+      this.sshPreparation = undefined;
+      if (preparing) await this.control.emit({ type: "sshPreparation", active: false });
+      if (call) {
+        const usage = response?.usage_metadata;
+        const details = usage?.input_token_details;
+        // The Anthropic adapter folds cache reads and writes into input_tokens.
+        // Keep the persisted fields in the same provider units as desktop chat.
+        const input = usage && config.format === "anthropicMessages"
+          ? usage.input_tokens - (details?.cache_read ?? 0) - (details?.cache_creation ?? 0)
+          : usage?.input_tokens;
+        await this.control.emit({ type: "modelCall", report: {
+          slot: config.callSlot, summary, status: call.status, firstTokenMs: call.firstTokenMs, terminal: call.terminal,
+          step: this.step, durationMs, firstReasoningMs: call.firstReasoningMs,
+          firstToolNameMs: call.firstToolNameMs, firstToolArgsMs: call.firstToolArgsMs,
+          reason: response ? completionReason(response, config.format) : undefined,
+          error: failure, input: input !== undefined && input >= 0 ? input : undefined, output: usage?.output_tokens,
+          cacheCreation: details?.cache_creation, cacheRead: details?.cache_read,
+        } });
+      }
+    }
+  }
+
+  async dispatch(url: string, request: RequestInit, tracked: boolean) {
+    const call = tracked ? this.call = { started: performance.now() } : undefined;
+    const response = await fetch(url, request);
+    this.decodingSse = response.ok && /^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "");
+    if (call && this.call === call) this.call.status = response.status;
+    return response;
+  }
+
   beginAttempt(step: number) {
     this.step = step;
     // Retry and side-effect guards compare lifetime counts across attempts.
@@ -63,7 +157,7 @@ export class ModelStream extends BaseCallbackHandler {
   suppressHostedTools = false;
   continueFromLocalHistory = false;
   private lastTextStep = 0;
-  constructor(private readonly control: RunControl, readonly dispatcher: HttpAgent, readonly traceContents = false, private readonly visible = true) {
+  constructor(private readonly control: RunControl, readonly dispatcher: HttpAgent, readonly traceContents = false, readonly visible = true) {
     super({ _awaitHandler: true, raiseError: true });
   }
   oauthAccess(key: string) { return this.control.oauthAccess(key); }
@@ -85,6 +179,12 @@ export class ModelStream extends BaseCallbackHandler {
       this.onStreamProgress?.();
       await this.control.emit({ type: "providerActivity", id, name, status, search });
     }
+  }
+
+  recordTerminal(event: TerminalEvent, unfinished: boolean) {
+    const terminal = responseTerminal(event, unfinished);
+    if (this.call) this.call.terminal = terminal;
+    return terminal;
   }
 
   async observeResponse(event: OpenAIClient.Responses.ResponseStreamEvent, imagesEnabled: boolean) {
@@ -164,16 +264,28 @@ export class ModelStream extends BaseCallbackHandler {
       Array.isArray(message.additional_kwargs.tool_calls) ? undefined : toolChunks] : token);
     this.providerBytes += Buffer.byteLength(size);
     const text = message ? message.text : token;
+    const raw = message?.additional_kwargs.reasoning_content;
+    const thought = typeof raw === "string" ? raw : Array.isArray(content)
+      ? content.map(part => part.type === "reasoning" && "reasoning" in part && typeof part.reasoning === "string"
+        ? part.reasoning : part.type === "thinking" && "thinking" in part && typeof part.thinking === "string" ? part.thinking : "").join("") : "";
+    if (this.call && (text || toolChunks?.length || thought)) {
+      const elapsed = Math.round(performance.now() - this.call.started);
+      this.call.firstTokenMs ??= elapsed;
+      if (thought) this.call.firstReasoningMs ??= elapsed;
+      if (toolChunks?.some(part => part.name)) this.call.firstToolNameMs ??= elapsed;
+      if (toolChunks?.some(part => part.args)) this.call.firstToolArgsMs ??= elapsed;
+    }
+    // A tool name may precede its arguments. This hint never creates a receipt or dispatches a command.
+    if (this.sshPreparation === "pending" && toolChunks?.some(part => part.name === "ssh_bash")) {
+      this.sshPreparation = "active";
+      await this.control.emit({ type: "sshPreparation", active: true });
+    }
     if (text) this.onText?.(text);
     const delta = text && this.lastTextStep && this.lastTextStep !== this.step ? "\n\n" + text : text;
     if (!this.suppressText) this.textBytes += Buffer.byteLength(delta);
     await this.control.emit({ type: "activity" });
-    if (this.visible && !this.suppressText && message) {
-      const raw = message.additional_kwargs.reasoning_content;
-      const thought = typeof raw === "string" ? raw : Array.isArray(content)
-        ? content.map(part => part.type === "reasoning" && "reasoning" in part && typeof part.reasoning === "string"
-          ? part.reasoning : part.type === "thinking" && "thinking" in part && typeof part.thinking === "string" ? part.thinking : "").join("") : "";
-      if (thought) await this.control.emit({ type: "reasoning", text: thought });
+    if (this.visible && !this.suppressText && thought) {
+      await this.control.emit({ type: "reasoning", text: thought });
     }
     if (delta && this.visible && !this.suppressText) {
       this.lastTextStep = this.step;
@@ -251,6 +363,72 @@ function canExecuteHostedWrite(tool: OpenAIClient.Responses.Tool) {
   return tool.type === "image_generation" || tool.type === "code_interpreter";
 }
 
+type ResponseMessage = Extract<OpenAIClient.Responses.ResponseOutputItem, { type: "message" }>;
+type ResponseFunctionCall = Extract<OpenAIClient.Responses.ResponseOutputItem, { type: "function_call" }>;
+type ResponseDelta = Extract<OpenAIClient.Responses.ResponseStreamEvent, { type: "response.output_text.delta" }>;
+
+function endsCommentary(item: ResponseMessage) {
+  const text = item.content?.length === 1 && item.content[0]?.type === "output_text" ? item.content[0].text : "";
+  return item.phase === "commentary" && item.status === "completed" && typeof text === "string"
+    && !!text && !/[\r\n]$/.test(text) && !text.includes("```") && !text.includes("~~~");
+}
+
+function startsParagraph(item: ResponseMessage) {
+  return item.phase === "commentary" || item.phase === "final_answer";
+}
+
+// LangChain concatenates text from separate Responses messages.
+function responseParagraphs() {
+  let lastTextId: string | undefined;
+  let afterCommentary = false;
+  let separateId: string | undefined;
+  return (event: OpenAIClient.Responses.ResponseStreamEvent) => {
+    if (event.type === "response.output_item.done" && event.item.type === "message") {
+      afterCommentary = event.item.id === lastTextId && endsCommentary(event.item);
+    } else if (event.type === "response.output_item.added" && event.item.type === "message") {
+      const { id } = event.item;
+      separateId = afterCommentary && id !== lastTextId && startsParagraph(event.item) ? id : undefined;
+      afterCommentary = false;
+    } else if (event.type === "response.output_text.delta" && event.delta) {
+      const separate = separateId && separateId === event.item_id;
+      lastTextId = event.item_id;
+      separateId = undefined;
+      if (separate && !event.delta.startsWith("\n") && !event.delta.startsWith("\r")) {
+        return { ...event, delta: "\n\n" + event.delta };
+      }
+    }
+    return event;
+  };
+}
+
+// The pinned adapter consumes only text deltas. Some gateways send the last
+// message exclusively in the terminal envelope. Never infer a missing tool.
+function* trailingText(event: TerminalEvent, last: ResponseDelta | undefined, paragraphs: boolean): Generator<ResponseDelta> {
+  const { status, incomplete_details, output } = event.response;
+  if (event.type === "response.failed" || (status !== "completed" && status !== "incomplete")
+    || incomplete_details?.reason === "content_filter" || !Array.isArray(output)) return;
+  let previous: ResponseMessage | undefined;
+  for (const [index, item] of output.entries()) {
+    if (item?.type !== "message" || !Array.isArray(item.content)) continue;
+    const separate = paragraphs && previous && previous.id !== item.id && endsCommentary(previous) && startsParagraph(item);
+    previous = item;
+    if (last && index < last.output_index) continue;
+    for (const [partIndex, part] of item.content.entries()) {
+      if (part?.type !== "output_text" || typeof part.text !== "string" || !part.text) continue;
+      let delta = part.text;
+      if (last && (index === last.output_index || item.id === last.item_id) && partIndex <= last.content_index) {
+        if (partIndex !== last.content_index || item.id !== last.item_id || !part.text.startsWith(last.delta)) continue;
+        delta = part.text.slice(last.delta.length);
+        if (!delta) continue;
+      } else if (separate && partIndex === 0 && !/^[\r\n]/.test(delta)) {
+        delta = "\n\n" + delta;
+      }
+      yield { type: "response.output_text.delta", item_id: item.id, output_index: index, content_index: partIndex,
+        delta, logprobs: [], sequence_number: event.sequence_number };
+    }
+  }
+}
+
 // The pinned LangChain chunk converter skips response.failed and error events.
 // Inspect terminal events after the SDK decodes SSE and before it converts successful chunks.
 class AgentResponsesModel extends ChatOpenAIResponses {
@@ -307,10 +485,67 @@ class AgentResponsesModel extends ChatOpenAIResponses {
       observer.guardDispatch = false;
     }
     return (async function* () {
+      const format = request.text?.format?.type;
+      const paragraphs = observer.visible && !observer.suppressText && (!format || format === "text")
+        ? responseParagraphs() : undefined;
       let hostedWriteObserved = false;
       let completedWithoutHostedWrites = false;
       let terminal = false;
-      for await (const event of events) {
+      let unfinished = false;
+      let lastText: ResponseDelta | undefined;
+      // The SDK dispatches the streamed arguments, not the terminal copy.
+      // A missing or conflicting stream must be rebuilt before a tool can run.
+      const calls = new Map<number, ResponseFunctionCall & { confirmed: boolean }>();
+      const confirmCall = (item: ResponseFunctionCall, index: number) => {
+        const streamed = calls.get(index);
+        if (streamed && streamed.call_id === item.call_id && streamed.name === item.name
+          && (!streamed.id || !item.id || streamed.id === item.id) && streamed.arguments === item.arguments) {
+          streamed.confirmed = true;
+        } else unfinished = true;
+      };
+      for await (let event of events) {
+        if (event.type === "response.output_item.added" && event.item.type === "function_call") {
+          observer.sawToolFragment = true;
+          unfinished ||= calls.has(event.output_index);
+          calls.set(event.output_index, { ...event.item, confirmed: false });
+        } else if (event.type === "response.function_call_arguments.delta" || event.type === "response.function_call_arguments.done") {
+          observer.sawToolFragment = true;
+          const call = calls.get(event.output_index);
+          if (!call || (call.id && event.item_id && call.id !== event.item_id)) unfinished = true;
+          else if (event.type === "response.function_call_arguments.done") unfinished ||= call.arguments !== event.arguments;
+          else if (call.confirmed) unfinished = true;
+          else call.arguments += event.delta;
+        } else if (event.type === "response.output_item.done") {
+          unfinished ||= unfinishedItem(event.item);
+          if (event.item.type === "function_call") {
+            observer.sawToolFragment = true;
+            confirmCall(event.item, event.output_index);
+          }
+        }
+        if (event.type === "response.output_text.delta" && event.delta) {
+          lastText = lastText && lastText.item_id === event.item_id && lastText.content_index === event.content_index
+            ? { ...event, delta: lastText.delta + event.delta } : event;
+        }
+        if (event.type === "response.failed" || event.type === "response.completed" || event.type === "response.incomplete") {
+          if (Array.isArray(event.response.output)) {
+            for (const [index, item] of event.response.output.entries()) {
+              if (item?.type !== "function_call") continue;
+              observer.sawToolFragment = true;
+              confirmCall(item, index);
+            }
+          }
+          // A valid JSON prefix alone cannot authorize a tool. Either the item
+          // or the terminal envelope must confirm the same complete call.
+          for (const call of calls.values()) unfinished ||= !call.confirmed;
+          const original = observer.recordTerminal(event, unfinished);
+          // Some gateways disagree about the event, envelope and item status.
+          // Keep the original signals for diagnostics and never dispatch an unfinished tool.
+          if (event.type !== "response.failed" && (event.type === "response.incomplete"
+            || original.incompleteItem || event.response.incomplete_details?.reason)) {
+            event = { ...event, response: { ...event.response, status: "incomplete" } };
+          }
+          yield* trailingText(event, lastText, !!paragraphs);
+        }
         if (event.type === "response.failed" || event.type === "error") {
           const reason = errorCode(event.type === "error" ? event : event.response.error);
           throw new AgentFailure(reason === "ai.agent_runtime_interrupted" ? "ai.provider_stream_failed" : reason);
@@ -330,7 +565,7 @@ class AgentResponsesModel extends ChatOpenAIResponses {
         }
         if (event.type === "response.image_generation_call.partial_image") continue;
         await observer.observeResponse(event, imagesEnabled);
-        yield event;
+        yield paragraphs ? paragraphs(event) : event;
         if (event.type === "response.completed" || event.type === "response.incomplete") {
           terminal = true;
           break;
@@ -583,7 +818,8 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
         request.headers = headers;
       }
     }
-    const response = await fetch(url, request);
+    const response = await stream.dispatch(url, request,
+      config.callSlot !== undefined && !new URL(url).pathname.endsWith("/count_tokens"));
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
       throw new AgentFailure("ai.request_rejected");

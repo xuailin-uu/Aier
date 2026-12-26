@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { AgentFailure } from "./protocol.js";
+import { AgentFailure, errorCode } from "./protocol.js";
 
 const message = z.object({
   role: z.enum(["user","assistant","developer","system","tool"]),
@@ -70,12 +70,16 @@ export function googleBody(input: unknown, project:string | null, signatures:Map
 }
 
 const envelope=z.object({response:z.object({
+  promptFeedback: z.object({ blockReason: z.string().optional() }).nullish(),
   candidates:z.array(z.object({finishReason:z.string().optional(),content:z.object({parts:z.array(z.object({
     text:z.string().optional(),thought:z.boolean().optional(),thoughtSignature:z.string().optional(),
     functionCall:z.object({name:z.string(),args:z.unknown()}).optional(),
   }))}).optional()})).optional(),
-  usageMetadata:z.object({promptTokenCount:z.number().optional(),candidatesTokenCount:z.number().optional(),totalTokenCount:z.number().optional()}).optional(),
+  usageMetadata:z.object({cachedContentTokenCount:z.number().optional(),promptTokenCount:z.number().optional(),candidatesTokenCount:z.number().optional(),totalTokenCount:z.number().optional()}).optional(),
 })});
+
+const filteredFinishes = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+  "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR"]);
 
 // Keep the SDK's event stream contract, including tool IDs and a real provider finish event.
 export function googleStream(response:Response,model:string,signatures:Map<string,string>,native=false){
@@ -86,11 +90,17 @@ export function googleStream(response:Response,model:string,signatures:Map<strin
     const data=raw.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
     if(!data || data==="[DONE]")return;
     const value=JSON.parse(data);
-    if(value.error)throw new AgentFailure("ai.provider_stream_failed");
+    if (value.error) {
+      const code = errorCode({ status: value.error.code, error: value.error });
+      throw new AgentFailure(code === "ai.agent_runtime_interrupted" ? "ai.provider_stream_failed" : code);
+    }
     const parsed=envelope.safeParse(native?{response:value}:value);
     if(!parsed.success)throw new AgentFailure("ai.provider_stream_failed");
-    const {candidates,usageMetadata:usage}=parsed.data.response;
+    const {candidates,usageMetadata:usage,promptFeedback}=parsed.data.response;
     const candidate=candidates?.[0];
+    const reason = candidate?.finishReason;
+    if ((promptFeedback?.blockReason && promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED")
+      || (reason && filteredFinishes.has(reason))) throw new AgentFailure("ai.content_filtered");
     const emit=(delta:Record<string,unknown>,finish_reason:string|null=null,counts?:unknown)=>controller.enqueue(encoder.encode("data: "+JSON.stringify({
       id,model,object:"chat.completion.chunk",created:Math.floor(Date.now()/1000),choices:[{index:0,delta:{role:"assistant",...delta},finish_reason}],usage:counts})+"\n\n"));
     for(const part of candidate?.content?.parts ?? []){
@@ -101,10 +111,10 @@ export function googleStream(response:Response,model:string,signatures:Map<strin
         emit({tool_calls:[{index:index++,id:callId,type:"function",function:{name:part.functionCall.name,arguments:JSON.stringify(part.functionCall.args??{})}}]});
       }
     }
-    const reason=candidate?.finishReason;
     if(reason && !["STOP","MAX_TOKENS"].includes(reason))throw new AgentFailure("ai.provider_stream_failed");
     if(reason || usage) emit({}, reason ? reason==="MAX_TOKENS"?"length":index?"tool_calls":"stop" : null,
-      usage ? {prompt_tokens:usage.promptTokenCount,completion_tokens:usage.candidatesTokenCount,total_tokens:usage.totalTokenCount}:undefined);
+      usage ? {prompt_tokens:usage.promptTokenCount,completion_tokens:usage.candidatesTokenCount,total_tokens:usage.totalTokenCount,
+        prompt_tokens_details:{cached_tokens:usage.cachedContentTokenCount}}:undefined);
     if(reason)finished=true;
   }
   const stream=response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string,Uint8Array>({

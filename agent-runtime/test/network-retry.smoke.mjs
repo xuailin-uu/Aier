@@ -4,7 +4,8 @@ import { config, provider, runSidecar, sse, toolDef } from "./fixture.mjs";
 import { retryDelay } from "../dist/test-modules/network-retry.js";
 
 test("F6 retry-after dates, exponential intervals and deadline", () => {
-  assert.deepEqual([1, 2, 3, 4, 5, 6].map(n => retryDelay(n, null, 16000)), [500, 1000, 2000, 4000, 8000, null]);
+  assert.deepEqual([1, 2, 3, 4].map(n => retryDelay(n, null, 16000)), [500, 1000, 2000, null]);
+  assert.equal(retryDelay(5, null, 16000, 0, 5), 8000);
   assert.equal(retryDelay(1, "30", 8000), null);
   assert.equal(retryDelay(1, new Date(3000).toUTCString(), 8000, 0), 3000);
 });

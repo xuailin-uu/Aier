@@ -593,23 +593,32 @@ test("Bash and scripts pass explicit deadlines and let the host resolve an omitt
   ]);
 });
 
-for (const failure of ["ai.task_runtime_unavailable", "ai.task_shell_timeout"]) {
-  test("Bash requires a qualifying WSL failure before offering Windows: " + failure, async t => {
-    const unavailable = failure === "ai.task_runtime_unavailable";
+for (const scenario of ["default", "corrected", "timeout", "ordinary-error", "different", "git-missing", "git-failed"]) {
+  test("Bash starts in WSL and enforces the Git Bash fallback sequence: " + scenario, async t => {
+    const eligible = !["timeout", "ordinary-error"].includes(scenario);
+    const git = eligible && scenario !== "different";
+    const native = scenario === "git-missing" || scenario === "git-failed";
+    const second = scenario === "corrected" ? { command: "date -R", retryOf: "one" }
+      : { command: scenario === "different" ? "pwd" : "date" };
+    const calls = [
+      ["early", { command: "Get-Date", runtime: "windows-powershell" }],
+      ["one", { command: "date" }],
+      ["premature", { command: "date", runtime: "git-bash", fallbackOf: "one" }],
+      ["two", second],
+      ["bypass", { command: "ver", runtime: "windows-cmd", fallbackOf: "two" }],
+      ...(git ? [["git", scenario === "corrected" ? { command: "date -R", runtime: "git-bash", fallbackOf: "two" } : { command: "date" }]] : []),
+      ...(native ? [["native", { command: "Get-Date", runtime: "windows-powershell", fallbackOf: "git" }]] : []),
+      ["next", { command: "echo ok" }],
+    ];
+    const schemas = [];
     const server = await provider(({ body }, n) => {
-      const bash = item("chatCompletions", body).find(tool => tool.name === "bash");
-      assert.ok(bash);
-      assert.equal("fallbackOf" in bash.parameters.properties, unavailable && n >= 3);
-      const calls = [
-        { id: "direct", name: "bash", args: { command: "ver", runtime: "windows-cmd" } },
-        { id: "wsl", name: "bash", args: { command: "fixture-tool --version" } },
-        { id: "fallback", name: "bash", args: { command: "ver", runtime: "windows-cmd", fallbackOf: "wsl" } },
-        ...(!unavailable ? [{ id: "repaired", name: "bash", args: { command: "printf resolved" } }] : []),
-      ];
-      return sse("chatCompletions", n <= calls.length ? { calls: [calls[n - 1]] } : { text: completed });
+      const fields = item("chatCompletions", body).find(tool => tool.name === "bash").parameters.properties;
+      schemas.push([fields.runtime?.enum, "retryOf" in fields]);
+      assert.doesNotMatch(body.messages[0].content, /directly from the first command/);
+      const call = calls[n - 1];
+      return sse("chatCompletions", call ? { calls: [{ id: call[0], name: "bash", args: call[1] }] } : { text: completed });
     });
     t.after(() => server.close());
-    // Exercise the model-side Windows policy on a loopback host fixture.
     const shim = 'Object.defineProperty(process,"platform",{value:"win32"});';
     const command = [bundled[0], "--import", "data:text/javascript," + encodeURIComponent(shim), ...bundled.slice(1)];
     const counts = { model: 0, tool: 0 };
@@ -619,15 +628,29 @@ for (const failure of ["ai.task_runtime_unavailable", "ai.task_shell_timeout"]) 
     }), { command, frame(event, { write }) {
       if (event.type === "storage") write({ storageResult: { id: event.id, value: event.request.op === "admit" ? ++counts[event.request.kind] : null } });
       if (event.type !== "sandboxRequest") return;
-      dispatched.push([event.callId, event.arguments.operation]);
-      const receipt = event.callId === "wsl"
-        ? { output: failure, error: failure, notStarted: unavailable, exitCode: 1, truncated: false }
-        : { output: "ok", exitCode: 0, truncated: false };
-      write({ sandboxResult: { id: event.id, output: JSON.stringify(receipt), isError: false } });
+      const { callId, arguments: args } = event;
+      dispatched.push([callId, args.operation, args.runtime, args.fallbackOf]);
+      const missing = callId === "git" && scenario === "git-missing";
+      const failure = ["one", "two"].includes(callId);
+      const error = scenario === "timeout" ? "ai.task_shell_timeout" : "ai.task_runtime_unavailable";
+      const receipt = failure ? (scenario === "ordinary-error" ? { output: "test failed", exitCode: 1 } :
+        { output: error, error, notStarted: eligible, exitCode: 1 }) :
+        { output: "ok", exitCode: callId === "git" && scenario === "git-failed" ? 127 : 0 };
+      write({ sandboxResult: { id: event.id, output: missing ? "ai.windows_shell_unavailable: missing" :
+        JSON.stringify({ ...receipt, truncated: false }), isError: missing } });
     } });
     assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.at(-1)));
-    assert.deepEqual(dispatched, [["wsl", "run"], unavailable ? ["fallback", "runWindows"] : ["repaired", "run"]]);
-    assert.equal(result.text, completed);
+    assert.deepEqual(dispatched, [
+      ["one", "run", undefined, undefined], ["two", "run", undefined, undefined],
+      ...(git ? [["git", "runWindows", "git-bash", "two"]] : []),
+      ...(native ? [["native", "runWindows", "windows-powershell", "git"]] : []),
+      ["next", "run", undefined, undefined],
+    ]);
+    assert.deepEqual(schemas[0], [undefined, false]);
+    assert.deepEqual(schemas[2], [undefined, eligible]);
+    assert.deepEqual(schemas[4][0], git ? ["wsl-bash", "git-bash"] : undefined);
+    if (native) assert.ok(schemas[6][0].includes("windows-powershell"));
+    assert.deepEqual(schemas.at(-1), [undefined, false]);
   });
 }
 

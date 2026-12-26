@@ -48,21 +48,30 @@ function anchor(text: string) {
   return Array.from(line.slice(-64)).slice(-32).join("").trimStart();
 }
 
-export function continuationPrompt(text: string) {
+const completeMarker = "[[DESKTOP_ANSWER_COMPLETE]]";
+
+export function continuationPrompt(text: string, verifyDraft = false) {
   return "Continue the unfinished assistant answer as plain text, without tools or a preamble. " +
     "Start by copying this exact suffix once (JSON string, omit outer quotes): " + JSON.stringify(anchor(text)) +
-    ". Then finish from that point, preserving code indentation and line breaks. Do not repeat earlier sections.";
+    ". Then finish from that point, preserving code indentation and line breaks. Do not repeat earlier sections." +
+    (verifyDraft ? " Check the draft against the user request and confirmed results. Only if it already answers the entire request, " +
+      "return the exact suffix followed immediately by " + completeMarker + " and nothing else." : "");
 }
 
-export function joinContinuation(draft: string, message: AIMessage) {
+export function joinContinuation(draft: string, message: AIMessage, mode: "length" | "partial" | "verify" | "resume" = "length") {
   const next = message.text;
   const suffix = anchor(draft);
   const prefix = next.startsWith(draft) ? draft : suffix;
-  if (!prefix || !next.startsWith(prefix)) throw new AgentFailure("ai.agent_continuation_mismatch");
+  const matches = prefix && next.startsWith(prefix);
   const rest = next.slice(prefix.length);
-  if (!rest.trim()) throw new AgentFailure("ai.agent_output_limit");
+  const confirmed = mode === "verify" && matches && rest.trim() === completeMarker;
+  if (!confirmed && (!matches || !rest.trim() || rest.includes(completeMarker))) {
+    if (mode === "partial") throw new AgentFailure("ai.agent_incomplete_response");
+    if (mode === "length" && matches && !rest.trim()) throw new AgentFailure("ai.agent_output_limit");
+    throw new AgentFailure("ai.agent_continuation_mismatch");
+  }
   const whitespace = draft.slice(draft.trimEnd().length);
-  const content = prefix === draft || !whitespace || !rest.startsWith(whitespace)
+  const content = confirmed ? draft : prefix === draft || !whitespace || !rest.startsWith(whitespace)
     ? draft + rest : draft.trimEnd() + rest;
   // Provider item IDs and partial reasoning belong to the separate requests.
   // Persist only a single verified assistant message in the graph.

@@ -202,7 +202,7 @@ for (const [state, persistent] of [["staging", false], ["staging", true], ["writ
       write({ sandboxResult: { id: event.id, output: JSON.stringify(result), isError: false } });
     } });
     assert.equal(frames.at(-1).type, persistent ? "error" : "done");
-    assert.equal(server.requests.length, persistent ? 7 : 3);
+    assert.equal(server.requests.length, persistent ? 5 : 3);
     assert.deepEqual(server.requests[1].body.messages, server.requests[2].body.messages);
     assert.equal(hostChanges, 1);
   });

@@ -52,16 +52,20 @@ for (const [format, marker] of [["anthropicMessages", "event: message_stop"], ["
   });
 }
 
-test("an unclassified provider error does not replay an Anthropic draft", async t => {
+for (const recovers of [false, true]) test("an unclassified stream error continues only the Anthropic draft, recovers=" + recovers, async t => {
   const format = "anthropicMessages";
-  const server = await fixture(t, () => ({
+  const server = await fixture(t, (_, n) => n === 2 && recovers ? sse(format, { text: "保留原文并续写。" }) : ({
     data: sse(format, { text: "保留原文" }).data.split("event: message_delta")[0]
       + 'event: error\ndata: {"type":"error","error":{"type":"unknown"}}\n\n',
   }));
-  const result = await runSidecar(config(server.url, { format }));
-  assert.equal(result.frames.at(-1).type, "error");
-  assert.equal(server.requests.length, 1);
-  assert.equal(result.text, "保留原文");
+  const result = await runSidecar(config(server.url, { format, runtimeParameters: { RETRY_BASE_MS: 100 } }));
+  assert.equal(result.frames.at(-1).type, recovers ? "done" : "error");
+  assert.equal(server.requests.length, recovers ? 2 : 4);
+  for (const { body } of server.requests.slice(1)) {
+    assert.ok(!body.tools?.length);
+    assert.ok(body.messages.some(m => m.role === "assistant" && JSON.stringify(m.content).includes("保留原文")));
+  }
+  assert.equal(result.text, recovers ? "保留原文并续写。" : "保留原文");
 });
 
 test("image rejection returns a specific safe error without replay", async t => {
@@ -104,8 +108,8 @@ for (const [status, expected] of [[401, "authentication_failed"], [403, "authent
   const { frames } = await runSidecar(config(server.url));
   assert.equal(errorIn(frames), "ai." + expected);
   const retry = status === 429 || status === 500;
-  assert.equal(server.requests.length, retry ? 6 : 1);
-  assert.deepEqual(frames.filter(f => f.type === "reconnecting").map(f => f.attempt), retry ? [1,2,3,4,5,0] : []);
+  assert.equal(server.requests.length, retry ? 4 : 1);
+  assert.deepEqual(frames.filter(f => f.type === "reconnecting").map(f => f.attempt), retry ? [1,2,3,0] : []);
   assert.equal(frames.filter(f => f.type === "error" || f.type === "done").length, 1);
   assert.ok(frames.some(f => f.type === "diagnostic" && f.http_status === status && f.outcome === "failed"));
   assert.doesNotMatch(JSON.stringify(frames), /test-secret|provider-secret-marker/);

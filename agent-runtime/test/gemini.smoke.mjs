@@ -21,6 +21,40 @@ test("Gemini native SSE, auth, reasoning, tool signature replay and defaults", a
   assert.equal(result.frames.find(f=>f.type==="reasoning")?.text,"检查时间");
 });
 
+for (const code of [429, 503, "eof", 401]) {
+  test("Gemini SSE retry policy for " + code, async t => {
+    const server = await provider((_, n) => {
+      const interrupted = code === "eof" && n === 1;
+      const data = n === 1 && !interrupted ? { error: { code, message: "private upstream" } }
+        : { candidates: [{ content: { parts: [{ text: interrupted ? "已经" : "已经完成" }] },
+          ...(!interrupted && { finishReason: "STOP" }) }] };
+      return { data: "data: " + JSON.stringify(data) + "\n\n" };
+    });
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format: "gemini", parameters: {},
+      runtimeParameters: { RETRY_BASE_MS: 100 } }));
+    assert.equal(server.requests.length, code === 401 ? 1 : 2);
+    assert.doesNotMatch(JSON.stringify(result.frames), /private upstream/);
+    if (code === 401) assert.equal(result.frames.at(-1).code, "ai.authentication_failed");
+    else {
+      assert.equal(result.text, "已经完成");
+      assert.deepEqual(result.frames.filter(f => f.type === "reconnecting").map(f => f.attempt), [1, 0]);
+    }
+  });
+}
+
+for (const block of [{ promptFeedback: { blockReason: "SAFETY" } }, { candidates: [{ finishReason: "SAFETY" }] }]) {
+  test("Gemini never retries a filtered " + (block.promptFeedback ? "prompt" : "response"), async t => {
+    const server = await provider(() => ({ data: "data: " + JSON.stringify(block) + "\n\n" }));
+    t.after(() => server.close());
+    const result = await runSidecar(config(server.url, { format: "gemini", parameters: {},
+      runtimeParameters: { RETRY_BASE_MS: 100 } }));
+    assert.equal(server.requests.length, 1);
+    assert.equal(result.frames.at(-1).code, "ai.content_filtered");
+    assert.ok(!result.frames.some(frame => frame.type === "reconnecting" || frame.type === "tool"));
+  });
+}
+
 test("Responses summary is separate from assistant text", async t => {
   const server = await provider(() => {
     const response = sse("responses",{text:"完成"});

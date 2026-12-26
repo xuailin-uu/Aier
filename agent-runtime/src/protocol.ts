@@ -60,6 +60,7 @@ const unavailableMcp = z.array(z.tuple([z.string().max(128), z.string().max(128)
 export const projectPreparation = projectContext.extend({ mcpTools, unavailableMcp, mcpManagement: z.boolean().optional(), skillsEnabled: z.boolean().optional() });
 export type ProjectPreparation = z.infer<typeof projectPreparation>;
 const modelConnection = z.strictObject({
+  callSlot: z.uint32().optional(),
   model: z.string().min(1), baseUrl: z.url(), apiKey: z.string(),
   format: z.enum(["chatCompletions", "responses", "anthropicMessages", "gemini"]),
   oauth: z.strictObject({ service: z.enum(["codex", "claude", "antigravity", "xai"]), project: z.string().nullable() }).optional(),

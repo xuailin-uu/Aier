@@ -425,9 +425,9 @@ test("per-assignment routing uses the configured provider, protocol, budget and 
   const result = await run(t, "chatCompletions", [
     { calls: [delegate] }, { text: "parent delivered" },
   ], {
-    userInstructions: "USER_RULE_123",
+    callSlot: 0, userInstructions: "USER_RULE_123",
     delegationModels: {
-      light: { model: "small-reader", format: "responses", baseUrl: child.url, apiKey: "child-fixture",
+      light: { callSlot: 1, model: "small-reader", format: "responses", baseUrl: child.url, apiKey: "child-fixture",
         parameters: { max_output_tokens: 300, instructions: "UNTRUSTED", previous_response_id: "private-id" },
         contextLimit: 32000, supportsVision: false },
     },
@@ -436,6 +436,7 @@ test("per-assignment routing uses the configured provider, protocol, budget and 
   assert.equal(result.requests.length, 2);
   assert.ok(result.requests.every(body => body.model === "fixture-model" && body.messages[0].content.includes("USER_RULE_123")));
   assert.equal(child.requests.length, 1);
+  assert.deepEqual(result.frames.filter(f => f.type === "modelCall").map(f => f.report.slot), [0, 1, 0]);
   const { body } = child.requests[0];
   assert.equal(body.model, "small-reader");
   assert.equal(body.max_output_tokens, 300);

@@ -63,7 +63,7 @@ test("G03 real runtime includes retry requests in the 24-call limit", async t =>
     status: 503,
     headers: { "content-type": "application/json", "retry-after": "0" },
     data: JSON.stringify({ error: { message: "Transient fixture failure", code: "server_error" } }),
-  }) : sse("chatCompletions", { calls: [{ id: `tool-${round}`, name: "execute", args: { command: "pwd" } }] }));
+  }) : sse("chatCompletions", { calls: [{ id: `tool-${round}`, name: "execute", args: { command: `echo ${round}` } }] }));
   assert.equal(result.requests, 24);
   assert.equal(result.dispatched, 12);
   assert.deepEqual(result.terminal.budget, [{ dimension: "model_calls", used: 24, limit: 24 }]);

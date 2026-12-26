@@ -1,8 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { runtimeDefaults, AgentFailure, errorCode, type RunControl } from "./protocol.js";
+import { runtimeDefaults, AgentFailure, errorCode, type OutputPolicy, type RunControl } from "./protocol.js";
 import type { ModelStream } from "./model.js";
 
 const transient = new Set(["ai.network_failed", "ai.model_dns_failed", "ai.agent_timeout", "ai.provider_unavailable", "ai.rate_limited"]);
+const interruptedOutput = new Set(["ai.agent_missing_end", "ai.agent_incomplete_response", "ai.agent_model_interrupted",
+  "ai.agent_continuation_mismatch", "ai.agent_empty_response", "ai.agent_output_limit", "ai.provider_stream_failed"]);
+
+type Recovery = { action: NonNullable<OutputPolicy["recovery"]>; prepare?: () => Promise<void> };
 
 export function retryDelay(attempt: number, header: string | null, remaining: number, now = Date.now(), retries = runtimeDefaults.MODEL_RETRIES, baseMs = runtimeDefaults.RETRY_BASE_MS) {
   if (attempt > retries || attempt < 1) return null;
@@ -16,8 +20,8 @@ export function retryDelay(attempt: number, header: string | null, remaining: nu
 
 export async function retryModelRequest<T>(
   control: RunControl, stream: ModelStream, budgetMs: number, invoke: () => Promise<T>,
-  beforeRetry: (error: unknown) => Promise<void>, allowLocalContinuation = false, params = runtimeDefaults,
-  prepareInterruptedStreamRetry?: () => (() => Promise<void>) | undefined,
+  beforeRetry: (error: unknown, action: Recovery["action"]) => Promise<void>, allowLocalContinuation = false, params = runtimeDefaults,
+  recoverInterrupted?: () => Recovery | undefined,
 ) {
   let deadline = performance.now() + budgetMs;
   const timeout = new AbortController();
@@ -48,22 +52,22 @@ export async function retryModelRequest<T>(
         limit.throwIfAborted();
         const code = errorCode(error);
         if (code === "ai.agent_runtime_interrupted") throw new AgentFailure("ai.agent_model_interrupted", undefined, { cause: error });
-        if (!transient.has(code) && code !== "ai.agent_missing_end") throw error;
+        if (!transient.has(code) && !interruptedOutput.has(code)) throw error;
         const guarded = stream.nonReplayableRequests !== guardedAttempts;
         if (guarded && (!allowLocalContinuation || stream.continueFromLocalHistory)) throw error;
-        const interrupted = stream.receivedBytes !== initialBytes || code === "ai.agent_missing_end";
-        const prepare = interrupted ? prepareInterruptedStreamRetry?.() : undefined;
-        if (interrupted && !prepare) throw error;
+        const interrupted = stream.receivedBytes !== initialBytes || interruptedOutput.has(code);
+        const recovery: Recovery | undefined = interrupted ? recoverInterrupted?.() : { action: "retry_step" };
+        if (!recovery) throw error;
         const delay = retryDelay(attempt + 1, stream.retryAfter, deadline - performance.now(), Date.now(), params.MODEL_RETRIES, params.RETRY_BASE_MS);
         if (delay === null) throw error;
         // Keep the original retry budget even when the next request must be
         // rebuilt without provider state or write-capable tools.
         if (guarded) stream.continueFromLocalHistory = true;
-        await beforeRetry(error);
+        await beforeRetry(error, recovery.action);
         await control.emit({ type: "reconnecting", attempt: ++attempt });
         await sleep(delay, undefined, { signal });
         signal.throwIfAborted();
-        await prepare?.();
+        await recovery.prepare?.();
       }
     }
   } catch (error) {
