@@ -1,5 +1,4 @@
 import { SearchField } from "../../components/ui/SearchField";
-import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
@@ -35,7 +34,7 @@ export function EnvironmentVariablesPage() {
   const deferredSearch = useDeferredValue(search);
   const [scope, setScope] = useState<EnvironmentScopeFilter>("all");
   const [editing, setEditing] = useState<EnvironmentVariableRow | "new" | null>(null);
-  const [tab, setTab] = useState("variables");
+  const [showPath, setShowPath] = useState(false);
   const [pathVisited, setPathVisited] = useState(false);
   const [pathStatus, setPathStatus] = useState("");
   const [deleting, setDeleting] = useState<EnvironmentVariableRow | null>(null);
@@ -90,56 +89,55 @@ export function EnvironmentVariablesPage() {
     catch (error) { toast.error("无法打开目录", { description: environmentErrorMessage(error) }); }
   };
 
-  return <Tabs.Root value={tab} onValueChange={next => { setTab(next); if (next === "path") setPathVisited(true); }} className="environment-variables-page" aria-label="环境变量管理">
-    {statusTargets && createPortal(<span role="status">{tab === "path" ? pathStatus : scopeLabel}{tab === "variables" && snapshot ? ` · 显示 ${variableRows.length} / ${totalRows} 个普通变量` : !snapshot ? query.isError ? " · 读取失败" : " · 正在读取…" : ""}</span>, statusTargets.left)}
+  return <section className="environment-variables-page" aria-label="环境变量管理">
+    {statusTargets && createPortal(<span role="status">{showPath ? pathStatus : scopeLabel}{!showPath && snapshot ? ` · 显示 ${variableRows.length} / ${totalRows} 个普通变量` : !snapshot ? query.isError ? " · 读取失败" : " · 正在读取…" : ""}</span>, statusTargets.left)}
     {statusTargets && (busy || query.isFetching || query.isError) && createPortal(<span role="status">{busy ? "正在保存修改…" : query.isFetching ? "正在刷新…" : snapshot ? "刷新失败，显示上次读取结果" : "读取失败"}</span>, statusTargets.right)}
     <header className="environment-variables-header">
-      <Tabs.List className="environment-tabs" aria-label="管理类型">
-        <Tabs.Trigger value="variables" disabled={busy || editing !== null || deleting !== null}>环境变量</Tabs.Trigger><Tabs.Trigger value="path" disabled={busy || editing !== null || deleting !== null}>PATH 管理</Tabs.Trigger>
-      </Tabs.List>
-      {tab === "variables" && (
-        <div className="environment-toolbar-actions">
-          <button className="icon-button" type="button" aria-label="刷新环境变量" title="刷新" disabled={busy || query.isFetching} onClick={() => void refresh()}><RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={16} aria-hidden="true" /></button>
-          <button className="icon-button" aria-label="新建变量" title="新建变量" type="button" disabled={busy || availableSources.length === 0} onClick={event => { returnFocus.current = event.currentTarget; setEditing("new"); }}><Plus size={16} aria-hidden="true" /></button>
-          <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" type="button" aria-label="环境变量的更多操作" title="更多操作" disabled={busy}><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
-            <DropdownMenuContent className="environment-scroll-surface" align="end">
-              <DropdownMenuItem onSelect={() => void openSettings()}><ExternalLink size={16} aria-hidden="true" />系统设置</DropdownMenuItem>
-              <DropdownMenuItem disabled={busy || !snapshot?.restoreAvailable} onSelect={restore}><RotateCcw size={16} aria-hidden="true" />{snapshot?.restoreLabel ?? "撤销最近修改"}</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      )}
+      <h1 aria-live="polite">{showPath ? "PATH 管理" : "环境变量"}</h1>
     </header>
-    <Tabs.Content value="variables" className="environment-tab-panel">
-    <div className="environment-variables-toolbar">
-      <div className="environment-toolbar-filter-row">
-        <SearchField
-          className="environment-search"
-          aria-label="过滤环境变量" inputRef={searchInput} type="search"
-          value={search}
-          placeholder="搜索变量名或值"
-          onValueChange={setSearch}
-          clearLabel="清除搜索"
-        />
-        <Select value={scope} onValueChange={next => { if (next === "all" || next === "windowsUser" || next === "windowsSystem") setScope(next); }}>
-          <SelectTrigger className="environment-scope-select" aria-label="环境变量来源"><SelectValue /></SelectTrigger>
-          <SelectContent className="environment-scroll-surface"><SelectItem value="all">全部来源</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent>
-        </Select>
+    {!showPath && <div className="environment-panel">
+      <div className="environment-variables-toolbar">
+        <div className="environment-toolbar-filter-row">
+          <SearchField
+            className="environment-search"
+            aria-label="过滤环境变量" inputRef={searchInput} type="search"
+            value={search}
+            placeholder="搜索变量名或值"
+            onValueChange={setSearch}
+            clearLabel="清除搜索"
+          />
+          <Select value={scope} onValueChange={next => { if (next === "all" || next === "windowsUser" || next === "windowsSystem") setScope(next); }}>
+            <SelectTrigger className="environment-scope-select" aria-label="环境变量来源"><SelectValue /></SelectTrigger>
+            <SelectContent className="environment-scroll-surface"><SelectItem value="all">全部来源</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent>
+          </Select>
+          <div className="environment-toolbar-actions">
+            <button type="button" className="button environment-switch" disabled={!snapshot || busy || editing !== null || deleting !== null}
+              onClick={() => { setPathVisited(true); setShowPath(true); }}>PATH 管理</button>
+            <button className="icon-button" type="button" aria-label="刷新环境变量" title="刷新" disabled={busy || query.isFetching} onClick={() => void refresh()}><RefreshCw className={query.isFetching ? "is-spinning" : undefined} size={16} aria-hidden="true" /></button>
+            <button className="icon-button" aria-label="新建变量" title="新建变量" type="button" disabled={busy || availableSources.length === 0} onClick={event => { returnFocus.current = event.currentTarget; setEditing("new"); }}><Plus size={16} aria-hidden="true" /></button>
+            <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" type="button" aria-label="环境变量的更多操作" title="更多操作" disabled={busy}><MoreHorizontal size={16} aria-hidden="true" /></button></DropdownMenuTrigger>
+              <DropdownMenuContent className="environment-scroll-surface" align="end">
+                <DropdownMenuItem onSelect={() => void openSettings()}><ExternalLink size={16} aria-hidden="true" />系统设置</DropdownMenuItem>
+                <DropdownMenuItem disabled={busy || !snapshot?.restoreAvailable} onSelect={restore}><RotateCcw size={16} aria-hidden="true" />{snapshot?.restoreLabel ?? "撤销最近修改"}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
       </div>
-    </div>
-    {!snapshot ? query.isError ? <div className="environment-state environment-state--error" role="alert"><span>{environmentErrorMessage(query.error)}</span><button className="button button--secondary" type="button" disabled={query.isFetching} onClick={() => void refresh()}>重试</button></div> : <div className="environment-state" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在读取 Windows 环境变量…</div> : <>
-      {query.isError && <div className="environment-refresh-error" role="alert"><span>刷新失败，已保留上次读取结果：{environmentErrorMessage(query.error)}</span><button className="button button--secondary" type="button" disabled={busy || query.isFetching} onClick={() => void refresh()}>重试</button></div>}
-      {(snapshot.sources.some(source => source.state === "unavailable") || snapshot.truncated) && <div className="environment-source-notices" aria-label="数据源状态">
-        {snapshot.sources.filter(source => source.state === "unavailable").map(source => <span key={`${source.scope}:${source.distribution ?? "windows"}`}>{source.label}：{source.message ?? "不可用"}</span>)}
-        {snapshot.truncated && <span>变量数量超过安全上限，当前结果已截断</span>}
-      </div>}
-      <EnvironmentVariablesTable key={`${scope}:${deferredSearch}`} rows={variableRows} busy={busy} searching={Boolean(deferredSearch.trim())} onEdit={setEditing} onDelete={setDeleting} onOpenDirectory={openDirectory} onActionFocus={element => { returnFocus.current = element; }} />
-    </>}
-    {editing !== null && <VariableDialog target={editing} sources={availableSources} preferredScope={scope === "all" ? "windowsUser" : scope} onClose={() => setEditing(null)} onSaved={next => { updateSnapshot(next); setEditing(null); }} onPendingChange={setBusy} onReturnFocus={restoreFocus} />}
-    </Tabs.Content>
-    <Tabs.Content value="path" forceMount className="environment-tab-panel">
-      {pathVisited && (snapshot ? <EnvironmentPathManager snapshot={snapshot} busy={busy} onPendingChange={setBusy} onSaved={updateSnapshot} onOpenDirectory={openDirectory} onStatusChange={setPathStatus} /> : <div className="environment-state" role="status">{query.isError ? "读取失败，请返回环境变量页重试" : "正在读取 Windows 环境变量…"}</div>)}
-    </Tabs.Content>
+      {!snapshot ? query.isError ? <div className="environment-state environment-state--error" role="alert"><span>{environmentErrorMessage(query.error)}</span><button className="button button--secondary" type="button" disabled={query.isFetching} onClick={() => void refresh()}>重试</button></div> : <div className="environment-state" role="status"><LoaderCircle className="is-spinning" size={18} aria-hidden="true" />正在读取 Windows 环境变量…</div> : <>
+        {query.isError && <div className="environment-refresh-error" role="alert"><span>刷新失败，已保留上次读取结果：{environmentErrorMessage(query.error)}</span><button className="button button--secondary" type="button" disabled={busy || query.isFetching} onClick={() => void refresh()}>重试</button></div>}
+        {(snapshot.sources.some(source => source.state === "unavailable") || snapshot.truncated) && <div className="environment-source-notices" aria-label="数据源状态">
+          {snapshot.sources.filter(source => source.state === "unavailable").map(source => <span key={`${source.scope}:${source.distribution ?? "windows"}`}>{source.label}：{source.message ?? "不可用"}</span>)}
+          {snapshot.truncated && <span>变量数量超过安全上限，当前结果已截断</span>}
+        </div>}
+        <EnvironmentVariablesTable key={`${scope}:${deferredSearch}`} rows={variableRows} busy={busy} searching={Boolean(deferredSearch.trim())} onEdit={setEditing} onDelete={setDeleting} onOpenDirectory={openDirectory} onActionFocus={element => { returnFocus.current = element; }} />
+      </>}
+      {editing !== null && <VariableDialog target={editing} sources={availableSources} preferredScope={scope === "all" ? "windowsUser" : scope} onClose={() => setEditing(null)} onSaved={next => { updateSnapshot(next); setEditing(null); }} onPendingChange={setBusy} onReturnFocus={restoreFocus} />}
+    </div>}
+    {pathVisited && snapshot && <div className="environment-panel" hidden={!showPath}>
+      <EnvironmentPathManager snapshot={snapshot} busy={busy} onPendingChange={setBusy} onSaved={updateSnapshot}
+        onOpenDirectory={openDirectory} onStatusChange={setPathStatus} onBack={() => setShowPath(false)} />
+    </div>}
     <ConfirmDialog open={deleting !== null} title="删除环境变量" description={`将从 ${deleting?.sourceLabel ?? ""} 删除“${deleting?.name ?? ""}”。删除后可撤销最近一次修改。`} contentClassName="workspace-dialog" confirmLabel="确认删除" pendingLabel="删除中…" pending={busy} onOpenChange={open => { if (!open) { setDeleting(null); restoreFocus(); } }} onConfirm={async () => { remove(); await mutation.current; }} />
-  </Tabs.Root>;
+  </section>;
 }

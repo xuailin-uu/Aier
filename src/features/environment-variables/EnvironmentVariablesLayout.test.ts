@@ -27,6 +27,15 @@ describe("environment variables page integration", () => {
     );
   });
 
+  it("shows the current view as a heading and switches from the action row without losing PATH drafts", () => {
+    const pathSource = readFileSync(new URL("./EnvironmentPathManager.tsx", import.meta.url), "utf8");
+    expect(pageSource).toContain('showPath ? "PATH 管理" : "环境变量"');
+    expect(pageSource).not.toContain("Tabs.Trigger");
+    expect(pageSource).toMatch(/环境变量来源[\s\S]*?environment-toolbar-actions[\s\S]*?environment-switch[\s\S]*?刷新环境变量/);
+    expect(pageSource).toContain("hidden={!showPath}");
+    expect(pathSource).toContain("disabled={busy} onClick={onBack}>环境变量");
+  });
+
   it("keeps the variable column label-free and moves row actions into shared menus", () => {
     expect(tableSource).not.toContain('className="environment-source-badge"');
     expect(tableSource).toContain('aria-label={`${row.name} 的更多操作`}');

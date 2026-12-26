@@ -23,9 +23,10 @@ type Props = {
   onSaved: (snapshot: EnvironmentVariableSnapshot) => void;
   onOpenDirectory: (row: Pick<EnvironmentVariableRow, "scope" | "distribution" | "name">, path: string) => Promise<void>;
   onStatusChange: (status: string) => void;
+  onBack: () => void;
 };
 
-export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSaved, onOpenDirectory, onStatusChange }: Props) {
+export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSaved, onOpenDirectory, onStatusChange, onBack }: Props) {
   const client = useQueryClient();
   const [drafts, setDrafts] = useState(() => reconcilePathDrafts(snapshot, []));
   const [scope, setScope] = useState<EnvironmentScopeFilter>("all");
@@ -106,6 +107,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
       />
       <Select value={scope} onValueChange={value => { if (value === "all" || value === "windowsUser" || value === "windowsSystem") { setScope(value); setEditing(null); } }}><SelectTrigger className="environment-scope-select" aria-label="PATH 来源"><SelectValue /></SelectTrigger><SelectContent className="environment-scroll-surface"><SelectItem value="all">全部</SelectItem><SelectItem value="windowsUser">用户变量</SelectItem><SelectItem value="windowsSystem">系统变量</SelectItem></SelectContent></Select>
       <div className="environment-toolbar-actions">
+        <button type="button" className="button environment-switch" disabled={busy} onClick={onBack}>环境变量</button>
         <DropdownMenu><DropdownMenuTrigger asChild><button type="button" className="icon-button" title="新增 PATH 目录" aria-label="新增 PATH 目录" disabled={busy || !available.length}><Plus size={16} aria-hidden="true" /></button></DropdownMenuTrigger><DropdownMenuContent className="environment-scroll-surface" align="end">{available.map(draft => <DropdownMenuItem key={pathSourceKey(draft.source)} onSelect={() => add(draft)}>新增到{draft.source.scope === "windowsUser" ? "用户 PATH" : "系统 PATH"}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu>
         <button type="button" className="icon-button" title="保存 PATH" aria-label="保存 PATH" disabled={busy || !dirty} onClick={save}>{busy ? <LoaderCircle size={16} className="is-spinning" aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}</button>
       </div>

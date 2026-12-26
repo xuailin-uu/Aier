@@ -22,7 +22,7 @@
   background: var(--split-pane-content-background);
 }
 
-.environment-toolbar-main,
+.environment-variables-header,
 .environment-toolbar-filter-row,
 .environment-scope-controls,
 .environment-toolbar-actions,
@@ -33,15 +33,16 @@
   align-items: center;
 }
 
-.environment-toolbar-main {
+.environment-variables-header {
   min-height: var(--feature-header-height);
-  justify-content: space-between;
-  gap: var(--space-3);
+  flex: 0 0 auto;
+  padding-inline: var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.environment-toolbar-main h1 {
+.environment-variables-header h1 {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-weight: var(--weight-semibold);
   white-space: nowrap;
 }
@@ -63,9 +64,9 @@
 }
 
 .environment-variables-page .environment-search {
-  width: min(100%, var(--environment-search-width));
+  max-width: var(--environment-search-width);
   min-width: 12rem;
-  flex: 0 1 var(--environment-search-width);
+  flex: 1 1 12rem;
 }
 
 .environment-state {
@@ -181,10 +182,10 @@
 .environment-form__error { margin: 0; color: var(--destructive); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
 
-/* The page owns its tab surfaces; force-mounted PATH drafts survive tab switches. */
-.environment-variables-header { display: flex; justify-content: space-between; flex-wrap: wrap; flex: 0 0 auto; min-height: var(--feature-header-height); padding-inline: var(--space-3); border-bottom: 1px solid var(--border); }
-.environment-tab-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; outline: none; }
-.environment-tab-panel[data-state="inactive"] { display: none; }
+.environment-panel:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.environment-toolbar-actions .environment-switch { color: var(--foreground); background: transparent; }
+.environment-toolbar-actions .environment-switch:enabled:hover { background: var(--split-pane-button-hover); }
+.environment-toolbar-actions .environment-switch:enabled:active { background: var(--split-pane-item-selected); }
 .environment-toolbar-filter-row .environment-toolbar-actions { margin-inline-start: auto; }
 .environment-variables-page .environment-scope-select { width: var(--environment-scope-width); flex: 0 0 auto; height: var(--control-height-sm); font-size: var(--text-sm); background: var(--split-pane-content-background); }
 .environment-table__source-column { width: var(--environment-source-column-width); }
@@ -192,7 +193,7 @@
 .environment-row-actions .environment-row-action { display: inline-flex; justify-content: center; align-items: center; width: var(--control-height-sm); height: var(--control-height-sm); min-width: 0; flex: 0 0 auto; padding: 0; border: 0; color: var(--muted-foreground); background: transparent; box-shadow: none; }
 .environment-row-actions .environment-row-action:is(:hover, :active):not(:disabled) { color: var(--foreground); background: transparent; }
 .environment-row-actions .environment-row-action:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
-.environment-variables-page :is(.icon-button, .environment-tabs > button, .environment-row-action):focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
+.environment-variables-page :is(.icon-button, .environment-switch, .environment-row-action):focus-visible { outline: var(--focus-ring-width) solid var(--ring); outline-offset: var(--focus-ring-inset-offset); }
 .environment-path-handle-column { width: var(--environment-path-handle-width); }
 .environment-path-actions-column { width: var(--environment-actions-column-width); }
 .environment-path-table .environment-path-input { display: block; width: 100%; min-width: 0; height: var(--control-height-sm); padding: 0 var(--space-2); border: 1px solid var(--input); border-radius: var(--radius-sm); color: var(--foreground); background: var(--split-pane-content-background); font: var(--text-sm) var(--font-mono); }

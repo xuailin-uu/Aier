@@ -105,18 +105,19 @@ try {
  console.log(JSON.stringify({stage:'startup',label,debuggerObservedShellMs:results.processToShellMs,processToPresentedMs:results.processToPresentedMs,initial:results.initial}));
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
  const agentSettingsOnly = label.includes('agent-settings');
+ const notificationsOnly = label.includes('notification-settings');
  const developerSettingsOnly = label.includes('developer-settings');
  const usageOnly = label.includes('usage-settings');
- if (agentSettingsOnly || developerSettingsOnly || usageOnly) {
-  const path = usageOnly ? '/settings/ai/usage' : developerSettingsOnly ? '/settings/developer' : '/settings/ai/agent';
+ if (agentSettingsOnly || developerSettingsOnly || notificationsOnly || usageOnly) {
+  const path = notificationsOnly ? '/settings/notifications' : usageOnly ? '/settings/ai/usage' : developerSettingsOnly ? '/settings/developer' : '/settings/ai/agent';
   await ev(`document.querySelector('a[href="/settings"]')?.click()`);
   await wait(`!!document.querySelector('[data-workspace-path="\${path}"]')`,17000);
  }
- for(const [path,expectedLabel] of (usageOnly?[['/settings/ai/usage','使用分析']]:agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:developerSettingsOnly?[['/settings/developer','开发者模式']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/overview','概览'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/schedule','日程'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
+ for(const [path,expectedLabel] of (notificationsOnly?[['/settings/notifications','通知']]:usageOnly?[['/settings/ai/usage','使用分析']]:agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:developerSettingsOnly?[['/settings/developer','开发者模式']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/overview','概览'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/schedule','日程'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
   const start=performance.now();
-  const surface=usageOnly ? '.ai-usage-page' : agentSettingsOnly ? '.ai-agent-settings' : developerSettingsOnly ? '.developer-settings' : '#workspace-content';
+  const surface=notificationsOnly ? '.notification-settings' : usageOnly ? '.ai-usage-page' : agentSettingsOnly ? '.ai-agent-settings' : developerSettingsOnly ? '.developer-settings' : '#workspace-content';
   const element=`document.querySelector('${surface}')`;
-  const ready=usageOnly ? "e.dataset.ready==='true'"
+  const ready=notificationsOnly ? "e.querySelectorAll('[role=switch]:enabled').length===3" : usageOnly ? "e.dataset.ready==='true'"
    : path==='/overview' ? "e.querySelector('.overview-page[data-ready=true]')"
    : agentSettingsOnly ? "e.querySelector('#ai-agent-heading') && e.querySelector('[aria-label=轻量模型]:enabled')"
    : developerSettingsOnly ? "e.querySelector('#developer-heading') && e.querySelector('[aria-label=记录运行日志]:enabled')"
@@ -145,15 +146,15 @@ try {
    await wait(`!document.querySelector('${surface} .route-loading, ${surface} .terminal-loading, ${surface} .ant-skeleton-active, ${surface} [aria-busy="true"]')`,17000);
    await wait(`Number.isFinite(window.__profileVisibleMs)`,17000);
    Object.assign(results.measurements[results.measurements.length-1], await ev(`({visibleReadyMs:window.__profileVisibleMs,debuggerObservedReadyMs:performance.now()-window.__profileClick,finalClassName:${element}?.firstElementChild?.className})`));
-   if (path === '/system/environment' && await ev(`!!document.querySelector('.environment-tabs [role=tab]')`)) {
+   if (path === '/system/environment') {
     const tabReadyMs = await ev(`new Promise((resolve,reject)=>{
-     const tab=[...document.querySelectorAll('.environment-tabs [role=tab]')].find(e=>e.textContent==='PATH 管理');
-     if(!tab){reject(Error('PATH tab is missing'));return;}
-     const started=performance.now();tab.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0}));tab.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0}));tab.click();
+     const button=document.querySelector('.environment-panel:not([hidden]) .environment-switch');
+     if(!button||button.disabled||button.textContent!=='PATH 管理'){reject(Error('PATH management button unavailable'));return;}
+     const started=performance.now();button.click();
      let frame,readyFrames=0;
      const timer=setTimeout(()=>{if(frame)cancelAnimationFrame(frame);reject(Error('PATH content exceeded ${routeLimitMs}ms'));},${routeLimitMs});
      const check=()=>{
-      const panel=document.querySelector('.environment-tab-panel[data-state=active]');
+      const panel=document.querySelector('.environment-panel:not([hidden])');
       const table=panel?.querySelector('.environment-path-table');
       const ready=table&&table.getBoundingClientRect().width>0&&Number(table.getAttribute('aria-rowcount'))>1&&table.querySelectorAll('tbody tr[aria-rowindex]').length>0&&!panel.querySelector('[aria-busy=true]');
       readyFrames=ready?readyFrames+1:0;

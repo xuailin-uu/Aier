@@ -26,3 +26,21 @@ it("uses one timer, pauses while hidden and stops after the final release", () =
   expect(vi.getTimerCount()).toBe(0);
   client.clear();
 });
+
+it.each([5000, 10000, 30000, 60000] as const)("honors the process refresh interval of %i ms after releasing the faster view", interval => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
+  const client = new QueryClient();
+  const read = vi.spyOn(client, "prefetchQuery").mockResolvedValue();
+  const releaseProcess = subscribeTraffic(client, interval);
+  const releaseNetwork = subscribeTraffic(client, 1000);
+  vi.advanceTimersByTime(1000);
+  releaseNetwork();
+  vi.advanceTimersByTime(interval - 1);
+  expect(read).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1);
+  expect(read).toHaveBeenCalledTimes(2);
+  releaseProcess();
+  expect(vi.getTimerCount()).toBe(0);
+  client.clear();
+});

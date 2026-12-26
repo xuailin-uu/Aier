@@ -3,7 +3,9 @@ import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Check, Columns3, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
+import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
+import { Check, Columns3, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -22,6 +24,7 @@ import { ProcessTable } from "./ProcessTable";
 import { ProcessDetails } from "./ProcessDetails";
 import "./processes.css";
 
+const refreshIntervals = [2000, 5000, 10000, 30000, 60000, 0] as const;
 const categories = [
   ["all", "全部"], ["development", "开发进程"], ["web", "Web 服务"], ["database", "数据库"],
 ] as const;
@@ -45,33 +48,31 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
   const [pending, setPending] = useState<PendingStop | null>(null);
   const [details, setDetails] = useState<ProcessItem | null>(null);
   const lock = useRef(false);
+  const [refreshMs, setRefreshMs] = usePageValue<typeof refreshIntervals[number]>("/system/ports", "refreshMs", 2000);
   const polling = active && !menu && !pending && !busy && !details;
+  const interval = polling && refreshMs !== 0 ? refreshMs : false;
   const query = useQuery({
     ...portProcessQueryOptions(),
     enabled: active,
-    refetchInterval: polling ? 2000 : false,
+    refetchInterval: interval,
     refetchIntervalInBackground: false,
   });
   // Reuse the Network monitor's adapter totals. Per-process TCP statistics
   // can be unavailable, and their sum cannot account for all adapter traffic.
-  const traffic = useNetworkTraffic(polling, 2000);
+  const traffic = useNetworkTraffic(active, interval);
   const [view, setView] = usePageValue<ProcessView>("/system/ports", "view", "application");
   const [sort, setSort] = usePageValue<ProcessSort>("/system/ports", "sort", { key: "cpuPercent", descending: true });
   const [search, setSearch] = usePageValue("/system/ports", "search", "");
   useWorkspaceLease("/system/ports", busy || !!pending || !!details);
   const keyword = useDeferredValue(search);
   const input = useRef<HTMLInputElement>(null);
+  const columnPanel = useRef<HTMLDivElement>(null);
   const [category, setCategory] = useState<PortProcessCategoryFilter>("all");
   const [selected, setSelected] = useState<Set<SystemSourceKind>>(new Set());
   const [order, setOrder] = usePageValue<SortKey[]>("/system/ports", "columnOrder", columns.map(([key]) => key));
   const [hidden, setHidden] = usePageValue<SortKey[]>("/system/ports", "hiddenColumns", []);
   const [widths, setWidths] = usePageValue<Partial<Record<SortKey, number>>>("/system/ports", "columnWidths", {});
   const visibleColumns = order.filter(key => !hidden.includes(key));
-  function moveColumn(index: number, delta: number) {
-    const next = [...order];
-    next.splice(index + delta, 0, ...next.splice(index, 1));
-    setOrder(next);
-  }
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const snapshot = query.data;
   const available = useMemo(() => sourcesWithPortProcessRows(snapshot?.rows ?? []), [snapshot]);
@@ -93,7 +94,10 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
   async function refresh() {
     try {
       await client.cancelQueries({ queryKey: portProcessQueryKey });
-      const next = await commandData(commands.listPortProcesses({ forceRefresh: true }));
+      const [next] = await Promise.all([
+        commandData(commands.listPortProcesses({ forceRefresh: true })),
+        traffic.refetch(),
+      ]);
       client.setQueryData(portProcessQueryKey, next);
     } catch (error) {
       toast.error("刷新失败", { description: portProcessErrorMessage(error) });
@@ -146,12 +150,17 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
   return <section className="process-page" aria-label="进程与连接">
     <header className="process-heading">
       <h1>进程与连接</h1>
-      <ToggleGroup type="single" value={view} aria-label="显示方式" onValueChange={next => {
-        if (next === "application" || next === "list") setView(next);
+      <Select value={String(refreshMs)} onValueChange={value => {
+        const next = refreshIntervals.find(ms => String(ms) === value);
+        if (next !== undefined) setRefreshMs(next);
       }}>
-        <ToggleGroupItem value="application">按应用</ToggleGroupItem>
-        <ToggleGroupItem value="list">按列表</ToggleGroupItem>
-      </ToggleGroup>
+        <SelectTrigger size="sm" aria-label="自动刷新间隔"><SelectValue /></SelectTrigger>
+        <SelectContent className="system-scroll-surface" align="end">
+          {refreshIntervals.map(ms => <SelectItem value={String(ms)} key={ms}>
+            {ms === 0 ? "关闭自动刷新" : `每 ${ms / 1000} 秒刷新`}
+          </SelectItem>)}
+        </SelectContent>
+      </Select>
       <button className="icon-button" type="button" title="刷新" aria-label="刷新进程与连接"
         disabled={busy || query.isFetching} onClick={() => void run(refresh)}><RefreshCw size={16} className={busy ? "is-spinning" : undefined}/></button>
     </header>
@@ -182,28 +191,43 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
             onSelect={event => event.preventDefault()} onCheckedChange={() => setSelected(current => toggleSourceFilter(current, key))}>{label}</DropdownMenuCheckboxItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Popover>
-        <PopoverTrigger asChild>
-          <button type="button" className="icon-button process-column-trigger" title="调整字段" aria-label="调整字段"><Columns3 size={16}/></button>
-        </PopoverTrigger>
-        <PopoverContent align="end" className="process-columns system-scroll-surface" aria-label="调整字段">
-          <div className="process-column-heading">显示字段<button type="button" onClick={() => {
-            setOrder(columns.map(([key]) => key)); setHidden([]); setWidths({});
-          }}>恢复默认</button></div>
-          {order.map((key, index) => {
-            const label = columns.find(column => column[0] === key)![1];
-            const shown = !hidden.includes(key);
-            return <div className="process-column-option" key={key}>
-              <button type="button" className="icon-button" aria-label={`上移${label}`} disabled={!index} onClick={() => moveColumn(index, -1)}><ArrowUp size={14}/></button>
-              <button type="button" className="icon-button" aria-label={`下移${label}`} disabled={index === order.length - 1} onClick={() => moveColumn(index, 1)}><ArrowDown size={14}/></button>
-              <button type="button" role="checkbox" aria-checked={shown} disabled={shown && visibleColumns.length === 1}
-                onClick={() => setHidden(shown ? [...hidden, key] : hidden.filter(field => field !== key))}>
-                {label}{shown && <Check size={16} aria-hidden="true"/>}
-              </button>
-            </div>;
-          })}
-        </PopoverContent>
-      </Popover>
+      <div className="process-view-actions">
+        <Popover>
+          <PopoverTrigger asChild>
+            <button type="button" className="icon-button process-column-trigger" title="调整字段" aria-label="调整字段"><Columns3 size={16}/></button>
+          </PopoverTrigger>
+          <PopoverContent ref={columnPanel} align="end" className="process-columns system-scroll-surface" aria-label="调整字段"
+            onEscapeKeyDown={event => {
+              // Let the drag sensor cancel before Escape dismisses the panel.
+              if (columnPanel.current?.querySelector("[data-drag-source]")) event.preventDefault();
+            }}>
+            <div className="process-column-heading">显示字段<button type="button" onClick={() => {
+              setOrder(columns.map(([key]) => key)); setHidden([]); setWidths({});
+            }}>恢复默认</button></div>
+            <DragDropContext onDragEnd={({ active, over }) => {
+              if (!over || active.id === over.id) return;
+              const from = order.findIndex(key => key === active.id);
+              const to = order.findIndex(key => key === over.id);
+              if (from >= 0 && to >= 0) setOrder(arrayMove(order, from, to));
+            }}>
+              <SortableContext items={order} strategy={verticalListSortingStrategy}>
+                {order.map(key => {
+                  const shown = !hidden.includes(key);
+                  return <ProcessColumnOption key={key} field={key} shown={shown}
+                    disabled={shown && visibleColumns.length === 1}
+                    onToggle={() => setHidden(shown ? [...hidden, key] : hidden.filter(field => field !== key))} />;
+                })}
+              </SortableContext>
+            </DragDropContext>
+          </PopoverContent>
+        </Popover>
+        <ToggleGroup type="single" value={view} aria-label="显示方式" onValueChange={next => {
+          if (next === "application" || next === "list") setView(next);
+        }}>
+          <ToggleGroupItem value="application">按应用</ToggleGroupItem>
+          <ToggleGroupItem value="list">按列表</ToggleGroupItem>
+        </ToggleGroup>
+      </div>
     </div>
     {query.isError && <div className="process-notice" role="alert">{portProcessErrorMessage(query.error)}
       <button className="button button--secondary" type="button" onClick={() => void run(refresh)}>重试</button></div>}
@@ -231,4 +255,19 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
           {pending.item.ports && <><br/>{pending.item.ports}</>}</span></>}
       onOpenChange={open => { if (!open) setPending(null); }} onConfirm={() => run(stop)} />
   </section>;
+}
+
+function ProcessColumnOption({ field, shown, disabled, onToggle }: {
+  field: SortKey; shown: boolean; disabled: boolean; onToggle: () => void;
+}) {
+  const label = columns.find(([key]) => key === field)![1];
+  const { setNodeRef, setActivatorNodeRef, attributes, listeners, style, dragSource } =
+    useSortableDrag({ id: field, preview: { label } });
+  return <div className="process-column-option drag-owner" ref={setNodeRef} style={style} data-drag-source={dragSource}>
+    <DragHandle ref={setActivatorNodeRef} aria-label={`调整${label}的顺序`} title="拖动调整顺序，或按空格后用方向键移动"
+      {...attributes} {...listeners} />
+    <button type="button" role="checkbox" aria-checked={shown} disabled={disabled} onClick={onToggle}>
+      {label}{shown && <Check size={16} aria-hidden="true"/>}
+    </button>
+  </div>;
 }

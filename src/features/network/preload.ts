@@ -31,10 +31,11 @@ export function preloadNetworkMonitor(client: QueryClient) {
   ]);
 }
 
+type TrafficInterval = 1000 | 2000 | 5000 | 10000 | 30000 | 60000;
 type Clock = { consumers: Map<symbol, number>; timer?: ReturnType<typeof setTimeout> };
 const clocks = new WeakMap<QueryClient, Clock>();
 
-export function subscribeTraffic(client: QueryClient, interval: 1000 | 2000) {
+export function subscribeTraffic(client: QueryClient, interval: TrafficInterval) {
   const clock: Clock = clocks.get(client) ?? { consumers: new Map() };
   clocks.set(client, clock);
   const owner = Symbol();
@@ -56,8 +57,8 @@ export function subscribeTraffic(client: QueryClient, interval: 1000 | 2000) {
     schedule();
   };
 }
-export function useNetworkTraffic(enabled: boolean, interval: 1000 | 2000) {
+export function useNetworkTraffic(enabled: boolean, interval: TrafficInterval | false) {
   const client = useQueryClient();
-  useEffect(() => enabled ? subscribeTraffic(client, interval) : undefined, [client, enabled, interval]);
+  useEffect(() => enabled && interval !== false ? subscribeTraffic(client, interval) : undefined, [client, enabled, interval]);
   return useQuery({ ...networkTrafficQueryOptions(), enabled, retry: false });
 }

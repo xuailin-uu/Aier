@@ -27,7 +27,7 @@ let queryClient: QueryClient | undefined;
 export function performanceRoute(path: string): string | null {
   const route = path.split(/[?#]/, 1)[0] ?? "";
   if (route === "/settings") return "/settings/appearance";
-  return /^\/(?:overview|workspace\/empty|api|database|schedule|ai\/(?:chat|knowledge|prompt)|files\/(?:explorer|drafts)|terminal\/local|system\/(?:ports|network|environment)|settings(?:\/(?:appearance|sync|developer|ai\/(?:general|agent|usage|providers|models|mcp-market|plugins|web-search|translation|vector-databases|parser-engines)))?)$/.test(route) ? route : null;
+  return /^\/(?:overview|workspace\/empty|api|database|schedule|ai\/(?:chat|knowledge|prompt)|files\/(?:explorer|drafts)|terminal\/local|system\/(?:ports|network|environment)|settings(?:\/(?:appearance|sync|notifications|developer|ai\/(?:general|agent|usage|providers|models|mcp-market|plugins|web-search|translation|vector-databases|parser-engines)))?)$/.test(route) ? route : null;
 }
 
 async function flush() {
