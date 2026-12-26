@@ -1,3 +1,4 @@
+import { DEFAULT_CHAT_CONTEXT_WINDOW } from "../../lib/ipc/bindings";
 import type {
   AiModelCategory,
   AiModelConfig,
@@ -150,6 +151,17 @@ export function createDefaultModelConfig(): AiModelConfig {
   };
 }
 
+export function newModelDefaults(): Pick<AiModel, "category" | "config"> {
+  return {
+    category: "multimodal",
+    config: {
+      ...createDefaultModelConfig(),
+      capabilities: { supportsVision: true, supportsStructuredOutput: true, supportsFunctionCalling: true },
+      contextWindow: DEFAULT_CHAT_CONTEXT_WINDOW,
+    },
+  };
+}
+
 export function remoteModelLabel(modelId: string, prefix?: string | null): string {
   return prefix && modelId.startsWith(prefix) ? modelId.slice(prefix.length) : modelId;
 }
@@ -166,9 +178,8 @@ export function createRemoteModelRequest(
     modelId,
     displayName: remoteModelLabel(modelId, prefix),
     icon: null,
-    category: "text",
+    ...newModelDefaults(),
     isDefault: false,
-    config: createDefaultModelConfig(),
   };
 }
 

@@ -452,12 +452,11 @@ impl TeamService {
         token: &CancellationToken,
     ) -> (Option<usize>, AppResult<AiChatMessage>) {
         let result = async {
-            let model_id = t
+            let profile = t
                 .roster
                 .iter()
                 .find(|m| m.id == member)
                 .ok_or_else(|| invalid("执行成员不存在"))?
-                .model_id
                 .clone();
             let run_id = index
                 .and_then(|i| t.jobs[i].run_ids.last().cloned())
@@ -489,7 +488,9 @@ impl TeamService {
             let input = TeamRunInput {
                 source,
                 run_id,
-                model_id,
+                model_id: profile.model_id,
+                skill_ids: profile.skill_ids,
+                mcp_plugin_ids: profile.mcp_plugin_ids,
                 project_id,
                 prompt,
                 read_only,

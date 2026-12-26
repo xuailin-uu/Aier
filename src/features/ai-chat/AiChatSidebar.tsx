@@ -18,7 +18,7 @@ import {
   CalendarClock,
   Check,
   ChevronRight,
-  CircleX,
+  Copy,
   Folder,
   FolderMinus,
   FolderOpen,
@@ -51,6 +51,9 @@ import {
   type UIEvent,
 } from "react";
 import { AlertDialog, Dialog } from "radix-ui";
+import { toast } from "sonner";
+import { RemoteProjectFolderDialog } from "./RemoteProjectFolderDialog";
+import { threadReferenceLink } from "./thread-references";
 
 import {
   showSaveSuccessToast,
@@ -85,7 +88,6 @@ import {
   type AiChatConversation,
   type AiChatGroup,
   type CreateAiChatGroupRequest,
-  type RemoteProjectDirectoryListing,
   type AiModel,
 } from "../../lib/ipc/bindings";
 import { commandData, errorMessage } from "../local-terminal/ipc";
@@ -162,7 +164,6 @@ export type AiChatSidebarProps = {
   selectedId: string | null;
   activeConversationIds: ReadonlySet<string>;
   awaitingInputConversationIds?: ReadonlySet<string>;
-  failedConversationIds?: ReadonlySet<string>;
   creatingConversation: boolean;
   hasMoreConversations: boolean;
   loadingConversations: boolean;
@@ -264,7 +265,6 @@ export function AiChatSidebar({
   selectedId,
   activeConversationIds,
   awaitingInputConversationIds,
-  failedConversationIds,
   creatingConversation,
   hasMoreConversations,
   loadingConversations,
@@ -584,6 +584,14 @@ export function AiChatSidebar({
 
   const conversationMenu = (conversation: AiChatConversation): MenuSpec[] => {
     const items: MenuSpec[] = [
+      { kind: "item", id: "copy-id", label: "复制会话ID", icon: Copy, action: () => closeMenuAndRun(async () => {
+        try {
+          await navigator.clipboard.writeText(threadReferenceLink(conversation.id));
+          toast.success("已复制会话 ID，可粘贴到其他会话中引用");
+        } catch {
+          toast.error("无法复制会话 ID，请检查剪贴板权限");
+        }
+      }) },
       { kind: "item", id: "branch", label: "创建分支聊天", icon: GitBranch, disabled: creatingConversation, action: () => closeMenuAndRun(() => onBranchConversation(conversation)) },
       { kind: "item", id: "rename", label: "重命名", icon: Pencil, action: () => setRenameTarget({ kind: "conversation", value: conversation }) },
       { kind: "item", id: "pin", label: conversation.isPinned ? "取消置顶" : "置顶", icon: conversation.isPinned ? PinOff : Pin, action: () => closeMenuAndRun(() => onSetConversationPinned(conversation, !conversation.isPinned)) },
@@ -926,7 +934,7 @@ export function AiChatSidebar({
                             if (row.searchContext || !row.expanded) onOpenProject(row.group);
                           }} />
                         ) : row.kind === "conversation" ? (
-                          <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} awaitingInput={awaitingInputConversationIds?.has(row.conversation.id) ?? false} failed={failedConversationIds?.has(row.conversation.id) ?? false} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
+                          <ConversationRow conversation={row.conversation} depth={row.depth} selected={row.conversation.id === selectedId} active={activeConversationIds.has(row.conversation.id)} awaitingInput={awaitingInputConversationIds?.has(row.conversation.id) ?? false} disabled={dropBusy} openMenu={openMenu} setOpenMenu={setOpenMenu} specs={conversationMenu(row.conversation)} onSelect={() => onSelect(row.conversation)} />
                         ) : row.kind === "showMore" ? (
                           <button
                             className="ai-chat-sidebar__load-more ai-chat-sidebar__show-more"
@@ -1070,7 +1078,7 @@ function GroupRow({ row, color, creatingConversation, openMenu, setOpenMenu, spe
   );
 }
 
-function ConversationRow({ conversation, depth, selected, active, awaitingInput, failed, disabled, openMenu, setOpenMenu, specs, onSelect }: { conversation: AiChatConversation; depth: 0 | 1; selected: boolean; active: boolean; awaitingInput: boolean; failed: boolean; disabled: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onSelect: () => void }) {
+function ConversationRow({ conversation, depth, selected, active, awaitingInput, disabled, openMenu, setOpenMenu, specs, onSelect }: { conversation: AiChatConversation; depth: 0 | 1; selected: boolean; active: boolean; awaitingInput: boolean; disabled: boolean; openMenu: string | null; setOpenMenu: (key: string | null) => void; specs: MenuSpec[]; onSelect: () => void }) {
   const menuBase = `conversation:${conversation.id}`;
   const sortable = useSortableDrag({
     id: `conversation:${conversation.id}`,
@@ -1094,10 +1102,6 @@ function ConversationRow({ conversation, depth, selected, active, awaitingInput,
               </span>
             ) : active ? (
               <LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />
-            ) : failed ? (
-              <span className="ai-chat-conversation-row__failed" role="img" aria-label="执行失败" title="执行失败">
-                <CircleX aria-hidden="true" size={13} />
-              </span>
             ) : null}
           </div>
           <DropdownMenu open={openMenu === `${menuBase}:more`} onOpenChange={(open) => setOpenMenu(open ? `${menuBase}:more` : null)}>
@@ -1143,7 +1147,7 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   onReturnFocus: () => void;
   onSubmit: (request: Omit<CreateAiChatGroupRequest, "existingGroupId">, color: AiChatProjectColor) => Promise<void>;
 }) {
-  const [name, setName] = useState(project?.name ?? "");
+  const [enteredName, setName] = useState<string | null>(project?.name ?? null);
   const [color, setColor] = useState<AiChatProjectColor>("blue");
   const [picked, setPicked] = useState("");
   const [createDirectory, setCreateDirectory] = useState(false);
@@ -1151,35 +1155,25 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [remoteMode, setRemoteMode] = useState(false);
   const [remoteAsset, setRemoteAsset] = useState("");
-  const [remoteListing, setRemoteListing] = useState<RemoteProjectDirectoryListing | null>(null);
-  const [remoteDirectoryInput, setRemoteDirectoryInput] = useState("");
+  const [remoteDirectory, setRemoteDirectory] = useState("");
+  const [folderPicker, setFolderPicker] = useState<{ directory: string | null } | null>(null);
   const locked = busy || picking;
   const remoteConnections = useQuery({
     queryKey: ["ai-chat", "remote-project-connections"],
     queryFn: () => commandData(commands.listAiRemoteProjectConnections()),
     enabled: remoteMode,
+    networkMode: "always",
     staleTime: 0,
   });
-  const loadRemoteDirectory = async (directory?: string) => {
-    setPicking(true);
-    setPickerError(null);
-    try {
-      const listing = await commandData(commands.listAiRemoteProjectDirectories({
-        assetId: remoteAsset, directory: directory ?? null,
-      }));
-      setRemoteListing(listing);
-      setRemoteDirectoryInput(listing.directory);
-    } catch (failure) {
-      setPickerError(errorMessage(failure));
-    } finally {
-      setPicking(false);
-    }
-  };
+  const selectedAsset = remoteConnections.data?.find(item => item.assetId === remoteAsset);
+  const suggestedName = remoteMode && remoteDirectory
+    ? (remoteDirectory.split("/").at(-1) || selectedAsset?.label || "").slice(0, 80) : "";
+  const name = enteredName ?? suggestedName;
   const directory = createDirectory && picked && name.trim()
     ? picked.replace(/[\\/]$/, "") + (picked.includes("\\") ? "\\" : "/") + name.trim()
     : picked;
   const canSubmit = !locked && Boolean(name.trim()) && (remoteMode
-    ? Boolean(remoteAsset && remoteListing?.directory === remoteDirectoryInput)
+    ? Boolean(selectedAsset && remoteDirectory && !folderPicker)
     : !project || createDirectory || Boolean(picked));
   const chooseDirectory = async () => {
     setPicking(true);
@@ -1202,7 +1196,7 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
       name: name.trim(), existingDirectory: !remoteMode && !createDirectory ? picked || null : null,
       parentDirectory: !remoteMode && createDirectory ? picked : "",
       createDirectory: !remoteMode && createDirectory,
-      ...(remoteMode && remoteListing && { remoteProject: { assetId: remoteAsset, directory: remoteListing.directory } }),
+      ...(remoteMode && { remoteProject: { assetId: remoteAsset, directory: remoteDirectory } }),
     }, color);
   };
   return (
@@ -1215,59 +1209,50 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
         >
           <form onSubmit={submit}>
             <Dialog.Title>{project ? "设置项目目录" : "新建项目"}</Dialog.Title>
-            <Dialog.Description>{project ? "选择项目文件所在的目录。" : "选择已有目录作为项目目录，也可以稍后设置。"}</Dialog.Description>
+            <Dialog.Description className="ai-project-description">
+              {remoteMode ? "选择已保存的 SSH 资产，测试连接后选择项目文件夹。"
+                : project ? "选择项目文件所在的目录。" : "选择已有目录作为项目目录，也可以稍后设置。"}
+            </Dialog.Description>
             <label className="field-label">项目名称
               <input autoFocus value={name} onChange={(event) => setName(event.target.value)} maxLength={80} disabled={locked} required />
             </label>
             {!project && <label className="checkbox-field">
               <input type="checkbox" checked={remoteMode} disabled={locked}
-                onChange={event => { setRemoteMode(event.target.checked); setPickerError(null); }} /> 使用终端 SSH 连接
+                onChange={event => { setRemoteMode(event.target.checked); setPickerError(null); }} /> 使用 SSH 连接
             </label>}
             {remoteMode ? (
-              <div className="field-label">
-                <Select value={remoteAsset} disabled={locked || !remoteConnections.data?.length}
-                  onValueChange={value => {
-                    setRemoteAsset(value);
-                    setRemoteListing(null);
-                    setRemoteDirectoryInput("");
-                    setPickerError(null);
-                  }}>
-                  <SelectTrigger aria-label="SSH 连接" className="w-full">
-                    <SelectValue placeholder={remoteConnections.isLoading ? "正在读取终端连接…" : "选择已连接的 SSH 服务器"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {remoteConnections.data?.map(connection => <SelectItem key={connection.assetId} value={connection.assetId}>
-                      {connection.label} ({connection.username}@{connection.host}:{connection.port})
-                    </SelectItem>)}
-                  </SelectContent>
-                </Select>
+              <div className="field-label ai-project-ssh">
+                <div className="ai-project-ssh__row">
+                  <Select value={remoteAsset} disabled={locked || !remoteConnections.data?.length}
+                    onValueChange={value => {
+                      setRemoteAsset(value);
+                      setRemoteDirectory("");
+                      setPickerError(null);
+                    }}>
+                    <SelectTrigger aria-label="SSH 连接资产">
+                      <SelectValue placeholder={remoteConnections.isLoading ? "正在读取 SSH 资产…" : "选择 SSH 连接资产"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {remoteConnections.data?.map(connection => <SelectItem key={connection.assetId} value={connection.assetId}>
+                        {connection.label}（{connection.username}@{connection.host}:{connection.port}）
+                      </SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <button type="button" className="button button--secondary" disabled={locked || !selectedAsset}
+                    onClick={() => setFolderPicker({ directory: null })}>测试连接</button>
+                </div>
                 {remoteConnections.isError ? <p className="field-error" role="alert">{errorMessage(remoteConnections.error)}</p>
                   : !remoteConnections.isLoading && !remoteConnections.data?.length
-                    ? <p role="status">请先在终端打开已保存的 SSH 连接。</p> : null}
-                <label className="field-label">默认目录
-                  <input value={remoteDirectoryInput} onChange={event => setRemoteDirectoryInput(event.target.value)}
-                    disabled={locked || !remoteAsset} placeholder="留空时使用终端的当前目录" />
-                </label>
-                <button className="button button--secondary" type="button"
-                  onClick={() => void loadRemoteDirectory(remoteDirectoryInput || undefined)} disabled={locked || !remoteAsset}>
-                  {picking ? "正在连接…" : "测试连接并读取目录"}
-                </button>
-                {remoteListing && <>
-                  <div className="flex gap-2">
-                    <button type="button" className="button button--secondary"
-                      disabled={locked || remoteListing.directory === "/"}
-                      onClick={() => void loadRemoteDirectory(remoteListing.directory.replace(/\/[^/]+\/?$/, "") || "/")}>
-                      上一级
+                    ? <p role="status">请先在终端资产中添加 SSH 连接。</p> : null}
+                <div className="field-label">项目目录
+                  <div className="ai-project-ssh__row">
+                    <input aria-label="SSH 项目目录" readOnly title={remoteDirectory} value={remoteDirectory} placeholder="测试连接后选择远程文件夹" />
+                    <button type="button" className="button button--secondary" disabled={locked || !selectedAsset}
+                      onClick={() => setFolderPicker({ directory: remoteDirectory || null })}>
+                      <FolderOpen size={15} aria-hidden="true" />浏览
                     </button>
-                    {remoteListing.entries.length > 0 && <Select value="" disabled={locked}
-                      onValueChange={name => void loadRemoteDirectory(`${remoteListing.directory.replace(/\/$/, "")}/${name}`)}>
-                      <SelectTrigger aria-label="SSH 子目录"><SelectValue placeholder="进入子目录" /></SelectTrigger>
-                      <SelectContent>
-                        {remoteListing.entries.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>}
                   </div>
-                </>}
+                </div>
               </div>
             ) : <>
               <label className="checkbox-field">
@@ -1284,21 +1269,20 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
                 {picked && <button type="button" className="button button--secondary" disabled={locked} onClick={() => setPicked("")}>清除选择</button>}
               </div>
             </>}
-            {!project && <fieldset className="ai-chat-color-picker" disabled={locked}>
-              <legend>颜色标签</legend>
-              {projectColorOptions.map(({ value, label }) => (
-                <button
-                  aria-pressed={color === value}
-                  className="ai-chat-color-option"
-                  data-ai-chat-project-color={value}
-                  key={value}
-                  onClick={() => setColor(value)}
-                  type="button"
-                >
-                  <span aria-hidden="true" />{label}{color === value && <Check aria-hidden="true" size={12} />}
-                </button>
-              ))}
-            </fieldset>}
+            {!project && <div className="ai-chat-color-picker">
+              <span>颜色标签</span>
+              <ToggleGroup variant="plain" type="single" aria-label="颜色标签" value={color} disabled={locked}
+                onValueChange={value => {
+                  const option = projectColorOptions.find(item => item.value === value);
+                  if (option) setColor(option.value);
+                }}>
+                {projectColorOptions.map(({ value, label }) => (
+                  <ToggleGroupItem key={value} value={value} title={label} aria-label={label}>
+                    <span className="menu-color-swatch" data-ai-chat-project-color={value} aria-hidden="true" />
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>}
             {(pickerError || error) && <p className="field-error" role="alert">{pickerError ?? error}</p>}
             <div className="dialog-actions">
               <Dialog.Close className="button button--secondary" disabled={locked} type="button">取消</Dialog.Close>
@@ -1307,6 +1291,15 @@ function ProjectDialog({ project, error, busy, onClose, onReturnFocus, onSubmit 
               </button>
             </div>
           </form>
+          {remoteMode && folderPicker && selectedAsset && (
+            <RemoteProjectFolderDialog assetId={selectedAsset.assetId} initialDirectory={folderPicker.directory}
+              onClose={() => setFolderPicker(null)}
+              onChoose={path => {
+                setRemoteDirectory(path);
+                if (!name.trim()) setName(null);
+                setFolderPicker(null);
+              }} />
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

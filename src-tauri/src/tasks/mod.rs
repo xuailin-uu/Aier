@@ -42,6 +42,34 @@ impl TaskCompletionNavigation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskNotificationSettings {
+    pub agent: bool,
+    pub cloud_documents: bool,
+    pub knowledge_document: bool,
+}
+
+impl Default for TaskNotificationSettings {
+    fn default() -> Self {
+        Self {
+            agent: true,
+            cloud_documents: true,
+            knowledge_document: true,
+        }
+    }
+}
+
+impl TaskNotificationSettings {
+    pub(crate) fn enabled(self, target: &TaskCompletionTarget) -> bool {
+        match target {
+            TaskCompletionTarget::Agent { .. } => self.agent,
+            TaskCompletionTarget::CloudDocuments => self.cloud_documents,
+            TaskCompletionTarget::KnowledgeDocument { .. } => self.knowledge_document,
+        }
+    }
+}
+
 type CompletionSink = Arc<dyn Fn(TaskCompletion) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

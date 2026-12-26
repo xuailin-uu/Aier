@@ -445,7 +445,7 @@ export function currentStageLabel(stage: Extract<AgentExecutionStage, { kind: "c
     pausing: "正在暂停，等待当前步骤结束…",
     paused: "Agent 已暂停",
     cancelling: "正在终止…",
-    failed: "本轮执行已中断",
+    failed: "本轮已暂停",
     cancelled: "任务已终止",
   }[stage.state];
 }

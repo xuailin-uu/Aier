@@ -7,6 +7,7 @@ import type { AiChatMessage } from "../../lib/ipc/bindings";
 import { AgentDiffContent } from "./AgentDiffPopover";
 import { useAgentArtifacts } from "./use-agent-artifacts";
 import { aiTextGenerationFailurePresentation, messageFailureReason } from "./generation-failure-toast";
+import { isInterruptedAgentReply } from "./message-cache";
 import { formatMessageDateTime } from "./message-time";
 
 const fullMessageTime = new Intl.DateTimeFormat("zh-CN", {
@@ -17,6 +18,8 @@ const fullMessageTime = new Intl.DateTimeFormat("zh-CN", {
 
 type Props = {
   message: AiChatMessage;
+  prompt?: AiChatMessage | undefined;
+  remoteProject?: boolean;
   onOpenSources: (sources: readonly Citation[]) => void;
   latest: boolean;
   busy: boolean;
@@ -39,7 +42,7 @@ export function renderMessageFailure(code: string | null | undefined, reason: st
   );
 }
 
-export function ChatMessageToolbar({ message, onOpenSources, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
+export function ChatMessageToolbar({ message, prompt, remoteProject, onOpenSources, latest, busy, copied, retranslating, branching, onBranch, onCopy, onRegenerate }: Props) {
   const interrupted = message.role === "assistant" && message.generationKind === "chat"
     && (message.status === "failed" || message.status === "cancelled");
   const hasResult = !!message.content || message.attachments.length > 0;
@@ -49,6 +52,7 @@ export function ChatMessageToolbar({ message, onOpenSources, latest, busy, copie
   const showDiff = fileChange && fileChange.summary.files > 0;
   if (!showActions && !finishedAssistant) return null;
 
+  const paused = isInterruptedAgentReply(message, prompt, remoteProject);
   const failed = finishedAssistant && message.status === "failed";
   const cancelled = finishedAssistant && message.status === "cancelled";
   const userMessage = message.role === "user";
@@ -56,15 +60,16 @@ export function ChatMessageToolbar({ message, onOpenSources, latest, busy, copie
   const timeLabel = formatMessageDateTime(timestamp);
   const timeKind = userMessage ? "发送时间" : failed || cancelled ? "结束时间" : "生成完成时间";
   const timeDescription = timeLabel ? timeKind + " " + fullMessageTime.format(new Date(timestamp)) : undefined;
-  const reason = failed ? messageFailureReason(message.agentFailureCode, message.agentFailureMessage) : "";
+  const reason = failed && !paused ? messageFailureReason(message.agentFailureCode, message.agentFailureMessage) : "";
   const text = message.content || reason;
   const image = message.generationKind === "imageGeneration";
   const translation = message.generationKind === "translation";
   const regenerate = translation ? "重新翻译" : image ? "重新生图" : "重新生成";
   const controls = (
     <div className="ai-chat-message-controls">
-      {failed && renderMessageFailure(message.agentFailureCode, reason)}
-      {cancelled && <small className="ai-chat-message__status--cancelled">本次回复已终止</small>}
+      {paused ? <small className="ai-chat-message__status--cancelled">{latest ? "已暂停，可继续" : "本轮已暂停"}</small>
+        : failed ? renderMessageFailure(message.agentFailureCode, reason)
+        : cancelled && <small className="ai-chat-message__status--cancelled">本次回复已终止</small>}
       <MessageToolbar>
         <MessageActions>
           {showActions && <MessageAction disabled={!text} label={copied ? "已复制消息" : "复制消息"}

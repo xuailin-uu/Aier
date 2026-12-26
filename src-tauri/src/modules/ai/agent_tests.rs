@@ -577,6 +577,66 @@ async fn modes_tool_history_and_restart_recovery_are_isolated() {
     assert_eq!(recovered.content, "partial");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the bundled Agent runtime and an isolated loopback Responses provider"]
+async fn usage_detail_links_responses_to_chat_and_agent_messages() {
+    use crate::modules::ai::analytics::{get_usage_log_detail, list_usage_logs};
+
+    let (base, _, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "generated-history-fixture",
+        AiApiFormat::Responses,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let pool = chat.pool().unwrap();
+    for (agent, source) in [(false, "chat"), (true, "agent")] {
+        let conv = conversation(&chat, agent, &model.id).await;
+        let request = request(&conv.id, "check response status");
+        let channel = Channel::new(|_| Ok(()));
+        let task = if agent {
+            chat.start_desktop_generation(ai.clone(), None, request, channel)
+                .await
+        } else {
+            chat.start_generation(ai.clone(), None, request, channel)
+                .await
+        }
+        .unwrap();
+        let message = terminal_message(&chat, &task).await;
+        assert_eq!(
+            message.content, "checked",
+            "{source} {:?}",
+            message.agent_failure_code
+        );
+        let logs = list_usage_logs(pool, Default::default()).await.unwrap();
+        let entries: Vec<_> = logs
+            .items
+            .iter()
+            .filter(|item| item.conversation_id.as_deref() == Some(conv.id.as_str()))
+            .collect();
+        assert_eq!(entries.len(), 1, "{source}");
+        let entry = entries[0];
+        assert!(!entry.is_legacy, "{source}");
+        assert_eq!(entry.source, source);
+        assert_eq!(entry.inbound_endpoint.as_deref(), Some("/v1/responses"));
+        assert_eq!(entry.upstream_endpoint.as_deref(), Some("/v1/responses"));
+        assert_eq!(entry.status_code, Some(200));
+        assert!(entry.first_token_ms.is_some(), "{source}");
+        assert!(entry.total_duration_ms >= entry.first_token_ms);
+        let detail = get_usage_log_detail(pool, &entry.id, false).await.unwrap();
+        assert_eq!(detail.message_content.as_deref(), Some("checked"));
+        let body: Value = serde_json::from_str(&detail.response_body.unwrap()).unwrap();
+        assert_eq!(body["status"], "completed", "{source}");
+        assert_eq!(body["usage"]["output_tokens"], 3, "{source}");
+    }
+    server.abort();
+    let _ = server.await;
+}
+
 #[tokio::test]
 #[ignore = "bundled Node, isolated loopback Responses provider and WSL shell"]
 async fn generated_history_responses_and_readonly_originals() {
@@ -917,8 +977,16 @@ async fn gated_provider(
 }
 
 async fn bounded_provider(
+    gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    max_request_bytes: usize,
+) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    observed_provider(gate, max_request_bytes, || {}).await
+}
+
+async fn observed_provider(
     mut gate: Option<(Arc<Notify>, Arc<Notify>)>,
     max_request_bytes: usize,
+    on_request: impl Fn() + Send + 'static,
 ) -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -978,6 +1046,7 @@ async fn bounded_provider(
                     }
                 }
             };
+            on_request();
             captured.lock().push(body.clone());
             if body["model"] == "generated-history-fixture" && body["input"].is_array() {
                 let response = json!({"id":"resp","object":"response","created_at":1,"model":"generated-history-fixture","status":"completed",
@@ -991,7 +1060,15 @@ async fn bounded_provider(
                     json!({"type":"response.completed","response":response}),
                 ];
                 let wire = body["input"].to_string();
-                let events = if wire.contains("recall archived image")
+                let events = if wire.contains("incomplete recovery fixture")
+                    && captured.lock().len() <= 3
+                {
+                    vec![
+                        events[0].clone(),
+                        json!({"type":"response.incomplete","response":{"id":"resp","status":"incomplete","output":[],
+                            "usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}),
+                    ]
+                } else if wire.contains("recall archived image")
                     && !wire.contains("function_call_output")
                     && !wire.contains("data:image/")
                     && wire.contains("/inputs/images/")
@@ -1045,14 +1122,15 @@ async fn bounded_provider(
                 .count()
                 == 2
             {
-                tokio::time::sleep(Duration::from_millis(1650)).await;
+                // Hold only the post-tool request until the worker cancels its socket.
+                let _ = stream.read(&mut buffer).await;
                 continue;
             }
             let offline = body["messages"]
                 .as_array()
                 .and_then(|m| m.last())
                 .is_some_and(|m| m["content"] == "t11 offline fixture");
-            if offline && captured.lock().len() <= 6 {
+            if offline && captured.lock().len() <= 4 {
                 // Accept the request and drop the connection before sending any response byte.
                 continue;
             }
@@ -1188,11 +1266,16 @@ async fn bounded_provider(
             let memory_delta = memory::delta(&body);
             #[cfg(not(windows))]
             let memory_delta = None;
-            let last_prompt = body["messages"]
-                .as_array()
-                .and_then(|messages| messages.last())
-                .and_then(|message| message["content"].as_str())
-                .unwrap_or_default();
+            let rows = body["messages"].as_array().unwrap();
+            let last = rows.last().unwrap();
+            let last_id = last["tool_call_id"].as_str().unwrap_or_default();
+            let original = rows.iter().rev().find(|m| m["role"] == "user")
+                .and_then(|m| m["content"].as_str()).unwrap_or_default();
+            let last_prompt = if last_id == "git-1" {
+                original
+            } else {
+                last["content"].as_str().unwrap_or_default()
+            };
             let interview = last_prompt == "了解大模型，向我提出 3 个问题";
             wait_for_question = interview
                 || last_prompt == "clarification fixture"
@@ -1244,12 +1327,23 @@ async fn bounded_provider(
                 "Windows default WSL fixture" => Some(json!({"command":"uname -s"})),
                 _ => None,
             };
-            let repeated_windows_call = body["messages"].as_array().is_some_and(|messages| {
-                messages
-                    .iter()
-                    .any(|m| m["content"] == "Windows repeated fixture")
-                    && messages.iter().filter(|m| m["role"] == "tool").count() == 1
-            });
+            let repeated_windows_call = last_id == "git-2" && original == "Windows repeated fixture";
+            let needs_fallback = (original.starts_with("Windows ") && original.ends_with(" fixture")
+                && original != "Windows default WSL fixture") || original == "/cmd echo requested";
+            let route_probe = if needs_fallback {
+                let second = matches!(last_id, "host-first" | "wsl-2a" | "wsl-2b");
+                let round = if second { 2 } else { 1 };
+                let probe = "env toolbox-no-such-fixture-command";
+                match last_id {
+                    "" | "host-first" => Some((format!("wsl-{round}a"), json!({"command":probe}))),
+                    "wsl-1a" | "wsl-2a" => Some((format!("wsl-{round}b"), json!({"command":probe}))),
+                    "wsl-1b" | "wsl-2b" => Some((format!("git-{round}"),
+                        json!({"command":probe,"runtime":"git-bash","fallbackOf":last_id}))),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let messages = body["messages"].as_array().unwrap();
             let concise = body["tools"].as_array().is_some_and(|tools| {
                 tools.iter().any(|tool| tool["function"]["name"] == "plan")
@@ -1260,7 +1354,10 @@ async fn bounded_provider(
             let automatic_background = messages.iter().find_map(|message| {
                 message["content"].as_str()?.strip_prefix("AUTO_BACKGROUND ")
             });
-            let delta = if let Some(mode) = automatic_background {
+            let delta = if let Some((id, args)) = route_probe {
+                json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
+                    "function":{"name":"execute","arguments":args.to_string()}}]})
+            } else if let Some(mode) = automatic_background {
                 let last = messages.last().unwrap();
                 let call = |id: &str, name: &str, args: Value| json!({"role":"assistant","tool_calls":[{
                     "index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}
@@ -1340,10 +1437,13 @@ async fn bounded_provider(
             } else if last_prompt == "plan mode fixture" {
                 json!({"role":"assistant","content":"<proposed_plan>\n# 项目计划\n\n## 概述\n规划范围。\n## 关键实现变更\n复用现有入口。\n## 测试与验收\n验证新旧入口。\n## 假设与默认选择\n沿用现有配置。\n</proposed_plan>"})
             } else if last_prompt == "Windows repeated fixture" || repeated_windows_call {
-                let args = json!({"runtime":"windows-powershell","command":"[guid]::NewGuid().ToString()",
+                let args = json!({"runtime":"windows-powershell","fallbackOf":last_id,"command":"[guid]::NewGuid().ToString()",
                     "description":if repeated_windows_call { "再生成一个测试标识。" } else { "生成一个测试标识以检查重复执行。" }});
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":if repeated_windows_call {"host-second"} else {"host-first"},"type":"function","function":{"name":"execute","arguments":args.to_string()}}]})
             } else if let Some(mut args) = host_fixture {
+                if needs_fallback {
+                    args["fallbackOf"] = json!(last_id);
+                }
                 if let Some(object) = args.as_object_mut()
                     && object.contains_key("runtime")
                     && last_prompt != "Windows full access fixture"
@@ -2285,7 +2385,9 @@ async fn agent_clarification_recovers_the_original_policy_in_a_fresh_host() {
 #[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
 async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     let (base, requests, server) = mock_provider().await;
-    let (_directory, chat, ai, first, second) = fixture(&base).await;
+    let (_directory, chat, mut ai, first, second) = fixture(&base).await;
+    // The model-switch fixture requests current_datetime, a legacy-only tool.
+    Arc::get_mut(&mut ai).unwrap().test_legacy_tools = true;
     let agent = conversation(&chat, true, &first.id).await;
     let task = chat
         .start_generation(
@@ -2380,8 +2482,25 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     let normal_message = terminal_message(&chat, &normal_task).await;
     assert_eq!(normal_message.content, "Reply from model-one");
     assert!(normal_message.tool_calls.is_empty());
-    let captured = execution_requests(&requests.lock(), 2);
+    // This isolated conversation has no memory to recall.
+    let captured = execution_requests(&requests.lock(), 0);
     assert_eq!(captured.len(), 5);
+    let logs =
+        crate::modules::ai::analytics::list_usage_logs(chat.pool().unwrap(), Default::default())
+            .await
+            .unwrap();
+    for (source, model, expected) in [
+        ("agent", "model-one", 2),
+        ("agent", "model-two", 2),
+        ("chat", "model-one", 1),
+    ] {
+        let count = logs
+            .items
+            .iter()
+            .filter(|row| row.source == source && row.model_id.as_deref() == Some(model))
+            .count();
+        assert_eq!(count, expected, "{source} {model}");
+    }
     assert_eq!(captured[0]["temperature"], 0.2);
     assert_eq!(captured[2]["temperature"], 0.8);
     assert!(captured[2]["messages"].to_string().contains("iso8601"));
@@ -2433,7 +2552,7 @@ async fn agent_runtime_round_trip_model_switch_pause_resume_and_normal_chat() {
     let message = terminal_message(&chat, &resumed).await;
     assert_eq!(message.conversation_id, agent.id);
     assert_eq!(message.tool_calls.len(), 1);
-    let resumed_request = execution_requests(&requests.lock(), 3)[6].clone();
+    let resumed_request = execution_requests(&requests.lock(), 0)[6].clone();
     assert!(resumed_request.get("tools").is_some());
     assert!(
         resumed_request["messages"]
@@ -3425,22 +3544,214 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
     let _ = server.await;
 }
 
+fn reconnect_channel() -> (
+    Channel<AiChatStreamEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<(u64, std::time::Instant)>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let sink = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = body {
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            let frame = &event["payload"];
+            if frame["type"] == "reconnecting" {
+                tx.send((
+                    frame["attempt"].as_u64().unwrap(),
+                    std::time::Instant::now(),
+                ))
+                .unwrap();
+            }
+        }
+        Ok(())
+    });
+    (sink, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, isolated SQLite and local Responses fixture"]
+async fn incomplete_http_200_retries_in_the_original_task_and_records_each_terminal() {
+    use crate::modules::ai::analytics::{get_usage_log_detail, list_usage_logs};
+
+    // IPC can deliver two reconnect events together. Measure the HTTP requests
+    // at the server and check the event sequence independently.
+    let (tx, mut arrivals) = tokio::sync::mpsc::channel(4);
+    let (base, requests, server) = observed_provider(None, 128 * 1024, move || {
+        tx.try_send(std::time::Instant::now()).unwrap();
+    })
+    .await;
+    let (_dir, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "generated-history-fixture",
+        AiApiFormat::Responses,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let (sink, mut rx) = reconnect_channel();
+    let task = chat
+        .start_desktop_generation(
+            ai,
+            None,
+            request(&conv.id, "incomplete recovery fixture"),
+            sink,
+        )
+        .await
+        .unwrap();
+    let message = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        message.status,
+        AiChatMessageStatus::Completed,
+        "{message:?}"
+    );
+    assert_eq!(message.content, "checked");
+    assert_eq!(requests.lock().len(), 4);
+    let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok().map(|e| e.0)).collect();
+    assert_eq!(events, [1, 2, 3, 0]);
+    let times: Vec<_> = std::iter::from_fn(|| arrivals.try_recv().ok()).collect();
+    assert_eq!(times.len(), 4);
+    for (index, pair) in times.windows(2).enumerate() {
+        let elapsed = pair[1].duration_since(pair[0]);
+        assert!(
+            elapsed >= Duration::from_millis(500 << index),
+            "retry {} arrived after {elapsed:?}",
+            index + 1
+        );
+    }
+    let pool = chat.pool().unwrap();
+    let counts: (i64, i64) =
+        sqlx::query_as("SELECT attempts,model_calls FROM ai_agent_runs WHERE task_id=?")
+            .bind(&task.task_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(counts, (1, 4));
+    let logs = list_usage_logs(pool, Default::default()).await.unwrap();
+    let mut terminals = Vec::new();
+    for entry in logs.items.iter().filter(|entry| entry.source == "agent") {
+        assert_eq!(entry.status_code, Some(200));
+        let detail = get_usage_log_detail(pool, &entry.id, false).await.unwrap();
+        let body: Value = serde_json::from_str(&detail.response_body.unwrap()).unwrap();
+        terminals.push(body["terminal"]["event"].as_str().unwrap().to_owned());
+    }
+    terminals.sort();
+    assert_eq!(
+        terminals,
+        [
+            "response.completed",
+            "response.incomplete",
+            "response.incomplete",
+            "response.incomplete"
+        ]
+    );
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, isolated SQLite and local Responses fixture"]
+async fn manual_continue_after_incomplete_uses_new_retry_settings_and_keeps_the_goal() {
+    let (base, requests, server) = mock_provider().await;
+    let (_dir, chat, ai, model, _) = project_model_fixture(
+        &base,
+        "mock-only",
+        "generated-history-fixture",
+        AiApiFormat::Responses,
+        Arc::new(TestDataProtector),
+        128_000,
+        512,
+    )
+    .await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let mut settings = chat.agent_settings().await.unwrap();
+    settings.parameters.insert("MODEL_RETRIES".into(), 0);
+    chat.save_agent_settings(&ai, settings.clone())
+        .await
+        .unwrap();
+    let goal = "incomplete recovery fixture";
+    let first = chat
+        .start_desktop_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, goal),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let paused = terminal_message(&chat, &first).await;
+    assert_eq!(requests.lock().len(), 1);
+    assert_eq!(
+        paused.agent_failure_code.as_deref(),
+        Some("ai.agent_incomplete_response")
+    );
+    settings.parameters.insert("MODEL_RETRIES".into(), 2);
+    settings.parameters.insert("RETRY_BASE_MS".into(), 100);
+    chat.save_agent_settings(&ai, settings).await.unwrap();
+    let (sink, mut rx) = reconnect_channel();
+    let next = chat
+        .start_desktop_generation(ai, None, request(&conv.id, "继续"), sink)
+        .await
+        .unwrap();
+    let reply = terminal_message(&chat, &next).await;
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    server.abort();
+    let _ = server.await;
+    assert_ne!(first.task_id, next.task_id);
+    assert_ne!(paused.id, reply.id);
+    assert_eq!(reply.status, AiChatMessageStatus::Completed, "{reply:?}");
+    assert_eq!(reply.content, "checked");
+    let attempts: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok().map(|e| e.0)).collect();
+    assert_eq!(attempts, [1, 2, 0]);
+    let requests = requests.lock();
+    assert_eq!(requests.len(), 4);
+    for request in &requests[1..] {
+        let input = request["input"].to_string();
+        assert!(input.contains(goal) && input.contains("继续"));
+        assert!(request.get("MODEL_RETRIES").is_none());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "bundled Node, isolated SQLite and local HTTP fixture"]
 async fn model_timeout_recovers_same_task_without_duplicate_tool() {
+    exercise_worker_reconnect(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "bundled Node, isolated SQLite and local HTTP fixture"]
+async fn cancellation_during_worker_backoff_keeps_the_receipt_and_stops_dispatch() {
+    exercise_worker_reconnect(true).await;
+}
+
+async fn exercise_worker_reconnect(cancel: bool) {
     let (base, requests, server) = mock_provider().await;
     let (_dir, chat, mut ai, model, _) = fixture(&base).await;
-    Arc::get_mut(&mut ai).unwrap().agent_model_timeout = Duration::from_millis(1200);
+    let service = Arc::get_mut(&mut ai).unwrap();
+    service.test_legacy_tools = true;
+    service.agent_model_timeout = Duration::from_secs(3);
     let conv = conversation(&chat, true, &model.id).await;
+    let (sink, mut rx) = reconnect_channel();
     let task = chat
         .start_generation(
             ai,
             None,
             request(&conv.id, "model timeout after clock: what time"),
-            Channel::new(|_| Ok(())),
+            sink,
         )
         .await
         .unwrap();
+    let (first, start) = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, 1);
+    if cancel {
+        chat.cancel_task(&task.task_id).await.unwrap();
+    }
     let message = terminal_message(&chat, &task).await;
     let counts: (i64, i64, i64) =
         sqlx::query_as("SELECT attempts,model_calls,tool_calls FROM ai_agent_runs WHERE task_id=?")
@@ -3452,6 +3763,14 @@ async fn model_timeout_recovers_same_task_without_duplicate_tool() {
     chat.wait_for_shutdown().await;
     server.abort();
     let _ = server.await;
+    if cancel {
+        assert_eq!(message.status, AiChatMessageStatus::Cancelled);
+        assert_eq!(message.tool_calls.len(), 1);
+        assert_eq!(message.tool_calls[0].status, AgentToolStatus::Completed);
+        assert_eq!(execution_requests(&requests.lock(), 0).len(), 2);
+        assert!(rx.try_recv().is_err());
+        return;
+    }
     assert_eq!(
         message.status,
         AiChatMessageStatus::Completed,
@@ -3459,6 +3778,10 @@ async fn model_timeout_recovers_same_task_without_duplicate_tool() {
     );
     assert_eq!(message.content, "Reply from model-one");
     assert_eq!(counts, (2, 3, 1));
+    let (end, resumed) = rx.try_recv().unwrap();
+    assert_eq!(end, 0);
+    assert!(resumed.duration_since(start) >= Duration::from_millis(500));
+    assert!(rx.try_recv().is_err());
     assert_eq!(
         message
             .tool_calls
@@ -3702,8 +4025,8 @@ async fn t11_network_exhaustion_preserves_the_failure_and_allows_regeneration() 
     })
     .await
     .unwrap();
-    assert_eq!(attempts, [1, 2, 3, 4, 5, 0]);
-    assert_eq!(requests.lock().len(), 6);
+    assert_eq!(attempts, [1, 2, 3, 0]);
+    assert_eq!(requests.lock().len(), 4);
     let saved = chat.message(&task.assistant_message_id).await.unwrap();
     assert_eq!(saved.status, AiChatMessageStatus::Failed);
     assert_eq!(
@@ -3725,7 +4048,7 @@ async fn t11_network_exhaustion_preserves_the_failure_and_allows_regeneration() 
     let recovered = terminal_message(&chat, &next).await;
     assert_eq!(recovered.status, AiChatMessageStatus::Completed);
     assert!(recovered.agent_failure_code.is_none() && !recovered.content.is_empty());
-    assert_eq!(requests.lock().len(), 7);
+    assert_eq!(requests.lock().len(), 5);
     chat.shutdown();
     chat.wait_for_shutdown().await;
     server.abort();
@@ -3832,7 +4155,7 @@ async fn next_turn_uses_its_captured_model_and_rejects_a_deleted_selection() {
 #[ignore = "bundled sidecar and isolated loopback model"]
 async fn oversized_write_is_corrected_in_the_original_graph_with_prior_tool_receipt() {
     let (base, requests, server) = bounded_provider(None, 3 * 1024 * 1024).await;
-    let (_dir, chat, ai, model, _) = project_model_fixture(
+    let (_dir, chat, mut ai, model, _) = project_model_fixture(
         &base,
         "mock-only",
         "model-one",
@@ -3842,6 +4165,8 @@ async fn oversized_write_is_corrected_in_the_original_graph_with_prior_tool_rece
         512,
     )
     .await;
+    // This fixture measures the serialized write_file arguments after current_datetime.
+    Arc::get_mut(&mut ai).unwrap().test_legacy_tools = true;
     let conv = conversation(&chat, true, &model.id).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let task = chat
@@ -4540,6 +4865,26 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
             .start_generation(ai.clone(), None, request, channel)
             .await
             .unwrap();
+        let fallback = (prompt.starts_with("Windows ") && prompt != "Windows default WSL fixture")
+            || prompt == "/cmd echo requested";
+        if fallback && prompt != "Windows full access fixture"
+            && crate::modules::terminal::profiles::executable_for(crate::contracts::ShellKind::Bash).is_some()
+        {
+            let batch = tokio::select! {
+                next = recv.recv() => next.unwrap(),
+                message = terminal_message(&chat, &task) => panic!("missing Git Bash approval: {message:?}"),
+            };
+            assert!(batch["commandDetails"].as_str().unwrap().contains("Git Bash"));
+            chat.control_agent(ControlAgentRequest {
+                conversation_id: conversation.id.clone(),
+                task_id: task.task_id.clone(),
+                action: AgentAction::AnswerQuestion {
+                    id: batch["id"].as_str().unwrap().to_owned(),
+                    index: 0,
+                    answer: super::super::agent_questions::AgentQuestionAnswer::Choice(0),
+                },
+            }).await.unwrap();
+        }
         if let Some(index) = decision {
             let batch = tokio::select! {
                 next = recv.recv() => match next {
@@ -4579,16 +4924,18 @@ async fn windows_execute_through_chat_and_original_wsl_default() {
             "{message:?}"
         );
         if prompt == "Windows repeated fixture" {
-            assert_eq!(message.tool_calls.len(), 2);
+            assert_eq!(message.tool_calls.len(), 8);
             let receipts: Vec<Value> = message
                 .tool_calls
                 .iter()
+                .skip(3)
+                .step_by(4)
                 .map(|call| serde_json::from_str(call.output.as_deref().unwrap()).unwrap())
                 .collect();
             assert_eq!(receipts[0]["stdout"], receipts[1]["stdout"]);
             assert_eq!(receipts[1]["reused"], true);
         } else {
-            assert_eq!(message.tool_calls.len(), 1, "{message:?}");
+            assert_eq!(message.tool_calls.len(), if fallback { 4 } else { 1 }, "{message:?}");
         }
         let call = message.tool_calls.last().unwrap();
         assert_eq!(call.status, status, "{call:?}");
@@ -4775,7 +5122,9 @@ mod mcp_live_tests;
 #[ignore = "bundled Node, isolated SQLite and local HTTP fixture"]
 async fn saved_runtime_parameters_apply_on_next_start_and_do_not_change_the_active_run() {
     let (base, requests, server) = mock_provider().await;
-    let (_dir, chat, ai, model, _) = fixture(&base).await;
+    let (_dir, chat, mut ai, model, _) = fixture(&base).await;
+    // The fixture requests current_datetime to force a second model call.
+    Arc::get_mut(&mut ai).unwrap().test_legacy_tools = true;
     let conv = conversation(&chat, true, &model.id).await;
     let mut settings = chat.agent_settings().await.unwrap();
     settings.parameters.insert("MAX_SUBAGENTS".into(), 0);
@@ -4933,6 +5282,12 @@ async fn agent_pdf_reaches_loopback() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the bundled TypeScript Agent runtime; no external API calls"]
 async fn failed_agent_followup_sends_progress_and_receipts() {
+    for status in ["failed", "cancelled"] {
+        assert_agent_followup(status).await;
+    }
+}
+
+async fn assert_agent_followup(status: &str) {
     let (base, requests, server) = mock_provider().await;
     let (_directory, chat, ai, model, _) = fixture(&base).await;
     let agent = conversation(&chat, true, &model.id).await;
@@ -4952,7 +5307,7 @@ async fn failed_agent_followup_sends_progress_and_receipts() {
             AiChatRole::Assistant,
             AiChatGenerationKind::Chat,
             "partial-progress",
-            "failed",
+            status,
         )
         .await
         .unwrap();
@@ -4981,6 +5336,12 @@ async fn failed_agent_followup_sends_progress_and_receipts() {
         .await
         .unwrap();
     let result = terminal_message(&chat, &task).await;
+    assert_ne!(task.assistant_message_id, reply.id);
+    assert_ne!(task.task_id, source);
+    let original = chat.message(&reply.id).await.unwrap();
+    assert_eq!(original.content, "partial-progress");
+    assert_eq!(original.todos.len(), 1);
+    assert_eq!(original.tool_calls.len(), 1);
     server.abort();
     let _ = server.await;
     assert_eq!(result.status, AiChatMessageStatus::Completed);

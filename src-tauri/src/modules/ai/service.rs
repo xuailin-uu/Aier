@@ -421,7 +421,7 @@ impl AiInvocationService {
         }
         let mut selected = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut config = AiModelConfig::default();
+        let (category, mut config) = AiModelConfig::new_model_defaults();
         for raw in request.model_ids {
             let id = raw.trim();
             // Keep the full remote ID even when it exceeds the display-name field.
@@ -430,7 +430,7 @@ impl AiInvocationService {
             } else {
                 id.to_owned()
             };
-            let model = validate_model_input(id, &label, AiModelCategory::Text, &mut config)?;
+            let model = validate_model_input(id, &label, category, &mut config)?;
             if seen.insert(model.0.clone()) {
                 selected.push(model);
             }
@@ -902,7 +902,7 @@ impl AiInvocationService {
             }),
         };
         let result = self
-            .stream_prepared(
+            .stream_auxiliary(
                 PreparedTextInvocation {
                     credentials,
                     endpoint,
@@ -914,9 +914,7 @@ impl AiInvocationService {
                 StreamSlotPolicy::ModelTest,
                 StreamCompletionPolicy::FirstEvidence,
                 "test_model",
-                None,
-                None,
-                |_| Ok(()),
+                "test",
             )
             .await?;
         let evidence = result
@@ -1457,21 +1455,16 @@ impl AiInvocationService {
         configure_text_stream_body(&mut prepared.body, prepared.format)?;
         let started = Instant::now();
         let cancellation = CancellationToken::new();
-        let result = tokio::time::timeout(
-            TITLE_STREAM_TIMEOUT,
-            self.stream_prepared(
+        let result = self
+            .stream_auxiliary(
                 prepared,
                 &cancellation,
                 StreamSlotPolicy::Background,
                 StreamCompletionPolicy::CompleteText,
                 "stream_title",
-                None,
-                None,
-                |_| Ok(()),
-            ),
-        )
-        .await
-        .map_err(|_| AppErrorDto::new("ai.title_timeout", "会话标题生成超时"))??;
+                "title",
+            )
+            .await?;
         if let Some(reason) = result
             .finish_reason
             .as_deref()
@@ -1636,9 +1629,15 @@ impl AiInvocationService {
         } else {
             mcp_plugins
         };
+        let team_run = image_chat.1.team_run.as_deref();
+        let skill_ids = team_run.and_then(|scope| scope.skill_ids.as_ref());
+        let skills_enabled = !read_only_command
+            && remote_project.is_none()
+            && skill_ids.is_none_or(|ids| !ids.is_empty());
         let mcp_manager = mcp_plugins
             .as_ref()
             .filter(|_| !read_only_command && project.as_ref().is_none_or(|p| p.writable()))
+            .filter(|_| team_run.is_none_or(|scope| !scope.custom_mcp))
             .map(|service| {
                 service.agent_manager(&journal.task, blocking_slots.clone(), mcp_catalog)
             });
@@ -1738,7 +1737,13 @@ impl AiInvocationService {
         };
         let mut input_files = HashMap::new();
         let mut grants = HashMap::new();
+        let mut call_targets = vec![super::analytics::NewModelCallLog::agent_target(
+            &model,
+            credentials.provider.api_format,
+            credentials.provider.oauth_service,
+        )];
         let mut configuration = json!({
+            "callSlot": 0,
             "model": model.model_id,
             "baseUrl": credentials.provider.base_url,
             "apiKey": credentials.api_key.as_str(),
@@ -1804,7 +1809,7 @@ impl AiInvocationService {
             configuration["delegationWebSearch"] = json!(true);
         }
         if !read_only_command {
-            if remote_project.is_none() {
+            if skills_enabled {
                 configuration["skillsEnabled"] = json!(true);
             }
             if !team {
@@ -1887,7 +1892,14 @@ impl AiInvocationService {
                         ) || (format == AiApiFormat::Gemini && key == "generationConfig")
                     });
                 }
+                let slot = call_targets.len();
+                call_targets.push(super::analytics::NewModelCallLog::agent_target(
+                    &child,
+                    format,
+                    provider.provider.oauth_service,
+                ));
                 configuration["delegationModels"][tier] = json!({
+                    "callSlot": slot,
                     "model": child.model_id,
                     "baseUrl": provider.provider.base_url,
                     "apiKey": provider.api_key.as_str(),
@@ -1941,10 +1953,12 @@ impl AiInvocationService {
                 ai: Some(self),
                 chat: image_chat,
                 image_model: image_enabled.then_some(&model),
+                call_targets,
                 user_message,
                 command_permission,
                 journal: Some((journal, tool_calls)),
-                skills: (!read_only_command && remote_project.is_none()).then_some(super::skills::Launch {
+                skills: skills_enabled.then_some(super::skills::Launch {
+                    allowed_ids: skill_ids.cloned(),
                     user_message,
                     scratch: skill_scratch,
                     command_permission,
@@ -2127,7 +2141,7 @@ impl AiInvocationService {
         let mut body =
             build_text_request_body(format, &model.model_id, prompt, &model.config, &options)?;
         configure_text_stream_body(&mut body, format)?;
-        self.stream_prepared(
+        self.stream_auxiliary(
             PreparedTextInvocation {
                 credentials,
                 endpoint,
@@ -2139,11 +2153,45 @@ impl AiInvocationService {
             StreamSlotPolicy::Foreground,
             StreamCompletionPolicy::CompleteText,
             "summarize_chat_context",
-            None,
-            None,
-            |_| Ok(()),
+            "summary",
         )
         .await
+    }
+
+    async fn stream_auxiliary(
+        &self,
+        prepared: PreparedTextInvocation,
+        cancellation: &CancellationToken,
+        slot_policy: StreamSlotPolicy,
+        completion_policy: StreamCompletionPolicy,
+        action: &'static str,
+        source: &'static str,
+    ) -> AppResult<AiStreamResult> {
+        let mut observer = ChatStreamObserver::new("", None, &|_| {});
+        let stream = self.stream_prepared(
+            prepared,
+            cancellation,
+            slot_policy,
+            completion_policy,
+            action,
+            Some(&mut observer),
+            None,
+            |_| Ok(()),
+        );
+        let result = if source == "title" {
+            tokio::time::timeout(TITLE_STREAM_TIMEOUT, stream)
+                .await
+                .unwrap_or_else(|_| Err(AppErrorDto::new("ai.title_timeout", "会话标题生成超时")))
+        } else {
+            stream.await
+        };
+        if let Some(mut call) = observer.take_call(&result) {
+            call.source = source;
+            if let Err(error) = self.repository.record_model_call(&call).await {
+                tracing::warn!(code = %error.code, "auxiliary usage log unavailable");
+            }
+        }
+        result
     }
 
     async fn stream_prepared<F>(
@@ -2276,12 +2324,18 @@ impl AiInvocationService {
             request
         };
         if let Some(stream) = observer.as_deref_mut() {
+            // A model test deliberately stops on first evidence. Other streams
+            // must have a provider finish reason or a terminal SSE marker.
+            stream.terminal_seen = completion_policy == StreamCompletionPolicy::FirstEvidence;
             stream.call = Some((
                 Instant::now(),
                 super::analytics::NewModelCallLog::chat(
                     &prepared.model,
                     prepared.format,
-                    stream_endpoint_name(prepared.format),
+                    super::call_log::upstream_endpoint(
+                        prepared.format,
+                        prepared.credentials.provider.oauth_service,
+                    ),
                     &request_id,
                 ),
             ));
@@ -2452,6 +2506,9 @@ impl AiInvocationService {
                     "AI streaming first usable event received"
                 );
             }
+            if progress.terminal && let Some(stream) = observer.as_deref_mut() {
+                stream.terminal_seen = true;
+            }
             if progress.terminal
                 || (completion_policy == StreamCompletionPolicy::FirstEvidence
                     && first_evidence.is_some())
@@ -2476,6 +2533,9 @@ impl AiInvocationService {
             .map_err(|error| with_request_id(error, &request_id))?;
             if first_evidence.is_none() {
                 first_evidence = progress.evidence;
+            }
+            if progress.terminal && let Some(stream) = observer.as_deref_mut() {
+                stream.terminal_seen = true;
             }
         }
         drop(permit);
@@ -3735,11 +3795,15 @@ where
         if let Some(counts) = stream_usage(format, &value) {
             call.cache_creation_tokens = counts["cache_creation_input_tokens"]
                 .as_i64()
+                .or_else(|| counts["prompt_tokens_details"]["cache_write_tokens"].as_i64())
+                .or_else(|| counts["input_tokens_details"]["cache_write_tokens"].as_i64())
+                .filter(|count| *count >= 0)
                 .or(call.cache_creation_tokens);
             call.cache_read_tokens = counts["cache_read_input_tokens"]
                 .as_i64()
                 .or_else(|| counts["prompt_tokens_details"]["cached_tokens"].as_i64())
                 .or_else(|| counts["input_tokens_details"]["cached_tokens"].as_i64())
+                .filter(|count| *count >= 0)
                 .or(call.cache_read_tokens);
         }
     }
@@ -4546,10 +4610,15 @@ mod tests {
             rows.iter().map(|m| m.model_id.as_str()).collect::<Vec<_>>(),
             ["c", "a"]
         );
-        assert!(
-            rows.iter()
-                .all(|m| !m.is_default && m.category == AiModelCategory::Text)
-        );
+        for model in rows {
+            assert!(!model.is_default);
+            assert_eq!(model.category, AiModelCategory::Multimodal);
+            assert_eq!(model.config.context_window, Some(1_000_000));
+            assert!(model.config.capabilities.supports_vision);
+            assert!(model.config.capabilities.supports_function_calling);
+            assert!(model.config.capabilities.supports_structured_output);
+            assert_eq!(model.config.generation.max_tokens, None);
+        }
     }
 
     #[tokio::test]
@@ -5420,6 +5489,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_summary_records_http_error_without_untrusted_body() {
+        let (base, request) = spawn_mock(MockResponse {
+            status: 401,
+            body: json!({"error":{"message":"private detail mock-secret"}}).to_string(),
+            headers: vec![],
+            delay: Duration::ZERO,
+        })
+        .await;
+        let (dir, service, _, model) =
+            test_service(&base, AiApiFormat::Responses, AiModelConfig::default()).await;
+        let result = service
+            .summarize_chat_context(
+                &model.id,
+                "sensitive context",
+                256,
+                &CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(result.unwrap_err().code, "ai.authentication_failed");
+        assert!(request.await.unwrap().starts_with("POST /v1/responses "));
+        let db = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(dir.path().join("ai-http.sqlite")),
+        )
+        .await
+        .unwrap();
+        let row: (String, String, i64, i64, String, Option<i64>, i64) = sqlx::query_as(
+            "SELECT inbound_endpoint, upstream_endpoint, status_code, upstream_status_code,
+                    response_body, first_token_ms, total_duration_ms
+             FROM ai_model_call_logs WHERE source='summary' AND outcome='failed' AND message_id IS NULL"
+        ).fetch_one(&db).await.unwrap();
+        assert_eq!(row.0, "/v1/responses");
+        assert_eq!(row.1, "/v1/responses");
+        assert_eq!((row.2, row.3), (401, 401));
+        assert_eq!(row.5, None);
+        assert!(row.6 >= 0);
+        let body: Value = serde_json::from_str(&row.4).unwrap();
+        assert_eq!(body["error"]["code"], "ai.authentication_failed");
+        assert!(
+            !row.4.contains("mock-secret")
+                && !row.4.contains("private")
+                && !row.4.contains("sensitive")
+        );
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn responses_test_uses_input_and_parses_output_text() {
         let (base_url, request) = spawn_mock(MockResponse {
             status: 200,
@@ -5929,13 +6044,28 @@ mod tests {
             )
             .await
             .expect("stream chat");
-        let (_, call) = observer.call.expect("HTTP attempt");
+        let (started, mut call) = observer.call.expect("HTTP attempt");
+        call.finish(
+            started.elapsed().as_millis() as i64,
+            result.finish_reason.as_deref(),
+            None,
+        );
         assert_eq!(call.status_code, Some(200));
+        assert_eq!(call.upstream_status_code, Some(200));
+        assert_eq!(
+            call.inbound_endpoint.as_deref(),
+            Some("/v1/chat/completions")
+        );
+        assert_eq!(call.upstream_endpoint, call.inbound_endpoint);
         assert!(call.first_token_ms.is_some());
         assert_eq!(call.input_tokens, Some(12));
         assert_eq!(call.output_tokens, Some(2));
         assert_eq!(call.cache_read_tokens, Some(7));
-        assert!(call.response_body.is_none());
+        let response: Value = serde_json::from_str(call.response_body.as_deref().unwrap()).unwrap();
+        assert_eq!(response["usage"]["cache_read_input_tokens"], 7);
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["finish_reason"], "stop");
+        assert!(!response.to_string().contains("你好"));
         let snapshots = receipts.lock();
         assert_eq!(snapshots[0].input_tokens, None);
         assert_eq!(snapshots[0].breakdown.unwrap().files, 2048);

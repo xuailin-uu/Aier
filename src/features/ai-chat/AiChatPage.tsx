@@ -13,21 +13,16 @@ import {
 } from "@tanstack/react-query";
 import {
   Bot,
-  Braces,
-  Check,
-  ChevronDown,
   FileArchive,
   Languages,
   LoaderCircle,
-  MessageSquareText,
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
-  ScanEye,
+  Play,
   SendHorizontal,
   Sparkles,
   Square,
-  SquareFunction,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -46,7 +41,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { notificationConversationParam } from "../../lib/task-completion-navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
@@ -75,16 +70,6 @@ import {
   Message,
   MessageContent,
   MessageResponse,
-  ModelSelector,
-  ModelSelectorCapability,
-  ModelSelectorContent,
-  ModelSelectorEmpty,
-  ModelSelectorGroup,
-  ModelSelectorInput,
-  ModelSelectorItem,
-  ModelSelectorList,
-  ModelSelectorName,
-  ModelSelectorTrigger,
   Shimmer,
   type AttachmentData,
 } from "../../components/ai-elements";
@@ -128,7 +113,7 @@ import {
   keepConversationAtBottomAfterSend,
   type ConversationScrollContext,
 } from "./conversation-scroll";
-import { AiEntityIcon, McpPicker, useAgentMessageDelivery, eligibleDefaultProviders, parseBoundedInteger, providerLabel } from "../ai-settings/chat";
+import { AgentModelSelector, McpPicker, useAgentMessageDelivery, eligibleDefaultProviders, parseBoundedInteger, providerLabel } from "../ai-settings/chat";
 import { PromptPicker } from "../prompts/picker";
 import {
   eligibleTranslationProviders,
@@ -152,12 +137,17 @@ import {
   appendCachedMessages,
   conversationDisplayOrder,
   emptyMessagePages,
+  isAgentChatReply,
+  isAgentWebSearch,
+  isInterruptedAgentReply,
   mapCachedMessages,
   messageQueryKey,
+  stoppedStartState,
   trimCachedMessagePages,
   upsertCachedMessage,
   type MessagePages,
 } from "./message-cache";
+import { replyGenerationStart } from "./message-time";
 import {
   composerCommand,
   composerCommandQuery,
@@ -183,9 +173,6 @@ import {
 import {
   chatContextLimit,
   chatUsageTokens,
-  groupModelsByProvider,
-  modelCapabilityKinds,
-  type ModelCapabilityKind,
   selectableChatModels,
 } from "./model-options";
 import {
@@ -201,7 +188,7 @@ import {
   appendTranslationExchange,
   resolveTranslationRegenerationConfig,
 } from "./translation-conversation";
-import { messageFailureReason, showAiTextGenerationFailureToast } from "./generation-failure-toast";
+import { isAgentStartInterruption, messageFailureReason, showAiTextGenerationFailureToast } from "./generation-failure-toast";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -223,6 +210,8 @@ import {
   type TranslationProviderKind,
 } from "../../lib/ipc/bindings";
 
+type LiveChatTask = AiChatTask & { preparingSsh?: boolean };
+
 type DraftAttachment = {
   localId: string;
   file: File;
@@ -230,17 +219,37 @@ type DraftAttachment = {
   remote: AiChatAttachment | null;
   uploading: boolean;
 };
-type PendingMessage = {
-  startedAt: number;
-  content: string;
-  modelConfigId: string | null;
+type ChatStart = {
+  request: StartAiChatGenerationRequest;
   attachments: AiChatAttachment[];
-  generationKind: AiChatGenerationKind;
-  webSearchEnabled: boolean;
-  mcpSelected?: boolean;
-  contextCompression: boolean;
-  agentExecution: boolean;
+  previousMessageId: string | undefined;
 };
+type PendingMessage = ChatStart & {
+  startedAt: number;
+  agentExecution: boolean;
+  original: AiChatMessage | undefined;
+  start?: Promise<AiChatTask>;
+  started?: boolean;
+  stopping?: boolean;
+};
+type StoppedStart = { state: "continue" } | ChatStart & {
+  state: "unwritten" | "unverified" | "checking";
+  assistantMessageId: string | undefined;
+};
+
+function latestMessages(conversationId: string) {
+  return commandData(commands.listAiChatMessages({ conversationId, beforeSequence: null, limit: messagePageSize }));
+}
+
+function discardStoppedStart(starts: Map<string, StoppedStart>, conversationId: string) {
+  const start = starts.get(conversationId);
+  if (!start) return;
+  starts.delete(conversationId);
+  if (start.state === "continue") return;
+  for (const { id } of start.attachments) {
+    void commandData(commands.removeAiChatAttachment({ attachmentId: id })).catch(() => undefined);
+  }
+}
 type PendingTextUpdate = {
   assistantMessageId: string;
   content: string;
@@ -261,22 +270,6 @@ const maxCachedConversations = 5;
 const maxCachedPagesPerConversation = 5;
 
 const maxExtraBodySelectionScopes = 64;
-
-function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
-  const values = {
-    vision: { label: "支持图片理解", icon: <ScanEye aria-hidden="true" size={16} /> },
-    functionCalling: { label: "支持 Function Calling", icon: <SquareFunction aria-hidden="true" size={16} /> },
-    structuredOutput: { label: "支持结构化输出", icon: <Braces aria-hidden="true" size={16} /> },
-    text: { label: "文本对话模型", icon: <MessageSquareText aria-hidden="true" size={16} /> },
-  } satisfies Record<ModelCapabilityKind, { label: string; icon: ReactNode }>;
-  const value = values[kind];
-
-  return (
-    <ModelSelectorCapability aria-label={value.label} title={value.label}>
-      {value.icon}
-    </ModelSelectorCapability>
-  );
-}
 
 async function storedAttachmentImageData(attachmentId: string): Promise<AttachmentData> {
   const preview = await commandData(
@@ -446,6 +439,17 @@ function emptyUsage() {
   return { inputTokens: null, outputTokens: null, contextLimit: null, trimmedTurns: 0 };
 }
 
+function regeneratedReply(message: AiChatMessage, now: string): AiChatMessage {
+  return {
+    ...message, createdAt: now, updatedAt: now, status: "streaming", content: "",
+    steeringPositions: [], todos: [], toolCalls: [], replySurfaces: [],
+    agentFailureCode: null, agentFailureMessage: null, usage: emptyUsage(),
+    attachments: message.attachments.filter(attachment => attachment.kind !== "image"),
+    webSearch: message.generationKind === "chat" && message.webSearch
+      ? { query: message.webSearch.query, status: "searching", results: [] } : null,
+  };
+}
+
 function usedMessageTokens(message: AiChatMessage): number | null {
   if (message.contextCompression) return message.usage.retainedContextTokens ?? null;
   return chatUsageTokens(message.usage);
@@ -556,28 +560,18 @@ export function AiChatPage() {
   const setSelectedMcpPluginIds = useAgentPreferences((state) => state.setMcpPluginIds);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [questionPanels, setQuestionPanels] = useState<Record<string, { taskId: string; batch: AgentQuestionBatch }>>({});
-  const [activeTasks, setActiveTasks] = useState<Record<string, AiChatTask>>({});
+  const [activeTasks, setActiveTasks] = useState<Record<string, LiveChatTask>>({});
   const [reconnections, setReconnections] = useState<Record<string, number>>({});
   const [creatingSession, setCreatingSession] = useState(false);
-  const [failedConversationIds, setFailedConversationIds] = useState<ReadonlySet<string>>(() => new Set());
-  const markConversationFailed = useCallback((id: string, failed: boolean) => {
-    setFailedConversationIds(current => {
-      if (current.has(id) === failed) return current;
-      const next = new Set(current);
-      if (failed) next.add(id); else next.delete(id);
-      return next;
-    });
-  }, []);
   const [startingIds, setStartingIds] = useState<ReadonlySet<string>>(() => new Set());
   const markStarting = useCallback((id: string, starting: boolean) => {
-    if (starting) markConversationFailed(id, false);
     setStartingIds(current => {
       if (current.has(id) === starting) return current;
       const next = new Set(current);
       if (starting) next.add(id); else next.delete(id);
       return next;
     });
-  }, [markConversationFailed]);
+  }, []);
   const processDisplay = useAgentProcessDisplay();
   const deliveryMode = useAgentMessageDelivery();
   const queuedMessages = useSyncExternalStore(agentMessageQueue.subscribe, agentMessageQueue.snapshot);
@@ -626,7 +620,8 @@ export function AiChatPage() {
   }, [pathname, openCompanionTab]);
   const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">("closed");
   const companionOpen = companionView !== "closed";
-  useWorkspaceLease("/ai/chat", !!input || attachments.length > 0 || companionOpen || replyDraft.dirty || projectDraft.dirty || queuedMessages.length > 0 || Object.keys(activeTasks).length > 0);
+  const [stoppedStarts] = useState(() => new Map<string, StoppedStart>());
+  useWorkspaceLease("/ai/chat", !!input || attachments.length > 0 || companionOpen || replyDraft.dirty || projectDraft.dirty || queuedMessages.length > 0 || stoppedStarts.size > 0 || startingIds.size > 0 || Object.keys(activeTasks).length > 0);
   const companionSplit = companionView === "split";
   const companionExpanded = companionView === "expanded";
   const chatViewportRef = useRef<HTMLElement>(null);
@@ -665,7 +660,7 @@ export function AiChatPage() {
   const [subscriptionRevision, setSubscriptionRevision] = useState(0);
   const stoppedTaskIdsRef = useRef<Set<string>>(new Set());
   const regeneratingMessageIdsRef = useRef<Set<string>>(new Set());
-  const activeTasksRef = useRef<Record<string, AiChatTask>>({});
+  const activeTasksRef = useRef<Record<string, LiveChatTask>>({});
   const conversationPageLoadingRef = useRef(false);
   const pendingTextUpdatesRef = useRef<Map<string, PendingTextUpdate>>(new Map());
   const recentConversationIdsRef = useRef<string[]>([]);
@@ -701,6 +696,7 @@ export function AiChatPage() {
   );
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const selectedGroup = groups.find(group => group.id === selected?.groupId);
+  const remoteProject = !!selectedGroup?.remoteProjectDirectory;
   const activeProject = pathname === "/ai/chat" && workspaceView === "conversation"
     ? selectedGroup?.id
     : undefined;
@@ -774,7 +770,6 @@ export function AiChatPage() {
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
   const pickerModel = isImageCommand ? imageModel : model;
   const pickerModels = isImageCommand ? imageModels : chatModels;
-  const groupedModels = useMemo(() => groupModelsByProvider(pickerModels), [pickerModels]);
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
   const commandMatches = useMemo(
     () => matchingComposerCommands(commandQuery ?? ""),
@@ -804,13 +799,18 @@ export function AiChatPage() {
   const isGenerating = Boolean(activeTask)
     || Boolean(selectedId && startingIds.has(selectedId));
   const canUseCommands = (!isGenerating || runningAgent) && !translating;
-  const activeAgentModelId = runningAgent ? activeTask?.modelConfigId ?? pendingTask?.modelConfigId ?? null : undefined;
+  const activeAgentModelId = runningAgent ? activeTask?.modelConfigId ?? pendingTask?.request.modelConfigId ?? null : undefined;
   const queuedModelId = model?.id ?? null;
   const skill = !activeCommand && !translationMode
     && (/\s/u.test(input.trimStart()) || input.trimStart().startsWith("$user/")) ? skillPrefix(input) : "";
   const searchMode = !translationMode && (activeCommandId === "webSearch"
     || (!activeCommandId && canUseCommands && input.trimStart().startsWith("/") && webSearchCommandInput(input).webSearchEnabled));
   const standaloneCommand = activeCommand || translationMode || reviewScope !== null || planInput !== null || searchMode;
+  const lastMessage = selectedMessages.at(-1);
+  const stoppedStart = selected && stoppedStarts.get(selected.id);
+  const canContinue = selected && !isGenerating && !translating && !isUploading && !standaloneCommand
+    && !input.trim() && !attachments.length && (stoppedStart || (lastMessage?.conversationId === selected.id
+      && isInterruptedAgentReply(lastMessage.sourceReply ?? lastMessage, selectedMessages.at(-2), remoteProject)));
   const steerOnSubmit = deliveryMode === "immediate"
     && !standaloneCommand
     && canSteerQueuedMessage(
@@ -953,6 +953,7 @@ export function AiChatPage() {
       }
       pendingTextUpdatesRef.current.clear();
       regeneratingMessageIdsRef.current.clear();
+      for (const id of stoppedStarts.keys()) discardStoppedStart(stoppedStarts, id);
       if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
       for (const attachment of attachmentsRef.current) {
         discardedDraftsRef.current.add(attachment.localId);
@@ -964,7 +965,7 @@ export function AiChatPage() {
         }
       }
     };
-  }, []);
+  }, [stoppedStarts]);
 
   const replaceConversation = useCallback((updated: AiChatConversation) => {
     setSessions((current) =>
@@ -1062,7 +1063,7 @@ export function AiChatPage() {
     assistantMessageId?: string,
   ) => {
     const live = activeTasksRef.current[conversationId];
-    if (taskId && live && live.taskId !== taskId) return;
+    if (taskId && (stoppedTaskIdsRef.current.has(taskId) || (live && live.taskId !== taskId))) return;
     agentMessageQueue.hold(conversationId);
     if (taskId) rememberFinishedTask(taskId);
     const settledAssistantMessageId = assistantMessageId
@@ -1089,8 +1090,7 @@ export function AiChatPage() {
       ),
     );
     releaseActiveTask(conversationId);
-    markConversationFailed(conversationId, false);
-  }, [markConversationFailed, queryClient, releaseActiveTask, rememberFinishedTask]);
+  }, [queryClient, releaseActiveTask, rememberFinishedTask]);
 
   const flushPendingTextUpdates = useCallback(() => {
     if (streamRenderFrameRef.current !== null) {
@@ -1145,7 +1145,6 @@ export function AiChatPage() {
       };
       setActiveTasks((current) => ({ ...current, [conversationId]: payload.task }));
       markStarting(conversationId, false);
-      markConversationFailed(conversationId, false);
       if (pendingStopConversationIdsRef.current.delete(conversationId)) {
         void commandData(commands.cancelAiChatTask({ conversationId }))
           .then(() => {
@@ -1162,6 +1161,21 @@ export function AiChatPage() {
           });
       }
       const pending = pendingRef.current[conversationId];
+      const original = pending?.original;
+      if (pending && !pending.started && original?.id === payload.task.assistantMessageId) {
+        regeneratingMessageIdsRef.current.add(original.id);
+        generationStartsRef.current.delete(original.id);
+        const regeneratedAt = new Date(pending.startedAt).toISOString();
+        mapCachedMessages(queryClient, conversationId, candidate => {
+          if (candidate.id === original.id) return regeneratedReply(candidate, regeneratedAt);
+          if (candidate.id === payload.task.userMessageId) return { ...candidate, createdAt: regeneratedAt, updatedAt: regeneratedAt };
+          return candidate;
+        });
+        if (original.attachments.some(attachment => attachment.kind === "image")) {
+          void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
+        }
+      }
+      if (pending) pending.started = true;
       if (payload.task.agentExecution && !generationStartsRef.current.has(payload.task.assistantMessageId)) {
         if (pending) rememberGenerationStart(payload.task.assistantMessageId, pending.startedAt);
       }
@@ -1173,16 +1187,16 @@ export function AiChatPage() {
       ) + 1;
       const now = new Date().toISOString();
       const additions: AiChatMessage[] = [];
-      if (pending && !knownMessages.some((message) => message.id === payload.task.userMessageId)) {
+      if (pending && !original && !knownMessages.some((message) => message.id === payload.task.userMessageId)) {
         additions.push({
           id: payload.task.userMessageId,
           conversationId,
           sequence: nextSequence++,
           role: "user",
           status: "completed",
-          generationKind: pending.generationKind,
+          generationKind: pending.request.generationKind ?? "chat",
           contextCompression: payload.task.contextCompression,
-          content: pending.content,
+          content: pending.request.content,
           attachments: pending.attachments,
           webSearch: null,
           toolCalls: [],
@@ -1203,9 +1217,9 @@ export function AiChatPage() {
           content: "",
           attachments: [],
           toolCalls: [],
-          mcpSelected: !!pending?.mcpSelected,
-          webSearch: pending?.webSearchEnabled
-            ? { query: pending.content, status: "searching", results: [] }
+          mcpSelected: !!pending?.request.mcpPluginIds?.length,
+          webSearch: pending?.request.webSearchEnabled
+            ? { query: pending.request.content, status: "searching", results: [] }
             : null,
           usage: emptyUsage(),
           createdAt: now,
@@ -1232,10 +1246,12 @@ export function AiChatPage() {
       }
       return;
     }
-    if (payload.type === "agentState") {
+    if (payload.type === "agentState" || payload.type === "sshPreparation") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
-      const updated = { ...task, status: payload.status };
+      const updated = payload.type === "agentState"
+        ? { ...task, status: payload.status }
+        : { ...task, preparingSsh: payload.active };
       activeTasksRef.current[conversationId] = updated;
       setActiveTasks((current) => ({ ...current, [conversationId]: updated }));
       return;
@@ -1419,7 +1435,6 @@ export function AiChatPage() {
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
-      markConversationFailed(conversationId, false);
       if (
         payload.message.generationKind === "imageGeneration" ||
         payload.message.attachments.some(attachment => attachment.kind === "image")
@@ -1438,10 +1453,9 @@ export function AiChatPage() {
       agentMessageQueue.hold(conversationId);
       flushPendingTextUpdates();
       pendingStopConversationIdsRef.current.delete(conversationId);
-      if (failedTask.generationKind === "chat" && payload.code !== "ai.cancelled") {
-        showAiTextGenerationFailureToast(payload);
-      } else if (payload.code !== "ai.cancelled") {
-        toast.error(payload.message);
+      if (!failedTask.agentExecution && payload.code !== "ai.cancelled") {
+        if (failedTask.generationKind === "chat") showAiTextGenerationFailureToast(payload);
+        else toast.error(payload.message);
       }
       const failedAssistantId = failedTask.assistantMessageId;
       if (failedAssistantId) {
@@ -1455,7 +1469,6 @@ export function AiChatPage() {
       );
       delete pendingRef.current[conversationId];
       releaseActiveTask(conversationId);
-      markConversationFailed(conversationId, failedTask.agentExecution && payload.code !== "ai.cancelled");
       return;
     }
     if (payload.type === "titleUpdated") {
@@ -1467,7 +1480,6 @@ export function AiChatPage() {
     }
   }, [
     flushPendingTextUpdates,
-    markConversationFailed,
     markStarting,
     queryClient,
     rememberGenerationStart,
@@ -1541,7 +1553,8 @@ export function AiChatPage() {
       channel.onmessage = event => { if (!disposed) handleStreamEvent(event); };
       const previous = activeTasksRef.current[conversationId]?.taskId;
       void commandData(commands.subscribeAiChatTask({ conversationId }, channel)).catch(() => {
-        if (disposed || activeTasksRef.current[conversationId]?.taskId !== previous) return;
+        if (disposed || activeTasksRef.current[conversationId]?.taskId !== previous
+          || (!previous && pendingRef.current[conversationId])) return;
         if (previous) {
           rememberFinishedTask(previous);
           void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
@@ -1754,8 +1767,10 @@ export function AiChatPage() {
 
   const deleteSession = async (session: AiChatConversation) => {
     await commandData(commands.deleteAiChatConversation({ conversationId: session.id }));
+    discardStoppedStart(stoppedStarts, session.id);
+    delete pendingRef.current[session.id];
+    pendingStopConversationIdsRef.current.delete(session.id);
     agentMessageQueue.clear(session.id);
-    markConversationFailed(session.id, false);
     setThoughts(current => Object.fromEntries(Object.entries(current)
       .filter(([, thought]) => thought.conversationId !== session.id)));
     queryClient.removeQueries({ queryKey: messageQueryKey(session.id), exact: true });
@@ -1985,7 +2000,7 @@ export function AiChatPage() {
     }
   };
 
-  const regenerateMessage = async (message: AiChatMessage) => {
+  const regenerateMessage = async (message: AiChatMessage, prompt?: AiChatMessage) => {
     if (message.generationKind === "translation") {
       if (
         !selected ||
@@ -2040,36 +2055,9 @@ export function AiChatPage() {
       message.role !== "assistant" ||
       (generationKind === "chat" ? !model : !imageModel)
     ) return;
-    const original = message;
-    const previousStartedAt = generationStartsRef.current.get(message.id);
-    const channel = new Channel<AiChatStreamEvent>();
-    channel.onmessage = handleStreamEvent;
-    regeneratingMessageIdsRef.current.add(message.id);
-    const startedAt = Date.now();
-    generationStartsRef.current.delete(message.id);
-    markStarting(selected.id, true);
-    mapCachedMessages(queryClient, selected.id, (candidate) =>
-      candidate.id === message.id
-        ? {
-            ...candidate,
-            steeringPositions: [],
-            todos: [],
-            agentFailureCode: null,
-            agentFailureMessage: null,
-            content: "",
-            toolCalls: [],
-            replySurfaces: [],
-            attachments: candidate.attachments.filter(attachment => attachment.kind !== "image"),
-            status: "streaming",
-            usage: emptyUsage(),
-            webSearch: generationKind === "chat" && message.webSearch
-              ? { query: message.webSearch.query, status: "searching", results: [] }
-              : null,
-          }
-        : candidate,
-    );
+    if (pendingRef.current[selected.id] || activeTasksRef.current[selected.id]) return;
     try {
-      const task = await commandData(commands.startAiChatGeneration({
+      await startMessage({
         conversationId: selected.id,
         content: "",
         attachmentIds: [],
@@ -2087,58 +2075,11 @@ export function AiChatPage() {
         imageGenerationOptions: generationKind === "imageGeneration"
           ? imageGenerationOptions
           : null,
-      }, channel));
-      const regeneratedAt = new Date(startedAt).toISOString();
-      mapCachedMessages(queryClient, selected.id, (candidate) =>
-        candidate.id === task.userMessageId
-          ? { ...candidate, createdAt: regeneratedAt, updatedAt: regeneratedAt }
-          : candidate,
-      );
-      if (original.attachments.some(attachment => attachment.kind === "image")) {
-        void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
-      }
-      if (task.agentExecution) rememberGenerationStart(message.id, startedAt);
-      if (!stoppedTaskIdsRef.current.has(task.taskId)) {
-        activeTasksRef.current = { ...activeTasksRef.current, [selected.id]: task };
-        setActiveTasks((current) => ({ ...current, [selected.id]: task }));
-      }
-      if (pendingStopConversationIdsRef.current.delete(selected.id)) {
-        void commandData(commands.cancelAiChatTask({ conversationId: selected.id }))
-          .then(() => {
-            if (mountedRef.current) {
-              settleCancelledTask(selected.id, task.taskId, task.assistantMessageId);
-            }
-          })
-          .catch((error) => {
-            if (mountedRef.current) toast.error(errorMessage(error));
-          });
-      }
+      }, [], isAgentChatReply(message, prompt, remoteProject), message);
     } catch (error) {
-      regeneratingMessageIdsRef.current.delete(message.id);
-      markStarting(selected.id, false);
-      pendingStopConversationIdsRef.current.delete(selected.id);
-      if (isCancellationError(error)) {
-        settleCancelledTask(selected.id, undefined, original.id);
-      } else {
-        if (selected.agentMode && generationKind === "chat") {
-          markConversationFailed(selected.id, true);
-        }
-        if (previousStartedAt === undefined) generationStartsRef.current.delete(original.id);
-        else rememberGenerationStart(original.id, previousStartedAt);
-        mapCachedMessages(queryClient, selected.id, (candidate) =>
-          candidate.id === original.id ? original : candidate,
-        );
-        const message = errorMessage(error);
-        if (generationKind === "chat") {
-          showAiTextGenerationFailureToast(
-            error instanceof AppCommandError
-              ? error.detail
-              : { code: "ipc.unexpected_error", message, retryable: false },
-          );
-        } else {
-          toast.error(message);
-        }
-      }
+      if (isCancellationError(error)) return;
+      if (generationKind === "chat") showStartFailure(error);
+      else toast.error(errorMessage(error));
     }
   };
 
@@ -2292,40 +2233,90 @@ export function AiChatPage() {
     }
   };
 
-  const startMessage = async (request: StartAiChatGenerationRequest, remoteAttachments: AiChatAttachment[], agentExecution: boolean) => {
-    const { conversationId, content, generationKind = "chat", webSearchEnabled = false, contextCompression = false } = request;
+  const pauseInterruptedStart = async (pending: PendingMessage, task?: AiChatTask) => {
+    const { request, attachments, previousMessageId, stopping } = pending;
+    const { conversationId } = request;
+    const page = await latestMessages(conversationId).catch(() => null);
+    if (!mountedRef.current || pendingRef.current[conversationId] !== pending
+      || (!stopping && (pending.started || pending.stopping))) return;
+    if (pending.original) {
+      const original = pending.original;
+      const saved = page?.items.find(message => message.id === original.id);
+      if (saved) upsertCachedMessage(queryClient, conversationId, saved);
+      if (!saved || (saved.status === "completed" && saved.updatedAt === original.updatedAt && saved.content === original.content)) {
+        stoppedStarts.set(conversationId, { state: "continue" });
+      }
+      settleCancelledTask(conversationId, task?.taskId, original.id);
+      return;
+    }
+    const state = stoppedStartState(previousMessageId, page, task?.assistantMessageId);
+    if (state !== "saved") {
+      stoppedStarts.set(conversationId, { request, attachments, previousMessageId, state, assistantMessageId: task?.assistantMessageId });
+    } else if (page) {
+      appendCachedMessages(queryClient, conversationId, page.items);
+    }
+    settleCancelledTask(conversationId, task?.taskId, task?.assistantMessageId);
+  };
+
+  const startMessage = async (request: StartAiChatGenerationRequest, attachments: AiChatAttachment[], agentExecution: boolean, original?: AiChatMessage) => {
+    const { conversationId } = request;
+    const stopped = stoppedStarts.get(conversationId);
+    const replay = stopped?.state !== "continue" && stopped?.request === request;
+    if (replay) {
+      stoppedStarts.delete(conversationId);
+      const preferences = useAgentPreferences.getState();
+      request = {
+        ...request,
+        commandPermission: request.commandPermission === "fullAccess" ? preferences.commandPermission : "askApproval",
+        mcpPluginIds: request.mcpPluginIds?.filter(id => preferences.mcpPluginIds.includes(id)) ?? [],
+      };
+    } else {
+      discardStoppedStart(stoppedStarts, conversationId);
+    }
+    pendingStopConversationIdsRef.current.delete(conversationId);
     const channel = new Channel<AiChatStreamEvent>();
-    channel.onmessage = handleStreamEvent;
+    const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
     const pending: PendingMessage = {
-      startedAt: Date.now(), content, modelConfigId: request.modelConfigId ?? null, attachments: remoteAttachments,
-      generationKind, webSearchEnabled, contextCompression, agentExecution, mcpSelected: !!request.mcpPluginIds?.length,
+      startedAt: Date.now(), request, attachments, agentExecution, original,
+      previousMessageId: cached?.pages.at(-1)?.items.at(-1)?.id,
+    };
+    channel.onmessage = event => {
+      if (pendingRef.current[conversationId] === pending || event.payload.type === "titleUpdated") handleStreamEvent(event);
     };
     pendingRef.current[conversationId] = pending;
     markStarting(conversationId, true);
+    let task: AiChatTask | null;
     try {
-      const task = await commandData(commands.startAiChatGeneration(request, channel));
-      if (pendingRef.current[conversationId] === pending && !stoppedTaskIdsRef.current.has(task.taskId)
-          && !activeTasksRef.current[conversationId]) {
-        activeTasksRef.current[conversationId] = task;
-        setActiveTasks(current => ({ ...current, [conversationId]: task }));
-      }
+      pending.start = commandData(commands.startAiChatGeneration(request, channel));
+      task = await pending.start;
     } catch (error) {
-      if (pendingRef.current[conversationId] === pending) {
+      if (pending.stopping || pending.started || pendingRef.current[conversationId] !== pending) return;
+      const code = error instanceof AppCommandError ? error.detail.code : undefined;
+      if (agentExecution && isAgentStartInterruption(code)) {
+        // A missing IPC response does not tell us whether the host started the turn.
+        const subscription = new Channel<AiChatStreamEvent>();
+        subscription.onmessage = channel.onmessage;
+        task = await commandData(commands.subscribeAiChatTask({ conversationId }, subscription)).catch(() => null);
+        if (pending.stopping || pending.started || pendingRef.current[conversationId] !== pending) return;
+        if (!task) return pauseInterruptedStart(pending);
+      } else {
         agentMessageQueue.hold(conversationId);
+        if (replay) stoppedStarts.set(conversationId, stopped);
         delete pendingRef.current[conversationId];
-        pendingStopConversationIdsRef.current.delete(conversationId);
         markStarting(conversationId, false);
-        if (agentExecution && !isCancellationError(error)) {
-          markConversationFailed(conversationId, true);
-        }
+        throw error;
       }
-      throw error;
+    }
+    if (pendingRef.current[conversationId] === pending && !stoppedTaskIdsRef.current.has(task.taskId)
+      && !activeTasksRef.current[conversationId]) {
+      activeTasksRef.current[conversationId] = task;
+      setActiveTasks(current => ({ ...current, [conversationId]: task }));
     }
   };
 
   const refreshSteeredMessages = async (conversationId: string, steeringId: string) => {
     try {
-      const page = await commandData(commands.listAiChatMessages({ conversationId, beforeSequence: null, limit: messagePageSize }));
+      const page = await latestMessages(conversationId);
       if (!page.items.some(message => message.id === steeringId)) {
         // Later compression records can push the inserted message into an earlier page.
         await queryClient.invalidateQueries({ queryKey: messageQueryKey(conversationId) });
@@ -2371,7 +2362,10 @@ export function AiChatPage() {
           text: content,
         },
         (message) => {
-          if (message.role === "user") userMessageStored = true;
+          if (message.role === "user") {
+            userMessageStored = true;
+            discardStoppedStart(stoppedStarts, conversationId);
+          }
           appendCachedMessages(queryClient, conversationId, [message]);
           setSessions((current) =>
             current.map((session) =>
@@ -2413,13 +2407,16 @@ export function AiChatPage() {
       } else if (item.command?.kind === "translation") {
         await translateMessage(conversationId, item.content, item.command.provider, item.command.targetLanguage, true);
       } else {
+        const groupId = sessions.find(session => session.id === conversationId)?.groupId;
+        const remote = groups.some(group => group.id === groupId && group.remoteProjectDirectory);
+        const agent = !item.command || (!!item.command.options.webSearchEnabled && isAgentWebSearch(item.content, remote));
         await startMessage({
           conversationId, content: item.content, regenerateAssistantMessageId: null, attachmentIds: [],
           modelConfigId: item.modelConfigId,
           generationKind: "chat", mcpPluginIds: item.mcpPluginIds, extraBodySelections: item.extraBodySelections,
           commandPermission: item.commandPermission ?? "askApproval",
           ...item.command?.options,
-        }, [], !item.command);
+        }, [], agent);
       }
       agentMessageQueue.remove(item.id);
     } catch (error) {
@@ -2443,11 +2440,35 @@ export function AiChatPage() {
 
   const send = async (
     event?: { preventDefault?: () => void },
-    override?: { forceContextCompression?: boolean },
+    override?: { forceContextCompression?: boolean; continueTask?: boolean },
   ) => {
     event?.preventDefault?.();
     if (selectingChatModelRef.current) return;
-    if (selected && !standaloneCommand && (runningAgent || (selectedQueue.length && !isGenerating && !attachments.length))
+    const continuing = override?.continueTask === true;
+    if (continuing && (!canContinue || !selected || selectedIdRef.current !== selected.id
+      || pendingRef.current[selected.id] || activeTasksRef.current[selected.id])) return;
+    if (continuing && selected && stoppedStart && stoppedStart.state !== "continue") {
+      if (stoppedStart.state === "checking" || stoppedStarts.get(selected.id) !== stoppedStart) return;
+      if (stoppedStart.state === "unverified") {
+        stoppedStart.state = "checking";
+        const page = await latestMessages(selected.id).catch(() => null);
+        const state = stoppedStartState(stoppedStart.previousMessageId, page, stoppedStart.assistantMessageId);
+        stoppedStart.state = state === "saved" ? "unverified" : state;
+        if (!page || state === "unverified" || !mountedRef.current || selectedIdRef.current !== selected.id
+          || stoppedStarts.get(selected.id) !== stoppedStart) return;
+        if (state === "saved") {
+          stoppedStarts.delete(selected.id);
+          appendCachedMessages(queryClient, selected.id, page.items);
+          if (!isInterruptedAgentReply(page.items.at(-1), page.items.at(-2), remoteProject)) return;
+        }
+      }
+      if (stoppedStart.state === "unwritten") {
+        keepConversationAtBottomAfterSend(conversationScrollContextRef.current);
+        await startMessage(stoppedStart.request, stoppedStart.attachments, true).catch(showStartFailure);
+        return;
+      }
+    }
+    if (!continuing && selected && !standaloneCommand && (runningAgent || (selectedQueue.length && !isGenerating && !attachments.length))
       && !override?.forceContextCompression) {
       if (!input.trim() || isUploading || attachments.length) return;
       try {
@@ -2549,7 +2570,7 @@ export function AiChatPage() {
         : planning
           ? { content: `${planModeTrigger}\n${planInput}`, webSearchEnabled: false }
           : generationKind === "chat"
-            ? webSearchCommandInput(input)
+            ? webSearchCommandInput(continuing ? "继续" : input)
             : { content: input.trim(), webSearchEnabled: false };
     const webSearchEnabled = !contextCompression && !securityReview && !planning && generationKind === "chat"
       && (activeCommand?.id === "webSearch" || commandInput.webSearchEnabled);
@@ -2574,7 +2595,7 @@ export function AiChatPage() {
     if (!content && remoteAttachments.length === 0) return;
     const agentExecution = generationKind === "chat" && !contextCompression
       && !securityReview && !planning
-      && (!webSearchEnabled || detectThreadReferences(content).length > 0);
+      && (!webSearchEnabled || isAgentWebSearch(content, remoteProject));
     const request: StartAiChatGenerationRequest = {
       conversationId: selected.id, content,
       modelConfigId: generationKind === "imageGeneration" ? imageModel?.id ?? null : agentExecution ? queuedModelId : null,
@@ -2606,7 +2627,7 @@ export function AiChatPage() {
         });
       } catch (error) { toast.error(errorMessage(error)); return; }
     }
-    if (!forcedCompression) {
+    if (!forcedCompression && !continuing) {
       setInput("");
       clearDraftAttachments(false);
       if (!isImageCommand) setActiveCommandId(null);
@@ -2672,14 +2693,48 @@ export function AiChatPage() {
     onAskSideChat: (text: string) => openReplyCompanion("chat", text),
   };
 
+  const checkRejectedAgentStop = async (task: AiChatTask) => {
+    const { conversationId, taskId, assistantMessageId } = task;
+    const current = () => mountedRef.current && activeTasksRef.current[conversationId]?.taskId === taskId;
+    if (!current()) return;
+    const channel = new Channel<AiChatStreamEvent>();
+    channel.onmessage = handleStreamEvent;
+    const live = await commandData(commands.subscribeAiChatTask({ conversationId }, channel)).catch(() => null);
+    if (live || !current()) return;
+    const page = await latestMessages(conversationId).catch(() => null);
+    const reply = page?.items.find(message => message.id === assistantMessageId);
+    if (!current() || !page || !reply || reply.status === "streaming") return;
+    appendCachedMessages(queryClient, conversationId, page.items);
+    upsertCachedMessage(queryClient, conversationId, reply);
+    settleCancelledTask(conversationId, taskId, assistantMessageId);
+  };
+
   const stop = async () => {
     const conversationId = selectedIdRef.current;
     if (!conversationId) return;
     const task = activeTasksRef.current[conversationId];
+    const pending = pendingRef.current[conversationId];
+    if (pending?.stopping) return;
     agentMessageQueue.hold(conversationId);
+    if (pending?.agentExecution && pending.start && !pending.started) {
+      // The host can commit the messages before either the start result or the first stream event arrives.
+      pending.stopping = true;
+      const [started, cancelled] = await Promise.allSettled([
+        pending.start, commandData(commands.cancelAiChatTask({ conversationId })),
+      ]);
+      if (!mountedRef.current || pendingRef.current[conversationId] !== pending) return;
+      const live = started.status === "fulfilled" ? started.value : activeTasksRef.current[conversationId];
+      if (cancelled.status === "rejected" && live) {
+        await checkRejectedAgentStop(live);
+        pending.stopping = false;
+        return;
+      }
+      return pauseInterruptedStart(pending, live);
+    }
     if (!task && startingIds.has(conversationId)) {
       pendingStopConversationIdsRef.current.add(conversationId);
     }
+    if (task?.agentExecution && pending) pending.stopping = true;
     try {
       await commandData(commands.cancelAiChatTask({ conversationId }));
       const settledTask = task ?? activeTasksRef.current[conversationId];
@@ -2690,6 +2745,11 @@ export function AiChatPage() {
       );
     } catch (error) {
       const settledTask = task ?? activeTasksRef.current[conversationId];
+      if (settledTask?.agentExecution) {
+        await checkRejectedAgentStop(settledTask);
+        if (pending) pending.stopping = false;
+        return;
+      }
       settleCancelledTask(
         conversationId,
         settledTask?.taskId,
@@ -2717,7 +2777,7 @@ export function AiChatPage() {
   const showPendingMessage = selected && startingIds.has(selected.id)
     && !storedMessages.some(message => message.status === "streaming");
   const pendingCompression = Boolean(
-    (showPendingMessage && pendingRef.current[selected.id]?.contextCompression)
+    (showPendingMessage && pendingTask?.request.contextCompression)
     || (activeTask?.contextCompression
       && !storedMessages.some(message => message.id === activeTask.assistantMessageId)),
   );
@@ -3056,91 +3116,27 @@ export function AiChatPage() {
                   </Select>
                 </>
               ) : (
-                <ModelSelector
+                <AgentModelSelector
+                  composer
+                  title={isImageCommand ? "生图模型" : "对话模型"}
+                  triggerTitle={isImageCommand ? "选择生图模型" : runningAgent ? "选择下一条消息的模型" : undefined}
+                  models={pickerModels}
+                  value={pickerModel?.id ?? null}
+                  allowInherit={false}
+                  disabled={isImageCommand ? !canUseCommands : selectingChatModel || (isGenerating && !runningAgent) || !selected}
                   open={modelMenuSurface === surface}
                   onOpenChange={(open) => {
                     setActiveComposerSurface(surface);
                     setModelMenuSurface(open ? surface : null);
                   }}
-                >
-                  <ModelSelectorTrigger asChild>
-                    <button
-                      type="button"
-                      disabled={isImageCommand ? !canUseCommands : selectingChatModel || (isGenerating && !runningAgent) || !selected}
-                      title={isImageCommand ? "选择生图模型" : runningAgent ? "选择下一条消息的模型" : pickerModel?.displayName ?? "选择模型"}
-                    >
-                      {pickerModel ? (
-                        <AiEntityIcon
-                          icon={pickerModel.icon ?? pickerModel.providerIcon}
-                          kind="model"
-                          size={15}
-                        />
-                      ) : (
-                        <Sparkles size={15} />
-                      )}
-                      <span className="ai-chat-model__name">
-                        {pickerModel?.displayName ?? (isImageCommand ? "选择生图模型" : "选择模型")}
-                      </span>
-                      <ChevronDown size={14} />
-                    </button>
-                  </ModelSelectorTrigger>
-                  <ModelSelectorContent title={isImageCommand ? "选择生图模型" : "选择对话模型"}>
-                    <ModelSelectorInput placeholder="搜索供应商或模型…" />
-                    <ModelSelectorList>
-                      <ModelSelectorEmpty>
-                        {pickerModels.length === 0 ? (
-                          <Link
-                            to="/settings/ai/models"
-                            onClick={() => setModelMenuSurface(null)}
-                          >
-                            {isImageCommand ? "没有生图模型，前往模型池配置" : "没有文本或多模态模型，前往模型池配置"}
-                          </Link>
-                        ) : (
-                          "没有匹配模型"
-                        )}
-                      </ModelSelectorEmpty>
-                      {groupedModels.map(([provider, candidates]) => (
-                        <ModelSelectorGroup heading={provider} key={provider}>
-                          {candidates.map((candidate) => (
-                            <ModelSelectorItem
-                              key={candidate.id}
-                              keywords={[
-                                candidate.providerName,
-                                candidate.displayName,
-                                candidate.modelId,
-                              ]}
-                              onSelect={() => {
-                                if (isImageCommand) {
-                                  setImageModelId(candidate.id);
-                                  setModelMenuSurface(null);
-                                } else void selectModel(candidate.id);
-                              }}
-                              value={candidate.id}
-                            >
-                              <AiEntityIcon
-                                icon={candidate.icon ?? candidate.providerIcon}
-                                kind="model"
-                                size={18}
-                              />
-                              <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
-                              <span className="ai-element-model-selector__capabilities">
-                                {modelCapabilityKinds(candidate.config.capabilities).map((kind) => (
-                                  <ModelCapabilityIcon kind={kind} key={kind} />
-                                ))}
-                              </span>
-                              <span
-                                className="ai-element-model-selector__selection"
-                                aria-hidden="true"
-                              >
-                                {candidate.id === pickerModel?.id && <Check size={14} />}
-                              </span>
-                            </ModelSelectorItem>
-                          ))}
-                        </ModelSelectorGroup>
-                      ))}
-                    </ModelSelectorList>
-                  </ModelSelectorContent>
-                </ModelSelector>
+                  onSelect={id => {
+                    if (!id) return;
+                    if (isImageCommand) {
+                      setImageModelId(id);
+                      setModelMenuSurface(null);
+                    } else void selectModel(id);
+                  }}
+                />
               )}
             </div>
             {searchMode && <>
@@ -3230,8 +3226,14 @@ export function AiChatPage() {
               />
             )}
             {isGenerating && (!runningAgent || !hasQueueContent) ? (
-              <button className="ai-chat-send" type="button" onClick={() => void stop()} aria-label="停止生成" title="停止生成">
+              <button className="ai-chat-send" type="button" onClick={event => { if (event.detail <= 1) void stop(); }} aria-label="停止生成" title="停止生成">
                 <Square size={14} />
+              </button>
+            ) : canContinue ? (
+              <button className="ai-chat-send" type="button" aria-label="继续任务" title="继续任务"
+                disabled={selectingChatModel || !model || loadingConversations}
+                onClick={event => { if (event.detail <= 1) void send(undefined, { continueTask: true }); }}>
+                <Play aria-hidden="true" size={15} fill="currentColor" />
               </button>
             ) : (
               <button
@@ -3323,7 +3325,6 @@ export function AiChatPage() {
             : [];
         }),
       )}
-      failedConversationIds={failedConversationIds}
       creatingConversation={creatingSession}
       hasMoreConversations={conversationHasMore}
       loadingConversations={loadingConversations}
@@ -3579,6 +3580,7 @@ export function AiChatPage() {
                           {showAgentExecution ? (
                             <AgentExecution
                               draft={draft}
+                              preparingSsh={activeTask?.assistantMessageId === message.id && !!activeTask.preparingSsh}
                               reasoning={reasoning}
                               reasoningSegments={reasoningSegments}
                               replySurfaces={message.replySurfaces}
@@ -3596,7 +3598,7 @@ export function AiChatPage() {
                               status={message.status}
                               taskStatus={activeTask?.assistantMessageId === message.id ? activeTask.status : undefined}
                               startedAt={generationStartsRef.current.get(message.id)}
-                              createdAt={message.createdAt}
+                              createdAt={replyGenerationStart(message, selectedMessages[index - 1])}
                               updatedAt={message.updatedAt}
                             />
                           ) : sent ? (
@@ -3639,6 +3641,8 @@ export function AiChatPage() {
                           setCompanionView(view => view === "closed" ? "split" : view);
                         }}
                         message={source}
+                        prompt={selectedMessages[index - 1]}
+                        remoteProject={remoteProject}
                         latest={message.id === latestAssistantMessage?.id}
                         busy={isGenerating || translating}
                         copied={copiedMessageId === message.id}
@@ -3646,7 +3650,7 @@ export function AiChatPage() {
                         onCopy={text => void copyMessage(message.id, text)}
                         branching={creatingSession}
                         onBranch={() => void branchSession(selected, message.id)}
-                        onRegenerate={() => void regenerateMessage(source)}
+                        onRegenerate={() => void regenerateMessage(source, selectedMessages[index - 1])}
                       />
                     </Message>
                   );
@@ -3658,17 +3662,17 @@ export function AiChatPage() {
                     <MessageContent>
                       {renderContextCompressionStatus()}
                     </MessageContent>
-                  ) : pendingRef.current[selected.id]?.generationKind === "imageGeneration" ? (
+                  ) : pendingTask?.request.generationKind === "imageGeneration" ? (
                     <GeneratedImageGallery attachments={[]} generating />
-                  ) : pendingRef.current[selected.id]?.webSearchEnabled ? (
+                  ) : pendingTask?.request.webSearchEnabled ? (
                     <WebSearchSources
                       search={{
-                        query: pendingRef.current[selected.id]?.content ?? "",
+                        query: pendingTask.request.content,
                         status: "searching",
                         results: [],
                       }}
                     />
-                  ) : pendingRef.current[selected.id]?.agentExecution ? (
+                  ) : pendingTask?.agentExecution ? (
                     <MessageContent>
                       <AgentExecution
                         display={processDisplay}
@@ -3676,11 +3680,11 @@ export function AiChatPage() {
                         calls={[]}
                         content=""
                         status="streaming"
-                        scanningImage={pendingRef.current[selected.id]?.attachments.some(item => item.kind === "image") ?? false}
-                        startedAt={pendingRef.current[selected.id]?.startedAt}
+                        scanningImage={pendingTask.attachments.some(item => item.kind === "image")}
+                        startedAt={pendingTask.startedAt}
                       />
                     </MessageContent>
-                  ) : pendingRef.current[selected.id]?.attachments.some(item => item.kind === "image") ? (
+                  ) : pendingTask?.attachments.some(item => item.kind === "image") ? (
                     <MessageContent><ImageScanningStatus /></MessageContent>
                   ) : (
                     <MessageContent>

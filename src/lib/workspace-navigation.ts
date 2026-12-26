@@ -99,6 +99,7 @@ export const routeLabels = new Map<string, string>([
   ["/settings", "设置"],
   ["/settings/appearance", "外观设置"],
   ["/settings/sync", "同步设置"],
+  ["/settings/notifications", "通知设置"],
   ["/settings/developer", "开发者模式"],
   ["/settings/ai/agent", "智能体配置"],
   ["/settings/ai/usage", "使用分析"],

@@ -24,6 +24,7 @@ import { traceModuleLoad } from "../lib/ui-performance";
 
 const SettingsPage = lazyThemedFeature(() => import("../routes/SettingsPage"), module => module.SettingsPage);
 const AppearanceSettingsPage = lazy(() => import("../routes/SettingsPage").then(module => ({ default: module.AppearanceSettingsPage })));
+const NotificationSettingsPage = lazy(() => traceModuleLoad("/settings/notifications", () => import("../routes/NotificationSettingsPage")));
 const DeveloperSettingsPage = lazy(() => traceModuleLoad("/settings/developer", () => import("../routes/DeveloperSettingsPage")));
 const CloudSyncSettingsPage = lazy(() => import("../features/cloud-documents/settings").then(module => ({ default: module.CloudSyncSettingsPage })));
 
@@ -89,6 +90,7 @@ export function App() {
             <Route index element={<Navigate to="appearance" replace />} />
             <Route path="appearance" element={<RoutePerformance path="/settings/appearance"><AppearanceSettingsPage /></RoutePerformance>} />
             <Route path="sync" element={<Suspense fallback={<SettingsRouteFallback />}><RoutePerformance path="/settings/sync"><CloudSyncSettingsPage /></RoutePerformance></Suspense>} />
+            <Route path="notifications" element={<Suspense fallback={<SettingsRouteFallback />}><RoutePerformance path="/settings/notifications"><NotificationSettingsPage /></RoutePerformance></Suspense>} />
             <Route path="developer" element={<Suspense fallback={<SettingsRouteFallback />}><RoutePerformance path="/settings/developer"><DeveloperSettingsPage /></RoutePerformance></Suspense>} />
             <Route
               path="ai/general"

@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   chatContextLimit,
-  groupModelsByProvider,
-  modelCapabilityKinds,
   selectableChatModels,
 } from "./model-options";
 
@@ -31,30 +29,7 @@ describe("聊天模型选择器选项", () => {
     ]);
   });
 
-  it("按供应商分组并保持模型顺序", () => {
-    const grouped = groupModelsByProvider(selectableChatModels(models));
-    expect(grouped.map(([provider, values]) => [
-      provider,
-      values.map((model) => model.id),
-    ])).toEqual([
-      ["供应商 A", ["text-a", "vision-a"]],
-      ["供应商 B", ["text-b"]],
-    ]);
-  });
-
-  it("为每个已启用能力返回独立图标类型", () => {
-    expect(modelCapabilityKinds({
-      supportsVision: true,
-      supportsFunctionCalling: true,
-      supportsStructuredOutput: true,
-    })).toEqual(["vision", "functionCalling", "structuredOutput"]);
-  });
-
-  it("没有扩展能力时显示普通文本模型图标", () => {
-    expect(modelCapabilityKinds({
-      supportsVision: false,
-      supportsFunctionCalling: false,
-      supportsStructuredOutput: false,
-    })).toEqual(["text"]);
+  it("空对话列表不借用其他用途的模型", () => {
+    expect(selectableChatModels(models.filter(model => model.providerName === "供应商 B" && model.id !== "text-b"))).toEqual([]);
   });
 });

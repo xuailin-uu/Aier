@@ -71,6 +71,8 @@ permissions = [
   "core:event:allow-unlisten",
   "allow-register-window-close-guard",
   "allow-take-task-completion-activation",
+  "allow-get-task-notification-settings",
+  "allow-save-task-notification-settings",
   "allow-get-release-update-status",
   "allow-check-release-update",
   "allow-list-release-history",

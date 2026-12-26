@@ -74,17 +74,18 @@
   text-align: center;
   font-size: var(--text-xs);
 }
-.team-hub {
-  background: var(--split-pane-content-background);
-  padding: var(--space-4) var(--space-6);
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  pointer-events: auto;
+.team-hub, .team-categories { height: 100%; pointer-events: auto; }
+.team-hub > header > .icon-button { width: var(--control-height); height: var(--control-height); }
+.team-hub .team-category { max-width: 12rem; }
+.team-category-options { min-width: var(--radix-dropdown-menu-trigger-width); max-width: min(26rem, 90vw); }
+:is(.team-hub, .team-categories, .team-member-field) .button--secondary:is(:active, [aria-expanded="true"]):enabled {
+  background: var(--split-pane-item-selected);
 }
-.team-hub > header { flex-wrap: wrap; padding-bottom: var(--space-4); border-bottom: 1px solid var(--border); }
-.team-hub h2 { min-width: max-content; font-size: var(--text-lg); }
-.team-hub .search-field { width: min(14rem, 100%); }
+.team-categories { container: prompt-content / inline-size; }
+.team-categories .prompt-library-heading { gap: var(--space-3); }
+.team-categories .prompt-library-title { margin-right: auto; }
+.team-categories .search-field { width: clamp(8rem, 17vw, 16rem); }
+.team-categories .button.ui-list-action { height: var(--control-height); padding-block: 0; }
 .team-grid {
   overflow: auto;
   display: grid;
@@ -121,6 +122,45 @@
 .team-card > small strong { color: var(--ai-chat-reply-file); }
 .team-editor.dialog-content { width: min(32rem, 90vw); max-height: 86vh; overflow: auto; }
 .team-editor .team-row { margin-block: var(--space-1); }
+.team-editor .team-member-field textarea:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
+.team-editor .team-member-fields { display: grid; gap: var(--space-3); }
+.team-editor .team-member-field {
+  display: grid;
+  grid-template-columns: var(--team-field-label-width) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-height-sm);
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--foreground);
+}
+.team-member-field > span:first-child {
+  color: var(--muted-foreground);
+  line-height: var(--control-height-sm);
+}
+.team-member-field:has(> textarea) > span:first-child { align-self: start; }
+.team-member-field .ui-switch { justify-self: start; }
+.team-member-field .team-category { justify-content: flex-start; }
+.team-editor .team-member-field :is(input, .team-category, .agent-model-trigger, textarea) {
+  min-width: 0;
+  width: 100%;
+  border-color: var(--input);
+  border-radius: var(--radius-sm);
+  padding-inline: var(--space-2);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+}
+.team-editor .team-member-field :is(input, .team-category, .agent-model-trigger, textarea):focus {
+  border-color: var(--ring);
+  outline: 0;
+  box-shadow: none;
+}
+.team-editor .team-member-field :is(input, textarea, .team-category:not(:hover, :active, [aria-expanded="true"])) {
+  background: var(--card);
+}
+
+.team-member-field .agent-model-trigger > .lucide-chevron-down { display: none; }
 .team-editor .dialog-actions > .button--destructive { margin-right: auto; }
 .team-editor textarea { resize: vertical; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .team-editor .field-label [data-slot="select-trigger"] { width: 100%; }
@@ -155,7 +195,6 @@
 .team-portraits { display: flex; padding-left: var(--space-2); max-width: 35%; overflow: hidden; }
 .team-portraits img { width: var(--space-6); height: var(--space-6); margin-left: calc(-1 * var(--space-2)); border: 1px solid var(--popover); }
 .team-leader { padding: var(--space-2) var(--space-3); background: var(--muted); color: var(--muted-foreground); font-size: var(--text-xs); }
-.team-leader svg { color: var(--warning); }
 .team-history { position: relative; width: 100%; }
 .team-history > div { position: absolute; top: 0; width: 100%; }
 .team-turn { padding: var(--space-3); overflow-wrap: anywhere; }
@@ -236,8 +275,4 @@
 .team-avatar[data-tint="3"] { background: color-mix(in oklab, var(--destructive) 20%, var(--primary-foreground)); }
 .team-plan progress::-webkit-progress-bar { background: var(--split-pane-item-selected); }
 .team-plan progress::-webkit-progress-value { background: var(--primary); }
-.team-editor [data-slot="select-trigger"], .team-hub [data-slot="select-trigger"] { color: var(--foreground); }
-.team-editor .team-category-edit { color: var(--edit-action-foreground); background: var(--edit-action-background); }
-.team-editor .team-category-delete { color: var(--delete-action-foreground); background: var(--delete-action-background); }
-.team-editor :is(.team-category-edit, .team-category-delete):hover { filter: brightness(0.95); }
-.team-editor :is(.team-category-edit, .team-category-delete):active { filter: brightness(0.9); }
+.team-editor [data-slot="select-trigger"] { color: var(--foreground); }

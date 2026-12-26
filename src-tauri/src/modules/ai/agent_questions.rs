@@ -31,13 +31,15 @@ pub(super) async fn approve_operation(
 }
 
 pub(super) async fn wait_for_user(
-    question: QuestionSession,
+    mut question: QuestionSession,
     cancellation: &CancellationToken,
     on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
 ) -> AppResult<bool> {
     if cancellation.is_cancelled() {
         return Err(cancelled());
     }
+    // Command, MCP and device approvals share this path, even without command details.
+    question.approval = true;
     let question = Arc::new(question);
     on_event(AgentEvent::QuestionPanel(Some(question.clone())))?;
     let approved = tokio::select! {
@@ -101,6 +103,7 @@ struct ClarificationProgress {
 }
 
 pub(crate) struct QuestionSession {
+    approval: bool,
     batch: Mutex<AgentQuestionBatch>,
     deadline: Option<Instant>,
     complete: Notify,
@@ -152,6 +155,7 @@ impl QuestionSession {
             ));
         }
         Ok(Self {
+            approval: false,
             batch: Mutex::new(AgentQuestionBatch {
                 id,
                 answers: vec![None; questions.len()],
@@ -284,7 +288,7 @@ impl QuestionSession {
         )
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(crate) fn device_authorization(
         service: &str,
         png_base64: String,
@@ -360,8 +364,7 @@ impl QuestionSession {
     // The tray needs only the kind of pending input, never the prompt or authorization image.
     pub(super) fn pending_approval(&self) -> Option<bool> {
         let batch = self.batch.lock();
-        self.awaiting_answer(&batch)
-            .then_some(batch.command_details.is_some())
+        self.awaiting_answer(&batch).then_some(self.approval)
     }
 
     pub fn snapshot(&self) -> Option<AgentQuestionBatch> {
@@ -477,6 +480,33 @@ impl QuestionSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tray_distinguishes_approvals_from_questions() {
+        let mut input = batch();
+        assert_eq!(input.pending_approval(), Some(false));
+        input.deadline = Some(Instant::now());
+        assert_eq!(input.pending_approval(), None);
+
+        for question in [
+            QuestionSession::operation("操作".into(), "详情".into(), "同意", "拒绝").unwrap(),
+            QuestionSession::mcp_connection("fixture").unwrap(),
+            QuestionSession::device_authorization("设备", "image".into(), WAIT).unwrap(),
+        ] {
+            let approved = wait_for_user(question, &CancellationToken::new(), &mut |event| {
+                if let AgentEvent::QuestionPanel(Some(prompt)) = event {
+                    assert_eq!(prompt.pending_approval(), Some(true));
+                    let id = prompt.snapshot().unwrap().id;
+                    prompt.answer(&id, Some((0, AgentQuestionAnswer::Choice(1))))?;
+                    assert_eq!(prompt.pending_approval(), None);
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert!(!approved);
+        }
+    }
 
     #[tokio::test]
     async fn operation_approval_respects_task_permission() {

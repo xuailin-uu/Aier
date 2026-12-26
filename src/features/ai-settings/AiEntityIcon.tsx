@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type ComponentType, type ReactNode } from
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot, Check, Server } from "lucide-react";
 import { Dialog } from "radix-ui";
+import modelRules from "virtual:lobe-model-index";
+import "./model-icon.css";
 
 import { SearchField } from "../../components/ui/SearchField";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
@@ -80,6 +82,24 @@ export function serviceBrand(name: string, mcp = false): string | undefined {
   return brandsByName.get(brandKey(label)) ?? (mcp ? "MCP" : undefined);
 }
 
+const modelBrands = modelRules.map(([name, keywords]) => ({
+  name,
+  pattern: new RegExp(keywords.join("|"), "i"),
+}));
+
+export function modelIcon(modelId: string, saved?: AiIcon | null, provider?: AiIcon | null): AiIcon | null {
+  if (saved) return saved;
+  const parts = modelId.trim().split("/").reverse();
+  // A router or vendor prefix must not mask the model family.
+  for (const part of parts) {
+    if (!part) continue;
+    const brand = serviceBrand(part) ?? serviceBrand(part.split(/[-.:]/)[0] ?? "")
+      ?? modelBrands.find(rule => rule.pattern.test(part))?.name;
+    if (brand && lobeIconLoaders.has(brand)) return { source: "lobe", value: brand };
+  }
+  return provider ?? null;
+}
+
 export function lobeIconVariant(name: string): "avatar" | "color" | null {
   if (lobeColorIconLoaders.has(name)) return "color";
   if (lobeAvatarIconLoaders.has(name)) return "avatar";
@@ -108,36 +128,21 @@ function loadLobeIcon(name: string): Promise<LobeIconComponent> | null {
 }
 
 function useLobeIcon(name: string | null): LobeIconComponent | null {
-  const [component, setComponent] = useState<LobeIconComponent | null>(() =>
-    name ? loadedLobeIcons.get(name) ?? null : null,
-  );
+  const [loaded, setLoaded] = useState<{ name: string; icon: LobeIconComponent } | null>(null);
 
   useEffect(() => {
+    if (!name || loadedLobeIcons.has(name)) return;
     let active = true;
-    if (!name) {
-      setComponent(null);
-      return () => {
-        active = false;
-      };
-    }
-    const loaded = loadedLobeIcons.get(name) ?? null;
-    setComponent(() => loaded);
-    const request = loadLobeIcon(name);
-    if (request && !loaded) {
-      void request
-        .then((nextComponent) => {
-          if (active) setComponent(() => nextComponent);
-        })
-        .catch(() => {
-          if (active) setComponent(null);
-        });
-    }
-    return () => {
-      active = false;
-    };
+    void loadLobeIcon(name)?.then(icon => {
+      if (active) setLoaded({ name, icon });
+    }).catch(() => {
+      // Keep the model initial or provider fallback on load failure.
+    });
+    return () => { active = false; };
   }, [name]);
 
-  return component;
+  if (!name) return null;
+  return loaded?.name === name ? loaded.icon : loadedLobeIcons.get(name) ?? null;
 }
 
 function svgDataUrl(svg: string): string {
@@ -145,16 +150,21 @@ function svgDataUrl(svg: string): string {
 }
 
 export function AiEntityIcon({
-  icon,
+  icon: saved,
   kind,
+  modelId,
+  providerIcon,
   size = 18,
   fallbackBrand,
 }: {
   icon: AiIcon | null | undefined;
   kind: "provider" | "model";
   size?: number;
+  modelId?: string | undefined;
+  providerIcon?: AiIcon | null | undefined;
   fallbackBrand?: string | undefined;
 }) {
+  const icon = kind === "model" && modelId ? modelIcon(modelId, saved, providerIcon) : saved;
   const [failedImage, setFailedImage] = useState<string | null>(null);
   const image = icon && icon.source !== "lobe" && icon.value !== failedImage ? icon : null;
   const brand = icon?.source === "lobe" && lobeIconLoaders.has(icon.value) ? icon.value : fallbackBrand;
@@ -182,6 +192,10 @@ export function AiEntityIcon({
       />
     );
   }
+  if (kind === "model" && modelId) {
+    const name = modelId.trim().split("/").filter(Boolean).at(-1) ?? "";
+    return <span className="ai-entity-icon ai-entity-icon--initial" aria-hidden="true">{Array.from(name)[0]?.toUpperCase()}</span>;
+  }
   const Fallback = kind === "provider" ? Server : Bot;
   return <Fallback aria-hidden="true" className="ai-entity-icon ai-entity-icon--fallback" size={size} />;
 }
@@ -190,14 +204,18 @@ export function AiIconName({
   children,
   icon,
   kind,
+  modelId,
+  providerIcon,
 }: {
   children: ReactNode;
+  modelId?: string | undefined;
+  providerIcon?: AiIcon | null | undefined;
   icon: AiIcon | null | undefined;
   kind: "provider" | "model";
 }) {
   return (
     <span className="ai-icon-name">
-      <AiEntityIcon icon={icon} kind={kind} />
+      <AiEntityIcon icon={icon} kind={kind} modelId={modelId} providerIcon={providerIcon} />
       <span>{children}</span>
     </span>
   );
@@ -206,9 +224,13 @@ export function AiIconName({
 export function AiIconField({
   label = "图标",
   value,
+  modelId,
+  providerIcon,
   onChange,
 }: {
   label?: string;
+  modelId?: string;
+  providerIcon?: AiIcon | null | undefined;
   value: AiIcon | null;
   onChange: (value: AiIcon | null) => void;
 }) {
@@ -232,12 +254,12 @@ export function AiIconField({
       <span>{label}</span>
       <div className="ai-icon-field__controls">
         <span className="ai-icon-field__preview" title="图标预览">
-          <AiEntityIcon icon={value} kind="model" size={22} />
+          <AiEntityIcon icon={value} kind="model" modelId={modelId} providerIcon={providerIcon} size={22} />
         </span>
         <Select value={source} onValueChange={changeSource}>
           <SelectTrigger aria-label={`${label}来源`}><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="none">默认图标</SelectItem>
+            <SelectItem value="none">{modelId === undefined ? "默认图标" : "按模型 ID 自动匹配"}</SelectItem>
             <SelectItem value="lobe">LobeHub Icons</SelectItem>
             <SelectItem value="url">网络图片</SelectItem>
             <SelectItem value="svg">SVG 源码</SelectItem>

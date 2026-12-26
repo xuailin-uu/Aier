@@ -7,13 +7,12 @@ import {
   RotateCw,
   CirclePause,
   CircleStop,
-  CircleX,
   Wifi,
 } from "lucide-react";
 import { Collapsible } from "radix-ui";
-import Avatar from "boring-avatars";
+import { SubagentAvatar } from "../../components/ai-elements/SubagentAvatar";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
 import { agentFileIcon } from "./agent-file-icons";
@@ -67,6 +66,7 @@ type AgentExecutionProps = {
   terminalStatusInToolbar?: boolean;
   reconnectAttempt?: number | undefined;
   scanningImage?: boolean;
+  preparingSsh?: boolean;
   webSearchStatus?: AiChatWebSearchStatus | undefined;
   calls: AgentToolCall[];
   content: string;
@@ -174,35 +174,6 @@ function ToolDetails({ tool, now }: { tool: ToolStageModel; now: number }) {
         ? <PagedToolOutput key={JSON.stringify(call.outputRef)} reference={call.outputRef} meta={meta} />
         : output !== null && <ToolPayload label="结果" value={output} meta={meta} />}
     </>
-  );
-}
-
-const subagentColorTokens = Array.from({ length: 5 }, (_, index) => `--ai-chat-subagent-avatar-color-${index + 1}`);
-const subagentColors = subagentColorTokens.map(token => `var(${token})`);
-
-function subagentAvatarStyle(id: string): CSSProperties | undefined {
-  // The runtime derives this stable ID from the random task UUID. Each color uses six different hex digits.
-  const seed = /^subagent:([\da-f]{64})$/i.exec(id)?.[1];
-  if (!seed) return undefined;
-  return Object.fromEntries(subagentColorTokens.map((token, index) => [
-    token, "#" + seed.slice(index * 6, (index + 1) * 6),
-  ])) as CSSProperties;
-}
-export function SubagentAvatar({ id, size = "var(--ai-chat-activity-icon-size)", className = "ai-chat-agent-tool__avatar" }: {
-  id: string;
-  size?: number | string;
-  className?: string;
-}) {
-  return (
-    <Avatar
-      name={id}
-      variant="marble"
-      colors={subagentColors}
-      style={subagentAvatarStyle(id)}
-      aria-hidden="true"
-      size={size}
-      className={className}
-    />
   );
 }
 
@@ -354,10 +325,9 @@ function CurrentStage({ stage }: {
 }) {
   const label = currentStageLabel(stage);
   const pending = stage.state === "starting" || stage.state === "thinking" || stage.state === "pausing" || stage.state === "cancelling";
-  const StatusIcon = stage.state === "paused" ? CirclePause
-    : stage.state === "cancelled" ? CircleStop : CircleX;
+  const StatusIcon = stage.state === "cancelled" ? CircleStop : CirclePause;
   return (
-    <span className="ai-chat-agent-current-stage" data-status={stage.state} role="status">
+    <span className="ai-chat-agent-current-stage" data-status={stage.state === "failed" ? "paused" : stage.state} role="status">
       {pending ? (
         <Shimmer as="span" className="ai-chat-thinking">{label}</Shimmer>
       ) : (
@@ -477,6 +447,7 @@ export function AgentExecution({
   display = "detailed",
   reconnectAttempt,
   scanningImage = false,
+  preparingSsh = false,
   webSearchStatus,
   calls,
   terminalStatusInToolbar = false,
@@ -511,13 +482,14 @@ export function AgentExecution({
     [calls, content, status, taskStatus, effectiveReasoningSegments, replySurfaces],
   );
 
-  const reconnecting = running && !!reconnectAttempt && (!taskStatus || taskStatus === "running");
+  const reconnecting = running && !preparingSsh && !!reconnectAttempt && (!taskStatus || taskStatus === "running");
   const searchingWeb = webSearchStatus === "searching";
-  const initialImage = scanningImage && !searchingWeb && !reconnecting && running
+  const initialImage = scanningImage && !preparingSsh && !searchingWeb && !reconnecting && running
     && (!taskStatus || taskStatus === "running") && !content.trim()
     && calls.every(call => call.name === "read_memory" && call.status === "completed");
   const progressing = running && (!taskStatus || taskStatus === "running");
-  const showDraft = progressing && !beforeSteering && !!draft?.trim();
+  const liveLabel = preparingSsh ? "正在准备 SSH 命令" : draft;
+  const showDraft = progressing && !beforeSteering && !!liveLabel?.trim();
   const hasReasoning = effectiveReasoningSegments.length > 0;
   const visibleStages = stages.flatMap((stage): AgentExecutionStage[] => {
     if (stage.kind !== "current") return [stage];
@@ -557,7 +529,7 @@ export function AgentExecution({
         !beforeSteering && <ProcessingDuration duration={durationLabel} />
       )}
       {showInline && execution}
-      {showDraft && draft && <ReasoningText text={draft} draft />}
+      {showDraft && liveLabel && <ReasoningText text={liveLabel} draft />}
       {trailingStatus}
       <AgentResult content={result} streaming={running} />
     </section>

@@ -1044,13 +1044,39 @@ mod tests {
 
     #[tokio::test]
     async fn team_mcp_selection_follows_enabled_services() {
-        let (_directory, persistence, repository) = test_repository().await;
-        repository.insert(remote_record("plugin-1")).await.unwrap();
-        assert!(repository.enabled_ids().await.unwrap().is_empty());
-        repository.set_enabled("plugin-1", true).await.unwrap();
-        assert_eq!(repository.enabled_ids().await.unwrap(), ["plugin-1"]);
+        use crate::{modules::mcp_plugins::McpPluginService, tasks::TaskRegistry};
+        let (directory, persistence, repository) = test_repository().await;
+        let service = McpPluginService::new(
+            repository.clone(),
+            TaskRegistry::default(),
+            directory.path(),
+        )
+        .unwrap();
+        for id in ["plugin-1", "plugin-2"] {
+            let mut record = remote_record(id);
+            record.market_identifier = id.to_string();
+            repository.insert(record).await.unwrap();
+            repository.set_enabled(id, true).await.unwrap();
+        }
+        assert_eq!(
+            service.team_plugin_ids(None).await.unwrap(),
+            ["plugin-1", "plugin-2"]
+        );
+        assert!(service.team_plugin_ids(Some(&[])).await.unwrap().is_empty());
+        let selected = ["plugin-1".into(), "unknown".into()];
+        assert_eq!(
+            service.team_plugin_ids(Some(&selected)).await.unwrap(),
+            ["plugin-1"]
+        );
         repository.set_enabled("plugin-1", false).await.unwrap();
-        assert!(repository.enabled_ids().await.unwrap().is_empty());
+        assert!(
+            service
+                .team_plugin_ids(Some(&selected))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(service.team_plugin_ids(None).await.unwrap(), ["plugin-2"]);
         persistence.close().await;
     }
 

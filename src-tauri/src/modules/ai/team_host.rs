@@ -27,6 +27,8 @@ impl Publications {
 pub(crate) struct TeamRunInput {
     pub run_id: String,
     pub model_id: String,
+    pub skill_ids: Option<Vec<String>>,
+    pub mcp_plugin_ids: Option<Vec<String>>,
     pub project_id: Option<String>,
     pub prompt: String,
     pub read_only: bool,
@@ -226,7 +228,11 @@ impl AiChatService {
                 Vec::new()
             } else {
                 match &host.inner.mcp_plugins {
-                    Some(service) => service.team_plugin_ids().await?,
+                    Some(service) => {
+                        service
+                            .team_plugin_ids(input.mcp_plugin_ids.as_deref())
+                            .await?
+                    }
                     None => Vec::new(),
                 }
             },
@@ -236,8 +242,15 @@ impl AiChatService {
         if cancel.is_cancelled() {
             return Err(chat_cancelled_error());
         }
+        let scope = TeamRunScope {
+            changed: Notify::new(),
+            skill_ids: input
+                .skill_ids
+                .map(|ids| Arc::new(ids.into_iter().collect())),
+            custom_mcp: input.mcp_plugin_ids.is_some(),
+        };
         let task = host
-            .start_generation_with_routing(ai, web, request, None, false, None)
+            .start_generation_with_routing(ai, web, request, GenerationRoute::Team(scope))
             .await?;
         let active = host.inner.active.lock().get(&input.run_id).cloned();
         if let Some(active) = active {
@@ -254,8 +267,8 @@ impl AiChatService {
         updates: &mpsc::Sender<TeamUpdate>,
         cancel: CancellationToken,
     ) -> AppResult<()> {
-        let changed = active
-            .team_changed
+        let scope = active
+            .team_run
             .as_ref()
             .ok_or_else(|| AppErrorDto::new("ai.team_invalid", "运行不属于智能体团队"))?;
         let mut status = active.status.subscribe();
@@ -271,7 +284,7 @@ impl AiChatService {
                     break;
                 }
                 _ = status.changed() => {},
-                _ = changed.notified(), if !updates.is_closed() => {
+                _ = scope.changed.notified(), if !updates.is_closed() => {
                     let batch = active.question.lock().as_ref().and_then(|q| q.snapshot());
                     if had_question || batch.is_some() {
                         had_question = batch.is_some();
@@ -307,6 +320,8 @@ mod tests {
         TeamRunInput {
             run_id: id.into(),
             model_id: model.into(),
+            skill_ids: None,
+            mcp_plugin_ids: None,
             project_id: None,
             prompt: if planner {
                 "team intent fixture"

@@ -19,13 +19,24 @@ const message: AiChatMessage = {
 const props = {
   onOpenSources: () => {}, message, latest: true, busy: false, copied: false, retranslating: false, branching: false, onBranch() {}, onCopy() {}, onRegenerate() {} };
 
-it("无正文的失败消息可复制原因、重新生成，历史消息仍可复制", () => {
+it("Agent 中断后不暴露错误，也不把错误原因作为复制内容", () => {
   const html = renderToStaticMarkup(<ChatMessageToolbar {...props} />);
-  expect(html).toContain('aria-label="复制消息"');
+  expect(html).toContain("已暂停，可继续");
+  expect(html).not.toMatch(/模型服务连接失败|ai-chat-message__failure|lucide-info/);
+  expect(html).toMatch(/<button[^>]*aria-label="复制消息"[^>]*disabled/);
   expect(html).toContain('aria-label="重新生成消息"');
-  expect(html).not.toContain("disabled");
-  expect(renderToStaticMarkup(<ChatMessageToolbar {...props} latest={false} />)).not.toContain("重新生成");
+  const history = renderToStaticMarkup(<ChatMessageToolbar {...props} latest={false}
+    message={{ ...message, content: "部分输出", agentFailureMessage: "不向用户显示" }} />);
+  expect(history).not.toMatch(/重新生成|不向用户显示|模型服务连接失败|可继续|disabled/);
   expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status: "streaming" }} />)).toBe("");
+});
+
+it("远程项目中的联网搜索属于 Agent，普通独立搜索仍保留错误提示", () => {
+  const reply = { ...message, webSearch: { query: "联网", status: "completed" as const, results: [] } };
+  const remote = renderToStaticMarkup(<ChatMessageToolbar {...props} message={reply} remoteProject />);
+  expect(remote).toContain("已暂停，可继续");
+  expect(remote).not.toContain("ai-chat-message__failure");
+  expect(renderToStaticMarkup(<ChatMessageToolbar {...props} message={reply} />)).toContain("ai-chat-message__failure");
 });
 
 it("所有已结束的 AI 回复都能分支，用户消息没有分支操作", () => {
@@ -143,17 +154,18 @@ it("在时间前展示实际引用的网页数量，同站点只展示一个图�
   expect(html.split("ai-chat-source-pill")[1]?.split("</button>")[0]?.match(/<svg/g)).toHaveLength(1);
 });
 
-it.each(["chat", "imageGeneration", "translation"] as const)("%s 失败原因紧随摘要，时间只出现在工具栏", generationKind => {
+it.each(["imageGeneration", "translation"] as const)("%s 失败原因紧随摘要，时间只出现在工具栏", generationKind => {
   const html = renderToStaticMarkup(<ChatMessageToolbar {...props}
     message={{ ...message, generationKind, agentFailureMessage: "连接超时，请稍后重试" }} />);
   expect(html).toMatch(/模型服务连接失败.*lucide-info.*连接超时，请稍后重试.*ai-element-message__toolbar.*<time/s);
   expect(html.match(/<time/g)).toHaveLength(1);
 });
 
-it("没有额外原因时不重复摘要，取消时不显示错误", () => {
-  const html = renderToStaticMarkup(<ChatMessageToolbar {...props} />);
+it("独立命令不重复错误摘要，手动停止 Agent 后保留时间和继续提示", () => {
+  const html = renderToStaticMarkup(<ChatMessageToolbar {...props}
+    prompt={{ ...message, role: "user", content: "/计划模式 安排工作" }} />);
   expect(html.match(/模型服务连接失败/g)).toHaveLength(1);
-  const cancelled = renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status: "cancelled" }} />);
-  expect(cancelled).toMatch(/本次回复已终止.*ai-element-message__toolbar.*<time/s);
+  const cancelled = renderToStaticMarkup(<ChatMessageToolbar {...props} message={{ ...message, status: "cancelled", agentFailureCode: null }} />);
+  expect(cancelled).toMatch(/已暂停，可继续.*ai-element-message__toolbar.*<time/s);
   expect(cancelled).not.toContain("ai-chat-message__failure");
 });

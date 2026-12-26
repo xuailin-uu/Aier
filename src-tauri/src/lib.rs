@@ -34,6 +34,7 @@ use commands::ai::{
 };
 use commands::ai_analytics::{
     get_ai_usage_analytics, get_ai_usage_log_detail, list_ai_usage_logs, list_tray_chat_tasks,
+    set_tray_chat_task_paused, stop_tray_chat_task,
 };
 use commands::ai_team_evidence::{
     read_ai_team_tool_output_page,
@@ -247,6 +248,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
         ])
         .commands(collect_commands![
             commands::task_completion::take_task_completion_activation,
+            commands::task_completion::get_task_notification_settings::<CommandMetadataRuntime>,
+            commands::task_completion::save_task_notification_settings::<CommandMetadataRuntime>,
             list_capture_history,
             get_capture_history,
             mutate_capture_history,
@@ -390,6 +393,8 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             developer_log_page::<CommandMetadataRuntime>,
             developer_log_set_enabled::<CommandMetadataRuntime>,
             list_tray_chat_tasks,
+            set_tray_chat_task_paused,
+            stop_tray_chat_task,
             get_ai_usage_analytics,
             list_ai_usage_logs,
             get_ai_usage_log_detail,
@@ -948,7 +953,7 @@ pub fn run() -> tauri::Result<()> {
             let mut state = AppState::new(persistence, &app_data)?;
             app.manage(tasks::TaskCompletionNavigation::default());
             #[cfg(windows)]
-            infrastructure::platform::windows::task_notifications::install(&state.tasks, app.handle().clone());
+            infrastructure::platform::windows::task_notifications::install(&state.tasks, app.handle().clone(), state.notifications.clone());
             state.restoration_review = restoration.1;
             #[cfg(windows)]
             { state.restore_tasks = restore_tasks; }

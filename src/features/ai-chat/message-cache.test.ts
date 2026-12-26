@@ -6,12 +6,16 @@ import {
   appendCachedMessages,
   conversationDisplayOrder,
   emptyMessagePages,
+  isAgentChatReply,
+  isInterruptedAgentReply,
   mapCachedMessages,
   messageQueryKey,
+  stoppedStartState,
   trimCachedMessagePages,
   upsertCachedMessage,
   type MessagePages,
 } from "./message-cache";
+import { formatProcessingDuration, replyGenerationStart } from "./message-time";
 
 function message(id: string, sequence: number, content = id): AiChatMessage {
   return {
@@ -38,6 +42,66 @@ function message(id: string, sequence: number, content = id): AiChatMessage {
 }
 
 describe("AI chat message cache", () => {
+  it("重新生成按原请求区分 Agent 与独立命令，已完成的旧回复不会自动变成继续", () => {
+    const reply = message("reply", 2);
+    const prompt = { ...message("input", 1, "普通任务"), role: "user" as const };
+    expect(isAgentChatReply(reply, prompt)).toBe(true);
+    expect(isInterruptedAgentReply(reply, prompt)).toBe(false);
+    expect(isAgentChatReply(reply, { ...prompt, content: "/计划模式 安排" })).toBe(false);
+    expect(isAgentChatReply({ ...reply, generationKind: "imageGeneration" }, prompt)).toBe(false);
+    const search = { ...reply, webSearch: { query: "资料", results: [], status: "completed" as const } };
+    expect(isAgentChatReply(search, prompt)).toBe(false);
+    expect(isAgentChatReply(search, prompt, true)).toBe(true);
+  });
+
+  it("停止时只有确认历史未变才可重新发送原请求，已保存的回复沿用历史", () => {
+    const before = message("old", 1);
+    const after = { ...message("new", 3), status: "cancelled" as const };
+    const page = (items: AiChatMessage[]) => emptyMessagePages(items).pages[0]!;
+    expect(stoppedStartState(undefined, page([]))).toBe("unwritten");
+    expect(stoppedStartState(before.id, page([before]))).toBe("unwritten");
+    expect(stoppedStartState(before.id, page([before, after]))).toBe("saved");
+    expect(stoppedStartState(undefined, page([after]), after.id)).toBe("saved");
+    expect(stoppedStartState(before.id, page([before]), after.id)).toBe("unverified");
+    expect(stoppedStartState(before.id, null)).toBe("unverified");
+  });
+
+  it("手动停止和异常中断都能继续，普通失败、独立命令和其他任务不显示继续", () => {
+    const failed = { ...message("reply", 1), status: "failed" as const, agentFailureCode: "ai.network_failed" };
+    const stopped = { ...failed, status: "cancelled" as const, agentFailureCode: null };
+    expect(isInterruptedAgentReply(failed)).toBe(true);
+    expect(isInterruptedAgentReply(stopped)).toBe(true);
+    expect(isInterruptedAgentReply({ ...failed, agentFailureCode: null })).toBe(false);
+    for (const reply of [failed, stopped]) {
+      expect(isInterruptedAgentReply({ ...reply, status: "completed" })).toBe(false);
+      expect(isInterruptedAgentReply({ ...reply, status: "streaming" })).toBe(false);
+      expect(isInterruptedAgentReply({ ...reply, generationKind: "translation" })).toBe(false);
+      expect(isInterruptedAgentReply({ ...reply, generationKind: "imageGeneration" })).toBe(false);
+      expect(isInterruptedAgentReply({ ...reply, contextCompression: true })).toBe(false);
+      for (const request of ["/计划模式 调查", "/代码安全审查"]) {
+        expect(isInterruptedAgentReply(reply, { ...message("user", 0, request), role: "user" })).toBe(false);
+      }
+    }
+  });
+
+  it("独立搜索不能继续，引用会话的 Agent 搜索在中途补充后仍可继续", () => {
+    const request = { ...message("question", 1, "查资料"), role: "user" as const };
+    const linked = { ...request, content: "查资料 Aier://threads/12345678-1234-1234-1234-123456789abc" };
+    const steer = { ...request, id: "extra", sequence: 2, content: "检查日期", isSteering: true };
+    for (const status of ["failed", "cancelled"] as const) {
+      const reply = {
+        ...message("reply", 3), status, agentFailureCode: status === "failed" ? "ai.network_failed" : null,
+        webSearch: { query: "查资料", status: "completed" as const, results: [] },
+      };
+      expect(isInterruptedAgentReply(reply, request)).toBe(false);
+      expect(isInterruptedAgentReply(reply, request, true)).toBe(true);
+      expect(isInterruptedAgentReply({ ...reply, agentFailureCode: null }, request, true)).toBe(true);
+      expect(isInterruptedAgentReply(reply, linked)).toBe(true);
+      const rows = conversationDisplayOrder(emptyMessagePages([linked, steer, reply]).pages);
+      expect(isInterruptedAgentReply(rows.at(-1), rows.at(-2))).toBe(true);
+    }
+  });
+
   it("keeps live and restored output on the correct side of each steering input across pages", () => {
     const prompt = { ...message("prompt", 0), role: "user" as const };
     const first = { ...prompt, id: "steer", sequence: 1, isSteering: true };
@@ -105,6 +169,20 @@ describe("AI chat message cache", () => {
     const nextReply = message("下一轮回复", 3);
     const pages = emptyMessagePages([prompt, reply, queued, nextReply]).pages;
     expect(conversationDisplayOrder(pages)).toEqual([prompt, reply, queued, nextReply]);
+  });
+
+  it("旧版重新生成只计算本轮用时，不把中途引导或其他轮次当作起点", () => {
+    const regeneratedAt = "2026-01-01T01:00:00Z";
+    const prompt = { ...message("prompt", 0), role: "user" as const, createdAt: regeneratedAt, updatedAt: regeneratedAt };
+    const reply = { ...message("reply", 1), updatedAt: "2026-01-01T01:00:06Z" };
+    const createdAt = replyGenerationStart(reply, prompt);
+    expect(formatProcessingDuration({
+      createdAt, updatedAt: reply.updatedAt, liveStartedAt: undefined, running: false, now: Date.now(),
+    })).toBe("6秒");
+    expect(replyGenerationStart(reply, { ...prompt, isSteering: true })).toBe(reply.createdAt);
+    expect(replyGenerationStart(reply, { ...prompt, sequence: 2 })).toBe(reply.createdAt);
+    expect(replyGenerationStart(reply, { ...prompt, createdAt: "2026-01-01T02:00:00Z" })).toBe(reply.createdAt);
+    expect(replyGenerationStart(reply)).toBe(reply.createdAt);
   });
 
   it("appends only new messages to the latest page", () => {

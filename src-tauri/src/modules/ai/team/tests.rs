@@ -67,6 +67,42 @@ fn setup() -> (TeamState, TeamAction) {
     )
 }
 #[test]
+fn team_member_selection_defaults_to_all_and_rejects_invalid_ids() {
+    let (mut state, _) = setup();
+    let mut legacy = json!(&state.members[0]);
+    legacy.as_object_mut().unwrap().remove("skillIds");
+    legacy.as_object_mut().unwrap().remove("mcpPluginIds");
+    let mut member: TeamMember = serde_json::from_value(legacy).unwrap();
+    assert_eq!(member.skill_ids, None);
+    assert_eq!(member.mcp_plugin_ids, None);
+    for ids in [
+        vec!["sample"],
+        vec!["project/../secret"],
+        vec!["user/a", "user/a"],
+    ] {
+        member.skill_ids = Some(ids.into_iter().map(String::from).collect());
+        assert!(
+            state
+                .change(TeamAction::SaveMember {
+                    member: member.clone()
+                })
+                .is_err()
+        );
+    }
+    member.skill_ids = Some(vec!["user/a".into(), "project/a".into()]);
+    member.mcp_plugin_ids = Some(vec!["../foreign".into()]);
+    assert!(
+        state
+            .change(TeamAction::SaveMember {
+                member: member.clone()
+            })
+            .is_err()
+    );
+    member.mcp_plugin_ids = Some(vec![]);
+    state.change(TeamAction::SaveMember { member }).unwrap();
+}
+
+#[test]
 fn team_deduplicates_messages_and_rejects_scope_changes() {
     let (mut s, send) = setup();
     let mut bad = send.clone();
@@ -151,6 +187,11 @@ impl Endpoint {
         } else {
             assert!(messages.contains("仅限被点名成员"), "不是有效的成员请求");
             let index = if messages.contains("j0") { 0 } else { 1 };
+            let tools = body["tools"].as_array().unwrap();
+            let has_skill = tools
+                .iter()
+                .any(|tool| matches!(tool["function"]["name"].as_str(), Some("skill" | "skills")));
+            assert_eq!(has_skill, index == 0);
             let attempt = self.counts[index + 1].fetch_add(1, Ordering::SeqCst);
             if attempt == 0 {
                 self.overlap.wait().await;
@@ -236,6 +277,10 @@ async fn team_selected_members_overlap_retry_and_reopen() {
     let team = service();
     for mut member in state.members {
         member.model_id = model.id.clone();
+        if member.id == endpoint.members[1] {
+            member.skill_ids = Some(vec![]);
+            member.mcp_plugin_ids = Some(vec![]);
+        }
         team.change(TeamAction::SaveMember { member })
             .await
             .unwrap();
@@ -250,6 +295,11 @@ async fn team_selected_members_overlap_retry_and_reopen() {
     let initial = terminal(&team, &turn).await;
     assert_eq!(initial.status, "partial", "{initial:?}");
     assert_eq!(initial.jobs[0].status, "done", "{initial:?}");
+    let mut changed = team.snapshot(None).await.unwrap().members[2].clone();
+    changed.skill_ids = None;
+    team.change(TeamAction::SaveMember { member: changed })
+        .await
+        .unwrap();
     team.change(TeamAction::Retry {
         turn_id: turn.clone(),
         job_id: "j1".into(),
@@ -290,7 +340,11 @@ async fn team_stored_state_reopens_with_live_fields_detached_and_rejects_stale_w
         Persistence::for_test(&dir.path().join("team.sqlite"), Arc::new(TestDataProtector)).await;
     let repo = TeamRepository::new(&db, Arc::new(Semaphore::new(1)));
     let (mut state, send) = setup();
+    state.members[0].skill_ids = Some(vec!["user/a".into()]);
+    state.members[0].mcp_plugin_ids = Some(vec![]);
     state.change(send).unwrap();
+    state.members[0].skill_ids = Some(vec![]);
+    state.members[0].mcp_plugin_ids = Some(vec!["plugin-1".into()]);
     state.revision = 1;
     state.turns[0]
         .history
@@ -298,6 +352,16 @@ async fn team_stored_state_reopens_with_live_fields_detached_and_rejects_stale_w
     repo.write(&state, 0).await.unwrap();
     let reopened = repo.read().await.unwrap();
     assert_eq!(reopened.revision, 1);
+    assert_eq!(reopened.members[0].skill_ids, Some(vec![]));
+    assert_eq!(
+        reopened.members[0].mcp_plugin_ids,
+        Some(vec!["plugin-1".into()])
+    );
+    assert_eq!(
+        reopened.turns[0].roster[0].skill_ids,
+        Some(vec!["user/a".into()])
+    );
+    assert_eq!(reopened.turns[0].roster[0].mcp_plugin_ids, Some(vec![]));
     assert!(reopened.turns[0].history.is_empty());
     assert_eq!(reopened.turns[0].text, state.turns[0].text);
     assert_eq!(

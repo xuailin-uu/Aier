@@ -2,6 +2,13 @@ import type { AiModel } from "../../lib/ipc/bindings";
 import { errorMessage } from "./ipc";
 import { categorySupportsModelTest } from "./model-config";
 
+export function selectedTestModels<T extends Pick<AiModel, "id" | "category">>(
+  filtered: readonly T[],
+  excluded: ReadonlySet<string>,
+) {
+  return filtered.filter(model => categorySupportsModelTest(model.category) && !excluded.has(model.id));
+}
+
 // Match the host's MAX_CONCURRENT_MODEL_TESTS. Waiting in the host consumes probe time.
 const testSlots = 2;
 

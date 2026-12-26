@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { runModelPoolTest } from "./model-pool-test";
+import { runModelPoolTest, selectedTestModels } from "./model-pool-test";
 
 const models = [
   { id: "first", category: "text" },
@@ -45,4 +45,14 @@ it("空池与全图像池都不会发出请求", async () => {
       .toEqual({ completed: 0, failed: 0, skipped: pool.length });
   }
   expect(probe).not.toHaveBeenCalled();
+});
+
+it("按过滤后的完整列表测试，排除未勾选项、图像模型和过滤外模型", async () => {
+  const filtered = Array.from({ length: 14 }, (_, i) => ({ id: String(i), category: "text" as const }));
+  const selected = selectedTestModels([...filtered, models[4]], new Set(["1", "12"]));
+  const probe = vi.fn(async (_id: string) => {});
+  await runModelPoolTest(selected, probe, new AbortController().signal, vi.fn());
+  expect(probe.mock.calls.flat()).toEqual(["0","2","3","4","5","6","7","8","9","10","11","13"]);
+  expect(selectedTestModels(filtered, new Set(filtered.map(model => model.id)))).toEqual([]);
+  expect(selectedTestModels(filtered, new Set())).toEqual(filtered);
 });

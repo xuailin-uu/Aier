@@ -10,7 +10,7 @@ import type { AiChatMessage } from "../../lib/ipc/bindings";
 import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { errorMessage } from "../local-terminal/ipc";
 import { isSubagentCall } from "./agent-execution-model";
-import { SubagentAvatar } from "./AgentThinking";
+import { SubagentAvatar } from "../../components/ai-elements/SubagentAvatar";
 import type { SummaryTarget } from "./companion-panel-model";
 import { type artifactPage, summaryRecords, type SummaryRecord, artifactPreview, artifactTypes, downloadArtifact, type ChatArtifact } from "./chat-artifacts";
 import { previewContent } from "./ReplyFilePreview";

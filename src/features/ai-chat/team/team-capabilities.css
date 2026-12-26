@@ -1,0 +1,64 @@
+.team-member-field .team-capability-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.team-capability-summary .button { height: var(--control-height-sm); }
+
+.dialog-overlay.team-capability-overlay { z-index: var(--z-dialog); }
+.dialog-content.team-capability-picker {
+  display: flex;
+  flex-direction: column;
+  width: min(32rem, 90vw);
+  max-height: 86vh;
+  overflow: hidden;
+  font-size: var(--text-sm);
+}
+.team-capability-picker > :not(.team-scroll) { flex: none; }
+.team-capability-picker .dialog-heading { align-items: center; margin: 0; }
+.team-capability-picker .team-capability-hint {
+  margin: var(--space-1) 0 var(--space-3);
+  color: var(--muted-foreground);
+}
+.team-capability-picker .search-field { flex: 1; }
+.team-capability-picker [data-slot="dropdown-menu-trigger"] { max-width: 44%; }
+.team-capability-picker .team-capability-tools {
+  min-height: var(--control-height);
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.team-capability-picker .team-capability-list {
+  flex: 0 1 20rem;
+  border-block: 1px solid var(--border);
+}
+.team-capability-picker .team-capability-item {
+  padding: var(--space-2);
+  gap: var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.team-capability-item + .team-capability-item { border-top: 1px solid var(--border-subtle); }
+.team-capability-item small {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+.team-capability-item .team-row { font-size: var(--text-base); }
+.team-capability-item:hover:not(:has(:disabled)) { background: var(--split-pane-item-hover); }
+.team-capability-item:active:not(:has(:disabled)) { background: var(--split-pane-item-selected); }
+.team-capability-picker .page-controls { margin-top: var(--space-2); }
+.team-capability-picker .team-link:disabled {
+  cursor: not-allowed;
+  opacity: var(--control-disabled-opacity);
+}
+.team-capability-picker button:enabled { cursor: pointer; }
+.team-capability-picker :is(.button, .team-link):focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+:is(.team-capability-picker, .team-capability-summary) .button--secondary:active:enabled {
+  background: var(--split-pane-item-selected);
+}

@@ -26,9 +26,16 @@ use crate::tasks::{TaskCompletion, TaskCompletionNavigation, TaskCompletionTarge
 
 const ACTIVATED_EVENT: &str = "task-completion-activated";
 
-pub(crate) fn install<R: Runtime>(registry: &TaskRegistry, app: AppHandle<R>) {
+pub(crate) fn install<R: Runtime>(
+    registry: &TaskRegistry,
+    app: AppHandle<R>,
+    settings: Arc<crate::infrastructure::task_notification_settings::NotificationSettingsFile>,
+) {
     let app = Arc::new(app);
     registry.set_completion_sink(move |completion| {
+        if !settings.enabled(&completion.target) {
+            return;
+        }
         let host = Arc::downgrade(&app);
         if let Err(error) = app.run_on_main_thread(move || {
             let Some(host) = host.upgrade() else { return };

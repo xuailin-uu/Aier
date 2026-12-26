@@ -1,15 +1,19 @@
-import { Bot, Crown, Pencil, Plus, Tags, Trash2, X } from "lucide-react";
+import { ArrowLeft, Plus, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState, type ReactNode } from "react";
 
 import { SearchField } from "../../../components/ui/SearchField";
 import { DialogCloseButton } from "../../../components/ui/DialogCloseButton";
 import {
-  ConfirmDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, TextEntryDialog,
+  ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch,
 } from "../../../components/ui";
 import type { AiChatGroup, AiModel } from "../../../lib/ipc/bindings";
-import { AgentModelSelector } from "../../ai-settings/chat";
+import { AgentModelSelector, AiEntityIcon } from "../../ai-settings/chat";
+import { PromptMetadataTable } from "../../prompts/metadata";
+import { TeamCapabilities } from "./TeamCapabilities";
 import type { TeamMember, TeamRoom, TeamState, useTeam } from "./team-api";
+import "../schedules.css";
 
 export type TeamControls = Pick<ReturnType<typeof useTeam>, "act" | "pending"> & { data: TeamState };
 type MemberControls = TeamControls & { models: AiModel[] };
@@ -54,23 +58,32 @@ function Editor({ title, onClose, onSave, valid, pending, children, onDelete }: 
   </Dialog.Root>;
 }
 
-function CategorySelect({ value, categories, onChange, empty }: {
-  value: string; categories: string[]; onChange: (category: string) => void; empty: string;
+function CategorySelect({ value, categories, onChange, empty, disabled }: {
+  value: string; categories: string[]; onChange: (category: string) => void; empty: string; disabled?: boolean;
 }) {
-  return <Select value={String(categories.indexOf(value))} onValueChange={index => onChange(categories[Number(index)] ?? "")}>
-    <SelectTrigger size="sm" aria-label="分类"><SelectValue /></SelectTrigger>
-    <SelectContent>
-      <SelectItem value="-1">{empty}</SelectItem>
-      {categories.map((category, i) => <SelectItem key={category} value={String(i)}>{category}</SelectItem>)}
-    </SelectContent>
-  </Select>;
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild disabled={disabled}>
+      <button type="button" className="button button--secondary team-category" aria-label="分类" title={value || empty}>
+        <span className="team-ellipsis">{value || empty}</span>
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="start" className="prompt-scroll-surface team-category-options">
+      <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+        <DropdownMenuRadioItem value="" indicator="check">{empty}</DropdownMenuRadioItem>
+        {categories.map(category => <DropdownMenuRadioItem key={category} value={category} indicator="check">
+          <span className="team-ellipsis" title={category}>{category}</span>
+        </DropdownMenuRadioItem>)}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuContent>
+  </DropdownMenu>;
 }
 
 function MemberEditor({ data, models, act, pending, initial, onClose }: MemberControls & {
   initial?: TeamMember | undefined; onClose: () => void;
 }) {
   const [member, setMember] = useState<TeamMember>(() => initial ?? {
-    id: crypto.randomUUID(), name: "", role: "", category: "", manual: false, modelId: models.find(m => m.isDefault)?.id ?? "",
+    id: crypto.randomUUID(), name: "", role: "", category: "", manual: false, skillIds: null, mcpPluginIds: null,
+    modelId: models.find(m => m.isDefault)?.id ?? "",
   });
   const [picker, setPicker] = useState(false);
   const selected = models.find(m => m.id === member.modelId);
@@ -78,25 +91,39 @@ function MemberEditor({ data, models, act, pending, initial, onClose }: MemberCo
     valid={!!(member.name.trim() && selected)}
     onSave={() => act({ kind: "saveMember", member: { ...member, name: member.name.trim(), role: member.role.trim() } })}
     {...(initial && { onDelete: () => act({ kind: "deleteMember", memberId: initial.id }) })}>
-    <div className="team-row">
-      <Portrait member={member} />
-      <label className="field-label team-grow">名称<input autoFocus value={member.name}
-        onChange={event => setMember({ ...member, name: event.target.value })} /></label>
-      <div className="field-label">分类<CategorySelect value={member.category} categories={data.categories}
-        onChange={category => setMember({ ...member, category })} empty="未分类" /></div>
+    <div className="team-member-fields">
+      <div className="team-member-field"><span>头像</span><Portrait member={member} /></div>
+      <label className="team-member-field field-label">
+        <span>名称<span className="field-required" aria-hidden="true">*</span></span>
+        <input autoFocus required aria-label="名称" disabled={pending} value={member.name}
+          onChange={event => setMember({ ...member, name: event.target.value })} />
+      </label>
+      <div className="team-member-field">
+        <span>分类</span>
+        <CategorySelect value={member.category} categories={data.categories} disabled={pending}
+          onChange={category => setMember({ ...member, category })} empty="未分类" />
+      </div>
+      <label className="team-member-field field-label">
+        <span>身份与职责</span>
+        <textarea rows={4} value={member.role} disabled={pending}
+          placeholder="例如：产品研究员，负责访谈、归纳用户反馈和核实证据。"
+          onChange={event => setMember({ ...member, role: event.target.value })} />
+      </label>
+      <div className="team-member-field">
+        <span>执行模型<span className="field-required" aria-hidden="true">*</span></span>
+        <div>
+          <AgentModelSelector title="执行模型" models={models} value={selected?.id ?? null} open={picker}
+            onOpenChange={setPicker} disabled={pending || !models.length} allowInherit={false}
+            onSelect={id => { if (id) setMember({ ...member, modelId: id }); setPicker(false); }} />
+          {member.modelId && !selected && !!models.length && <small>原模型不可用，请重新选择。</small>}
+        </div>
+      </div>
+      <TeamCapabilities member={member} onChange={setMember} disabled={pending} />
+      <label className="team-member-field">
+        <span>手动接单</span>
+        <Switch checked={member.manual} disabled={pending} onCheckedChange={manual => setMember({ ...member, manual })} />
+      </label>
     </div>
-    <label className="field-label">身份与职责<textarea rows={4} value={member.role}
-      placeholder="例如：产品研究员，负责访谈、归纳用户反馈和核实证据。"
-      onChange={event => setMember({ ...member, role: event.target.value })} /></label>
-    <div className="field-label">执行模型
-      <AgentModelSelector title="执行模型" models={models} value={selected?.id ?? null} open={picker}
-        onOpenChange={setPicker} disabled={pending || !models.length} allowInherit={false}
-        onSelect={id => { if (id) setMember({ ...member, modelId: id }); setPicker(false); }} />
-      {!models.length && <small>请先在 AI 设置中添加对话模型。</small>}
-      {member.modelId && !selected && <small>原模型不可用，请重新选择。</small>}
-    </div>
-    <label className="team-row"><Switch checked={member.manual} onCheckedChange={manual => setMember({ ...member, manual })} />手动接单</label>
-    <small>自动使用可用的工具、Skill 和 MCP。需要审批的操作仍会请求确认。</small>
   </Editor>;
 }
 
@@ -162,30 +189,27 @@ export function RoomEditor({ data, models, projects, initial, act, pending, onCl
 }
 
 function Categories({ data, pending, act, onClose }: TeamControls & { onClose: () => void }) {
-  const [edit, setEdit] = useState<string | null>(null);
-  const [remove, setRemove] = useState("");
-  return <Dialog.Root open onOpenChange={open => { if (!open && !pending) onClose(); }}>
-    <Dialog.Portal><Dialog.Overlay className="dialog-overlay" />
-      <Dialog.Content className="dialog-content dialog-content--small team-editor" aria-describedby={undefined}>
-        <div className="dialog-heading">
-          <Dialog.Title>分类管理</Dialog.Title>
-          <DialogCloseButton aria-label="关闭" />
-        </div>
-        {data.categories.map(category => <div key={category} className="team-row">
-          <span className="team-grow">{category}</span>
-          <button className="icon-button team-category-edit" aria-label={`编辑分类 ${category}`} onClick={() => setEdit(category)}><Pencil size={15} /></button>
-          <button className="icon-button team-category-delete" aria-label={`删除分类 ${category}`} onClick={() => setRemove(category)}><Trash2 size={15} /></button>
-        </div>)}
-        <button className="button button--primary" onClick={() => setEdit("")}><Plus size={14}/>新建分类</button>
-        <TextEntryDialog open={edit !== null} title={edit ? "编辑分类" : "新建分类"} label="分类名称"
-          initialValue={edit ?? ""} pending={pending} onOpenChange={open => { if (!open) setEdit(null); }}
-          onConfirm={to => void act({ kind: "category", from: edit ?? "", to }).then(() => setEdit(null), () => {})} />
-        <ConfirmDialog open={!!remove} title={`删除分类“${remove}”？`} description="保留分类下的智能体。"
-          pending={pending} onOpenChange={open => { if (!open) setRemove(""); }}
-          onConfirm={() => act({ kind: "category", from: remove, to: "" }).then(() => setRemove(""), () => {})} />
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
+  const [query, setQuery] = useState("");
+  const counts = new Map<string, number>();
+  for (const member of data.members) counts.set(member.category, (counts.get(member.category) ?? 0) + 1);
+  return <div className="team-categories prompt-scroll-surface">
+    <PromptMetadataTable
+      kind="teamCategory"
+      items={data.categories.map(name => ({ id: name, name }))}
+      counts={counts}
+      query={query}
+      busy={pending}
+      toolbar={<>
+        <SearchField type="search" aria-label="搜索分类" placeholder="搜索分类" value={query} onValueChange={setQuery} />
+        <button type="button" className="button button--secondary" disabled={pending} onClick={onClose}>
+          <ArrowLeft size={16} aria-hidden="true" />返回团队
+        </button>
+      </>}
+      onCommit={action => act({
+        kind: "category", from: action.type === "create" ? "" : action.id, to: action.type === "delete" ? "" : action.name,
+      })}
+    />
+  </div>;
 }
 
 export function TeamDirectory({ data, models, pending, act, onClose }: MemberControls & { onClose: () => void }) {
@@ -193,36 +217,42 @@ export function TeamDirectory({ data, models, pending, act, onClose }: MemberCon
   const [category, setCategory] = useState("");
   const [categories, setCategories] = useState(false);
   const [edit, setEdit] = useState<TeamMember | "new" | null>(null);
+  if (categories) return <Categories data={data} act={act} pending={pending} onClose={() => {
+    if (!data.categories.includes(category)) setCategory("");
+    setCategories(false);
+  }} />;
   const active = data.turns.flatMap(turn => turn.jobs.filter(job => ["running", "waiting"].includes(job.status)));
   const filtered = data.members.filter(m => (!category || category === m.category)
     && [m.name, m.role, m.category, models.find(model => model.id === m.modelId)?.displayName]
       .some(field => field?.toLowerCase().includes(query.trim().toLowerCase())));
   return <section className="team-hub" aria-label="智能体团队">
-    <header className="team-row">
-      <h2 className="team-grow">智能体团队 <small>{data.members.length}</small></h2>
-      <button className="team-link" onClick={() => setCategories(true)}><Tags size={15} />分类管理</button>
+    <header>
+      <h1>智能体团队 <small>{data.members.length}</small></h1>
+      <button type="button" className="button button--secondary" onClick={() => setCategories(true)}>分类管理</button>
       <CategorySelect value={category} onChange={setCategory} categories={data.categories} empty="全部分类" />
       <SearchField
+        type="search"
         aria-label="搜索智能体"
         placeholder="搜索智能体"
         value={query}
         onValueChange={setQuery}
       />
-      <button className="button button--primary" onClick={() => setEdit("new")}><Plus size={15} />新建智能体</button>
-      <button className="icon-button" aria-label="关闭团队管理" onClick={onClose}><X size={16} /></button>
+      <button type="button" className="button button--primary" onClick={() => setEdit("new")}><Plus size={16} />新建智能体</button>
+      <button className="icon-button" aria-label="关闭团队管理" title="关闭" onClick={onClose}><X size={16} /></button>
     </header>
     {!filtered.length && <p className="team-empty">{data.members.length ? "没有符合条件的智能体" : "先新建智能体，再选择成员组成群组。"}</p>}
     <div className="team-grid">
       {filtered.map(m => {
         const rooms = data.rooms.filter(r => r.memberIds.includes(m.id));
+        const model = models.find(candidate => candidate.id === m.modelId);
         return <button key={m.id} className="team-card" onClick={() => setEdit(m)} aria-label={`编辑智能体 ${m.name}`}>
           <span className="team-row"><Portrait member={m} /><strong className="team-grow team-ellipsis">{m.name}</strong>
-            {m.category && <small>{m.category}</small>}
+            {m.category && <small className="team-ellipsis" title={m.category}>{m.category}</small>}
           </span>
           <span className="team-role">{m.role}</span>
-          <small className="team-row"><Bot size={14} />
-            <span className="team-grow team-ellipsis">{models.find(model => model.id === m.modelId)?.displayName ?? "模型不可用"}</span>
-            {rooms.some(r => r.leaderId === m.id) && <Crown size={14} aria-label="主控" />}
+          <small className="team-row">
+            {model && <AiEntityIcon icon={model.icon} kind="model" modelId={model.modelId} providerIcon={model.providerIcon} />}
+            <span className="team-grow team-ellipsis">{model?.displayName ?? "模型不可用"}</span>
             {rooms.length} 个群组
             {active.some(job => job.memberId === m.id) && <strong>参与中</strong>}
           </small>
@@ -231,6 +261,5 @@ export function TeamDirectory({ data, models, pending, act, onClose }: MemberCon
     </div>
     {edit && <MemberEditor data={data} models={models} act={act} pending={pending}
       initial={edit === "new" ? undefined : edit} onClose={() => setEdit(null)} />}
-    {categories && <Categories data={data} act={act} pending={pending} onClose={() => { setCategories(false); setCategory(""); }} />}
   </section>;
 }

@@ -612,6 +612,6 @@ pub(super) fn google_delta(value: &Value) -> AppResult<Value> {
     };
     let usage = &value["response"]["usageMetadata"];
     Ok(
-        json!({"choices":[{"delta":{"content":text,"reasoning_content":thought,"tool_calls":calls},"finish_reason":reason}],"usage":{"prompt_tokens":usage["promptTokenCount"],"completion_tokens":usage["candidatesTokenCount"],"total_tokens":usage["totalTokenCount"]}}),
+        json!({"choices":[{"delta":{"content":text,"reasoning_content":thought,"tool_calls":calls},"finish_reason":reason}],"usage":{"prompt_tokens":usage["promptTokenCount"],"prompt_tokens_details":{"cached_tokens":usage["cachedContentTokenCount"]},"completion_tokens":usage["candidatesTokenCount"],"total_tokens":usage["totalTokenCount"]}}),
     )
 }

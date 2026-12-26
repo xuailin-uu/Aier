@@ -103,6 +103,7 @@ def tool_mounts(scratch):
 
 def launch():
     # Keep the supervisor in the same bounded service as every sandbox child.
+    access = sys.argv.pop() if len(sys.argv) == 6 else "readonly-drives"
     storage = sys.argv.pop() if len(sys.argv) == 5 else "transient"
     service_seconds = int(sys.argv.pop())
     # The broker has validated the bounded command timeout before starting this lease.
@@ -124,6 +125,11 @@ def launch():
             "--setenv=TOOLS_DESKTOP_PRIVATE_DISK=" + ("1" if disk_staging else "0"),
             "-p", "NoNewPrivileges=yes", "-p", "RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6",
             "-p", "SystemCallFilter=~io_uring_setup:ENOSYS"]
+    # DynamicUser implies ProtectSystem=strict. Open only actual drive roots
+    # for this command before entering the unprivileged mount namespace.
+    if disk_staging and access == "writable-drives":
+        for root in drive_mounts().values():
+            args.extend(["-p", "ReadWritePaths=" + json.dumps(root.replace("%", "%%"), ensure_ascii=False)])
     worker = ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--propagation", "private",
               "/usr/bin/python3", "-I", "-c", *sys.argv[1:]]
     tools = ("/usr/sbin/mkfs.ext4", "/usr/sbin/debugfs")
@@ -346,8 +352,9 @@ def command(request, group, transaction):
         import sysconfig
         drives.extend(["--ro-bind", request["acceptancePython"], sysconfig.get_path("purelib")])
     elif request.get("hostDrives", True):
+        writable = request.get("writableDrives") is True and request["capture"] and not request.get("verify")
         for letter, source in drive_mounts().items():
-            drives.extend(["--ro-bind", source, "/mnt/" + letter])
+            drives.extend(["--bind" if writable else "--ro-bind", source, "/mnt/" + letter])
     tools = tool_mounts(scratch)
     # Apply user values after defaults. Skill-specific bindings below stay authoritative.
     environment = []

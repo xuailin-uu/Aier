@@ -13,6 +13,8 @@ pub struct TeamMember {
     pub model_id: String,
     pub category: String,
     pub manual: bool,
+    pub skill_ids: Option<Vec<String>>,
+    pub mcp_plugin_ids: Option<Vec<String>>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -164,6 +166,17 @@ impl TeamState {
                     member.category.is_empty() || self.categories.contains(&member.category),
                     "分类不存在",
                 )?;
+                if let Some(ids) = &member.skill_ids {
+                    let mut unique = HashSet::new();
+                    require(
+                        ids.iter()
+                            .all(|id| super::skills::valid_skill_id(id) && unique.insert(id)),
+                        "Skill 标识无效或重复",
+                    )?;
+                }
+                if let Some(ids) = &member.mcp_plugin_ids {
+                    crate::modules::mcp_plugins::validate_agent_plugin_ids(ids)?;
+                }
                 if let Some(m) = self.members.iter_mut().find(|m| m.id == member.id) {
                     *m = member
                 } else {

@@ -289,16 +289,20 @@ describe("AI 模型配置", () => {
     }]).error).toContain("必须且只能设置一个默认选项");
   });
 
-  it("远端模型一键添加为待配置的文本模型", () => {
+  it("远端模型默认 1M 多模态，不预设生成上限", () => {
     expect(createRemoteModelRequest("provider-1", "qwen-plus")).toEqual({
       providerId: "provider-1",
       apiKeyId: null,
       modelId: "qwen-plus",
       displayName: "qwen-plus",
       icon: null,
-      category: "text",
+      category: "multimodal",
       isDefault: false,
-      config: createDefaultModelConfig(),
+      config: {
+        ...createDefaultModelConfig(),
+        capabilities: { supportsVision: true, supportsStructuredOutput: true, supportsFunctionCalling: true },
+        contextWindow: 1_000_000,
+      },
     });
     expect(createRemoteModelRequest("provider-1", "qwen-max", null, "key-2").apiKeyId).toBe("key-2");
   });

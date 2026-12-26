@@ -129,6 +129,19 @@ function fallbackFailureTitle(code: string): string {
   return "本轮回复已中断";
 }
 
+export function isAgentStartInterruption(code: string | undefined) {
+  if (typeof code !== "string" || !code) return true;
+  if (code.startsWith("ai.agent_")) {
+    return !["ai.agent_invalid_request", "ai.agent_tool_not_allowed", "ai.agent_memory_project_required",
+      "ai.agent_memory_read_only", "ai.agent_runtime_missing"].includes(code);
+  }
+  return code.startsWith("ipc.") || [
+    "ai.chat_task_active", "ai.cancelled", "ai.network_failed", "ai.model_dns_failed", "ai.timeout", "ai.stream_timeout",
+    "ai.client_unavailable", "ai.provider_unavailable", "ai.provider_stream_failed", "ai.rate_limited",
+    "ai.background_request_deferred", "web_search.network_failed", "web_search.timeout", "web_search.provider_unavailable",
+  ].includes(code);
+}
+
 export function messageFailureReason(code: string | null | undefined, message: string | null | undefined): string {
   const displayMessage = stripUserSkillPrefix(message ?? "");
   if (displayMessage.trim() && !/^(?:(?:Agent|智能体|任务)\s*执行失败|(?:(?:Agent|AI|智能体)\s*)?(?:回复)?生成失败)[。！!]?$/i.test(displayMessage.trim())) return displayMessage;

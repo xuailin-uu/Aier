@@ -360,12 +360,18 @@ pub(crate) enum AgentEvent {
     Reasoning {
         text: String,
     },
+    SshPreparation {
+        active: bool,
+    },
     Activity,
     GeneratedImage {
         id: String,
         data: String,
         #[serde(rename = "requestId", default)]
         request_id: Option<uuid::Uuid>,
+    },
+    ModelCall {
+        report: super::call_log::ModelCallReport,
     },
     ProviderActivity {
         id: String,
@@ -523,6 +529,25 @@ impl ProtocolWait {
                 + Duration::from_secs(15)
         }
     }
+}
+
+fn decode_worker_event(
+    line: &[u8],
+    journaled: bool,
+    received_bytes: usize,
+) -> AppResult<AgentEvent> {
+    if !line.ends_with(b"\n") {
+        tracing::warn!(target: "ai_agent::diagnostics", eof = line.is_empty(),
+            frame_bytes = line.len(), total_bytes = received_bytes,
+            "Agent protocol ended before completion");
+        let code = if journaled {
+            "ai.agent_process_lost"
+        } else {
+            "ai.agent_incomplete_response"
+        };
+        return Err(AppErrorDto::new(code, "Agent 响应未完整结束"));
+    }
+    serde_json::from_slice(line).app_error("ai.agent_protocol_error", "Agent 流格式无效")
 }
 
 fn diagnostic_exception_kind(value: &str) -> &'static str {
@@ -771,6 +796,7 @@ pub(crate) struct RuntimeLaunch<'a> {
         &'a super::chat::AiChatService,
         &'a super::chat::ActiveChatTask,
     ),
+    pub(super) call_targets: Vec<super::analytics::NewModelCallLog>,
     pub(crate) image_model: Option<&'a super::domain::AiModel>,
     pub user_message: &'a str,
     pub command_permission: super::chat::AgentCommandPermission,
@@ -804,6 +830,7 @@ impl<'a> RuntimeLaunch<'a> {
             ai: None,
             chat,
             image_model: None,
+            call_targets: Vec::new(),
             user_message: "",
             command_permission: Default::default(),
             journal: None,
@@ -907,6 +934,48 @@ struct PromotedCommand {
     deadline: tokio::time::Instant,
     waiters: Vec<uuid::Uuid>,
     join: tokio::task::JoinHandle<(super::sandbox::Sandbox, AppResult<serde_json::Value>)>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+enum ShellRoute {
+    #[default]
+    Wsl,
+    Retry { call: String, command: String },
+    GitBash(String),
+    Native(String),
+}
+
+#[cfg(any(windows, test))]
+impl ShellRoute {
+    fn observe_wsl(&mut self, id: &str, args: &serde_json::Value, unavailable: bool) {
+        let Some(command) = args["command"].as_str().filter(|_| unavailable) else {
+            *self = Self::Wsl;
+            return;
+        };
+        if let Self::Retry { call, command: previous } = self {
+            if call == id {
+                return;
+            }
+            if previous == command || args["retryOf"].as_str() == Some(call.as_str()) {
+                *self = Self::GitBash(id.to_owned());
+                return;
+            }
+        }
+        *self = Self::Retry { call: id.to_owned(), command: command.to_owned() };
+    }
+
+    fn permits(&self, args: &serde_json::Value) -> bool {
+        let id = args["fallbackOf"].as_str();
+        match self {
+            Self::GitBash(call) => args["runtime"] == "git-bash" && id == Some(call.as_str()),
+            Self::Native(call) => matches!(
+                args["runtime"].as_str(),
+                Some("windows-cmd" | "windows-powershell" | "windows-pwsh")
+            ) && id == Some(call.as_str()),
+            _ => false,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1185,6 +1254,7 @@ where
         ai,
         chat,
         image_model,
+        call_targets,
         user_message,
         command_permission,
         journal,
@@ -1226,8 +1296,11 @@ where
     };
     let mut sandbox = super::sandbox::Sandbox::default();
     #[cfg(windows)]
-    let mut last_failed_bash = None::<String>;
+    let mut shell_route = ShellRoute::default();
     let environment = chat.1.agent_settings.shell_environment();
+    let full_access = command_permission == super::chat::AgentCommandPermission::FullAccess
+        && !security_review && !plan_mode && remote_project.is_none();
+    sandbox.set_drive_access(full_access);
     sandbox.set_originals(originals);
     sandbox.set_environment(environment.clone());
     sandbox.set_command_timeouts(params);
@@ -1322,7 +1395,7 @@ where
         let mut line = Vec::new();
         loop {
             let waiting_until = promoted.as_ref().map_or(idle, |command| idle.max(command.deadline));
-            let read = tokio::select! {
+            tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled", "AI 请求已取消")),
                 changed = control.changed() => {
@@ -1348,8 +1421,8 @@ where
                     let (returned, result) = finished.map_err(|_| invalid_tool_order())?;
                     sandbox = returned;
                     #[cfg(windows)]
-                    if command.name == "execute" && command.arguments["commandClass"].is_string() {
-                        last_failed_bash = bash_unavailable(&result).then(|| command.call.clone());
+                    if command.name == "execute" {
+                        shell_route.observe_wsl(&command.call, &command.arguments, bash_unavailable(&result));
                     }
                     if command.name == "execute" && memory.is_some() && let Ok(value) = &result {
                         repair_probes.observe(&command.call, &command.arguments, value);
@@ -1400,25 +1473,11 @@ where
                     send_sandbox_reply(&mut input, id, result).await?;
                     continue;
                 }
-                result = reader.read_until(b'\n', &mut line) => result .app_error("ai.agent_process_lost", "Agent 输出通道已断开")?,
+                result = reader.read_until(b'\n', &mut line) => result.app_error("ai.agent_process_lost", "Agent 输出通道已断开")?,
             };
             received_bytes = received_bytes.saturating_add(line.len());
-            if read == 0 || line.last() != Some(&b'\n') {
-                tracing::warn!(target: "ai_agent::diagnostics", eof = read == 0,
-                    frame_bytes = line.len(), total_bytes = received_bytes,
-                    "Agent protocol ended before completion");
-                return Err(AppErrorDto::new(
-                    if read == 0 && journal.is_some() {
-                        "ai.agent_process_lost"
-                    } else {
-                        "ai.agent_incomplete_response"
-                    },
-                    "Agent 响应未完整结束",
-                ));
-            }
+            let event = decode_worker_event(&line, journal.is_some(), received_bytes)?;
             idle = tokio::time::Instant::now() + idle_window;
-            let event: AgentEvent = serde_json::from_slice(&line)
-                .app_error("ai.agent_protocol_error", "Agent 流格式无效")?;
             line.clear();
             let event = if let AgentEvent::ModelTracePart { part, last, text } = event {
                 if part == 0 {
@@ -1518,6 +1577,21 @@ where
                         send_storage_reply(&mut input, receipt).await?;
                     } else {
                         saved?;
+                    }
+                }
+                AgentEvent::ModelCall { report } => {
+                    tracing::info!(target: "ai_agent::diagnostics", %execution_id, step = report.step,
+                        first_token_ms = report.first_token_ms,
+                        first_reasoning_ms = report.first_reasoning_ms,
+                        first_tool_name_ms = report.first_tool_name_ms,
+                        first_tool_args_ms = report.first_tool_args_ms,
+                        duration_ms = report.duration_ms, "Agent model stream timing");
+                    if let (Some(store), Some(target)) = (journal, call_targets.get(report.slot)) {
+                        let mut call = target.agent_call(report);
+                        call.agent_task_id = Some(store.task.clone());
+                        if let Err(error) = chat.0.record_call(chat.1, call).await {
+                            tracing::warn!(code = %error.code, "agent usage log unavailable");
+                        }
                     }
                 }
                 AgentEvent::ProviderActivity {
@@ -2213,6 +2287,7 @@ where
                             launch.user_message,
                             launch.resume,
                             params.max_active_skills as usize,
+                            launch.allowed_ids.clone(),
                             available,
                         )
                         .await;
@@ -2558,9 +2633,7 @@ where
                         && active.parent.is_none() && !security_review && !plan_mode
                         && params.max_subagents != 0 && !sandbox.is_staging();
                     #[cfg(windows)]
-                    let attempted_bash = name == "execute"
-                        && arguments["operation"] == "run"
-                        && arguments["commandClass"].is_string();
+                    let attempted_bash = name == "execute" && arguments["operation"] == "run";
                     if auto_background {
                         if let Some(job) = scope.store.host_command_job(&call_id).await? {
                             send_sandbox_reply(&mut input, id, Ok(serde_json::json!({
@@ -2644,7 +2717,7 @@ where
                             managing.store(false, std::sync::atomic::Ordering::Release);
                             #[cfg(windows)]
                             if attempted_bash {
-                                last_failed_bash = bash_unavailable(&result).then(|| call_id.clone());
+                                shell_route.observe_wsl(&call_id, &arguments, bash_unavailable(&result));
                             }
                             if let Ok(value) = &result {
                                 if name == "execute" && memory.is_some() {
@@ -2703,7 +2776,7 @@ where
                                 launch,
                                 &mut sandbox,
                                 &call_id,
-                                arguments,
+                                std::mem::take(&mut arguments),
                                 &mut on_event,
                             ))
                             .await;
@@ -2722,7 +2795,7 @@ where
                             let result = Box::pin(super::project_git::dispatch(
                                 &scope,
                                 &call_id,
-                                arguments,
+                                std::mem::take(&mut arguments),
                                 sandbox.is_staging(),
                                 command_permission,
                                 &mut on_event,
@@ -2734,13 +2807,12 @@ where
                         }
                         #[cfg(windows)]
                         if name == "execute" && arguments["operation"] == "runWindows" {
-                            if arguments["commandClass"].is_string()
-                                && (last_failed_bash.is_none()
-                                    || arguments["fallbackOf"].as_str() != last_failed_bash.as_deref())
+                            if !shell_route.permits(&arguments)
+                                && !super::windows_command::explicit_command(&arguments, user_message)
                             {
                                 return Err(AppErrorDto::new(
                                     "ai.agent_tool_not_allowed",
-                                    "Windows 命令需要当前执行过程中最近一次符合条件的 WSL Bash 失败回执",
+                                    "请先使用 WSL，同一步骤连续两次无法执行后使用 Git Bash，Git Bash 不可用时再使用 PowerShell 或 CMD",
                                 ));
                             }
                             if sandbox.is_staging() {
@@ -2761,6 +2833,14 @@ where
                                 &mut on_event,
                             ))
                             .await;
+                            shell_route = if arguments["runtime"] == "git-bash" && match &result {
+                                Ok(value) => matches!(value["exitCode"].as_i64(), Some(126 | 127)),
+                                Err(error) => error.code == "ai.windows_shell_unavailable",
+                            } {
+                                ShellRoute::Native(call_id.clone())
+                            } else {
+                                ShellRoute::Wsl
+                            };
                             managing.store(false, std::sync::atomic::Ordering::Release);
                             idle = tokio::time::Instant::now() + idle_window;
                             return result;
@@ -2805,7 +2885,7 @@ where
                     .await;
                     #[cfg(windows)]
                     if attempted_bash {
-                        last_failed_bash = bash_unavailable(&result).then(|| call_id.clone());
+                        shell_route.observe_wsl(&call_id, &arguments, bash_unavailable(&result));
                     }
                     if let Ok(value) = &result
                         && let Some(summary) = value.pointer("/receipt/changeSummary")
@@ -3249,6 +3329,7 @@ pub(super) fn step_error(
 
 pub(super) fn runtime_error(code: &str) -> AppErrorDto {
     let (code, message) = match code {
+        "ai.cancelled" => ("ai.cancelled", "AI 请求已取消"),
         "ai.agent_checkpoint_missing" => ("ai.agent_checkpoint_missing", "缺少本轮已提交的检查点"),
         "ai.agent_checkpoint_invalid" => ("ai.agent_checkpoint_invalid", "检查点格式或版本不兼容"),
         "ai.agent_checkpoint_timeout" => ("ai.agent_checkpoint_timeout", "检查点存储暂未响应"),
@@ -3401,6 +3482,11 @@ pub(super) fn runtime_error(code: &str) -> AppErrorDto {
         code,
         "ai.agent_timeout"
             | "ai.agent_model_timeout"
+            | "ai.agent_incomplete_response"
+            | "ai.agent_missing_end"
+            | "ai.agent_model_interrupted"
+            | "ai.agent_empty_response"
+            | "ai.agent_continuation_mismatch"
             | "ai.rate_limited"
             | "ai.provider_unavailable"
             | "ai.model_dns_failed"
@@ -3418,6 +3504,57 @@ pub(super) fn runtime_error(code: &str) -> AppErrorDto {
 #[cfg(test)]
 mod runtime_path_tests {
     use super::{AgentEvent, AgentToolCall, AgentToolStatus, HashMap, begin_tool, finish_tool};
+
+    #[test]
+    fn windows_receipt_gate_enforces_bash_order() {
+        use super::ShellRoute;
+        use serde_json::json;
+        let mut route = ShellRoute::default();
+        let wsl = json!({"command":"date"});
+        let git = json!({"runtime":"git-bash","fallbackOf":"b"});
+        let native = json!({"runtime":"windows-powershell","fallbackOf":"g"});
+        assert!(!route.permits(&native));
+        assert!(!route.permits(&git));
+        route.observe_wsl("a", &wsl, true);
+        route.observe_wsl("a", &wsl, true);
+        assert!(!route.permits(&json!({"runtime":"git-bash","fallbackOf":"a"})));
+        route.observe_wsl("b", &json!({"command":"ls"}), true);
+        assert!(!route.permits(&git));
+        route.observe_wsl("ok", &wsl, false);
+        route.observe_wsl("a", &wsl, true);
+        route.observe_wsl("b", &json!({"command":"date -R","retryOf":"a"}), true);
+        assert!(route.permits(&git));
+        assert!(!route.permits(&json!({"runtime":"windows-cmd","fallbackOf":"b"})));
+        assert!(!route.permits(&native));
+        route = ShellRoute::Native("g".into());
+        assert!(route.permits(&native));
+        assert!(!route.permits(&git));
+        route.observe_wsl("ok", &wsl, false);
+        assert!(!route.permits(&native));
+    }
+
+    #[test]
+    fn worker_eof_distinguishes_journaled_disconnects_from_model_errors() {
+        let decode =
+            |line: &[u8], journaled| super::decode_worker_event(line, journaled, line.len());
+        for line in [
+            b"".as_slice(),
+            br#"{"type":"delta","text":"partial"#,
+            br#"{"type":"activity"}"#,
+        ] {
+            assert!(matches!(decode(line, true), Err(e) if e.code == "ai.agent_process_lost"));
+            assert!(
+                matches!(decode(line, false), Err(e) if e.code == "ai.agent_incomplete_response")
+            );
+        }
+        assert!(
+            matches!(decode(b"invalid\n", true), Err(e) if e.code == "ai.agent_protocol_error")
+        );
+        let error = b"{\"type\":\"error\",\"code\":\"ai.agent_incomplete_response\"}\n";
+        assert!(
+            matches!(decode(error, true), Ok(AgentEvent::Error { code, .. }) if code == "ai.agent_incomplete_response")
+        );
+    }
 
     #[test]
     fn accepts_fifty_concurrent_children_and_their_parent() {

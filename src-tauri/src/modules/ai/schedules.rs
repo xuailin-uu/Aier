@@ -593,9 +593,7 @@ impl AiChatService {
             ai.clone(),
             Some(search.clone()),
             request,
-            None,
-            true,
-            Some(input.generation.clone()),
+            GenerationRoute::Scheduled(input.generation.clone()),
         )
         .await
     }

@@ -123,6 +123,7 @@ impl CommandYield {
 
 #[derive(Default)]
 pub(super) struct Sandbox {
+    writable_drives: bool,
     staging: bool,
     loaded: bool,
     origin_files: Files,
@@ -210,6 +211,8 @@ pub(super) enum Primitive {
         timeout_ms: Option<u64>,
         #[serde(rename = "commandClass")]
         _command_class: Option<CommandClass>,
+        #[serde(rename = "retryOf")]
+        _retry_of: Option<String>,
     },
     Download {
         path: String,
@@ -657,6 +660,10 @@ impl Sandbox {
                 && record.parents.get(&c.path).is_some_and(Option::is_some))
         });
         Ok(())
+    }
+
+    pub(super) fn set_drive_access(&mut self, writable: bool) {
+        self.writable_drives = writable;
     }
 
     pub(super) fn set_command_timeouts(&mut self, params: super::agent_settings::HostParameters) {
@@ -1718,6 +1725,7 @@ impl Sandbox {
                 command,
                 timeout_ms: None,
                 _command_class: None,
+                _retry_of: None,
             } = op
                 && matches!(command, Invocation::Shell(_))
                 && matches!(tool, "ls" | "read_file" | "glob" | "grep")
@@ -2057,6 +2065,7 @@ impl Sandbox {
             "projectWritable":scope.project.is_some_and(|p| p.writable_mount("project")),
             "externalWritable":scope.project.is_some_and(|p| p.writable_mount("external")),"verify":verify,
             "capture":is_execute,"network":is_execute,"command":command,
+            "writableDrives":self.writable_drives && is_execute && !verify,
             "timeoutMs":timeout_ms});
         if let Some(skill) = skill {
             frame["skill"] = json!(skill);
@@ -2186,6 +2195,7 @@ impl Sandbox {
                 command: Invocation::Shell(command),
                 timeout_ms: None,
                 _command_class: None,
+                _retry_of: None,
             }
         } else {
             op

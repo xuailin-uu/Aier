@@ -94,6 +94,7 @@ import {
   contextWindowInput,
   createExtraBodyJsonPreview,
   createDefaultModelConfig,
+  newModelDefaults,
   createRemoteModelRequest,
   extraBodyArrayBehavior,
   extraBodyArrayBehaviorLabels,
@@ -126,7 +127,8 @@ import {
   countModels, facetGroupValue, FacetFilterSection, FilterPill, formatContextWindow, ModelCapabilityList,
   ModelFilterPopover, normalizeFacetSelection, shortApiFormatLabel, useModelFilters,
 } from "./ModelFilters";
-import { runModelPoolTest } from "./model-pool-test";
+import { runModelPoolTest, selectedTestModels } from "./model-pool-test";
+import { ModelTestProgressDialog, type ModelTestReport } from "./ModelTestProgressDialog";
 import { providerApiFormatLabel } from "./provider-form";
 import { RemoteModelDialog } from "./RemoteModelDialog";
 import {
@@ -155,6 +157,11 @@ export function AiModelsPage() {
     providerFiltersFromSearchParams(searchParams),
   );
   const [currentPage, setCurrentPage] = useState(1);
+  const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const resetSelection = () => {
+    setExcluded(new Set());
+    setCurrentPage(1);
+  };
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [deleteModel, setDeleteModel] = useState<AiModel | null>(null);
   const [busy, setBusy] = useState(false);
@@ -173,13 +180,13 @@ export function AiModelsPage() {
   const providers = providersQuery.data ?? [];
   useEffect(() => {
     setProviderFilterState(providerFiltersFromSearchParams(searchParams));
-    setCurrentPage(1);
+    resetSelection();
   }, [searchParams]);
 
   const setProviderFilters = (values: string[]) => {
     const selected = normalizeFacetSelection(providerFilters, values);
     setProviderFilterState(selected);
-    setCurrentPage(1);
+    resetSelection();
     const next = new URLSearchParams(searchParams);
     if (selected.size === 0) next.delete("provider");
     else next.set("provider", [...selected].join(","));
@@ -187,14 +194,15 @@ export function AiModelsPage() {
   };
 
   const batch = useRef<AbortController | null>(null);
-  const [progress, setProgress] = useState<number | null>(null);
+  const [report, setReport] = useState<ModelTestReport | null>(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const running = !!report && report.results.size < report.models.length;
   const [failures, setFailures] = useState(() => new Map<string, string>());
   const [unavailableOnly, setUnavailableOnly] = useState(false);
   useEffect(() => () => batch.current?.abort(), []);
 
-  const testableCount = countModels(models, model => categorySupportsModelTest(model.category));
   const unavailableCount = countModels(models, model => failures.has(model.id));
-  const filters = useModelFilters(models, providers, providerFilters, () => setCurrentPage(1), () => setProviderFilters([]));
+  const filters = useModelFilters(models, providers, providerFilters, resetSelection, () => setProviderFilters([]));
   const { search, changeSearch, categoryFilters, updateCategoryFilters, providersById } = filters;
   const resetFilters = () => {
     setUnavailableOnly(false);
@@ -203,6 +211,15 @@ export function AiModelsPage() {
   const filteredModels = unavailableOnly
     ? filters.filteredModels.filter(model => failures.has(model.id))
     : filters.filteredModels;
+  // Filter before pagination. The dialog holds a snapshot even if a successful retest removes a row.
+  const testable = filteredModels.filter(model => categorySupportsModelTest(model.category));
+  const selected = selectedTestModels(filteredModels, excluded);
+  const toggleTest = (id: string, checked: boolean) => setExcluded(current => {
+    const next = new Set(current);
+    if (checked) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const modelPage = useMemo(() => pageItems(filteredModels, currentPage), [currentPage, filteredModels]);
 
   useEffect(() => {
@@ -337,14 +354,14 @@ export function AiModelsPage() {
     });
   };
 
-  const testAll = async () => {
-    if (batch.current || testingModelIds.size || !testableCount) return;
+  const testSelected = async () => {
+    if (batch.current || testingModelIds.size || !selected.length) return;
     const controller = new AbortController();
     batch.current = controller;
-    setFailures(new Map());
-    setProgress(0);
+    setReport({ models: selected, results: new Map() });
+    setReportOpen(true);
     try {
-      const result = await runModelPoolTest(models, async id => {
+      const result = await runModelPoolTest(selected, async id => {
         setTestingModelIds(current => new Set(current).add(id));
         return commandData(commands.testAiModel({ modelId: id }));
       }, controller.signal, (id, failure) => {
@@ -354,19 +371,23 @@ export function AiModelsPage() {
           next.delete(id);
           return next;
         });
-        setProgress(value => (value ?? 0) + 1);
+        setReport(current => current && { ...current, results: new Map(current.results).set(id, failure) });
       });
       if (!controller.signal.aborted) {
-        const skipped = result.skipped ? `，跳过 ${result.skipped} 个图像模型` : "";
-        const summary = `测试完成，可用 ${result.completed - result.failed}，不可用 ${result.failed}${skipped}`;
+        const summary = `测试完成，可用 ${result.completed - result.failed}，不可用 ${result.failed}`;
         if (result.failed) toast.warning(summary);
         else toast.success(summary);
       }
     } finally {
       batch.current = null;
-      if (!controller.signal.aborted) setProgress(null);
     }
   };
+
+  const lastResult = report && !running && (
+    <Button type="text" className="settings-action settings-action--quiet" onClick={() => setReportOpen(true)}>
+      查看上次结果
+    </Button>
+  );
 
   const testModel = async (model: AiModel) => {
     if (batch.current || testingModelIds.has(model.id)) return;
@@ -396,19 +417,19 @@ export function AiModelsPage() {
         </div>
         <Button
           className="settings-action settings-action--quiet"
-          disabled={busy || progress !== null || testingModelIds.size > 0 || !testableCount}
-          title="测试整个模型池，图像模型暂不支持测试"
-          onClick={() => void testAll()}
+          disabled={!running && (busy || testingModelIds.size > 0 || !selected.length)}
+          title={running ? "查看模型测试进度" : "测试当前筛选结果中勾选的模型，图像模型暂不支持测试"}
+          onClick={() => running ? setReportOpen(true) : void testSelected()}
         >
-          {progress === null ? <Zap size={15} /> : <LoaderCircle className="is-spinning" size={15} />}
-          {progress === null ? "测试全部模型" : `测试中 ${progress}/${testableCount}`}
+          {running ? <LoaderCircle className="is-spinning" size={15} /> : <Zap size={15} />}
+          {running && report ? `测试中 ${report.results.size}/${report.models.length}` : `测试所选模型 (${selected.length})`}
         </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               className="el-button settings-action settings-action--primary"
               type="button"
-              disabled={progress !== null || providers.length === 0}
+              disabled={running || providers.length === 0}
               title={providers.length ? undefined : "请先添加模型供应商"}
             >
               <Plus size={15} aria-hidden="true" />
@@ -433,6 +454,9 @@ export function AiModelsPage() {
         </DropdownMenu>
       </header>
 
+      {report && reportOpen && (
+        <ModelTestProgressDialog report={report} testing={testingModelIds} onClose={() => setReportOpen(false)} />
+      )}
       <div className="settings-list-toolbar">
         <ToggleGroup
           aria-label="按模型分类筛选"
@@ -504,10 +528,12 @@ export function AiModelsPage() {
           <p>
             {providers.length ? "从供应商获取模型，或手动添加真实模型 ID。" : "请先在模型供应商页面完成配置。"}
           </p>
+          {lastResult}
         </div>
       ) : filteredModels.length === 0 ? (
         <div className="settings-state empty-panel">
           <span>没有符合当前筛选条件的模型。</span>
+          {lastResult}
           <Button className="settings-action settings-action--quiet" size="small" onClick={resetFilters}>
             <RotateCcw size={13} aria-hidden="true" />
             重置筛选
@@ -515,6 +541,19 @@ export function AiModelsPage() {
         </div>
       ) : (
         <>
+          <div className="model-test-selection">
+            <label>
+              <input type="checkbox" aria-label="全选筛选结果中的可测试模型"
+                checked={selected.length > 0 && selected.length === testable.length}
+                ref={input => { if (input) input.indeterminate = selected.length > 0 && selected.length < testable.length; }}
+                disabled={running || !testable.length}
+                onChange={event => setExcluded(event.target.checked ? new Set() : new Set(testable.map(model => model.id)))} />
+              全选筛选结果
+            </label>
+            <span>已选 {selected.length} / {testable.length} 个可测试模型</span>
+            {testable.length < filteredModels.length && <span>图像模型暂不支持测试</span>}
+            {lastResult}
+          </div>
           <DragDropContext
             modifiers={verticalDragModifiers}
             collisionDetection={samePurposeCollisionDetection}
@@ -532,7 +571,9 @@ export function AiModelsPage() {
                   model={model}
                   apiFormat={provider?.apiFormat}
                   showApiKeyLabel={(provider?.apiKeys?.length ?? 0) > 1}
-                  disabled={busy || progress !== null || testingModelIds.has(model.id)}
+                  disabled={busy || running || testingModelIds.has(model.id)}
+                  checked={categorySupportsModelTest(model.category) && !excluded.has(model.id)}
+                  onCheck={checked => toggleTest(model.id, checked)}
                   failure={failures.get(model.id)}
                   testing={testingModelIds.has(model.id)}
                   onTest={() => void testModel(model)}
@@ -588,7 +629,7 @@ export function AiModelsPage() {
             <AlertDialog.Description>
               将从模型池删除
               {deleteModel && (
-                <AiIconName icon={deleteModel.icon ?? deleteModel.providerIcon} kind="model">
+                <AiIconName icon={deleteModel.icon} kind="model" modelId={deleteModel.modelId} providerIcon={deleteModel.providerIcon}>
                   “{deleteModel.displayName}”
                 </AiIconName>
               )}
@@ -631,6 +672,8 @@ type ModelItemProps = {
   showApiKeyLabel?: boolean;
   disabled: boolean;
   testing: boolean;
+  checked: boolean;
+  onCheck: (checked: boolean) => void;
   failure: string | undefined;
   onTest: () => void;
   onMakeDefault: () => void;
@@ -644,6 +687,8 @@ function SortableModelRow({
   showApiKeyLabel = false,
   disabled,
   testing,
+  checked,
+  onCheck,
   failure,
   onTest,
   onMakeDefault,
@@ -663,7 +708,7 @@ function SortableModelRow({
     data: { purpose: model.purpose },
     preview: {
       label: model.displayName,
-      icon: <AiEntityIcon icon={model.icon ?? model.providerIcon} kind="model" size={16} />,
+      icon: <AiEntityIcon icon={model.icon} kind="model" modelId={model.modelId} providerIcon={model.providerIcon} size={16} />,
     },
   });
   const style: CSSProperties = { ...dragStyle, position: "relative" };
@@ -674,7 +719,7 @@ function SortableModelRow({
         name={model.displayName}
         disabled={disabled}
         onEdit={onEdit}
-        icon={<AiEntityIcon icon={model.icon ?? model.providerIcon} kind="model" size={24} />}
+        icon={<AiEntityIcon icon={model.icon} kind="model" modelId={model.modelId} providerIcon={model.providerIcon} size={24} />}
         isDefault={model.isDefault}
         detail={
           <span data-model-category={model.category} title={model.modelId + (apiFormat ? " · " + providerApiFormatLabel(apiFormat) : "")}>
@@ -700,7 +745,12 @@ function SortableModelRow({
           ...(categorySupportsModelTest(model.category) ? [{ label: "测试模型", icon: Zap, run: onTest }] : []),
           { label: "删除", icon: Trash2, destructive: true, run: onDelete },
         ]}
-        handle={
+        handle={<>
+          <input type="checkbox" className="model-test-check" checked={checked}
+            aria-label={`选择测试 ${model.displayName}（${model.providerName}）`}
+            title={categorySupportsModelTest(model.category) ? "选择测试" : "图像模型暂不支持测试"}
+            disabled={disabled || !categorySupportsModelTest(model.category)}
+            onChange={event => onCheck(event.target.checked)} />
           <DragHandle
             ref={setActivatorNodeRef}
             disabled={disabled}
@@ -709,7 +759,7 @@ function SortableModelRow({
             {...attributes}
             {...listeners}
           />
-        }
+        </>}
       >
         {failure && !testing && <span className="settings-entry__status" title={failure}>不可用</span>}
         {testing ? (
@@ -733,7 +783,7 @@ function providerFiltersFromSearchParams(searchParams: URLSearchParams): Set<str
 
 function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorState; providers: AiProvider[]; onClose: () => void; onSave: (value: { providerId: string; apiKeyId: string | null; modelId: string; displayName: string; icon: AiIcon | null; category: AiModelCategory; isDefault: boolean; config: AiModelConfig }) => Promise<void> }) {
   const existing = editor.kind === "edit" ? editor.model : null;
-  const initialConfig = existing?.config ?? createDefaultModelConfig();
+  const { category: initialCategory, config: initialConfig } = existing ?? newModelDefaults();
   const initialProviderId = editor.kind === "edit" ? editor.model.providerId : editor.providerId;
   const initialProvider = providers.find((provider) => provider.id === (initialProviderId || providers[0]?.id));
   const initialModelId = editor.kind === "edit" ? editor.model.modelId : editor.modelId;
@@ -745,7 +795,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   const [modelId, setModelId] = useState(initialModelId);
   const [displayName, setDisplayName] = useState(existing?.displayName ?? initialModelId);
   const [icon, setIcon] = useState<AiIcon | null>(existing?.icon ?? null);
-  const [category, setCategory] = useState<AiModelCategory>(existing?.category ?? "text");
+  const [category, setCategory] = useState<AiModelCategory>(initialCategory);
   const [isDefault, setIsDefault] = useState(existing?.isDefault ?? false);
   const [supportsVision, setSupportsVision] = useState(initialConfig.capabilities.supportsVision);
   const [supportsStructuredOutput, setSupportsStructuredOutput] = useState(initialConfig.capabilities.supportsStructuredOutput);
@@ -928,7 +978,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                       onChange={(event) => {
                         const nextValue = event.target.value;
                         setModelId(nextValue);
-                        if (!displayName) setDisplayName(nextValue);
+                        if (!displayName || (!existing && displayName === modelId)) setDisplayName(nextValue);
                       }}
                     />
                   </label>
@@ -940,7 +990,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
                       onChange={(event) => setDisplayName(event.target.value)}
                     />
                   </label>
-                  <AiIconField label="模型图标" value={icon} onChange={setIcon} />
+                  <AiIconField label="模型图标" value={icon} modelId={modelId} providerIcon={selectedProvider?.icon} onChange={setIcon} />
                   <label className="checkbox-field settings-form-grid__wide"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} /><span>设为“{purposeLabels[categoryPurpose(category)]}”场景默认模型</span></label>
                 </div>
               </section>
@@ -1198,7 +1248,7 @@ function TestResultDialog({ result, models, onOpenChange }: { result: AiProvider
           <div className="test-result">
             <Check size={22} aria-hidden="true" />
             <dl>
-              <div><dt>模型</dt><dd><AiIconName icon={testedModel?.icon ?? testedModel?.providerIcon} kind="model">{testedModel?.displayName ?? result?.modelId}</AiIconName></dd></div>
+              <div><dt>模型</dt><dd><AiIconName icon={testedModel?.icon} kind="model" modelId={result?.modelId} providerIcon={testedModel?.providerIcon}>{testedModel?.displayName ?? result?.modelId}</AiIconName></dd></div>
               <div><dt>耗时</dt><dd>{result?.latencyMs} ms</dd></div>
               <div><dt>协议</dt><dd>{resultCopy?.protocol}</dd></div>
               <div><dt>依据</dt><dd>{resultCopy?.evidence}</dd></div>

@@ -1,3 +1,5 @@
+import type { AiChatMessage } from "../../lib/ipc/bindings";
+
 const recentDayLimit = 7;
 const millisecondsPerDay = 86_400_000;
 
@@ -38,6 +40,19 @@ export function resolveToolDurationMs({
     return Math.max(0, now - startedAtMs);
   }
   return null;
+}
+
+export function replyGenerationStart(reply: AiChatMessage, previous?: AiChatMessage): string {
+  // Older regenerations refreshed only the paired prompt. Steering inputs can arrive mid-run.
+  if (previous?.role !== "user" || previous.isSteering || previous.contextCompression
+    || previous.conversationId !== reply.conversationId || previous.sequence + 1 !== reply.sequence
+    || previous.generationKind !== reply.generationKind || previous.createdAt === reply.createdAt) {
+    return reply.createdAt;
+  }
+  const sentAt = Date.parse(previous.createdAt);
+  return sentAt > Date.parse(reply.createdAt) && sentAt <= Date.parse(reply.updatedAt)
+    ? previous.createdAt
+    : reply.createdAt;
 }
 
 export function processingStartedAt(

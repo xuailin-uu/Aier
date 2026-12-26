@@ -336,8 +336,19 @@ impl McpPluginService {
             .expect("fixture owns the remaining idle capacity")
     }
 
-    pub(crate) async fn team_plugin_ids(&self) -> AppResult<Vec<String>> {
-        self.0.repository.enabled_ids().await
+    pub(crate) async fn team_plugin_ids(
+        &self,
+        selection: Option<&[String]>,
+    ) -> AppResult<Vec<String>> {
+        if selection == Some(&[]) {
+            return Ok(Vec::new());
+        }
+        let mut enabled = self.0.repository.enabled_ids().await?;
+        if let Some(ids) = selection {
+            let allowed: HashSet<_> = ids.iter().collect();
+            enabled.retain(|id| allowed.contains(id));
+        }
+        Ok(enabled)
     }
 
     // Keep the team's grants private while sharing the connection barrier and

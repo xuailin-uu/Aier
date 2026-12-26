@@ -6,6 +6,7 @@ const moduleName = "virtual:settings-search-index";
 const sources: Record<string, string[]> = {
   "/settings/appearance": ["../../routes/SettingsPage.tsx"],
   "/settings/sync": ["../cloud-documents/CloudSyncSettingsPage.tsx"],
+  "/settings/notifications": ["../../routes/NotificationSettingsPage.tsx"],
   "/settings/developer": ["../../routes/DeveloperSettingsPage.tsx"],
   "/settings/ai/general": ["AiGeneralSettingsPage.tsx", "MemorySettings.tsx", "project-terminal-preference.ts"],
   "/settings/ai/agent": ["AiAgentSettingsPage.tsx", "AgentParameterEditor.tsx", "AgentModelSelector.tsx", "ModelFilters.tsx"],

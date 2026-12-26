@@ -11,11 +11,13 @@ export function AiSettingsPagination({
   currentPage,
   onCurrentPageChange,
   total,
+  pageSize = AI_SETTINGS_PAGE_SIZE,
 }: {
   ariaLabel: string;
   currentPage: number;
   onCurrentPageChange: (page: number) => void;
   total: number;
+  pageSize?: number;
 }) {
   if (total === 0) return null;
 
@@ -26,7 +28,7 @@ export function AiSettingsPagination({
           <ElementPagination
             currentPage={currentPage}
             layout="prev, pager, next, total"
-            pageSize={AI_SETTINGS_PAGE_SIZE}
+            pageSize={pageSize}
             total={total}
             onCurrentChange={onCurrentPageChange}
           />

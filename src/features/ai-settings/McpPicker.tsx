@@ -17,7 +17,7 @@ import {
 } from "./mcp-picker-model";
 import "./mcp-picker.css";
 
-async function installedPlugins(signal: AbortSignal): Promise<McpPluginSummary[]> {
+export async function installedPlugins(signal: AbortSignal): Promise<McpPluginSummary[]> {
   const plugins = new Map<string, McpPluginSummary>();
   // The installed-service repository has a hard limit of 512 entries.
   for (let page = 1; page <= 11; page += 1) {

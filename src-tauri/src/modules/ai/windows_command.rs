@@ -37,6 +37,8 @@ static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Deserialize, Serialize, Clone, Copy)]
 enum Runtime {
+    #[serde(rename = "git-bash")]
+    GitBash,
     #[serde(rename = "windows-cmd")]
     Cmd,
     #[serde(rename = "windows-powershell")]
@@ -128,6 +130,7 @@ fn cim_projection(source: &str, classes: &[String]) -> Option<String> {
 fn direct_read(runtime: Runtime, source: &str, program: &Path) -> Option<String> {
     let reads = READS.as_ref()?;
     let commands = match runtime {
+        Runtime::GitBash => return None,
         Runtime::Cmd => &reads.cmd,
         Runtime::PowerShell => &reads.powershell,
         Runtime::Pwsh => {
@@ -145,7 +148,7 @@ fn direct_read(runtime: Runtime, source: &str, program: &Path) -> Option<String>
         .find(|known| known.eq_ignore_ascii_case(source.trim()))
         .cloned()
         .or_else(|| match runtime {
-            Runtime::Cmd => None,
+            Runtime::Cmd | Runtime::GitBash => None,
             Runtime::PowerShell | Runtime::Pwsh => cim_projection(source, &reads.cim_classes),
         })
 }
@@ -154,6 +157,7 @@ fn direct_read(runtime: Runtime, source: &str, program: &Path) -> Option<String>
 // from model output, history projections, attachments or tool arguments.
 fn user_requested(runtime: Runtime, source: &str, message: &str) -> bool {
     let directive = match runtime {
+        Runtime::GitBash => return false,
         Runtime::Cmd => "/cmd",
         Runtime::PowerShell => "/powershell",
         Runtime::Pwsh => "/pwsh",
@@ -206,6 +210,9 @@ fn confirmation_title(
     let words: Vec<_> = source.split_ascii_whitespace().collect();
     if matches!(runtime, Runtime::Cmd) && source.trim().eq_ignore_ascii_case("ver") {
         return Ok("允许读取这台电脑的 Windows 版本吗？".into());
+    }
+    if matches!(runtime, Runtime::GitBash) {
+        return Ok("允许使用本机 Git Bash 执行下方命令吗？命令可直接修改磁盘文件。".into());
     }
     if !matches!(runtime, Runtime::Cmd)
         && !source.trim().contains(['\r', '\n'])
@@ -260,6 +267,12 @@ fn io_failed() -> AppErrorDto {
     )
 }
 
+pub(super) fn explicit_command(arguments: &Value, message: &str) -> bool {
+    serde_json::from_value::<Request>(arguments.clone()).is_ok_and(|req| {
+        req.cwd.is_none() && user_requested(req.runtime, &req.command, message)
+    })
+}
+
 pub(super) async fn dispatch(
     scope: &Scope<'_>,
     (environment, default_seconds, scratch): (&std::collections::BTreeMap<String, String>, u32, PathBuf),
@@ -287,6 +300,7 @@ pub(super) async fn dispatch(
         ));
     }
     let (kind, label) = match req.runtime {
+        Runtime::GitBash => (ShellKind::Bash, "Git Bash"),
         Runtime::Cmd => (ShellKind::Cmd, "CMD"),
         Runtime::PowerShell => (ShellKind::WindowsPowerShell, "Windows PowerShell 5.1"),
         Runtime::Pwsh => (ShellKind::PowerShell7, "PowerShell 7"),
@@ -348,6 +362,8 @@ pub(super) async fn dispatch(
     let mut execution_args = arguments.clone();
     if let Some(args) = execution_args.as_object_mut() {
         args.remove("description");
+        // Fallback receipts authorize the route, not a second execution of an approved command.
+        args.remove("fallbackOf");
     }
     let key = json!({"args":execution_args, "cwd":cwd, "program":program});
     if let Some((prior, failed)) = scope
@@ -475,6 +491,9 @@ async fn run(
         let (Source::Shell(text) | Source::Direct(text)) = &source;
         let mut cmd = tokio::process::Command::new(&program);
         match runtime {
+            Runtime::GitBash => {
+                cmd.args(["--noprofile", "--norc", "-o", "pipefail", "-c", text.as_str()]);
+            }
             Runtime::Cmd => {
                 // /S strips exactly the outer pair. Windows receives the original
                 // cmd.exe syntax, including quoted executables, pipes and redirects.

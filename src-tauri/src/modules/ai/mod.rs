@@ -10,6 +10,7 @@ mod agent_trace;
 mod attachments;
 mod background;
 pub mod chat;
+mod call_log;
 mod chat_activity;
 mod chat_questions;
 mod context_files;

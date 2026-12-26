@@ -5,7 +5,7 @@
 .ai-schedule-entry { position: relative; }
 .ai-schedule-entry .is-spinning { margin-left: auto; color: var(--split-pane-muted-foreground); }
 .ai-chat-sidebar--collapsed .ai-schedule-entry .is-spinning { position: absolute; right: 0; bottom: 0; }
-.ai-schedules {
+:is(.ai-schedules, .team-hub) {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -15,25 +15,25 @@
   background: var(--split-pane-content-background);
   font-size: var(--text-base);
 }
-.ai-schedules > header, .ai-schedule-name, .ai-schedule-guard,
+:is(.ai-schedules, .team-hub) > header, .ai-schedule-name, .ai-schedule-guard,
 .ai-schedule-options, .ai-schedule-options > label {
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
-.ai-schedules > header { flex-wrap: wrap; gap: var(--space-3); }
-.ai-schedules h1 { margin: 0 auto 0 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); }
+:is(.ai-schedules, .team-hub) > header { flex-wrap: wrap; gap: var(--space-3); }
+:is(.ai-schedules, .team-hub) h1 { margin: 0 auto 0 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); }
 .ai-schedule-guard { color: var(--split-pane-muted-foreground); font-size: var(--text-sm); cursor: pointer; }
-.ai-schedules .search-field { width: clamp(8rem, 17vw, 16rem); }
-.ai-schedules > header .button.button--primary {
+:is(.ai-schedules, .team-hub) .search-field { width: clamp(8rem, 17vw, 16rem); }
+:is(.ai-schedules, .team-hub) > header .button.button--primary {
   border-radius: var(--radius-full);
   padding-inline: var(--space-4);
   border-color: transparent;
   background: var(--ai-schedule-add-background);
   color: var(--ai-schedule-add-foreground);
 }
-.ai-schedules > header .button.button--primary:hover:not(:disabled) { opacity: .85; }
-.ai-schedules > header .button.button--primary:active:not(:disabled) { opacity: .72; }
+:is(.ai-schedules, .team-hub) > header .button.button--primary:hover:not(:disabled) { opacity: .85; }
+:is(.ai-schedules, .team-hub) > header .button.button--primary:active:not(:disabled) { opacity: .72; }
 .ai-schedules .icon-button[aria-pressed="true"] { background: var(--split-pane-item-selected); color: var(--foreground); }
 .ai-schedules-list { min-height: 0; overflow: auto; margin-top: var(--space-3); }
 .ai-schedules-list table { width: 100%; table-layout: fixed; font-size: var(--text-base); }

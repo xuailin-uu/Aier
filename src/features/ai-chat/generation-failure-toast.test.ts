@@ -13,6 +13,7 @@ vi.mock("sonner", () => ({
 
 import {
   aiTextGenerationFailurePresentation,
+  isAgentStartInterruption,
   showAiTextGenerationFailureToast,
   messageFailureReason,
 } from "./generation-failure-toast";
@@ -23,6 +24,17 @@ describe("AI 文本生成失败 Toast", () => {
   beforeEach(() => {
     error.mockReset();
     warning.mockReset();
+  });
+
+  it("Agent 启动中断保留继续入口，配置、鉴权和附件校验沿用具体错误提示", () => {
+    for (const code of [undefined, "ai.agent_runtime_interrupted", "ai.agent_generation_failed", "ai.network_failed",
+      "ai.provider_stream_failed", "ipc.unexpected_error", "ai.chat_task_active"]) {
+      expect(isAgentStartInterruption(code)).toBe(true);
+    }
+    for (const code of ["ai.agent_invalid_request", "ai.authentication_failed", "ai.model_not_found",
+      "ai.attachment_not_found", "ai.agent_tool_not_allowed", "mcp_plugin.auth_required"]) {
+      expect(isAgentStartInterruption(code)).toBe(false);
+    }
   });
 
   it("消息优先显示已保存的失败说明，并兼容只有错误码的历史记录", () => {
@@ -115,9 +127,9 @@ describe("AI 文本生成失败 Toast", () => {
     }
   });
 
-  it("文本对话发送或重新生成失败时接入 Toast", () => {
+  it("Agent 中断保留进度，其他文本对话仍显示失败 Toast", () => {
     expect(pageSource).toContain(
-      'failedTask.generationKind === "chat" && payload.code !== "ai.cancelled"',
+      '!failedTask.agentExecution && payload.code !== "ai.cancelled"',
     );
     expect(pageSource).toContain('generationKind === "chat"');
     expect(pageSource).toContain("showAiTextGenerationFailureToast(payload)");

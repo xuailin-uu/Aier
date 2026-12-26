@@ -9,7 +9,7 @@ import {
   type FetchAiModelsResponse,
   type ProbeAiProviderRequest,
 } from "../../lib/ipc/bindings";
-import { AiEntityIcon, serviceBrand } from "./AiEntityIcon";
+import { AiEntityIcon } from "./AiEntityIcon";
 import { commandData, errorMessage } from "./ipc";
 import { providerPresets, type ProviderPreset } from "./provider-presets";
 
@@ -174,14 +174,13 @@ export function ProviderCatalog({
           {virtualizer.getVirtualItems().map((item) => {
             const model = filtered[item.index];
             if (!model) return null;
-            const brand = model.id.includes("/") ? serviceBrand(model.id.split("/")[0] ?? "") : undefined;
             return (
               <label
                 key={model.id}
                 className="provider-catalog__row"
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <AiEntityIcon icon={brand ? { source: "lobe", value: brand } : icon} kind="model" size={20} />
+                <AiEntityIcon icon={null} kind="model" modelId={model.id} providerIcon={icon} size={20} />
                 <span title={model.id}>
                   {model.name || model.id}
                   {model.name && model.name !== model.id && <small>{model.id}</small>}
@@ -197,7 +196,7 @@ export function ProviderCatalog({
           })}
         </div>
       </section>
-      <small>选中模型将按文本模型添加，可在模型池调整。</small>
+      <small>默认添加为多模态模型，上下文为 1M，可在模型池调整。</small>
     </aside>
   );
 }

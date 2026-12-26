@@ -115,7 +115,7 @@ export function RemoteModelDialog({
                 {catalog.apiKeyLabel ? `当前使用 API Key：${catalog.apiKeyLabel}。添加的模型将自动绑定到该 Key。` : ""}
                 共 {catalog.models.length} 个模型，仅在本窗口临时展示。
                 {catalog.truncated ? " 结果已按上限截断。" : ""}
-                添加时先按文本模型进入模型池，可在模型池继续配置与测试。
+                默认添加为多模态模型，上下文为 1M，可在模型池继续配置与测试。
               </Dialog.Description>
             </div>
             <DialogCloseButton aria-label="关闭" title="关闭" />
@@ -146,7 +146,7 @@ export function RemoteModelDialog({
                   const isPending = pendingModelId === remote.id;
                   return (
                     <div className="remote-model-row" key={remote.id} style={{ transform: `translateY(${item.start}px)` }}>
-                      <AiIconName icon={configured?.icon ?? catalog.provider.icon} kind="model">
+                      <AiIconName icon={configured?.icon} kind="model" modelId={remote.id} providerIcon={catalog.provider.icon}>
                         <code title={remote.id}>{remoteModelLabel(remote.id, catalog.provider.modelPrefix)}</code>
                       </AiIconName>
                       {configured && (catalog.provider.apiKeys?.length ?? 0) > 1 && configured.apiKeyLabel && (

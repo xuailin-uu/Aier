@@ -10,3 +10,4 @@ export { McpMarketPage } from "./McpMarketPage";
 export { McpPluginsPage } from "./McpPluginsPage";
 export { McpPicker } from "./McpPicker";
 export { createMcpMarketPreauthentication } from "./preload";
+export { AiSettingsPagination } from "./AiSettingsPagination";

@@ -22,6 +22,7 @@ use source::InstallSource;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const MAX_BODY_BYTES: usize = 12 * 1024;
@@ -29,6 +30,7 @@ const MAX_RESOURCE_BYTES: usize = 4096;
 const MAX_PAGE: usize = 30;
 
 pub(crate) struct Launch<'a> {
+    pub(super) allowed_ids: Option<Arc<BTreeSet<String>>>,
     pub(super) user_message: &'a str,
     pub(super) scratch: PathBuf,
     pub(super) command_permission: AgentCommandPermission,
@@ -146,6 +148,7 @@ enum Request {
 
 #[derive(Default)]
 pub(super) struct Session {
+    allowed_ids: Option<Arc<BTreeSet<String>>>,
     max_active: usize,
     registry: Registry,
     project: Option<PathBuf>,
@@ -276,20 +279,75 @@ pub(super) fn installed(project: Option<&Path>) -> Vec<InstalledSkill> {
         .collect()
 }
 
+pub(super) fn valid_skill_id(id: &str) -> bool {
+    let Some((scope, name)) = id.split_once('/') else {
+        return false;
+    };
+    let configured = scope
+        .strip_prefix("configured-")
+        .is_some_and(|hash| hash.len() == 12 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    (matches!(scope, "project" | "user") || configured) && registry::valid_name(name)
+}
+
+#[tokio::test]
+async fn team_skill_selection_scopes_activation_and_reload_by_full_id() {
+    use crate::infrastructure::ai_agent_repository::AgentJournal;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let home = dir.path().join("home");
+    let install = |root: &Path, name: &str| {
+        let folder = root.join(".agents/skills").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Scope check\n---\nTest body"),
+        )
+        .unwrap();
+    };
+    install(&home, "sample");
+    install(&project, "sample");
+    let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap();
+    let scope = Scope {
+        project: None,
+        store: &AgentJournal::new(&pool, "thread", "task"),
+        slots: Arc::new(tokio::sync::Semaphore::new(1)),
+        cancellation: &tokio_util::sync::CancellationToken::new(),
+    };
+    let mut session = Session {
+        allowed_ids: Some(Arc::new(BTreeSet::from(["user/sample".into()]))),
+        project: Some(project),
+        home: Some(home.clone()),
+        ..Session::default()
+    };
+    session.reload(&scope).await.unwrap();
+    assert_eq!(
+        session
+            .snapshot(&scope, "sample", "automatic")
+            .await
+            .unwrap()
+            .record
+            .id,
+        "user/sample"
+    );
+    install(&home, "extra");
+    session.reload(&scope).await.unwrap();
+    for id in ["project/sample", "user/extra", "extra"] {
+        let err = session
+            .activate(&scope, "call", id, "automatic")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "ai.skill_not_found");
+    }
+    pool.close().await;
+}
+
 fn split_directive(message: &str) -> Option<(&str, &str)> {
     let explicit = message.strip_prefix("/skill:");
     let source = explicit.or_else(|| message.strip_prefix('$'))?;
     let end = source.find(char::is_whitespace).unwrap_or(source.len());
     let id = &source[..end];
-    if explicit.is_none() {
-        let (scope, name) = id.split_once('/')?;
-        let configured_scope = scope.strip_prefix("configured-").is_some_and(|hash| {
-            hash.len() == 12 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        });
-        if !(matches!(scope, "project" | "user") || configured_scope) || !registry::valid_name(name)
-        {
-            return None;
-        }
+    if explicit.is_none() && !valid_skill_id(id) {
+        return None;
     }
     Some((id, source[end..].trim_start()))
 }
@@ -300,11 +358,13 @@ impl Session {
         user_message: &str,
         resume: bool,
         max_active: usize,
+        allowed_ids: Option<Arc<BTreeSet<String>>>,
         tools: BTreeSet<String>,
     ) -> AppResult<(Self, Value)> {
         let project = scope.project.map(|run| run.directory().to_path_buf());
         let (home, custom) = local_roots();
         let mut session = Self {
+            allowed_ids,
             max_active,
             project,
             home,
@@ -323,6 +383,13 @@ impl Session {
                 let (value, failed): (String, bool) = serde_json::from_str(&data).map_err(|_| invalid())?;
                 if !failed {
                     let snapshot = parse_snapshot(&value)?;
+                    if session
+                        .allowed_ids
+                        .as_ref()
+                        .is_some_and(|ids| !ids.contains(&snapshot.record.id))
+                    {
+                        continue;
+                    }
                     session.active.insert(snapshot.record.id.clone(), ActiveSkill::from_snapshot(call, snapshot));
                 }
             }
@@ -397,6 +464,9 @@ impl Session {
             Ok(Registry::scan(project.as_deref(), home.as_deref(), &custom))
         })
         .await?;
+        if let Some(allowed) = &self.allowed_ids {
+            self.registry.records.retain(|id, _| allowed.contains(id));
+        }
         Ok(())
     }
 
@@ -534,6 +604,28 @@ impl Session {
         if reader && !matches!(request, Request::Read { .. }) {
             return Err(invalid());
         }
+        if let Some(allowed) = &self.allowed_ids {
+            let permitted = match &request {
+                Request::Install { name, scope, .. }
+                | Request::Update { name, scope }
+                | Request::Remove { name, scope, .. }
+                | Request::Check {
+                    name: Some(name),
+                    scope,
+                } => {
+                    let source = if scope.global() { "user" } else { "project" };
+                    allowed.contains(&format!("{source}/{name}"))
+                }
+                Request::Check { name: None, .. } => false,
+                _ => true,
+            };
+            if !permitted {
+                return Err(failure(
+                    "ai.agent_tool_not_allowed",
+                    "只能管理此成员已选择的 Skill",
+                ));
+            }
+        }
         match request {
             Request::Search {
                 query,
@@ -577,7 +669,8 @@ impl Session {
             } => {
                 let mut installed = Vec::new();
                 for location in [InstallScope::Project, InstallScope::User] {
-                    if choice.is_some_and(|choice| choice.global() != location.global())
+                    if self.allowed_ids.is_some()
+                        || choice.is_some_and(|choice| choice.global() != location.global())
                         || location.global() && self.home.is_none()
                         || !location.global() && self.project.is_none()
                     {

@@ -11,10 +11,15 @@
   cursor: pointer;
 }
 .ai-agent-settings .agent-model-trigger { max-width: min(17rem, 36vw); }
-.agent-model-trigger svg { flex: none; color: var(--muted-foreground); }
+.agent-model-trigger > svg:last-child { flex: none; color: var(--muted-foreground); }
+.agent-model-trigger:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+.agent-model-trigger:disabled { opacity: var(--control-disabled-opacity); cursor: not-allowed; }
 .agent-model-trigger:hover:not(:disabled) { background: var(--settings-navigation-hover); }
 .agent-model-trigger:is(:active, [data-state="open"]):not(:disabled) { background: var(--settings-navigation-active); }
-.agent-model-trigger span,
+.agent-model-trigger > span:not(.ai-entity-icon),
 .agent-model-picker [data-slot="select-value"],
 .agent-model-picker .ai-element-model-selector__name > * {
   min-width: 0;

@@ -15,32 +15,23 @@ import type { ChatDraftRequest } from "./companion-panel-model";
 import { Channel } from "@tauri-apps/api/core";
 import {
   Bot,
-  Braces,
-  Check,
-  ChevronDown,
   Code2,
   Globe2,
   LoaderCircle,
-  MessageSquareText,
   Paperclip,
-  ScanEye,
   SendHorizontal,
-  Sparkles,
   Square,
-  SquareFunction,
 } from "lucide-react";
 import {
   type ChangeEvent,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
-  type ReactNode,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
 
 import {
   Attachment,
@@ -51,16 +42,6 @@ import {
   Message,
   MessageContent,
   MessageResponse,
-  ModelSelector,
-  ModelSelectorCapability,
-  ModelSelectorContent,
-  ModelSelectorEmpty,
-  ModelSelectorGroup,
-  ModelSelectorInput,
-  ModelSelectorItem,
-  ModelSelectorList,
-  ModelSelectorName,
-  ModelSelectorTrigger,
   Shimmer,
   type AttachmentData,
 } from "../../components/ai-elements";
@@ -72,7 +53,7 @@ import {
   type AiTransientChatMessage,
   type AiTransientChatStreamEvent,
 } from "../../lib/ipc/bindings";
-import { AiEntityIcon } from "../ai-settings/chat";
+import { AgentModelSelector } from "../ai-settings/chat";
 import { commandData, errorMessage } from "../local-terminal/ipc";
 import {
   attachmentMediaKind,
@@ -92,9 +73,6 @@ import {
 import {
   chatContextLimit,
   chatUsageTokens,
-  groupModelsByProvider,
-  modelCapabilityKinds,
-  type ModelCapabilityKind,
 } from "./model-options";
 
 const maxTransientMessages = 100;
@@ -133,21 +111,6 @@ function toolLabel(tool: AiModel["config"]["builtInTools"][number]): string {
     webExtractor: "网页提取",
     codeInterpreter: "代码解释器",
   }[tool];
-}
-
-function ModelCapabilityIcon({ kind }: { kind: ModelCapabilityKind }) {
-  const values = {
-    vision: { label: "支持图片理解", icon: <ScanEye aria-hidden="true" size={16} /> },
-    functionCalling: { label: "支持 Function Calling", icon: <SquareFunction aria-hidden="true" size={16} /> },
-    structuredOutput: { label: "支持结构化输出", icon: <Braces aria-hidden="true" size={16} /> },
-    text: { label: "文本对话模型", icon: <MessageSquareText aria-hidden="true" size={16} /> },
-  } satisfies Record<ModelCapabilityKind, { label: string; icon: ReactNode }>;
-  const value = values[kind];
-  return (
-    <ModelSelectorCapability aria-label={value.label} title={value.label}>
-      {value.icon}
-    </ModelSelectorCapability>
-  );
 }
 
 function requestMessage(message: TransientMessage): AiTransientChatMessage {
@@ -228,7 +191,6 @@ export function AiTransientSideChat({
     () => models.filter((candidate) => candidate.purpose === "chat"),
     [models],
   );
-  const groupedModels = useMemo(() => groupModelsByProvider(chatModels), [chatModels]);
   const model = chatModels.find((candidate) => candidate.id === selectedModelId)
     ?? chatModels.find((candidate) => candidate.isDefault)
     ?? chatModels[0]
@@ -641,76 +603,22 @@ export function AiTransientSideChat({
               onChange={(event) => void changeAttachments(event)}
             />
             <div className="ai-chat-model">
-              <ModelSelector open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
-                <ModelSelectorTrigger asChild>
-                  <button
-                    type="button"
-                    disabled={sending}
-                    title={model?.displayName ?? "选择模型"}
-                  >
-                    {model ? (
-                      <AiEntityIcon
-                        icon={model.icon ?? model.providerIcon}
-                        kind="model"
-                        size={15}
-                      />
-                    ) : (
-                      <Sparkles size={15} />
-                    )}
-                    <span className="ai-chat-model__name">
-                      {model?.displayName ?? "选择模型"}
-                    </span>
-                    <ChevronDown size={14} />
-                  </button>
-                </ModelSelectorTrigger>
-                <ModelSelectorContent title="选择对话模型">
-                  <ModelSelectorInput placeholder="搜索供应商或模型…" />
-                  <ModelSelectorList>
-                    <ModelSelectorEmpty>
-                      {chatModels.length === 0 ? (
-                        <Link to="/settings/ai/models" onClick={() => setModelMenuOpen(false)}>
-                          没有文本或多模态模型，前往模型池配置
-                        </Link>
-                      ) : "没有匹配模型"}
-                    </ModelSelectorEmpty>
-                    {groupedModels.map(([provider, candidates]) => (
-                      <ModelSelectorGroup heading={provider} key={provider}>
-                        {candidates.map((candidate) => (
-                          <ModelSelectorItem
-                            key={candidate.id}
-                            keywords={[
-                              candidate.providerName,
-                              candidate.displayName,
-                              candidate.modelId,
-                            ]}
-                            onSelect={() => {
-                              setSelectedModelId(candidate.id);
-                              setExtraBodySelections({});
-                              setModelMenuOpen(false);
-                            }}
-                            value={candidate.id}
-                          >
-                            <AiEntityIcon
-                              icon={candidate.icon ?? candidate.providerIcon}
-                              kind="model"
-                              size={18}
-                            />
-                            <ModelSelectorName>{candidate.displayName}</ModelSelectorName>
-                            <span className="ai-element-model-selector__capabilities">
-                              {modelCapabilityKinds(candidate.config.capabilities).map((kind) => (
-                                <ModelCapabilityIcon kind={kind} key={kind} />
-                              ))}
-                            </span>
-                            <span className="ai-element-model-selector__selection" aria-hidden="true">
-                              {candidate.id === model?.id && <Check size={14} />}
-                            </span>
-                          </ModelSelectorItem>
-                        ))}
-                      </ModelSelectorGroup>
-                    ))}
-                  </ModelSelectorList>
-                </ModelSelectorContent>
-              </ModelSelector>
+              <AgentModelSelector
+                composer
+                title="对话模型"
+                models={chatModels}
+                value={model?.id ?? null}
+                allowInherit={false}
+                disabled={sending}
+                open={modelMenuOpen}
+                onOpenChange={setModelMenuOpen}
+                onSelect={id => {
+                  if (!id) return;
+                  setSelectedModelId(id);
+                  setExtraBodySelections({});
+                  setModelMenuOpen(false);
+                }}
+              />
             </div>
             <ComposerParameterControls
               controls={controls}

@@ -1,11 +1,37 @@
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 
 import type { AiChatMessage, AiChatMessagePage } from "../../lib/ipc/bindings";
+import { planModeInput, securityReviewScope } from "./composer-commands";
+import { detectThreadReferences } from "./thread-references";
 
 export type MessagePages = InfiniteData<AiChatMessagePage, number | null>;
 
 export function messageQueryKey(conversationId: string) {
   return ["ai", "chat", "messages", conversationId] as const;
+}
+
+export function isAgentWebSearch(input: string, remoteProject: boolean) {
+  return remoteProject || detectThreadReferences(input).length > 0;
+}
+
+export function stoppedStartState(previousMessageId: string | undefined, page: AiChatMessagePage | null, assistantMessageId?: string) {
+  if (!page || (assistantMessageId && !page.items.some(message => message.id === assistantMessageId))) return "unverified";
+  return !assistantMessageId && page.items.at(-1)?.id === previousMessageId ? "unwritten" : "saved";
+}
+
+export function isAgentChatReply(reply: AiChatMessage, prompt?: AiChatMessage, remoteProject = false) {
+  if (reply.role !== "assistant" || reply.generationKind !== "chat" || reply.contextCompression) return false;
+  if (reply.steeringPositions?.length || (prompt?.role === "user" && prompt.isSteering)) return true;
+  const input = prompt?.role === "user" ? prompt.content : "";
+  if (planModeInput(input) !== null || securityReviewScope(input) !== null) return false;
+  return !reply.webSearch || isAgentWebSearch(input, remoteProject);
+}
+
+export function isInterruptedAgentReply(reply?: AiChatMessage, prompt?: AiChatMessage, remoteProject = false) {
+  if (reply?.status !== "cancelled" && reply?.status !== "failed") return false;
+  return isAgentChatReply(reply, prompt, remoteProject) && (reply.status === "cancelled"
+    || Boolean(reply.agentFailureCode || reply.toolCalls.length || reply.todos?.length || reply.webSearch
+      || reply.steeringPositions?.length || prompt?.isSteering));
 }
 
 export function emptyMessagePages(messages: AiChatMessage[] = []): MessagePages {

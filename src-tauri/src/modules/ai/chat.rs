@@ -512,6 +512,9 @@ pub enum AiChatStreamPayload {
     Started {
         task: AiChatTask,
     },
+    SshPreparation {
+        active: bool,
+    },
     ReasoningDelta {
         delta: String,
     },
@@ -992,6 +995,8 @@ struct AiChatInner {
 #[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayChatTask {
+    task_id: String,
+    model: Option<TrayTaskModel>,
     conversation_id: String,
     title: String,
     status: AiChatTaskStatus,
@@ -1000,13 +1005,49 @@ pub struct TrayChatTask {
     compressing: bool,
     approval: bool,
     step: Option<String>,
-    subagents: usize,
+    subagent_ids: Vec<String>,
     elapsed_seconds: u64,
+}
+
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+struct TrayTaskModel {
+    model_id: String,
+    display_name: String,
+    icon: Option<super::domain::AiIcon>,
+    provider_icon: Option<super::domain::AiIcon>,
+}
+
+impl From<&super::domain::AiModel> for TrayTaskModel {
+    fn from(model: &super::domain::AiModel) -> Self {
+        Self {
+            model_id: model.model_id.clone(),
+            display_name: model.display_name.clone(),
+            icon: model.icon.clone(),
+            provider_icon: model.provider_icon.clone(),
+        }
+    }
+}
+
+enum GenerationRoute {
+    Desktop(Channel<AiChatStreamEvent>),
+    #[cfg(test)]
+    Legacy(Channel<AiChatStreamEvent>),
+    Scheduled(super::domain::GenerationDefaults),
+    Team(TeamRunScope),
+}
+
+pub(super) struct TeamRunScope {
+    changed: Notify,
+    pub(super) skill_ids: Option<Arc<std::collections::BTreeSet<String>>>,
+    pub(super) custom_mcp: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct ActiveChatTask {
-    pub(super) team_changed: Option<Arc<Notify>>,
+    // Keep the selected model stable even if the conversation default changes mid-run.
+    tray_model: Option<Arc<TrayTaskModel>>,
+    pub(super) team_run: Option<Arc<TeamRunScope>>,
     started_at: std::time::Instant,
     pub(super) scheduled: Option<super::domain::GenerationDefaults>,
     pub(super) agent_settings: Arc<super::agent_settings::AiAgentSettings>,
@@ -1096,9 +1137,10 @@ impl ActiveChatTask {
         channel: Option<Channel<AiChatStreamEvent>>,
     ) -> Self {
         Self {
+            tray_model: None,
             started_at: std::time::Instant::now(),
             scheduled: None,
-            team_changed: None,
+            team_run: None,
             agent_settings: Default::default(),
             reconnect_attempt: Default::default(),
             generation_kind: task.generation_kind,
@@ -1271,6 +1313,16 @@ impl AiChatService {
     ) -> Self {
         self.mcp_catalog = Some(catalog);
         self
+    }
+
+    pub(super) async fn record_call(
+        &self,
+        active: &ActiveChatTask,
+        mut call: super::analytics::NewModelCallLog,
+    ) -> AppResult<()> {
+        call.conversation_id = Some(active.task.conversation_id.clone());
+        call.message_id = Some(active.task.assistant_message_id.clone());
+        super::analytics::record_model_call_log(self.pool()?, &call).await
     }
 
     fn pool(&self) -> AppResult<&SqlitePool> {
@@ -1605,7 +1657,14 @@ impl AiChatService {
                     {
                         trace.restore_tool_history(&message.tool_calls);
                     }
+                    // Missing display metadata must not prevent checkpoint recovery.
+                    let tray_model = ai
+                        .resolve_chat_model(Some(&options.model))
+                        .await
+                        .ok()
+                        .map(|model| Arc::new(TrayTaskModel::from(&model)));
                     let active = ActiveChatTask {
+                        tray_model,
                         agent_settings,
                         trace,
                         sequence: Arc::new(AtomicU32::new(
@@ -2287,28 +2346,40 @@ impl AiChatService {
         let active: Vec<_> = self.inner.active.lock().values().cloned().collect();
         let mut rows = Vec::with_capacity(active.len());
         for entry in active {
-            let task = entry.task_snapshot();
-            let session = self.conversation(&task.conversation_id).await?;
+            let session = self.conversation(&entry.task.conversation_id).await?;
+            let mut task = entry.task_snapshot();
+            if task.status.is_terminal() {
+                continue;
+            }
+            if entry.cancellation.is_cancelled() {
+                task.status = AiChatTaskStatus::Cancelling;
+            }
             let question = entry
                 .question
                 .lock()
                 .as_ref()
-                .and_then(|q| q.pending_approval());
+                .and_then(|q| q.pending_approval())
+                .filter(|_| task.status != AiChatTaskStatus::Cancelling);
             let step = entry
                 .todos
                 .lock()
                 .iter()
                 .find(|todo| todo.status == super::agent::TodoStatus::InProgress)
                 .map(|todo| todo.content.clone());
-            let subagents = entry
+            let subagent_ids = entry
                 .tool_calls
                 .lock()
                 .iter()
                 .filter(|call| {
-                    call.name == "task" && call.status == super::agent::AgentToolStatus::Running
+                    call.name == "task"
+                        && call.id.starts_with("subagent:")
+                        && call.status == super::agent::AgentToolStatus::Running
                 })
-                .count();
+                .map(|call| call.id.clone())
+                .collect();
             rows.push(TrayChatTask {
+                task_id: task.task_id,
+                model: entry.tray_model.as_deref().cloned(),
                 title: session.title,
                 conversation_id: task.conversation_id,
                 status: task.status,
@@ -2317,7 +2388,7 @@ impl AiChatService {
                 agent: task.agent_execution,
                 compressing: task.context_compression,
                 elapsed_seconds: entry.started_at.elapsed().as_secs(),
-                subagents,
+                subagent_ids,
                 step,
             });
         }
@@ -3569,7 +3640,7 @@ impl AiChatService {
     ) -> AppResult<AiChatTask> {
         let regeneration = request.regenerate_assistant_message_id.is_some();
         let conversation_id = uuid::Uuid::parse_str(&request.conversation_id).ok();
-        self.start_generation_with_routing(ai, web_search, request, Some(channel), true, None)
+        self.start_generation_with_routing(ai, web_search, request, GenerationRoute::Desktop(channel))
             .await
             .inspect_err(|error| {
                 tracing::info!(
@@ -3592,7 +3663,7 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         channel: Channel<AiChatStreamEvent>,
     ) -> AppResult<AiChatTask> {
-        self.start_generation_with_routing(ai, web_search, request, Some(channel), false, None)
+        self.start_generation_with_routing(ai, web_search, request, GenerationRoute::Legacy(channel))
             .await
     }
 
@@ -3601,10 +3672,15 @@ impl AiChatService {
         ai: Arc<AiService>,
         web_search: Option<Arc<WebSearchService>>,
         request: StartAiChatGenerationRequest,
-        channel: Option<Channel<AiChatStreamEvent>>,
-        unified: bool,
-        scheduled: Option<super::domain::GenerationDefaults>,
+        route: GenerationRoute,
     ) -> AppResult<AiChatTask> {
+        let (channel, unified, scheduled, team_run) = match route {
+            GenerationRoute::Desktop(channel) => (Some(channel), true, None, None),
+            #[cfg(test)]
+            GenerationRoute::Legacy(channel) => (Some(channel), false, None, None),
+            GenerationRoute::Scheduled(defaults) => (None, true, Some(defaults), None),
+            GenerationRoute::Team(scope) => (None, false, None, Some(Arc::new(scope))),
+        };
         let regeneration = request.regenerate_assistant_message_id.is_some();
         crate::modules::mcp_plugins::validate_agent_plugin_ids(&request.mcp_plugin_ids)?;
         if request.generation_kind == AiChatGenerationKind::Translation {
@@ -4049,7 +4125,8 @@ impl AiChatService {
             self.inner.memory_worker.wake();
         }
         let active = ActiveChatTask {
-            team_changed: self.is_team_host().then(Default::default),
+            tray_model: Some(Arc::new(TrayTaskModel::from(&model))),
+            team_run,
             agent_settings,
             started_at: std::time::Instant::now(),
             scheduled,
@@ -4597,6 +4674,19 @@ impl AiChatService {
                                 recoveries += 1;
                                 let mut next = attempt.clone();
                                 next.resume = resume;
+                                report_reconnecting(&attempt, recoveries as u8)?;
+                                let delay = Duration::from_millis(
+                                    u64::from(params.retry_base_ms) << (recoveries - 1),
+                                );
+                                tokio::select! {
+                                    biased;
+                                    _ = attempt.cancellation.cancelled() => return Err(chat_cancelled_error()),
+                                    _ = tokio::time::sleep(delay) => {}
+                                }
+                                report_reconnecting(&attempt, 0)?;
+                                if attempt.cancellation.is_cancelled() {
+                                    return Err(chat_cancelled_error());
+                                }
                                 tracing::info!(target: "ai_agent::diagnostics", resume,
                                     cause = outcome.as_ref().err().map(|e| e.code.as_str()),
                                     "Recovering the same Agent task from the last committed step");
@@ -5840,6 +5930,10 @@ impl AiChatService {
                                     AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces },
                                 );
                             }
+                            super::agent::AgentEvent::SshPreparation { active } => send_active(
+                                &event_active,
+                                AiChatStreamPayload::SshPreparation { active },
+                            ),
                             super::agent::AgentEvent::Reasoning { text } => send_active(
                                 &event_active,
                                 AiChatStreamPayload::ReasoningDelta { delta: text },
@@ -6918,11 +7012,13 @@ impl AiChatService {
             .execute(&mut *transaction)
             .await
             .app_error("ai.chat_write_failed", "无法更新用户消息时间")?;
+        // Reusing the reply ID must not carry the previous generation's start into history.
         sqlx::query(
             "UPDATE ai_chat_messages SET status = 'streaming', content = '', tool_calls_json = '[]', todos_json='[]', charts_json='[]', steering_positions_json='[]', agent_task_id=NULL, agent_failure_code=NULL, agent_failure_message=NULL, model_snapshot = NULL, \
              input_tokens = NULL, output_tokens = NULL, context_limit = NULL, retained_context_tokens = NULL, context_breakdown_json = NULL, trimmed_turns = 0, \
-             updated_at = ? WHERE id = ?",
+             created_at = ?, updated_at = ? WHERE id = ?",
         )
+        .bind(&now)
         .bind(&now)
         .bind(assistant_id)
         .execute(&mut *transaction)
@@ -8121,7 +8217,7 @@ where
     let mut output_started = false;
     let mut preface = String::new();
     let question_task = options.stored_task.map(|(active, _)| active)
-        .filter(|active| active.team_changed.is_none());
+        .filter(|active| active.team_run.is_none());
     let mut observer = Some({
         let prompt = messages
             .iter()
@@ -8157,19 +8253,12 @@ where
                 },
             )
             .await;
-        if let Some(((active, pool), (started, mut call))) = options
+        if let Some(((active, pool), mut call)) = options
             .stored_task
-            .zip(observer.as_mut().and_then(|s| s.call.take()))
+            .zip(observer.as_mut().and_then(|s| s.take_call(&result)))
         {
-            call.total_duration_ms = i64::try_from(started.elapsed().as_millis()).ok();
             call.conversation_id = Some(active.task.conversation_id.clone());
             call.message_id = Some(active.task.assistant_message_id.clone());
-            call.error_code = result.as_ref().err().map(|error| error.code.clone());
-            call.outcome = match call.error_code.as_deref() {
-                None => "completed",
-                Some("ai.cancelled") => "cancelled",
-                Some(_) => "failed",
-            };
             if let Err(error) = super::analytics::record_model_call_log(pool, &call).await {
                 tracing::warn!(code = %error.code, "chat usage log unavailable");
             }
@@ -8308,11 +8397,11 @@ fn report_reconnecting(active: &ActiveChatTask, attempt: u8) -> AppResult<()> {
 }
 
 fn send_active_unlocked(active: &ActiveChatTask, mut payload: AiChatStreamPayload) {
-    if let Some(changed) = &active.team_changed
+    if let Some(team) = &active.team_run
         && matches!(payload, AiChatStreamPayload::ToolCalls { .. }
             | AiChatStreamPayload::QuestionPanel { .. } | AiChatStreamPayload::TodoSnapshot { .. })
     {
-        changed.notify_one();
+        team.changed.notify_one();
     }
     let calls = match &mut payload {
         AiChatStreamPayload::ToolCalls { calls } => Some(calls),
@@ -10835,10 +10924,11 @@ mod tests {
             .unwrap();
 
         let original_sent_at = "2020-01-01T00:00:00+00:00";
-        sqlx::query("UPDATE ai_chat_messages SET created_at=?,updated_at=? WHERE id=?")
+        sqlx::query("UPDATE ai_chat_messages SET created_at=?,updated_at=? WHERE id IN (?,?)")
             .bind(original_sent_at)
             .bind(original_sent_at)
             .bind(&user.id)
+            .bind(&assistant.id)
             .execute(service.pool().unwrap())
             .await
             .unwrap();
@@ -10852,6 +10942,10 @@ mod tests {
             .await
             .expect("prepare regeneration");
         let after_regeneration = Utc::now();
+        service
+            .finish_assistant(&assistant.id, "新回复", "completed")
+            .await
+            .expect("finish regeneration");
         let messages = service
             .messages(ListAiChatMessagesRequest {
                 conversation_id: conversation.id,
@@ -10877,6 +10971,16 @@ mod tests {
         assert!((before_regeneration..=after_regeneration).contains(&regenerated_created_at));
         assert!((before_regeneration..=after_regeneration).contains(&regenerated_updated_at));
         assert_eq!(regeneration_assistant.id, assistant.id);
+        let started_at = &regeneration_user.created_at;
+        assert_eq!(&regeneration_assistant.created_at, started_at);
+        assert_eq!(&regeneration_assistant.updated_at, started_at);
+        let saved = messages
+            .items
+            .iter()
+            .find(|item| item.id == assistant.id)
+            .expect("saved reply");
+        assert_eq!(&saved.created_at, started_at);
+        assert_eq!(saved.content, "新回复");
         assert_eq!(regeneration_assistant.content, "");
         assert!(matches!(
             regeneration_assistant.status,
@@ -11296,6 +11400,7 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            tray_model: None,
             started_at: std::time::Instant::now(),
             scheduled: None,
             agent_settings: Default::default(),
@@ -11306,7 +11411,7 @@ mod tests {
             resume: false,
             recovered: None,
             trace: None,
-            team_changed: None,
+            team_run: None,
             task: task.clone(),
             cancellation: registration.cancellation,
             abort_handle: Arc::new(Mutex::new(None)),
@@ -11373,6 +11478,107 @@ mod tests {
             AiChatTaskStatus::Failed
         );
         worker.await.expect("failure worker");
+    }
+
+    #[tokio::test]
+    async fn tray_targets_the_active_run_and_only_its_running_delegations() {
+        use crate::modules::ai::agent::{AgentAction, ControlAgentRequest};
+
+        let directory = tempfile::tempdir().unwrap();
+        let persistence = Persistence::for_test(
+            &directory.path().join("tray.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let service = AiChatService::new(
+            &persistence,
+            directory.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+            None,
+        );
+        let conversation = service
+            .create_conversation(CreateAiChatConversationRequest {
+                agent_mode: true,
+                title: None,
+                group_id: None,
+                model_config_id: None,
+            })
+            .await
+            .unwrap();
+        let registration = service
+            .inner
+            .tasks
+            .register(conversation.id.clone(), "ai-chat");
+        let active = ActiveChatTask::new(
+            AiChatTask {
+                task_id: registration.id.clone(),
+                conversation_id: conversation.id.clone(),
+                model_config_id: None,
+                user_message_id: "user".into(),
+                assistant_message_id: "assistant".into(),
+                generation_kind: AiChatGenerationKind::Chat,
+                agent_execution: true,
+                context_compression: false,
+                status: AiChatTaskStatus::Running,
+            },
+            registration.cancellation,
+            None,
+        );
+        for (id, name, status) in [
+            ("subagent:a", "task", "running"),
+            ("subagent:b", "task", "completed"),
+            ("subagent:c", "task", "running"),
+            ("other", "read_file", "running"),
+        ] {
+            active.publish_agent_tool(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": name, "arguments": "{}", "status": status
+                }))
+                .unwrap(),
+                None,
+            );
+        }
+        service
+            .inner
+            .active
+            .lock()
+            .insert(conversation.id.clone(), active.clone());
+        let rows = service.tray_tasks().await.unwrap();
+        assert_eq!(rows[0].subagent_ids, ["subagent:a", "subagent:c"]);
+        let request = |id: &str, action| ControlAgentRequest {
+            conversation_id: conversation.id.clone(),
+            task_id: id.into(),
+            action,
+        };
+        assert!(
+            service
+                .control_agent(request("old", AgentAction::Pause))
+                .await
+                .is_err()
+        );
+        assert!(service.cancel_task("old").await.is_err());
+        assert!(!active.cancellation.is_cancelled());
+        for (action, expected) in [
+            (AgentAction::Pause, AiChatTaskStatus::Pausing),
+            (AgentAction::Resume, AiChatTaskStatus::Running),
+        ] {
+            service
+                .control_agent(request(&registration.id, action))
+                .await
+                .unwrap();
+            assert_eq!(service.tray_tasks().await.unwrap()[0].status, expected);
+        }
+        let (stopped, ()) = tokio::join!(service.cancel_task(&registration.id), async {
+            active.cancellation.cancelled().await;
+            assert_eq!(
+                service.tray_tasks().await.unwrap()[0].status,
+                AiChatTaskStatus::Cancelling
+            );
+            service.finish_task(&active, AiChatTaskStatus::Cancelled);
+        });
+        assert_eq!(stopped.unwrap().status, AiChatTaskStatus::Cancelled);
+        assert!(service.tray_tasks().await.unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -11475,6 +11681,10 @@ mod tests {
         let running = service.tray_tasks().await.unwrap();
         assert_eq!(running.len(), 1);
         assert_eq!(running[0].conversation_id, task.conversation_id);
+        assert_eq!(running[0].task_id, task.task_id);
+        let model = running[0].model.as_ref().unwrap();
+        assert_eq!(model.model_id, "mock-model");
+        assert_eq!(model.display_name, "Mock model");
         assert!(!running[0].waiting_for_input);
         let started = Instant::now();
         service

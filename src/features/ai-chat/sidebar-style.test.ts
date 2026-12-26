@@ -107,20 +107,14 @@ describe("AI 会话侧栏操作样式", () => {
     expect(tokensCss).toContain("--conversation-list-more-hover-foreground: var(--foreground);");
   });
 
-  it("会话状态位支持询问用户问题徽章、运行转圈和失败图标", () => {
+  it("会话状态位支持询问用户问题徽章和运行转圈，中断后不标红", () => {
     expect(sidebarSource).toContain("awaitingInputConversationIds?: ReadonlySet<string>;");
-    expect(sidebarSource).toContain("failedConversationIds?: ReadonlySet<string>;");
     expect(sidebarSource).toContain('className="badge badge--warning ai-chat-conversation-row__badge"');
     expect(sidebarSource).toContain("询问用户问题");
-    expect(sidebarSource).toContain('className="ai-chat-conversation-row__failed"');
-    expect(sidebarSource).toContain("<CircleX");
+    expect(sidebarSource).not.toContain('aria-label="执行失败"');
     expect(sidebarSource).toContain('<LoaderCircle className="is-spinning" size={13} aria-label="会话正在生成" />');
     expect(sidebarSource.indexOf("awaitingInput ?")).toBeGreaterThanOrEqual(0);
     expect(sidebarSource.indexOf("awaitingInput ?")).toBeLessThan(sidebarSource.indexOf("active ?"));
-    expect(sidebarSource.indexOf("active ?")).toBeLessThan(sidebarSource.indexOf("failed ?"));
-    expect(appCss).toContain(
-      ".ai-chat-conversation-row__failed { display:grid; place-items:center; margin-inline:var(--space-1); color:var(--destructive); }",
-    );
     expect(appCss).toContain(
       ".ai-chat-conversation-row__badge { flex:0 0 auto; margin-inline:var(--space-1); padding-inline:var(--space-2); line-height:1; white-space:nowrap; }",
     );

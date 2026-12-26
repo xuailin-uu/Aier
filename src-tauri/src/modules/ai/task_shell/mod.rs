@@ -353,6 +353,11 @@ impl TaskShell {
                 RELAY,
                 &(command_ms.div_ceil(1000) + 3).to_string(),
                 storage,
+                if frame["writableDrives"] == true && frame["acceptancePython"].is_null() {
+                    "writable-drives"
+                } else {
+                    "readonly-drives"
+                },
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -506,6 +511,38 @@ impl TaskShell {
 #[cfg(test)]
 mod log_tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "requires WSL, systemd and a mounted D drive"]
+    async fn wsl_drive_access_is_per_command_and_verification_stays_read_only() {
+        let fixture = tempfile::tempdir_in("/mnt/d/DeveloperToolbox").unwrap();
+        let mut shell = TaskShell::default();
+        for (name, writable, verify, allowed) in [
+            ("full", true, false, true),
+            ("approval", false, false, false),
+            ("verify", true, true, false),
+        ] {
+            let target = fixture.path().join(name);
+            let result: Value = shell
+                .exchange(serde_json::json!({
+                    "capture":true,"project":true,"native":true,"network":false,
+                    "files":{},"catalog":{},"layout":{},"verify":verify,"timeoutMs":10000,
+                    "writableDrives":writable,
+                    "command":format!("mkdir '{}' && echo ok > '{}/result'", target.display(), target.display())
+                }))
+                .await
+                .unwrap();
+            if allowed {
+                assert_eq!(result["exitCode"], 0, "{result}");
+                assert_eq!(std::fs::read_to_string(target.join("result")).unwrap(), "ok\n");
+            } else {
+                assert!(result["stderr"].as_str().unwrap().contains("Read-only file system"), "{result}");
+                assert!(!target.exists());
+            }
+        }
+        shell.close().await.unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "uses the isolated WSL shell and systemd"]
     async fn wsl_streams_a_large_binary_snapshot_and_runs_beyond_the_old_deadline() {

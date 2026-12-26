@@ -185,7 +185,7 @@ describe("Agent 文本展示顺序", () => {
       [{ taskStatus: "paused" }, "Agent 已暂停"],
       [{ reconnectAttempt: 2 }, "正在重连"],
       [{ status: "cancelled" }, "任务已终止"],
-      [{ status: "failed" }, "本轮执行已中断"],
+      [{ status: "failed" }, "本轮已暂停"],
     ] as const) {
       const html = view([call, last], props);
       expect(html.match(/<button/g)).toHaveLength(1);
@@ -194,9 +194,22 @@ describe("Agent 文本展示顺序", () => {
       expect(row).not.toContain(label);
       expect(row).not.toMatch(/lucide-(circle-pause|circle-stop|circle-x|wifi)/u);
       expect(after).toContain(label);
+      expect(after).not.toContain("lucide-circle-x");
       expect(after).toContain('role="status"');
     }
     expect(view([])).not.toContain("<button");
+  });
+
+  it("主会话由消息工具栏显示继续提示，执行过程不重复显示终止或暂停", () => {
+    for (const display of ["compact", "detailed"] as const) {
+      for (const status of ["cancelled", "failed"] as const) {
+        const html = renderToStaticMarkup(
+          <AgentExecution display={display} calls={[call]} content="调用之前调用之后" status={status} terminalStatusInToolbar />,
+        );
+        expect(html).toMatch(/调用之前.*创建定时任务.*调用之后/s);
+        expect(html).not.toMatch(/任务已终止|本轮已暂停|已暂停，可继续/);
+      }
+    }
   });
 
   it("简洁模式的思考提示独立位于工具行下方，新工具开始或正文继续时消失", () => {
@@ -449,4 +462,19 @@ it("规划跨正文与工具保留，下一段替换，隐藏加粗符号并保�
   expect(planningLabel("**读文件**\n\n**检查**")).toBe("检查");
   expect(planningLabel("**读文件****检查**")).toBe("检查");
   expect(appendReasoning(reasoningBoundary(appendReasoning(undefined, "一", false)), "二", false).raw).toBe("一二");
+});
+
+it("SSH 参数生成只显示临时进度，不创建工具记录或改写思考内容", () => {
+  const render = (props: Partial<React.ComponentProps<typeof AgentExecution>>) => renderToStaticMarkup(
+    <AgentExecution calls={[]} content="" draft="原计划" preparingSsh status="streaming" {...props} />);
+  for (const display of ["compact", "detailed"] as const) {
+    const active = render({ display });
+    expect(active).toContain("正在准备 SSH 命令");
+    expect(active).not.toMatch(/正在思考|原计划|ai-chat-agent-tool__trigger/);
+    expect(render({ display, preparingSsh: false })).toContain("原计划");
+    expect(render({ display, status: "completed" })).not.toContain("正在准备 SSH 命令");
+    expect(render({ display, status: "cancelled" })).not.toContain("正在准备 SSH 命令");
+    expect(render({ display, taskStatus: "paused" })).not.toContain("正在准备 SSH 命令");
+    expect(render({ display, segment: "beforeSteering" })).not.toContain("正在准备 SSH 命令");
+  }
 });

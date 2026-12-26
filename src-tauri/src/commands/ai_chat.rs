@@ -114,8 +114,8 @@ pub async fn pick_ai_project_parent<R: tauri::Runtime>(
 
 #[tauri::command]
 #[specta::specta]
-pub fn list_ai_remote_project_connections(state: State<'_, AppState>) -> AppResult<Vec<RemoteProjectConnection>> {
-    Ok(state.terminal_connections.remote_project_connections())
+pub async fn list_ai_remote_project_connections(state: State<'_, AppState>) -> AppResult<Vec<RemoteProjectConnection>> {
+    state.terminal_connections.remote_project_connections().await
 }
 
 #[tauri::command]

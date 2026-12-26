@@ -39,6 +39,7 @@ pub mod prompt_repository;
 pub mod protection;
 pub mod quick_draft_repository;
 pub mod ssh;
+pub(crate) mod task_notification_settings;
 pub mod terminal_asset_repository;
 pub mod translation_repository;
 pub mod vector_database_repository;

@@ -22,7 +22,7 @@ function receipt(values: Partial<TeamTurn>) {
     status: "partial", summary: "仍需协调", createdAt: "2026-12-16T00:00:00Z", unread: true,
     mentions: [], materials: [], leaderId: "a", projectId: null, history: [],
     jobs: [job("a", "done"), job("b", "failed"), job("c", "blocked")],
-    roster: ["a", "b", "c"].map(id => ({ id, name: "成员" + id, role: "分析", category: "", manual: false, modelId: "m" })),
+    roster: ["a", "b", "c"].map(id => ({ id, name: "成员" + id, role: "分析", category: "", manual: false, modelId: "m", skillIds: null, mcpPluginIds: null })),
     ...values,
   };
   return renderToStaticMarkup(<TeamReceipt turn={turn} act={async () => {}} pending={false} onOpen={() => {}} />);

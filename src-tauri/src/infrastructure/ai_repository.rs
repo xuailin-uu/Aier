@@ -63,6 +63,13 @@ impl AiRepository {
             .ok_or_else(|| AppErrorDto::new("storage.unavailable", "本地安全存储不可用"))
     }
 
+    pub(crate) async fn record_model_call(
+        &self,
+        entry: &crate::modules::ai::analytics::NewModelCallLog,
+    ) -> AppResult<()> {
+        crate::modules::ai::analytics::record_model_call_log(self.pool()?, entry).await
+    }
+
     pub async fn get_general_settings(&self) -> AppResult<AiGeneralSettings> {
         let row = sqlx::query(
             "SELECT context_compression_max_tokens, updated_at FROM ai_general_settings WHERE id=1",
@@ -618,7 +625,7 @@ impl AiRepository {
                     "所选模型超出模型池剩余容量，请减少选择后重试",
                 ));
             }
-            let category = AiModelCategory::Text;
+            let (category, config) = AiModelConfig::new_model_defaults();
             let first: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM ai_models WHERE default_scope = ?",
             )
@@ -626,7 +633,6 @@ impl AiRepository {
             .fetch_one(&mut *tx)
             .await
             .app_error("ai.storage_read_failed", "无法计算模型排序")?;
-            let config = AiModelConfig::default();
             let json = serde_json::to_string(&config)
                 .app_error("ai.invalid_config", "模型配置无法序列化")?;
             for (offset, (model_id, display_name)) in selected.iter().enumerate() {

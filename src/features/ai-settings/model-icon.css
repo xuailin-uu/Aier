@@ -1,0 +1,14 @@
+.ai-entity-icon.ai-entity-icon--initial {
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+.ai-entity-icon[data-brand="Kimi"] {
+  border-radius: var(--radius-sm);
+  background: var(--settings-brand-dark-surface);
+}

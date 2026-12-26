@@ -76,14 +76,14 @@ export function WebSearchSources({ search }: { search: AiChatWebSearch }) {
   return (
     <Sources className="ai-chat-web-search">
       <SourcesTrigger count={search.results.length} icon={<AgentActivityIcon name="web-search" />} />
-      <SourcesContent>
+      <SourcesContent className="web-source-list">
         {search.results.map((result) => {
           const publishedAt = sourceDate(result.publishedAt);
           return (
             <ReplyLink href={result.url} source={result} key={`${result.index}:${result.url}`}>
               <Source href={result.url}>
                 <span className="ai-chat-web-source__index">[{result.index}]</span>
-                <SourceIcon url={result.url} size={14} />
+                <SourceIcon url={result.url} size={12} />
                 <span className="ai-chat-web-source__body">
                   <strong>{stripUserSkillPrefix(result.title)}</strong>
                   <span className="ai-chat-web-source__meta">
@@ -258,7 +258,7 @@ export function WebSourceList({ sources, onOpen, layout = "compact" }: {
 }) {
   usePrefetchSourceIcons(useMemo(() => sources.map(source => source.url), [sources]));
   if (layout === "sidebar") {
-    return <div className="chat-artifacts__list" role="list" aria-label="网页来源列表" data-reply-preview-boundary>
+    return <div className="chat-artifacts__list web-source-list" role="list" aria-label="网页来源列表" data-reply-preview-boundary>
       {sources.map(source => {
         const host = stripUserSkillPrefix(sourceHost(source.url));
         const title = stripUserSkillPrefix(source.title.trim()) || host;
@@ -271,7 +271,7 @@ export function WebSourceList({ sources, onOpen, layout = "compact" }: {
                 onOpen(source.url);
               })}>
               <span className="web-source__site">
-                <SourceIcon url={source.url} size={20} />
+                <SourceIcon url={source.url} />
                 <bdi>{host}</bdi>
               </span>
               <span className="web-source__title" dir="auto">{title}</span>
@@ -282,7 +282,7 @@ export function WebSourceList({ sources, onOpen, layout = "compact" }: {
       })}
     </div>;
   }
-  return <div className="chat-artifacts__list" role="list" aria-label="网页来源列表">
+  return <div className="chat-artifacts__list web-source-list" role="list" aria-label="网页来源列表">
     {sources.map(source => (
       <div className="chat-artifacts__row" key={source.url} role="listitem">
         <a className="chat-artifacts__open" href={source.url} target="_blank" rel="noopener noreferrer"
@@ -290,8 +290,8 @@ export function WebSourceList({ sources, onOpen, layout = "compact" }: {
             event.preventDefault();
             onOpen(source.url);
           })}>
-          <span className="chat-artifacts__thumbnail" aria-hidden="true">
-            <SourceIcon url={source.url} size={18} />
+          <span className="web-source__icon" aria-hidden="true">
+            <SourceIcon url={source.url} size={14} />
           </span>
           <span className="chat-artifacts__name">
             {stripUserSkillPrefix(source.title || sourceHost(source.url))}

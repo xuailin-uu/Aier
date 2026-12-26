@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   BarChart3,
+  Bell,
   Bot,
   RefreshCw,
   Cpu,
@@ -104,6 +105,7 @@ const settingsNavigationGroups = [
     items: [
       { icon: Paintbrush, label: "外观", path: "/settings/appearance" },
       { icon: RefreshCw, label: "同步", path: "/settings/sync" },
+      { icon: Bell, label: "通知", path: "/settings/notifications" },
       { icon: Bug, label: "开发者模式", path: "/settings/developer" },
     ],
   },

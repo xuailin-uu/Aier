@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, RotateCcw, Sparkles } from "lucide-react";
 
 import { PageControls } from "../../components/ui/PageControls";
 import {
@@ -21,28 +22,41 @@ type ModelOptions = {
   models: readonly AiModel[];
   value: string | null;
   allowInherit?: boolean;
+  clearLabel?: string;
+  composer?: boolean;
   disabled: boolean;
   onSelect: (value: string | null) => void;
 };
 
-export function AgentModelSelector({ title, open, onOpenChange, ...options }: ModelOptions & {
+export function AgentModelSelector({ title, open, onOpenChange, triggerTitle, ...options }: ModelOptions & {
   title: string;
+  triggerTitle?: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const selected = options.models.find(model => model.id === options.value);
-  const label = selected ? (selected.displayName || selected.modelId) + " · " + selected.providerName
-    : options.allowInherit !== false ? "沿用主模型"
+  const { composer, disabled, allowInherit = true, clearLabel = "沿用主模型" } = options;
+  const name = selected?.displayName || selected?.modelId;
+  const label = selected ? (composer ? name : name + " · " + selected.providerName)
+    : composer ? "选择" + title
+    : options.value ? "已失效的配置"
+    : allowInherit ? clearLabel
     : options.models.length ? "请重新选择模型" : "请先在设置中添加对话模型";
   return (
     <ModelSelector open={open} onOpenChange={onOpenChange}>
-      <ModelSelectorTrigger className="agent-model-trigger" aria-label={title} title={label} disabled={options.disabled}>
-        <span>{label}</span>
-        <ChevronDown size={16} aria-hidden="true" />
+      <ModelSelectorTrigger className={composer ? undefined : "agent-model-trigger"}
+        aria-label={composer ? "选择" + title + (name ? "，当前 " + name : "") : title}
+        title={triggerTitle ?? label} disabled={disabled}>
+        {selected ? (
+          <AiEntityIcon icon={selected.icon} kind="model" modelId={selected.modelId}
+            providerIcon={selected.providerIcon} size={composer ? 15 : 18} />
+        ) : composer && <Sparkles size={15} aria-hidden="true" />}
+        <span className={composer ? "ai-chat-model__name" : undefined}>{label}</span>
+        <ChevronDown size={composer ? 14 : 16} aria-hidden="true" />
       </ModelSelectorTrigger>
       <ModelSelectorContent title={"选择" + title} className="agent-model-picker" shouldFilter={false} initialModelId={options.value}>
-        <AgentModelOptions {...options} onSelect={id => {
-          if (id === options.value) onOpenChange(false);
+        <AgentModelOptions {...options} title={title} close={() => onOpenChange(false)} onSelect={id => {
+          if (!composer && id === options.value) onOpenChange(false);
           else options.onSelect(id);
         }} />
       </ModelSelectorContent>
@@ -51,7 +65,9 @@ export function AgentModelSelector({ title, open, onOpenChange, ...options }: Mo
 }
 
 // Mount only in the open dialog. Filters never change the model pool URL or another tier.
-function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = true }: ModelOptions) {
+function AgentModelOptions({
+  models, value, disabled, onSelect, allowInherit = true, clearLabel = "沿用主模型", composer, title, close,
+}: ModelOptions & { title: string; close: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const providers = useQuery({
     queryKey: aiProviderQueryKey, retry: false,
@@ -82,7 +98,7 @@ function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = t
           <SelectTrigger size="sm" aria-label="按模型类型筛选"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">全部类型</SelectItem>
-            {(["text", "multimodal"] as const).map(type =>
+            {[...new Set(models.map(model => model.category))].map(type =>
               <SelectItem key={type} value={type}>{categoryLabels[type]}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -96,9 +112,11 @@ function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = t
         供应商协议读取失败，暂时无法按 API 格式筛选。
         <button type="button" onClick={() => void providers.refetch()}>重试</button>
       </div>}
-      <ModelSelectorList key={currentPage} aria-label={allowInherit ? "可用协作模型" : "可用执行模型"}>
+      <ModelSelectorList key={currentPage} aria-label={"可用" + title}>
         {!items.length && <div className="ai-element-model-selector__empty" role="status">
-          {models.length ? "没有符合当前筛选条件的模型。" : "模型池暂无可用的对话模型。"}
+          {models.length ? "没有符合当前筛选条件的模型。" : composer
+            ? <Link to="/settings/ai/models" onClick={close}>没有可用的{title}，前往模型池配置</Link>
+            : "模型池暂无可用模型。"}
         </div>}
         {items.map(model => {
           const format = providersById.get(model.providerId)?.apiFormat;
@@ -107,7 +125,7 @@ function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = t
             model.config.contextWindow && formatContextWindow(model.config.contextWindow)].filter(Boolean).join(" · ");
           return (
             <ModelSelectorItem key={model.id} value={model.id} disabled={disabled} onSelect={() => onSelect(model.id)}>
-              <AiEntityIcon icon={model.icon} kind="model" />
+              <AiEntityIcon icon={model.icon} kind="model" modelId={model.modelId} providerIcon={model.providerIcon} />
               <ModelSelectorName>
                 <span title={name}>{name}{name !== model.modelId && <small> · {model.modelId}</small>}</span>
                 <small title={details}>{details}</small>
@@ -122,7 +140,7 @@ function AgentModelOptions({ models, value, disabled, onSelect, allowInherit = t
       </ModelSelectorList>
       <div className="agent-model-picker__footer" onKeyDown={event => event.stopPropagation()}>
         {allowInherit && <button type="button" disabled={disabled} aria-pressed={value === null} onClick={() => onSelect(null)}>
-          沿用主模型{value === null && <Check size={15} aria-hidden="true" />}
+          {clearLabel}{value === null && <Check size={15} aria-hidden="true" />}
         </button>}
         <span role="status">{filteredModels.length} 个模型{pageCount > 1 && " · " + currentPage + " / " + pageCount}</span>
         {pageCount > 1 && (

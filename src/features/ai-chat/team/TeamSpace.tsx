@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ClipboardList, Crown, LoaderCircle, Plus, Settings, UsersRound, X } from "lucide-react";
+import { ClipboardList, LoaderCircle, Plus, Settings, UsersRound, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AiChatGroup, AiChatMessage, AiModel } from "../../../lib/ipc/bindings";
@@ -60,7 +60,6 @@ function RoomWindow({ room, projects, data, act, pending, messages, drafts, onEd
   return <div className="team-windows">
     <section className="team-float team-room" aria-label={room.name}>
       <header className="team-row">
-        <UsersRound size={17} />
         <strong className="team-grow team-ellipsis">{room.name}</strong>
         <span className="team-portraits">{members.map(m => <Portrait key={m.id} member={m} />)}</span>
         <button className="icon-button" aria-label="任务记录" title="任务记录" disabled={!last}
@@ -69,7 +68,7 @@ function RoomWindow({ room, projects, data, act, pending, messages, drafts, onEd
         <button className="icon-button" aria-label="关闭群聊" onClick={onClose}><X size={16} /></button>
       </header>
       <div className="team-row team-leader">
-        <Crown size={14} /><span className="team-grow">主控 · {members.find(m => m.id === room.leaderId)?.name}</span>
+        <span className="team-grow">主控 · {members.find(m => m.id === room.leaderId)?.name}</span>
         {projects.some(project => project.id === room.projectId && project.remoteProjectDirectory) &&
           <span>全员讨论仅参考群内资料，不读取远程目录</span>}
         {members.length} 位成员

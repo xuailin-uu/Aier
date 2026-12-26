@@ -543,6 +543,19 @@ pub struct AiModelConfig {
 pub const DEFAULT_CHAT_CONTEXT_WINDOW: u32 = 1_000_000;
 
 impl AiModelConfig {
+    pub(crate) fn new_model_defaults() -> (AiModelCategory, Self) {
+        let config = Self {
+            capabilities: AiModelCapabilities {
+                supports_vision: true,
+                supports_structured_output: true,
+                supports_function_calling: true,
+            },
+            context_window: Some(DEFAULT_CHAT_CONTEXT_WINDOW),
+            ..Self::default()
+        };
+        (AiModelCategory::Multimodal, config)
+    }
+
     pub fn effective_chat_context_window(&self) -> u32 {
         self.context_window.unwrap_or(DEFAULT_CHAT_CONTEXT_WINDOW)
     }

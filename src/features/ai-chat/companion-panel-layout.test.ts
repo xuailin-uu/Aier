@@ -57,8 +57,9 @@ describe("文本对话辅助面板布局", () => {
   });
 
   it("限制模型选择器宽度并截断过长模型名称", () => {
-    expect(pageSource).toContain('className="ai-chat-model__name"');
-    expect(transientChatSource).toContain('className="ai-chat-model__name"');
+    for (const source of [pageSource, transientChatSource]) {
+      expect(source).toMatch(/<AgentModelSelector\s+composer\b/);
+    }
     expect(appCss).toMatch(/\.ai-chat-model \{[^}]*max-width:12rem;/s);
     expect(appCss).toMatch(
       /\.ai-chat-model__name \{[^}]*text-overflow:ellipsis;[^}]*white-space:nowrap;/s,

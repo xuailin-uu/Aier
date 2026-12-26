@@ -84,6 +84,7 @@ impl ThinkingPrefix {
 
 pub(super) struct ChatStreamObserver<'a> {
     pub team_planner: bool,
+    pub terminal_seen: bool,
     pub questions: ChatQuestions,
     pub call: Option<(std::time::Instant, super::analytics::NewModelCallLog)>,
     prefix: Option<ThinkingPrefix>,
@@ -101,6 +102,7 @@ impl<'a> ChatStreamObserver<'a> {
         Self {
             call: None,
             team_planner: false,
+            terminal_seen: false,
             questions: if task.is_some() {
                 ChatQuestions::new(prompt)
             } else {
@@ -111,6 +113,25 @@ impl<'a> ChatStreamObserver<'a> {
             publish,
             calls: ProviderCalls::default(),
         }
+    }
+
+    pub fn take_call(
+        &mut self,
+        result: &AppResult<super::service::AiStreamResult>,
+    ) -> Option<super::analytics::NewModelCallLog> {
+        let (started, mut call) = self.call.take()?;
+        let reason = result.as_ref().ok().and_then(|response| {
+            response
+                .finish_reason
+                .as_deref()
+                .or((!self.terminal_seen).then_some("missing_end"))
+        });
+        call.finish(
+            started.elapsed().as_millis() as i64,
+            reason,
+            result.as_ref().err(),
+        );
+        Some(call)
     }
 
     pub fn begin(&mut self, model: &str) {
