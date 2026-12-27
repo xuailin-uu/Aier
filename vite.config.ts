@@ -24,8 +24,16 @@ export default defineConfig(({ mode }) => ({
       external: ["highlight.js/lib/languages/sql_more"],
       output: {
         strictExecutionOrder: true,
-        // Let Rolldown keep lazy feature dependencies out of the shell.
-        // Grouping all shared components pulled settings and Ant into startup.
+        // Collapse only the real static startup graph. Shared UI barrels would
+        // preload settings and Ant before any workspace route is selected.
+        codeSplitting: {
+          groups: [
+            { name: "bindings", test: /[\\/]src[\\/]lib[\\/]ipc[\\/]bindings\.ts$/, priority: 2 },
+            { name: "desktop-shell", tags: ["$initial"], priority: 1 },
+            // This provider is already requested alongside each themed route.
+            { name: "feature-theme", test: /[\\/]components[\\/]shell[\\/]FeatureTheme\.tsx$/ },
+          ],
+        },
       },
     },
   },

@@ -1,28 +1,20 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { preloadPortProcesses } from "../features/port-processes/preload";
+import { portProcessQueryKey, preloadPortProcesses } from "../features/port-processes/preload";
+import { subscribeVisibility, windowVisible } from "./workspace-resources";
 
-// The native Ready task already starts one snapshot. Wait for a real paint
-// before copying it across IPC. Navigation and warmup share the query key.
-export function scheduleStartupWarmup(client: QueryClient): () => void {
+export function scheduleStartupWarmup(client: QueryClient, path: string): () => void {
+  if (path !== "/system/ports" || !windowVisible()) return () => {};
   let disposed = false;
-  let idle: number | undefined;
-  function run() {
-    if (!disposed && !document.hidden) void preloadPortProcesses(client).catch(() => undefined);
-  }
-  function presented(event: Event) {
-    if ((event as CustomEvent).detail?.phase !== "startupPresented") return;
-    window.removeEventListener("toolbox-ui-performance-sample", presented);
-    if (!document.hidden) idle = window.requestIdleCallback(run, { timeout: 2000 });
-  }
-  window.addEventListener("toolbox-ui-performance-sample", presented);
-  return () => {
-    window.removeEventListener("toolbox-ui-performance-sample", presented);
-    if (idle !== undefined) window.cancelIdleCallback(idle);
+  const unsubscribe = subscribeVisibility(() => { if (!windowVisible()) stop(); });
+  queueMicrotask(() => {
+    if (!disposed && windowVisible()) void preloadPortProcesses(client).catch(() => undefined);
+  });
+  function stop() {
     if (disposed) return;
     disposed = true;
-    const key = ["port-processes"] as const;
-    if (client.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() === 0) {
-      void client.cancelQueries({ queryKey: key, exact: true });
-    }
-  };
+    unsubscribe();
+    const query = client.getQueryCache().find({ queryKey: portProcessQueryKey, exact: true });
+    if (query && !query.getObserversCount()) void client.cancelQueries({ queryKey: portProcessQueryKey });
+  }
+  return stop;
 }

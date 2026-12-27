@@ -1,13 +1,16 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { useRecentPages, useWindowVisibility, useWorkspaceLeases } from "../../lib/workspace-resources";
+import {
+  useCompositionLease, useReleaseClosedPositions, useWindowVisibility, useWorkspaceLeases, WorkspacePaneContext,
+} from "../../lib/workspace-resources";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { MoreTabs, useTabOverflow } from "../ui/TabOverflow";
 import { DragDropContext, useSortableDrag } from "../ui/DragDrop";
@@ -46,6 +49,7 @@ import {
   normalizeWorkspaceSplitRatio,
   useWorkspaceTabsStore,
   workspacePathAfterClose,
+  workspaceTabRoute,
   type WorkspaceSplit,
   type WorkspaceSplitDirection,
 } from "../../stores/workspace-tabs-store";
@@ -57,7 +61,8 @@ type WorkspaceTabsProps = {
 
 export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: WorkspaceTabsProps) {
   const tabsEnabled = useUiStore((state) => state.workspaceTabsEnabled);
-  const workspacePath = workspaceTabPath(useLocation().pathname);
+  const { pathname } = useLocation();
+  const workspacePath = workspaceTabPath(pathname);
   const navigate = useNavigate();
   const split = useWorkspaceTabsStore((state) => state.split);
   const tabPaths = useWorkspaceTabsStore((state) => state.tabPaths);
@@ -71,23 +76,24 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
     ? [...tabPaths, workspacePath]
     : tabPaths;
 
-  useEffect(() => {
-    if (workspacePath === workspaceEmptyPath) {
+  useLayoutEffect(() => {
+    if (pathname === workspaceEmptyPath) {
       showEmptyWorkspace();
       return;
     }
-    openTab(workspacePath);
-  }, [workspacePath, openTab, showEmptyWorkspace]);
+    openTab(pathname);
+  }, [pathname, openTab, showEmptyWorkspace]);
 
   const protection = useWorkspaceProtection();
   const visible = useWindowVisibility() && !hidden;
   const pinned = useWorkspaceLeases();
-  const leases = [...new Set(pinned.map(path => path === "/system/environment" ? "/system/ports" : path))];
-  const recent = useRecentPages(visibleTabPaths, visible ? workspacePath : "", visible ? effectiveSplit?.path : undefined);
+  const leases = [...new Set(pinned.map(workspaceTabPath))];
   const retained = leases.filter(path => !visibleTabPaths.includes(path));
+  const mountedPaths = retained.length ? [...visibleTabPaths, ...retained] : visibleTabPaths;
+  useReleaseClosedPositions(mountedPaths);
   const handleTabChange = (path: string) => {
     const hidden = protection.paths().filter((guarded) => guarded !== path && effectiveSplit?.path !== guarded);
-    void protection.request(hidden, () => { if (effectiveSplit?.path === path) closeSplit(); navigate(path, { viewTransition: true }); }, "navigate");
+    void protection.request(hidden, () => { if (effectiveSplit?.path === path) closeSplit(); navigate(workspaceTabRoute(path), { viewTransition: true }); }, "navigate");
   };
 
   return (
@@ -110,10 +116,9 @@ export function WorkspaceTabs({ hidden = false, renderWorkspaceRoute }: Workspac
         activePath={workspacePath}
         hasActiveItem={Boolean(activeItem)}
         split={effectiveSplit}
-        tabPaths={retained.length ? [...visibleTabPaths, ...retained] : visibleTabPaths}
+        tabPaths={mountedPaths}
         foreground={visible}
         leases={leases}
-        recent={recent}
         renderWorkspaceRoute={renderWorkspaceRoute}
         onCloseSplit={() => { void protection.request(effectiveSplit ? [effectiveSplit.path] : [], closeSplit, "navigate"); }}
         onSplitRatioChange={setSplitRatio}
@@ -149,7 +154,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
 
   const handleActivate = (path: string) => {
     if (suppressActivationRef.current) return;
-    request(protection.paths().filter((guarded) => guarded !== path && split?.path !== guarded), () => { if (split?.path === path) closeSplit(); navigate(path, { viewTransition: true }); }, "navigate");
+    request(protection.paths().filter((guarded) => guarded !== path && split?.path !== guarded), () => { if (split?.path === path) closeSplit(); navigate(workspaceTabRoute(path), { viewTransition: true }); }, "navigate");
   };
 
   const handleClose = (path: string) => {
@@ -161,7 +166,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
     const isActive = activePath === path;
     closeTab(path);
     if (isActive) {
-      navigate(fallbackPath, { viewTransition: true });
+      navigate(workspaceTabRoute(fallbackPath), { viewTransition: true });
       return;
     }
     window.requestAnimationFrame(() => {
@@ -172,7 +177,7 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
   };
 
   const handleCloseOthers = (path: string) => {
-    request(tabPaths.filter((candidate) => candidate !== path), () => { closeOtherTabs(path); navigate(path, { viewTransition: true }); });
+    request(tabPaths.filter((candidate) => candidate !== path), () => { closeOtherTabs(path); navigate(workspaceTabRoute(path), { viewTransition: true }); });
   };
 
   const handleCloseAll = () => {
@@ -181,10 +186,10 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
   };
 
   const handleSplit = (path: string, direction: WorkspaceSplitDirection) => {
-    const primaryPath = activePath === path ? workspacePathAfterClose(tabPaths, path) : activePath;
+    const primaryPath = activePath === path ? split?.path ?? workspacePathAfterClose(tabPaths, path) : activePath;
     request(protection.paths().filter((guarded) => guarded !== path && guarded !== primaryPath), () => {
       splitTab(path, direction);
-      if (activePath === path) navigate(primaryPath, { viewTransition: true });
+      if (activePath === path) navigate(workspaceTabRoute(primaryPath), { viewTransition: true });
     }, "navigate");
   };
 
@@ -249,7 +254,6 @@ function WorkspaceTabBar({ activePath, split, tabPaths }: WorkspaceTabBarProps) 
 type WorkspaceViewProps = {
   foreground: boolean;
   leases: readonly string[];
-  recent: Map<string, number>;
   tabsEnabled: boolean;
   activePath: string;
   hasActiveItem: boolean;
@@ -268,7 +272,6 @@ const WorkspaceView = memo(function WorkspaceView({
   activePath,
   foreground,
   leases,
-  recent,
   hasActiveItem,
   onCloseSplit,
   onSplitRatioChange,
@@ -277,6 +280,8 @@ const WorkspaceView = memo(function WorkspaceView({
   split,
   tabPaths,
 }: WorkspaceViewProps) {
+  const focusPane = useWorkspaceTabsStore(state => state.focusPane);
+  const composition = useCompositionLease();
   const className = split
     ? `workspace-view workspace-view--split-${split.direction}`
     : "workspace-view";
@@ -290,8 +295,9 @@ const WorkspaceView = memo(function WorkspaceView({
         const isPrimary = hasActiveItem && path === activePath;
         const isSplit = split?.path === path;
         const live = foreground && (isPrimary || isSplit);
-        const protectedView = leases.includes(path);
-        if (!live && !protectedView && !recent.has(path)) return null;
+        if (!live && !leases.includes(path)) return null;
+        const pane = isSplit ? "split" : "primary";
+        const focus = () => { if (live) focusPane(pane); };
 
         return (
           <main
@@ -302,31 +308,39 @@ const WorkspaceView = memo(function WorkspaceView({
                   ? "content-area workspace-cached-page workspace-cached-page--split"
                   : "content-area workspace-cached-page"
             }
-            id={isPrimary ? "workspace-content" : undefined}
+            id={live && isPrimary ? "workspace-content" : undefined}
             role={tabsEnabled ? "tabpanel" : undefined}
             aria-label={workspaceNavigationItem(path)?.label}
-            data-page-state={live ? "active" : protectedView ? "protected" : "recent"}
-            aria-hidden={!isPrimary && !isSplit}
-            hidden={!isPrimary && !isSplit}
+            data-page-state={live ? "active" : "protected"}
+            aria-hidden={!live}
+            hidden={!live}
+            onPointerDownCapture={focus}
+            onFocusCapture={focus}
+            onCompositionStartCapture={() => composition.start(workspaceTabRoute(path))}
+            onCompositionEndCapture={composition.end}
             tabIndex={-1}
             key={path}
           >
-            {(live || protectedView) && renderWorkspaceRoute(path)}
+            <WorkspacePaneContext.Provider value={{ path, pane: live ? pane : "retained" }}>
+              {renderWorkspaceRoute(path)}
+            </WorkspacePaneContext.Provider>
           </main>
         );
       })}
 
-      {!hasActiveItem && activePath === workspaceEmptyPath && (
+      {foreground && !hasActiveItem && activePath === workspaceEmptyPath && (
         <main
           className="content-area workspace-cached-page workspace-cached-page--primary workspace-page-transition"
           id="workspace-content"
           tabIndex={-1}
         >
-          {renderWorkspaceRoute(workspaceEmptyPath)}
+          <WorkspacePaneContext.Provider value={{ path: workspaceEmptyPath, pane: "primary" }}>
+            {renderWorkspaceRoute(workspaceEmptyPath)}
+          </WorkspacePaneContext.Provider>
         </main>
       )}
 
-      {split && (
+      {foreground && split && (
         <>
           <WorkspaceSplitResizer
             direction={split.direction}

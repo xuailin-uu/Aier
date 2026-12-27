@@ -1,5 +1,8 @@
-import { useLayoutEffect, useState } from "react";
+import { useContext, useLayoutEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
+
+import { WorkspacePaneContext } from "../../lib/workspace-resources";
+import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 
 type StatusBarTargets = { left: HTMLElement; right: HTMLElement } | null;
 
@@ -10,10 +13,14 @@ function resolveTargets(): StatusBarTargets {
   return left && right ? { left, right } : null;
 }
 
-/** Cached and split pages stay mounted, but only the primary route owns the global status bar. */
+/** Only the focused, visible pane may publish into these shared slots. */
 export function useStatusBarTargets(workspacePath: string, enabled = true): StatusBarTargets {
   const { pathname } = useLocation();
-  const active = enabled && pathname === workspacePath;
+  const page = useContext(WorkspacePaneContext);
+  const focused = useWorkspaceTabsStore(state => state.focusedPane);
+  const active = enabled && (page
+    ? page.pane === focused && page.path === workspacePath
+    : pathname === workspacePath);
   const [targets, setTargets] = useState<StatusBarTargets>(() => active ? resolveTargets() : null);
 
   useLayoutEffect(() => {

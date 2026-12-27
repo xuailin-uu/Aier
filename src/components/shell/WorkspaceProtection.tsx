@@ -1,15 +1,39 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-import { prepareResume } from "../../lib/workspace-resources";
+import {
+  acquireWorkspaceLease, hasUnregisteredScheduleDraft, isWorkspaceResumeReady, readPageMetadata, refreshWorkspaceGuards, settingsBlocker, settingsExitBlocker, unreadWorkspaceGeneration, useWorkspaceGuard, useWorkspaceLocation,
+} from "../../lib/workspace-resources";
+import { useWindowResidency } from "../../lib/window-residency";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
-import { commands } from "../../lib/ipc/bindings";
+import { commands, type CaptureViewHandoff, type DatabaseViewHandoff, type PlannerEditHandoff, type PlannerHandoff } from "../../lib/ipc/bindings";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { createWindowCloseGuardLifecycle } from "../../lib/window-close-guard";
 
+import { workspaceTabPath } from "../../lib/workspace-navigation";
+import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
+
 type ProtectionReason = "navigate" | "close";
-type Protection = { description: string; discard: () => void | Promise<void>; save?: () => Promise<void>; preserveOnNavigate?: boolean };
+type Protection = { description: string; discard: () => void | Promise<void>; save?: () => Promise<void>; preserveOnNavigate?: boolean; collectionObserver?: string; databaseFileId?: string; preserveOnHibernate?: PlannerEditHandoff | null; recovered?: PlannerEditHandoff | null };
+// Only work attached to its matching open tab may survive hibernation.
+// prepareResume still requires a generation-specific receipt. Explicit close
+// and navigation keep their own confirmation rules.
+export function blocksWorkspaceAction(path: string, protection: Protection | null, reason: ProtectionReason | "hibernate") {
+  if (!protection) return false;
+  if (reason === "navigate") return !protection.preserveOnNavigate;
+  if (path === "/database" && protection.databaseFileId && reason === "hibernate") {
+    const task = readPageMetadata<DatabaseViewHandoff | null>(path, "position", null)?.file;
+    return !useWorkspaceTabsStore.getState().tabPaths.includes(path) || task?.taskId !== protection.databaseFileId;
+  }
+  if (path === "/api" && protection.collectionObserver && reason === "hibernate") {
+    const view = readPageMetadata<CaptureViewHandoff | null>("/api", "position", null)?.collections;
+    return !useWorkspaceTabsStore.getState().tabPaths.includes(path) || view?.observerId !== protection.collectionObserver;
+  }
+  if (reason !== "hibernate" || path !== "/schedule" || !protection.preserveOnHibernate) return true;
+  const saved = readPageMetadata<PlannerHandoff | null>(path, "position", null);
+  return !useWorkspaceTabsStore.getState().tabPaths.includes(path) || saved?.edit !== protection.preserveOnHibernate;
+}
 type Entry = { owner: symbol; current: () => Protection | null };
 type Pending = { descriptions: string[]; discard: Array<() => void | Promise<void>>; action: () => void | Promise<void>; resolve: (allowed: boolean) => void };
 type Context = {
@@ -18,6 +42,7 @@ type Context = {
   request: (paths: readonly string[], action: () => void | Promise<void>, reason?: ProtectionReason) => Promise<boolean>;
   paths: () => string[];
   closeReady: boolean;
+  busy: () => boolean;
 };
 const context = createContext<Context | null>(null);
 const message = (error: unknown) => error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "未能完成离开保护，请重试。";
@@ -35,28 +60,55 @@ const attachWindowCloseGuard = createWindowCloseGuardLifecycle({
 export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const {pathname} = useLocation();
   const pathRef = useRef(pathname);
-  pathRef.current = pathname;
+  useWorkspaceLocation(pathname);
+  useLayoutEffect(() => { pathRef.current = pathname; }, [pathname]);
   const entries = useRef(new Map<string, Map<symbol, Entry>>());
   const prompt = useRef<Pending | null>(null);
   const requesting = useRef(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
+  const isRequesting = useCallback(() => requesting.current, []);
   const [closeReady, setCloseReady] = useState(!isTauri());
   const register = useCallback((path: string, current: () => Protection | null) => {
-    if (entries.current.size >= 12 && !entries.current.has(path)) throw new Error("页面离开保护已达到 12 项上限。");
     const owner = Symbol(path);
     const group = entries.current.get(path) ?? new Map<symbol, Entry>();
-    if (group.size >= 8) throw new Error("同一工作页面的离开保护最多 8 项。");
     group.set(owner, { owner, current }); entries.current.set(path, group);
     return () => { const group = entries.current.get(path); group?.delete(owner); if (group?.size === 0) entries.current.delete(path); };
   },[]);
-  const paths = useCallback(() => [...entries.current.keys()],[]);
-  const wouldBlock = useCallback((targets: readonly string[], reason: ProtectionReason = "close") => targets.some((path) => { return [...(entries.current.get(path)?.values() ?? [])].some(entry => { const protection = entry.current(); return !!protection && (reason !== "navigate" || !protection.preserveOnNavigate); }); }),[]);
+  useLayoutEffect(() => {
+    if (!unreadWorkspaceGeneration()) return;
+    return register("unread-workspace", () => unreadWorkspaceGeneration() ? {
+      description: "上次工作区尚未读回。退出将丢弃其中未保存的内容。",
+      preserveOnNavigate: true,
+      discard: () => undefined,
+    } : null);
+  }, [register]);
+  const paths = useCallback(() => {
+    const result = new Set(entries.current.keys());
+    if (settingsBlocker(pathRef.current)) result.add(pathRef.current);
+    return [...result];
+  }, []);
+  const wouldBlock = useCallback((targets: readonly string[], reason: ProtectionReason | "hibernate" = "close") =>
+    targets.some(path => settingsBlocker(path) || [...(entries.current.get(path)?.values() ?? [])].some(entry => {
+      return blocksWorkspaceAction(path, entry.current(), reason);
+    })), []);
   const request = useCallback(async (targets: readonly string[], action: () => void | Promise<void>, reason: ProtectionReason = "close") => {
     if (prompt.current || requesting.current) return false;
     requesting.current = true;
+    const release = acquireWorkspaceLease("", "pending");
     try {
-      const currentProtections = () => [...new Set(targets)].flatMap((path) => [...(entries.current.get(path)?.values() ?? [])].map(entry => entry.current())).filter((value): value is Protection => !!value && (reason !== "navigate" || !value.preserveOnNavigate));
+      const protectionsFor = (path: string) => [...(entries.current.get(path)?.values() ?? [])]
+        .map(entry => entry.current()).filter((value): value is Protection =>
+          !!value && (reason !== "navigate" || !value.preserveOnNavigate));
+      const currentProtections = () => [...new Set(targets)].flatMap(protectionsFor);
+      // A settings operation may cancel its native consumer on unmount. Keep
+      // its original close/cancel UI available until it has actually settled.
+      const path = pathRef.current;
+      const state = targets.includes(path) ? settingsBlocker(path) : null;
+      if (state && reason === "navigate" && (state !== "dirty" || !protectionsFor(path).length)) {
+        toast.info(state === "dirty" ? "请先保存或关闭当前编辑。" : "请等待当前设置操作完成，或先取消操作。");
+        return false;
+      }
       // File-backed editors flush before navigation/close. Re-read the guards after
       // awaiting: edits made during saving must still keep the workspace open.
       for (const protection of currentProtections()) {
@@ -67,13 +119,36 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
         catch (error) { toast.error(message(error)); }
       }
       const protections = currentProtections();
-      if (protections.length === 0) { await action(); return true; }
+      const exit = reason === "close" && targets.includes(path) ? settingsExitBlocker(path) : null;
+      const descriptions = protections.map(entry => entry.description);
+      if (exit === "pending") descriptions.push("设置操作尚未完成，退出可能中断操作。");
+      if (exit === "dirty" && !protectionsFor(path).length) descriptions.push("设置表单存在未保存的修改。");
+      if (!descriptions.length) { await action(); return true; }
       return await new Promise<boolean>((resolve) => {
-        const value = { descriptions: protections.map((entry) => entry.description), discard: protections.map((entry) => entry.discard), action, resolve };
+        const value = { descriptions, discard: protections.map((entry) => entry.discard), action, resolve };
         prompt.current = value; setPending(value);
       });
-    } finally { requesting.current = false; }
+    } finally {
+      requesting.current = false;
+      release();
+      refreshWorkspaceGuards();
+    }
   },[]);
+  const draftExit = useCallback((id: string) => {
+    const registered = [...(entries.current.get("/schedule")?.values() ?? [])]
+      .some(entry => entry.current()?.recovered?.unsaved)
+      || [...(entries.current.get("/database")?.values() ?? [])].some(entry => entry.current()?.databaseFileId)
+      || [...(entries.current.get("/api")?.values() ?? [])].some(entry => entry.current()?.collectionObserver);
+    const targets = paths();
+    if (!unreadWorkspaceGeneration() && (!registered || !isWorkspaceResumeReady())) return;
+    if (!wouldBlock(targets, "close")) return;
+    void request(targets, async () => {
+      data(await commands.requestApplicationClose(id, null));
+    }).catch(error => toast.error(message(error)));
+  }, [paths, request, wouldBlock]);
+  const hide = useWindowResidency(
+    () => pathRef.current, () => !requesting.current && !wouldBlock(paths(), "hibernate"), closeReady, draftExit,
+  );
   const finish = (allowed: boolean) => { const value = prompt.current; prompt.current = null; setPending(null); value?.resolve(allowed); };
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => { if ([...entries.current.values()].some(group => [...group.values()].some(entry => entry.current()))) { event.preventDefault(); event.returnValue = ""; } };
@@ -85,9 +160,8 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     setCloseReady(false);
     return attachWindowCloseGuard(
       async (token) => {
-        const canHibernate = !requesting.current && !wouldBlock(paths()) && prepareResume(pathRef.current);
-        const disposition = data(await commands.hideForAiSchedules(canHibernate));
-        if (disposition.hidden) return;
+        const disposition = await hide(token);
+        if (disposition.hidden || hasUnregisteredScheduleDraft()) return;
         await request(paths(), async () => {
           data(await commands.requestApplicationClose(token, disposition.updateInstallId));
         });
@@ -95,8 +169,8 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
       () => setCloseReady(true),
       (error) => { toast.error(message(error)); },
     );
-  },[paths,request,wouldBlock]);
-  return <context.Provider value={{register,wouldBlock,request,paths,closeReady}}>
+  },[hide,paths,request]);
+  return <context.Provider value={{register,wouldBlock,request,paths,closeReady,busy:isRequesting}}>
     {children}
     <ConfirmDialog open={pending !== null} title="放弃未保存修改" description={pending?.descriptions.join("\n") ?? ""} confirmLabel="放弃并继续" pending={busy} onOpenChange={(open) => { if (!open) finish(false); }} onConfirm={async () => {
       const value = prompt.current; if (!value || busy) return; setBusy(true);
@@ -112,6 +186,25 @@ export function useWorkspaceProtection() {
   return value;
 }
 export function useProtectWorkspace(path: string, current: () => Protection | null) {
-  const {register} = useWorkspaceProtection(); const latest = useRef(current); latest.current = current;
-  useEffect(() => register(path,() => latest.current()),[path,register]);
+  const { register } = useWorkspaceProtection();
+  const latest = useRef(current);
+  useLayoutEffect(() => { latest.current = current; });
+  useLayoutEffect(() => register(path, () => latest.current()), [path, register]);
+  useWorkspaceGuard(path, () => blocksWorkspaceAction(path, latest.current(), "hibernate"));
+}
+
+// Drafts owned only by a tab survive switching and splitting. An explicit
+// close asks for consent and ends that ownership. Native operations hold
+// their own independent lease until they settle, including after discard.
+export function useWorkspaceTabDraft(
+  path: string,
+  dirty: boolean | (() => boolean),
+  description: string,
+  discard: () => void,
+) {
+  const tab = workspaceTabPath(path);
+  const open = useWorkspaceTabsStore(state => state.tabPaths.includes(tab));
+  useProtectWorkspace(tab, () => open && (typeof dirty === "function" ? dirty() : dirty)
+    ? { description, discard, preserveOnNavigate: true }
+    : null);
 }
