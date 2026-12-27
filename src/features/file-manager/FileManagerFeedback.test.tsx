@@ -1,3 +1,4 @@
+import { emptyExplorerPosition } from "./handoff";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -14,6 +15,7 @@ const entry: DirectoryEntry = {
   modifiedAt: null, permissions: null, userId: null, groupId: null,
 };
 const pane = (overrides: Partial<Parameters<typeof FileEntryPane>[0]> = {}) => renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{createElement(FileEntryPane, {
+  position: emptyExplorerPosition(), hasMore: false,
   title: "当前目录", entries: [], view: "grid", sort: "nameAsc", loading: false,
   error: null, selectedRef: null, clipboardAvailable: false, currentDirectoryRef: "root",
   onSelect: noop, onOpen: noop, onCopy: noop, onCut: noop, onPaste: noop,

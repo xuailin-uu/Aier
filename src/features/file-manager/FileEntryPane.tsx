@@ -9,7 +9,9 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "../../components/ui";
-import type { DirectoryEntry } from "../../lib/ipc/bindings";
+import { useWorkspaceActivity } from "../../lib/workspace-resources";
+import { useVirtualScrollPosition } from "../../lib/use-virtual-scroll-position";
+import type { DirectoryEntry, ExplorerHandoff } from "../../lib/ipc/bindings";
 import { EntryContextMenu, type EntryMenuActions } from "./EntryContextMenu";
 import { rangeSelection, type Selection } from "./entry-selection";
 import { useEntryMarquee } from "./use-entry-marquee";
@@ -23,6 +25,9 @@ import { fileTypeLabel, formatFileSize, formatModifiedAt, type EffectiveFileView
 const FILE_LIST_ROW_HEIGHT = 36;
 
 type FileEntryPaneProps = EntryMenuActions & {
+  position: ExplorerHandoff;
+  next?: boolean;
+  hasMore: boolean;
   title: string;
   entries: DirectoryEntry[];
   view: EffectiveFileView;
@@ -43,6 +48,9 @@ type FileEntryPaneProps = EntryMenuActions & {
 };
 
 export function FileEntryPane({
+  position,
+  next = false,
+  hasMore,
   title,
   entries,
   view,
@@ -75,15 +83,18 @@ export function FileEntryPane({
 }: FileEntryPaneProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusFrame = useRef<number | null>(null);
-  const [active, setActive] = useState(false);
+  const foreground = useWorkspaceActivity();
+  const [intersecting, setActive] = useState(false);
+  const active = foreground && intersecting;
   useEffect(() => {
     const element = scrollRef.current;
-    if (!element) return;
+    if (!foreground || !element) return;
     const observer = new IntersectionObserver(([info]) => setActive(!!info?.isIntersecting));
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
-  const { rows, sizes, visible, toggle, atLimit } = useDirectoryRows(entries, tree, showHidden, sort, revision, active);
+  }, [foreground]);
+  const { rows, sizes, visible, toggle, atLimit, partial } =
+    useDirectoryRows(entries, tree, showHidden, sort, revision, active, position);
   useEffect(
     () => () => {
       if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
@@ -95,21 +106,21 @@ export function FileEntryPane({
   const [columns, setColumns] = useState(1);
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (view !== "grid" || !scroller || !rows.length) return;
+    if (!foreground || view !== "grid" || !scroller || !rows.length) return;
     const observer = new ResizeObserver(() => {
       const grid = scroller.querySelector(".file-entry-grid");
       if (grid) setColumns(Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(" ").length));
     });
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [view, rows.length]);
+  }, [foreground, view, rows.length]);
   const grid = useVirtualizer({
     count: Math.ceil(rows.length / columns),
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 108,
     initialRect: { width: 1, height: 108 },
     overscan: 3,
-    enabled: view === "grid",
+    enabled: foreground && view === "grid",
   });
   useEffect(() => grid.measure(), [columns, grid]);
   const virtualizer = useVirtualizer({
@@ -117,12 +128,14 @@ export function FileEntryPane({
     getScrollElement: () => scrollRef.current,
     estimateSize: () => FILE_LIST_ROW_HEIGHT,
     overscan: 8,
-    enabled: view === "list",
+    enabled: foreground && view === "list",
     getItemKey: (index) => {
       const row = rows[index];
       return row && "entry" in row ? row.entry.entryRef : index;
     },
   });
+  const offsetKey = next ? "nextOffset" : "offset";
+  useVirtualScrollPosition(scrollRef, active, rows.length, position[offsetKey], offset => { position[offsetKey] = offset; });
   const slots = virtualizer.getVirtualItems();
   const client = useQueryClient();
   const gridRows = grid.getVirtualItems();
@@ -155,13 +168,15 @@ export function FileEntryPane({
     return { entries: selected && "entry" in selected ? [selected.entry] : [], anchor: selectedRef };
   }, [rows, selectedRef, selection]);
   useEffect(() => {
-    if (!selection || loading || !onSelection) return;
+    // While reattaching, entries below the first page are still valid.
+    // Wait until all loaded branches are complete before pruning selections.
+    if (!active || partial || hasMore || error || !selection || loading || !onSelection) return;
     const visible = new Set(rows.map((row) => ("entry" in row ? row.entry.entryRef : null)));
     const entries = selection.entries.filter((item) => visible.has(item.entryRef));
     if (entries.length !== selection.entries.length) {
       onSelection({ entries, anchor: visible.has(selection.anchor) ? selection.anchor : null });
     }
-  }, [rows, selection, loading, onSelection]);
+  }, [active, partial, hasMore, error, rows, selection, loading, onSelection]);
   const { drag, onPointerDown, suppressClick } = useEntryMarquee(
     rows,
     view === "list" ? FILE_LIST_ROW_HEIGHT : null,

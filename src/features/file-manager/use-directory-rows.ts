@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
-import type { DirectoryEntry, DirectoryListing } from "../../lib/ipc/bindings";
+import { entryStamp } from "./handoff";
+import type { DirectoryEntry, DirectoryPage, ExplorerHandoff } from "../../lib/ipc/bindings";
 import { useFolderSizes } from "./file-details";
 import { fileErrorMessage } from "./ipc";
 import { directoryListing } from "./locations";
@@ -12,9 +13,10 @@ type Row = { depth: number; parent: string } & (
   | { message: string; failed: boolean }
 );
 
-function combineListings(results: UseQueryResult<DirectoryListing>[]) {
+function combineListings(results: UseQueryResult<DirectoryPage>[]) {
   return results.map((query) => ({
     entries: query.data?.entries,
+    loading: query.isPending || !!query.data?.nextCursor,
     error: query.isError ? fileErrorMessage(query.error) : null,
   }));
 }
@@ -26,10 +28,11 @@ export function useDirectoryRows(
   sort: FileSortOption,
   revision: number,
   active: boolean,
+  position: ExplorerHandoff,
 ) {
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const [expanded, setExpanded] = useState(() => tree ? position.expanded.map(item => item.entryRef) : []);
   const children = useQueries({
-    queries: tree ? expanded.map(ref => directoryListing(ref, sort, showHidden)) : [],
+    queries: tree && active ? expanded.map(ref => directoryListing(ref, sort, showHidden)) : [],
     combine: combineListings,
   });
   const branches = useMemo(() => {
@@ -92,7 +95,10 @@ export function useDirectoryRows(
     if (!row || !("entry" in row) || !row.entry.isDirectory || row.entry.isSymlink) return;
     const ref = row.entry.entryRef;
     if (!row.open) {
-      if (expanded.length < MAX_OPEN_FOLDERS) setExpanded([...expanded, ref]);
+      if (expanded.length < MAX_OPEN_FOLDERS) {
+        position.expanded = [...position.expanded, entryStamp(row.entry)];
+        setExpanded([...expanded, ref]);
+      }
       return;
     }
     const closed = new Set([ref]);
@@ -102,7 +108,8 @@ export function useDirectoryRows(
       if ("entry" in other) closed.add(other.entry.entryRef);
     }
     if (selected && closed.has(selected) && onSelect(row.entry, row.hiddenParent) === false) return;
+    position.expanded = position.expanded.filter(item => !closed.has(item.entryRef));
     setExpanded(expanded.filter((id) => !closed.has(id)));
   };
-  return { rows, sizes, visible, toggle, atLimit: expanded.length >= MAX_OPEN_FOLDERS };
+  return { rows, sizes, visible, toggle, partial: children.some(child => child.loading), atLimit: expanded.length >= MAX_OPEN_FOLDERS };
 }

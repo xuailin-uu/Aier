@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { ExplorerHandoff } from "../../lib/ipc/bindings";
+import { useWorkspaceActivity } from "../../lib/workspace-resources";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { WorkbookPreview } from "./WorkbookPreview";
 import { useQuery } from "@tanstack/react-query";
@@ -9,7 +11,7 @@ import type { DirectoryEntry, FilePreview, SaveTextFileResponse } from "../../li
 import { commands } from "../../lib/ipc/bindings";
 import { FileManagerIcon } from "./FileManagerIcon";
 import { FileContentPreview, TextCodeEditor } from "../../components/editors";
-import { FileTextEditor } from "./FileTextEditor";
+import { FileTextEditor, type EditorFormat } from "./FileTextEditor";
 import { fileCommandData, fileErrorMessage } from "./ipc";
 import { formatFileSize, formatModifiedAt } from "./model";
 
@@ -20,17 +22,25 @@ const IMAGE_ZOOM_STEP = 25;
 const FIT_IMAGE_ZOOM = 100;
 const ignore = () => undefined;
 
-export function FilePreviewPane({
-  entry,
-  onEntrySaved,
-}: {
+type PreviewProps = {
+  position: ExplorerHandoff;
   entry: DirectoryEntry | null;
   onEntrySaved: (entryRef: string, response: SaveTextFileResponse) => void;
-}) {
+};
+
+export function FilePreviewPane(props: PreviewProps) {
+  // A host entryRef identifies one path within one authorized directory scope.
+  // A late preview response or retained editor must never follow a new selection.
+  return <EntryPreview key={props.entry?.entryRef} {...props} />;
+}
+
+function EntryPreview({ position, entry, onEntrySaved }: PreviewProps) {
+  const [heldFormat, setHeldFormat] = useState<EditorFormat | null>(null);
+  const active = useWorkspaceActivity();
   const previewQuery = useQuery({
     queryKey: ["file-preview", entry?.entryRef],
     queryFn: () => fileCommandData(commands.readFilePreview({ entryRef: entry!.entryRef })),
-    enabled: Boolean(entry && !entry.isDirectory),
+    enabled: active && Boolean(entry && !entry.isDirectory),
     retry: false,
     staleTime: 30_000,
     // Retain only the active preview, which can hold up to 50 MiB before encoding.
@@ -62,9 +72,14 @@ export function FilePreviewPane({
     );
   }
 
-  const editing = !previewQuery.isError &&
+  // A refresh may report a missing file or a new file type. It cannot
+  // supersede a live draft, a pending save or local undo/search state.
+  const editable = !entry.isDirectory && !previewQuery.isError &&
     (previewQuery.data?.kind === "text" || previewQuery.data?.kind === "webpage") &&
     (entry.sizeBytes ?? 0) <= MAX_EDITABLE_TEXT_BYTES;
+  const format = heldFormat ?? (previewQuery.data?.mimeType?.startsWith("text/csv") ? "csv" : "text");
+  const editing = heldFormat !== null || editable;
+  if (!active && !editing) return null;
   const revealButton = (
     <button
       className="icon-button"
@@ -107,7 +122,10 @@ export function FilePreviewPane({
         {revealButton}
       </header>}
       <div className="file-preview-content">
-        {entry.isDirectory ? (
+        {editing ? (
+          <FileTextEditor position={position} entry={entry} format={format}
+            onHoldChange={setHeldFormat} onSaved={onEntrySaved} revealButton={revealButton} />
+        ) : entry.isDirectory ? (
           <div className="empty-panel file-preview-placeholder">
             <FolderOpen size={24} aria-hidden="true" />
             <span>文件夹已就绪，可在左侧继续浏览。</span>
@@ -132,35 +150,22 @@ export function FilePreviewPane({
             </button>
           </div>
         ) : (
-          <PreviewBody editing={editing} reveal={reveal} revealButton={revealButton} preview={previewQuery.data} entry={entry} onEntrySaved={onEntrySaved} />
+          <PreviewBody reveal={reveal} preview={previewQuery.data} entry={entry} />
         )}
       </div>
     </section>
   );
 }
 
-function PreviewBody({
-  editing,
-  reveal,
-  revealButton,
-  preview,
-  entry,
-  onEntrySaved,
-}: {
-  editing: boolean;
+function PreviewBody({ reveal, preview, entry }: {
   reveal: () => void;
-  revealButton: ReactNode;
   preview: FilePreview;
   entry: DirectoryEntry;
-  onEntrySaved: (entryRef: string, response: SaveTextFileResponse) => void;
 }) {
   switch (preview.kind) {
     case "webpage":
     case "text": {
       const csv = preview.mimeType?.startsWith("text/csv") === true;
-      if (editing) {
-        return <FileTextEditor key={entry.entryRef} entry={entry} csv={csv} onSaved={onEntrySaved} revealButton={revealButton} />;
-      }
       const text = preview.text ?? "";
       const locateOriginal = (
         <button className="button button--secondary" type="button" onClick={reveal}>定位原文件</button>

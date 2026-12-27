@@ -13,10 +13,12 @@ export type UploadState = {
 };
 
 /** Composes the existing Radix Collapsible and virtual-list pattern. */
-export function CloudUploadPanel({ upload, busy, onClose, onOpen }: {
+export function CloudUploadPanel({ upload, busy, onClose, onCancel, cancelling, onOpen }: {
   upload: UploadState;
   busy: boolean;
   onClose: () => void;
+  onCancel?: () => void;
+  cancelling?: boolean;
   onOpen: (meta: CloudDocumentMeta) => void;
 }) {
   const [expanded, setExpanded] = useState(true);
@@ -36,6 +38,8 @@ export function CloudUploadPanel({ upload, busy, onClose, onOpen }: {
     <Collapsible.Content>
       <div className="cloud-upload-panel__summary" aria-live="polite">
         已上传 {progress.uploaded} 个任务{running && ` / ${progress.total}`}，共 {documentSize(progress.uploadedBytes, 2)}
+        {running && onCancel && <button type="button" className="button button--secondary"
+          disabled={cancelling} onClick={onCancel}>{cancelling ? "正在取消" : "取消上传"}</button>}
         {progress.failed > 0 && <span>，{progress.failed} 项失败</span>}
       </div>
       {running && <progress className="cloud-upload-panel__progress" max={Math.max(progress.total, 1)} value={progress.completed} aria-label="上传完成进度" />}

@@ -1,3 +1,7 @@
+import { useLayoutEffect } from "react";
+import { useWorkspaceActivity, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
+import { useVirtualScrollPosition } from "../../lib/use-virtual-scroll-position";
+import type { ExplorerHandoff } from "../../lib/ipc/bindings";
 import { shouldContinue } from "./locations";
 import { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
@@ -34,15 +38,26 @@ type Pending = { items: RecycleBinItem[]; action: RecycleBinAction; all: boolean
 const rowHeight = 44;
 const queryKey = ["file-manager-recycle"];
 
-export function RecycleBin() {
+export function RecycleBin({ position }: { position: ExplorerHandoff }) {
+  const active = useWorkspaceActivity();
+  const [state] = useState(() => position.recycle ?? {
+    sort: "deletedAt", descending: true, selectedId: null, offset: 0,
+  });
   const client = useQueryClient();
-  const [sort, setSort] = useState<{ key: Column; descending: boolean }>({ key: "deletedAt", descending: true });
-  const [selectedId, select] = useState<string | null>(null);
+  const [sort, setSort] = useState<{ key: Column; descending: boolean }>({ key: state.sort as Column, descending: state.descending });
+  const [selectedId, select] = useState<string | null>(state.selectedId);
   const [dialog, setDialog] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
+  useWorkspaceLease("/files/explorer", busy, "pending");
+  useWorkspaceTabLease("/files/explorer", !busy && !!dialog);
+  useLayoutEffect(() => {
+    Object.assign(state, { selectedId, sort: sort.key, descending: sort.descending });
+    position.recycle = state;
+  }, [position, selectedId, sort, state]);
   const locked = useRef(false);
   const scroll = useRef<HTMLDivElement>(null);
   const bin = useInfiniteQuery({
+    enabled: active,
     queryKey: [...queryKey, sort],
     initialPageParam: { version: null as string | null, offset: 0 },
     queryFn: ({pageParam}) => fileCommandData(commands.recyclePage(pageParam.version, pageParam.offset, sort.key, sort.descending)),
@@ -72,18 +87,20 @@ export function RecycleBin() {
   }, [items, totalItems]);
   const itemKey = useCallback((index: number) => items[index]?.id ?? index, [items]);
   const virtual = useVirtualizer({
+    enabled: active,
     count: items.length,
     getScrollElement: () => scroll.current,
     estimateSize: () => rowHeight,
     getItemKey: itemKey,
     overscan: 8,
   });
+  useVirtualScrollPosition(scroll, active && !!items.length, items.length, state.offset, offset => { state.offset = offset; });
   const visible = virtual.getVirtualItems();
   const end = (virtual.range?.endIndex ?? -1) + 1;
   useEffect(() => {
-    if (bin.hasNextPage && !bin.isFetching && !bin.isError && shouldContinue(end, items.length))
+    if (active && bin.hasNextPage && !bin.isFetching && !bin.isError && shouldContinue(end, items.length))
       void bin.fetchNextPage({cancelRefetch:false});
-  }, [bin, end, items.length]);
+  }, [active, bin, end, items.length]);
   const top = visible[0]?.start ?? 0;
   const bottom = virtual.getTotalSize() - (visible.at(-1)?.end ?? 0);
 

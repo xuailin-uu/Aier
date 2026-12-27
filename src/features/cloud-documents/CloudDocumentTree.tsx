@@ -1,3 +1,5 @@
+import { useVirtualScrollPosition } from "../../lib/use-virtual-scroll-position";
+import type { CloudHandoff } from "../../lib/ipc/bindings";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Check, ChevronDown, ChevronRight, Minus, Pin, MoreHorizontal } from "lucide-react";
@@ -10,7 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, ContextMenu, Co
 import type { CloudDocumentMeta, CloudDocumentPage } from "../../lib/ipc/bindings";
 import { CLOUD_LIST_ROW_GAP, CLOUD_LIST_ROW_HEIGHT, useCloudListViewport, type useCloudDocumentList } from "./use-cloud-document-list";
 
-type Props = {
+type Props = { position: CloudHandoff;
   page: CloudDocumentPage;
   query: ReturnType<typeof useCloudDocumentList>;
   batch: boolean;
@@ -30,7 +32,7 @@ type Props = {
 };
 
 /** Metadata has a native-catalog bound; offscreen rows have no editor instances. */
-export function CloudDocumentTree({ page, query, expanded, flat, activeId, busy, revealId, onToggle, onTogglePin, onOpen, onReveal, actions, folderActions, batch, selection, onSelect }: Props) {
+export function CloudDocumentTree({ position, page, query, expanded, flat, activeId, busy, revealId, onToggle, onTogglePin, onOpen, onReveal, actions, folderActions, batch, selection, onSelect }: Props) {
   const scroll = useRef<HTMLDivElement>(null);
   const rootDrop = useDroppable({ id: "cloud-root-tree", data: { parentId: null }, disabled: busy });
   const [focused, setFocused] = useState<string | null>(null);
@@ -50,6 +52,7 @@ export function CloudDocumentTree({ page, query, expanded, flat, activeId, busy,
     const index = rows.findIndex(meta => meta.id === revealId);
     if (index >= 0) { revealed.current = revealId; setFocused(revealId); virtual.scrollToIndex(index); }
   }, [revealId, rows, virtual, query.isPlaceholderData, query.scopeKey]);
+  useVirtualScrollPosition(scroll, !query.isPlaceholderData, rows.length, position.treeScroll, offset => { position.treeScroll = offset; });
   const focus = (index: number) => {
     const next = Math.max(0, Math.min(rows.length - 1, index));
     setFocused(rows[next]?.id ?? null); virtual.scrollToIndex(next);

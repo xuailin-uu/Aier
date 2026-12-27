@@ -1,5 +1,8 @@
+import { editorPosition } from "../../lib/editor-position";
+import type { ExplorerHandoff } from "../../lib/ipc/bindings";
+import { useWorkspaceActivity, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { FileMarkupPreview, MarkupToggle, supportsMarkup } from "../../components/editors/FileMarkupPreview";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Info, LoaderCircle, Redo2, Save, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -16,6 +19,7 @@ import {
 import type {
   DirectoryEntry,
   SaveTextFileResponse,
+  TextFileContent,
   TextFileEncoding,
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
@@ -27,35 +31,39 @@ import { formatFileSize, formatModifiedAt } from "./model";
 
 type EditorStatus = "saved" | "dirty" | "saving" | "error";
 
+export type EditorFormat = "text" | "csv";
+
 type FileTextEditorProps = {
+  position: ExplorerHandoff;
   entry: DirectoryEntry;
-  csv: boolean;
+  format: EditorFormat;
+  onHoldChange: (format: EditorFormat | null) => void;
   revealButton: ReactNode;
   onSaved: (entryRef: string, response: SaveTextFileResponse) => void;
 };
 
-export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEditorProps) {
+export function FileTextEditor({ position, entry, format, onHoldChange, onSaved, revealButton }: FileTextEditorProps) {
+  const csv = format === "csv";
+  const visible = useWorkspaceActivity();
   const editorRef = useRef<TextCodeEditorHandle>(null);
   const contentRef = useRef("");
   const savedContentRef = useRef("");
   const encodingRef = useRef<TextFileEncoding | null>(null);
   const revisionRef = useRef<string | null>(null);
-  const activeEntryRef = useRef(entry.entryRef);
+  const [opened, setOpened] = useState<TextFileContent | null>(null);
   const saveTaskRef = useRef<Promise<void> | null>(null);
   const [discardGeneration, setDiscardGeneration] = useState(0);
   const [status, setStatus] = useState<EditorStatus>("saved");
   const canPreview = csv || supportsMarkup(entry.name);
-  const [preview, setPreview] = useState(canPreview);
+  const [preview, setPreview] = useState(canPreview && (position.editor?.entryRef !== entry.entryRef || position.editor.preview));
   const [searchOpen, setSearchOpen] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
-  activeEntryRef.current = entry.entryRef;
-
-  useEffect(() => { setHistoryState({ canUndo: false, canRedo: false }); }, [entry.entryRef]);
 
   const textQuery = useQuery({
     queryKey: ["file-text-editor", entry.entryRef],
     queryFn: () => fileCommandData(commands.readTextFile({ entryRef: entry.entryRef })),
+    enabled: visible && !opened,
     retry: false,
     gcTime: 0,
     staleTime: Infinity,
@@ -63,6 +71,37 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+
+  // Initialize the buffer once. Only a successful explicit save may advance
+  // expectedRevision, including when the query cache is invalidated externally.
+  useLayoutEffect(() => {
+    const data = textQuery.data;
+    if (!data || opened) return;
+    contentRef.current = data.content;
+    savedContentRef.current = data.content;
+    encodingRef.current = data.encoding;
+    revisionRef.current = data.revision;
+    setOpened(data);
+  }, [opened, textQuery.data]);
+
+  const interactive = searchOpen || historyState.canUndo || historyState.canRedo;
+  useWorkspaceTabLease("/files/explorer", interactive);
+  useLayoutEffect(() => {
+    onHoldChange(interactive || status !== "saved" ? format : null);
+  }, [format, interactive, onHoldChange, status]);
+  const cursor = useMemo(() => {
+    const revision = opened?.revision;
+    if (!revision) return null;
+    if (position.editor?.entryRef === entry.entryRef && position.editor.revision === revision)
+      return position.editor;
+    return { entryRef: entry.entryRef, revision, anchor: 0, head: 0, scrollTop: 0, scrollLeft: 0, preview: false };
+  }, [entry.entryRef, position, opened?.revision]);
+  const extensions = useMemo(() => cursor ? editorPosition(cursor) : [], [cursor]);
+  useLayoutEffect(() => {
+    if (!cursor) return;
+    cursor.preview = preview;
+    position.editor = cursor;
+  }, [cursor, position, preview]);
 
   useProtectWorkspace("/files/explorer", () => saveTaskRef.current || contentRef.current !== savedContentRef.current ? {
     description: `${entry.name} 有未保存修改，继续操作会丢弃这些修改。`,
@@ -75,16 +114,6 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
       setDiscardGeneration(value => value + 1);
     },
   } : null);
-
-  useEffect(() => {
-    const data = textQuery.data;
-    if (!data) return;
-    contentRef.current = data.content;
-    savedContentRef.current = data.content;
-    encodingRef.current = data.encoding;
-    revisionRef.current = data.revision;
-    setStatus("saved");
-  }, [textQuery.data]);
 
   const save = useCallback(async () => {
     const encoding = encodingRef.current;
@@ -104,21 +133,21 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
         }));
         onSaved(savingEntryRef, response);
         showSaveSuccessToast(`已保存 ${entry.name}`);
-        if (activeEntryRef.current !== savingEntryRef) return;
         revisionRef.current = response.revision;
+        if (cursor) cursor.revision = response.revision;
         savedContentRef.current = content;
         setStatus(contentRef.current === content ? "saved" : "dirty");
       } catch (error) {
-        if (activeEntryRef.current === savingEntryRef) setStatus("error");
+        setStatus("error");
         toast.error(fileErrorMessage(error), { className: severeToastClassName });
       }
     })();
     saveTaskRef.current = task;
     try { await task; }
     finally { saveTaskRef.current = null; }
-  }, [entry.entryRef, entry.name, onSaved]);
+  }, [cursor, entry.entryRef, entry.name, onSaved]);
 
-  const statusLabel = !textQuery.data ? (textQuery.isError ? "读取失败" : "读取中") : status === "dirty"
+  const statusLabel = !opened ? (textQuery.isError ? "读取失败" : "读取中") : status === "dirty"
     ? "未保存"
     : status === "saving"
       ? "保存中"
@@ -133,7 +162,7 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
         <div className="file-preview-header__identity">
           <strong title={entry.name}>{entry.name}</strong>
           <span className="file-text-editor__badge" role="status" aria-live="polite"
-            data-status={textQuery.data ? status : textQuery.isError ? "error" : "loading"}>{statusLabel}</span>
+            data-status={opened ? status : textQuery.isError ? "error" : "loading"}>{statusLabel}</span>
           <Glimpse openDelay={120} closeDelay={120}>
             <GlimpseTrigger asChild>
               <button className="icon-button" type="button" aria-label="文件信息"><Info size={15} /></button>
@@ -170,21 +199,24 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
         </div>
       </header>
       <div className="file-text-editor__surface">
-        {textQuery.data && (
+        {opened && (
           <div className="file-text-editor__codemirror" hidden={preview}>
             <TextCodeEditor
+              extensions={extensions}
               appearance="document"
               preserveLineEndings
               showHistoryInMenu={false}
               ref={editorRef}
-              key={`${entry.entryRef}:${textQuery.data.revision}:${discardGeneration}`}
+              key={`${entry.entryRef}:${opened.revision}:${discardGeneration}`}
               ariaLabel={`${entry.name} 文件编辑器`}
               fileName={entry.name}
-              initialValue={discardGeneration > 0 ? savedContentRef.current : textQuery.data.content}
+              initialValue={discardGeneration > 0 ? savedContentRef.current : opened.content}
               onChange={(content) => {
                 contentRef.current = content;
                 if (!saveTaskRef.current) {
-                  setStatus(content === savedContentRef.current ? "saved" : "dirty");
+                  const dirty = content !== savedContentRef.current;
+                  onHoldChange(dirty || interactive ? format : null);
+                  setStatus(dirty ? "dirty" : "saved");
                 }
               }}
               onSearchOpenChange={setSearchOpen}
@@ -194,16 +226,16 @@ export function FileTextEditor({ entry, csv, onSaved, revealButton }: FileTextEd
             />
           </div>
         )}
-        {textQuery.data && preview && (csv
-          ? <WorkbookPreview format="csv" content={revisionRef.current ? contentRef.current : textQuery.data.content} />
-          : <FileMarkupPreview name={entry.name} content={revisionRef.current ? contentRef.current : textQuery.data.content} />)}
-        {textQuery.isPending && (
+        {visible && opened && preview && (csv
+          ? <WorkbookPreview format="csv" content={contentRef.current} />
+          : <FileMarkupPreview name={entry.name} content={contentRef.current} />)}
+        {!opened && textQuery.isPending && (
           <div className="loading-state file-preview-placeholder" role="status">
             <LoaderCircle className="is-spinning" size={24} />
             <span>正在打开编辑器…</span>
           </div>
         )}
-        {textQuery.isError && (
+        {!opened && textQuery.isError && (
           <div className="empty-panel file-preview-placeholder file-preview-placeholder--error" role="alert">
             <strong>无法读取文本</strong>
             <span>{fileErrorMessage(textQuery.error)}</span>

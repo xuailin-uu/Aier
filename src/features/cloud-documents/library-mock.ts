@@ -1,3 +1,4 @@
+import type { SettingsOperationRequest, SettingsOperationKey, SettingsOperationSnapshot, SettingsOperationResult } from "../../lib/ipc/bindings";
 // Isolated browser verification fixture; never imported by a production module.
 import type { Channel } from "@tauri-apps/api/core";
 import type { CloudDocumentActivity, CloudBatchReport, CloudBatchRequest, ChangeCloudDocumentRequest, CloudDocument, CloudListRequest, CopyCloudDocumentRequest, CreateCloudDocumentRequest, SaveCloudDocumentRequest, ImportCloudDocumentRequest, ExportCloudDocumentRequest, CloudSyncSettings, SaveCloudSyncSettingsRequest, UploadCloudDocumentsRequest, CloudUploadProgress, CloudUploadReport } from "../../lib/ipc/bindings";
@@ -5,6 +6,8 @@ import type { CloudDocumentActivity, CloudBatchReport, CloudBatchRequest, Change
 type UploadFixtureEntry = Pick<CloudDocument["meta"], "name" | "kind"> & { content: string; parentIndex: number | null; encoding?: CloudDocument["meta"]["encoding"] };
 
 export function createLibraryMock() {
+  const library = { schemaVersion: 1, id: crypto.randomUUID() };
+  const receipts = new Map<string, { key: SettingsOperationKey; value: SettingsOperationSnapshot }>();
   const activity: Record<string, CloudDocumentActivity> = {};
   const documents = new Map<string, CloudDocument>();
   const operations = new Map<string, CloudBatchReport>();
@@ -31,6 +34,46 @@ export function createLibraryMock() {
     failNextSave: () => { failSave = true; },
     failMigration: () => { failMigration = true; },
     invoke(command: string, args: Record<string, unknown> = {}): unknown {
+      if (command === "get_cloud_library") return { ...library };
+      if (command === "resolve_cloud_view") {
+        if (args.libraryId !== library.id) throw failure("文档库已切换");
+        return structuredClone(get(String(args.id)));
+      }
+      if (command === "start_settings_operation") {
+        const key = args.key as SettingsOperationKey;
+        const operation = args.request as SettingsOperationRequest;
+        const existing = receipts.get(key.id);
+        if (existing?.key.token === key.token) return null;
+        if (existing) throw failure("操作已过期");
+        let result: SettingsOperationResult;
+        if (operation.kind === "syncTest") {
+          this.invoke("test_cloud_sync_connection", { request: operation.request });
+          result = { kind: "syncTest" };
+        } else if (operation.kind === "cloudSync") {
+          const value = this.invoke("sync_cloud_documents") as Extract<SettingsOperationResult, { kind: "cloudSync" }>["value"];
+          result = { kind: "cloudSync", value };
+        } else if (operation.kind === "cloudUpload" || operation.kind === "cloudBatch") {
+          if (operation.request.libraryId !== library.id) throw failure("文档库已切换");
+          const { request } = operation.request;
+          if (operation.kind === "cloudUpload") {
+            const value = this.invoke("upload_cloud_documents", { request }) as CloudUploadReport | null;
+            result = { kind: "cloudUpload", value };
+          } else {
+            const report = this.invoke("batch_cloud_documents", { request }) as CloudBatchReport;
+            result = { kind: "cloudBatch", value: { report, action: operation.request.request.action } };
+          }
+        } else throw failure("不支持此操作");
+        receipts.set(key.id, { key, value: { revision: 2, status: "completed", progress: null, error: null, result,
+          modelIds: [], models: [], testing: [] } });
+        return null;
+      }
+      if (command === "read_settings_operation" || command === "release_settings_operation") {
+        const key = args.key as SettingsOperationKey;
+        const receipt = receipts.get(key.id);
+        if (!receipt || receipt.key.token !== key.token) throw failure("操作已过期");
+        return command === "read_settings_operation" ? structuredClone(receipt.value)
+          : receipt.value.revision === args.revision && receipts.delete(key.id);
+      }
       if (command === "get_cloud_sync_settings") return structuredClone(syncSettings);
       if (command === "save_cloud_sync_settings") {
         const request = args.request as SaveCloudSyncSettingsRequest;

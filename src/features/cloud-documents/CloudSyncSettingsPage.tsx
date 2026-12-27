@@ -1,3 +1,5 @@
+import { useSettingsOperation } from "../../lib/settings-operation";
+import { useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCheck, LoaderCircle, Save } from "lucide-react";
@@ -33,7 +35,9 @@ const defaults = {
 const intervals = [5, 15, 30, 60, 120, 240] as const;
 export function CloudSyncSettingsPage() {
   const client = useQueryClient();
+  const visible = useWorkspaceVisible();
   const query = useQuery({
+    enabled: visible,
     queryKey: ["cloud-sync-settings"],
     queryFn: () => cloudData(commands.getCloudSyncSettings()),
     retry: false,
@@ -43,7 +47,12 @@ export function CloudSyncSettingsPage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(defaults);
   const [passwordChanged, setPasswordChanged] = useState(false);
-  const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const [localAction, setBusy] = useState<"save" | "test" | null>(null);
+  const probe = useSettingsOperation("/settings/sync", ["syncTest"], ({ result, error }) => {
+    if (error) toast.error(error.message);
+    else if (result?.kind === "syncTest") toast.success("坚果云连接成功");
+  });
+  const busy = localAction ?? (probe.pending ? "test" : null);
   const form = useRef<HTMLFormElement>(null);
   const password = useRef<HTMLInputElement>(null);
   const owner = useRef(true);
@@ -79,6 +88,7 @@ export function CloudSyncSettingsPage() {
       draft.serverUrl !== (query.data?.serverUrl ?? defaults.serverUrl) ||
       draft.account !== (query.data?.account ?? "") ||
       draft.remoteFolder !== (query.data?.remoteFolder ?? defaults.remoteFolder));
+  useSettingsResidency("/settings/sync", localAction ? "pending" : editing ? "dirty" : "clean");
   useProtectWorkspace("/settings/sync", () =>
     dirty ? { description: "坚果云同步配置尚未保存", discard: () => reset(query.data) } : null,
   );
@@ -87,7 +97,7 @@ export function CloudSyncSettingsPage() {
     operation: "save" | "test",
     preference?: Partial<Pick<CloudSyncSettings, "autoSyncEnabled" | "autoSyncIntervalMinutes">>,
   ) => {
-    if (running.current) return;
+    if (running.current || probe.pending) return;
     running.current = true;
     setBusy(operation);
     try {
@@ -100,8 +110,7 @@ export function CloudSyncSettingsPage() {
           if (!preference) showSaveSuccessToast("同步配置已保存");
         }
       } else {
-        await cloudData(commands.testCloudSyncConnection(request()));
-        if (owner.current) toast.success("坚果云连接成功");
+        await probe.start({ kind: "syncTest", request: request() });
       }
     } catch (error) {
       if (owner.current) toast.error(cloudErrorMessage(error));

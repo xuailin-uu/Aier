@@ -1,5 +1,6 @@
 import { SearchField } from "../../components/ui/SearchField";
-import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
+import { emptyExplorerPosition, entryStamp, explorerPath, needsResolution, resolveExplorer } from "./handoff";
+import { readPageMetadata, runWorkspaceOperation, usePageMetadata, useWorkspaceActivity, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
@@ -39,7 +40,7 @@ import {
   ResizablePanelGroup,
   showSaveSuccessToast,
 } from "../../components/ui";
-import { useWorkspaceProtection } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceProtection, useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
 import type {
   ChangeFileFavoriteRequest,
   FileEntryAction,
@@ -93,6 +94,11 @@ const FILE_TYPE_OPTIONS: ReadonlyArray<{ value: FileSearchType; label: string }>
 ];
 
 export function FileManagerPage() {
+  const visible = useWorkspaceActivity();
+  const [position] = useState(() => readPageMetadata(explorerPath, "position", emptyExplorerPosition()));
+  const [restoring, setRestoring] = useState(() => needsResolution(position));
+  const active = visible && !restoring;
+  usePageMetadata(explorerPath, "position", position);
   const pageRef = useRef<HTMLElement>(null);
   const { request: requestProtectedAction, wouldBlock } = useWorkspaceProtection();
   const protect = useCallback(
@@ -105,13 +111,13 @@ export function FileManagerPage() {
   const transferPending = useRef(false);
   const [mutationPending, setMutationPending] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [section, setSection] = usePageValue<Section>("/files/explorer", "section", "home");
-  const [hiddenParent, setHiddenParent] = useState(false);
-  const [tree, setTree] = usePageValue("/files/explorer", "tree", false);
-  const [showHidden, setShowHidden] = usePageValue("/files/explorer", "showHidden", false);
-  const [showNext, setShowNext] = usePageValue("/files/explorer", "showNext", true);
+  const [section, setSection] = useState<Section>(position.section as Section);
+  const [hiddenParent, setHiddenParent] = useState(position.hiddenParent);
+  const [tree, setTree] = useState(position.tree);
+  const [showHidden, setShowHidden] = useState(position.showHidden);
+  const [showNext, setShowNext] = useState(position.showNext);
   const [column, setColumn] = useState<DirectoryEntry | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(position.searchOpen);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<{ driveId: string; path: string | undefined; message: string } | null>(
     null,
@@ -123,12 +129,12 @@ export function FileManagerPage() {
     },
     [],
   );
-  const [selectedDriveId, setSelectedDriveId] = usePageValue<string | null>("/files/explorer", "selectedDriveId", null);
-  const [location, setLocation] = usePageValue<DirectoryLocation | null>("/files/explorer", "location", null);
+  const [selectedDriveId, setSelectedDriveId] = useState<string | null>(position.selectedDriveId);
+  const [location, setLocation] = useState<DirectoryLocation | null>(position.location);
   const breadcrumbsRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const path = breadcrumbsRef.current;
-    if (!path) return;
+    if (!active || !path) return;
     const revealCurrent = () => {
       path.scrollLeft = path.scrollWidth;
     };
@@ -136,14 +142,15 @@ export function FileManagerPage() {
     const observer = new ResizeObserver(revealCurrent);
     observer.observe(path);
     return () => observer.disconnect();
-  }, [location, searchOpen]);
+  }, [active, location, searchOpen]);
 
   const [selection, setSelection] = useState<(Selection & { directoryRef: string }) | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<DirectoryEntry | null>(null);
-  const [viewPreference, setViewPreference] = usePageValue<FileViewPreference>("/files/explorer", "viewPreference", "auto");
-  const [sort, setSort] = usePageValue<FileSortOption>("/files/explorer", "sort", "nameAsc");
+  const [viewPreference, setViewPreference] = useState<FileViewPreference>(position.viewPreference as FileViewPreference);
+  const [sort, setSort] = useState<FileSortOption>(position.sort as FileSortOption);
   const [clipboard, setClipboard] = useState<ClipboardState>(null);
-  useWorkspaceLease("/files/explorer", mutationPending || !!clipboard || !!selectedEntry || !!selection || searchOpen);
+  const [renameDirty, setRenameDirty] = useState(false);
+  const [creationDirty, setCreationDirty] = useState(false);
   const [renameEntry, setRenameEntry] = useState<DirectoryEntry | null>(null);
   const [deleteEntry, setDeleteEntry] = useState<{
     entry: DirectoryEntry;
@@ -152,11 +159,47 @@ export function FileManagerPage() {
   } | null>(null);
   const [creation, setCreation] = useState<{ parentRef: string; kind: "file" | "folder" } | null>(null);
   const [searchFolder, setSearchFolder] = useState<DirectoryEntry | null>(null);
-  const [searchScope, setSearchScope] = useState("all");
-  const [searchDraft, setSearchDraft] = useState("");
-  const [searchRegex, setSearchRegex] = useState(false);
-  const [searchMatchCase, setSearchMatchCase] = useState(false);
-  const [searchFileType, setSearchFileType] = useState<FileSearchType | null>(null);
+  const [searchScope, setSearchScope] = useState(position.searchScope);
+  const [searchDraft, setSearchDraft] = useState(position.searchDraft);
+  const [searchRegex, setSearchRegex] = useState(position.searchRegex);
+  const [searchMatchCase, setSearchMatchCase] = useState(position.searchMatchCase);
+  const [searchFileType, setSearchFileType] = useState(position.searchFileType as FileSearchType | null);
+  useEffect(() => {
+    if (!restoring) return;
+    let alive = true;
+    queueMicrotask(() => {
+      if (!alive) return;
+      void resolveExplorer(position).then(result => {
+        if (!alive) return;
+        if (result.errors.length) toast.warning(fileErrorMessage(result.errors[0]));
+        // Never broaden a folder search after losing the scoped handle.
+        if (position.searchFolder && !result.searchFolder) setSearchScope("");
+        setColumn(result.column);
+        setSelectedEntry(result.selected);
+        setClipboard(result.clipboard);
+        setSelection(result.selection);
+        setSearchFolder(result.searchFolder);
+        position.expanded = result.expanded.map(entryStamp);
+        setRestoring(false);
+      });
+    });
+    return () => { alive = false; };
+  }, [position, restoring]);
+  useLayoutEffect(() => {
+    if (restoring) return;
+    if (position.editor?.entryRef !== selectedEntry?.entryRef) position.editor = null;
+    if (position.column?.entryRef !== column?.entryRef) position.nextOffset = 0;
+    Object.assign(position, {
+      section, hiddenParent, tree, showHidden, showNext, selectedDriveId, location, viewPreference, sort,
+      searchOpen, searchScope, searchDraft, searchRegex, searchMatchCase, searchFileType,
+      selection: selection?.entries.length ? { ...selection, entries: selection.entries.map(entryStamp) } : null,
+      clipboard: clipboard && { mode: clipboard.mode, entries: clipboard.entries.map(entryStamp) },
+      selected: selectedEntry && entryStamp(selectedEntry), column: column && entryStamp(column),
+      searchFolder: searchFolder && entryStamp(searchFolder),
+    });
+  }, [position, restoring, section, hiddenParent, tree, showHidden, showNext, selectedDriveId, location,
+    viewPreference, sort, searchOpen, searchScope, searchDraft, searchRegex, searchMatchCase, searchFileType,
+    selection, clipboard, selectedEntry, column, searchFolder]);
   const searchLabel = searchDraft.trim() || FILE_TYPE_OPTIONS.find(({ value }) => value === searchFileType)?.label;
   const searchActive = searchOpen && Boolean(searchLabel);
   const [searchResponse, setSearchResponse] = useState<FileSearchResponse | null>(null);
@@ -167,6 +210,7 @@ export function FileManagerPage() {
   const queryClient = useQueryClient();
 
   const drivesQuery = useQuery({
+    enabled: active,
     queryKey: ["file-manager-drives"],
     queryFn: () => fileCommandData(commands.listFileDrives()),
     retry: false,
@@ -186,7 +230,7 @@ export function FileManagerPage() {
   const indexQuery = useQuery({
     queryKey: ["native-file-index"],
     queryFn: () => fileCommandData(commands.getFileIndexStatus(false)),
-    enabled: local,
+    enabled: active && local,
     refetchInterval: (query) => query.state.data?.building ? 1200 : 10000,
     retry: false,
   });
@@ -197,13 +241,13 @@ export function FileManagerPage() {
     onError: (error) => toast.error(fileErrorMessage(error)),
   });
   const everythingQuery = useQuery({
-    enabled: !local,
+    enabled: active && !local,
     queryKey: everythingStatusQueryKey,
     queryFn: () => fileCommandData(commands.getEverythingStatus(false)),
     retry: false,
   });
 
-  useEffect(() => local ? undefined : observeEverythingStatus(queryClient), [local, queryClient]);
+  useEffect(() => !active || local ? undefined : observeEverythingStatus(queryClient), [active, local, queryClient]);
   const drives = useMemo(() => drivesQuery.data ?? [], [drivesQuery.data]);
   const disks = drives.filter((d) => d.kind === "disk" || d.kind === "wsl");
   const searchDrive = disks.find((drive) => drive.id === searchScope);
@@ -219,6 +263,7 @@ export function FileManagerPage() {
     searchInputRef.current?.focus();
   };
   const favoritesQuery = useQuery({
+    enabled: active,
     queryKey: ["file-manager-favorites"],
     queryFn: () => fileCommandData(commands.listFileFavorites()),
     retry: false,
@@ -239,10 +284,17 @@ export function FileManagerPage() {
     },
   });
   useEffect(() => {
+    if (!active) return;
     const sync = () => void queryClient.invalidateQueries({ queryKey: ["file-manager-favorites"] });
     window.addEventListener("focus", sync);
     return () => window.removeEventListener("focus", sync);
-  }, [queryClient]);
+  }, [active, queryClient]);
+  useWorkspaceLease(explorerPath, restoring || mutationPending || opening || rebuildIndex.isPending || changeFavorite.isPending, "pending");
+  useWorkspaceTabLease(explorerPath, !!renameEntry || !!deleteEntry || !!creation);
+  useWorkspaceTabDraft(explorerPath, (!!renameEntry && renameDirty) || (!!creation && creationDirty),
+    "文件或文件夹名称有未保存的修改。", () => {
+      if (!mutationPendingRef.current) { setRenameEntry(null); setCreation(null); }
+    });
   const removeBookmark = (path: string) => {
     if (!changeFavorite.isPending) changeFavorite.mutate({ action: "unpin", path });
   };
@@ -253,7 +305,7 @@ export function FileManagerPage() {
 
   const directoryQuery = useQuery({
     ...directoryListing(location?.directoryRef ?? "", sort, showHidden),
-    enabled: !!location,
+    enabled: active && !!location,
   });
   const nextColumn =
     tree || !showNext || !column
@@ -263,7 +315,7 @@ export function FileManagerPage() {
         );
   const nextQuery = useQuery({
     ...directoryListing(nextColumn?.entryRef ?? "", sort, showHidden),
-    enabled: !!nextColumn,
+    enabled: active && !!nextColumn,
   });
 
   const closeSearch = () => {
@@ -285,6 +337,8 @@ export function FileManagerPage() {
       closeSearch();
       setSection(next);
       setSelectedDriveId(driveId);
+      position.offset = position.nextOffset = 0;
+      position.expanded = [];
       setLocation(location);
       setSelection(null);
       setColumn(null);
@@ -346,7 +400,8 @@ export function FileManagerPage() {
   const activeDirectoryRef = location?.directoryRef;
   const everythingStatus = everythingQuery.data;
   const everythingReady = everythingStatus?.canSearch === true;
-  const canSearch = !!searchFolder || wslSearch || local || everythingReady;
+  const hasScope = !!searchFolder || searchScope === "all" || !!searchDrive;
+  const canSearch = active && hasScope && (!!searchFolder || wslSearch || local || everythingReady);
   const index = indexQuery.data;
   const localRevision = local && !searchFolder && !wslSearch ? index?.revision : undefined;
   const indexProgress = index ? describeFileIndex(index) : undefined;
@@ -486,7 +541,7 @@ export function FileManagerPage() {
   };
 
   const pasteInto = useCallback(
-    async (directoryRef: string) => {
+    (directoryRef: string) => runWorkspaceOperation(explorerPath, async () => {
       if (!clipboard || transferPending.current) return;
       const channel = new Channel<FileOperationEvent>();
       transferPending.current = true;
@@ -511,7 +566,7 @@ export function FileManagerPage() {
         transferPending.current = false;
         await refreshDirectories();
       }
-    },
+    }),
     [clipboard, refreshDirectories, selectedEntry?.entryRef],
   );
 
@@ -692,9 +747,9 @@ export function FileManagerPage() {
     setSearchResponse(null);
     setSearchLoading(false);
     setSearchError(null);
-    if (!searchActive) return;
+    if (!active || !searchActive) return;
     if (!canSearch) {
-      setSearchError("Everything 尚未就绪，可选择 WSL 发行版或在文件夹内搜索");
+      setSearchError(!hasScope ? "请重新选择搜索范围" : "Everything 尚未就绪，可选择 WSL 发行版或在文件夹内搜索");
       return;
     }
     searchTimer.current = window.setTimeout(
@@ -709,7 +764,7 @@ export function FileManagerPage() {
       void commands.searchFiles(engine, folderRequest.current, null).catch(() => undefined);
       folderRequest.current = null;
     };
-  }, [canSearch, engine, localRevision, searchActive, submitSearch, wslSearch]);
+  }, [active, canSearch, hasScope, engine, localRevision, searchActive, submitSearch, wslSearch]);
 
   const chooseSearchResult = (result: FileSearchResult) =>
     void openLocation(result.driveId, result.isDirectory ? result.displayPath : result.parentPath);
@@ -719,6 +774,7 @@ export function FileManagerPage() {
   }, [searchOpen, canSearch, searchScope]);
 
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       // Cached workspace pages stay mounted. Only the focused, visible pane owns
@@ -767,6 +823,7 @@ export function FileManagerPage() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    active,
     activeDirectoryRef,
     pasteInto,
     protect,
@@ -781,6 +838,7 @@ export function FileManagerPage() {
   const switchTree = (enabled: boolean) => {
     if (tree === enabled) return;
     setSelection(null);
+    position.expanded = [];
     setTree(enabled);
     setColumn(null);
     if (selectedEntry?.isDirectory) setSelectedEntry(null);
@@ -789,7 +847,7 @@ export function FileManagerPage() {
   const runAction = async (
     entry: DirectoryEntry,
     action: Exclude<FileEntryAction, { action: "deletePermanently" }>,
-  ) => {
+  ) => runWorkspaceOperation(explorerPath, async () => {
     const notice = action.action === "openTerminal"
       ? undefined
       : { id: toast.loading((action.action === "archive" ? "正在压缩 " : "正在解压 ") + entry.name) };
@@ -809,10 +867,10 @@ export function FileManagerPage() {
       }
       toast.error(fileErrorMessage(error), notice);
     }
-  };
+  });
 
   const openSystemMenu = (entry: DirectoryEntry) =>
-    protect(async () => {
+    protect(() => runWorkspaceOperation(explorerPath, async () => {
       try {
         if (await fileCommandData(commands.showNativeFileMenu(entry.entryRef))) {
           await refreshDirectories();
@@ -821,9 +879,10 @@ export function FileManagerPage() {
       } catch (error) {
         toast.error(fileErrorMessage(error));
       }
-    });
+    }));
 
   const entryActions = {
+    position,
     sort,
     showHidden,
     pinned,
@@ -856,7 +915,7 @@ export function FileManagerPage() {
   return (
     <>
       {statusBarPortals}
-      <main className="file-manager-page split-pane-page" ref={pageRef}>
+      <main className="file-manager-page split-pane-page" ref={pageRef} inert={restoring}>
         <ResizablePanelGroup orientation="horizontal" className="file-manager-columns">
           <ResizablePanel
             id="file-manager-sidebar"
@@ -865,7 +924,7 @@ export function FileManagerPage() {
             maxSize="45%"
             groupResizeBehavior="preserve-pixel-size"
           >
-            <FileSidebar {...navigation} />
+            {active && <FileSidebar {...navigation} />}
           </ResizablePanel>
           <ResizableHandle aria-label="调整文件管理侧栏宽度" />
           <ResizablePanel id="file-manager-content" minSize="320px">
@@ -1179,8 +1238,8 @@ export function FileManagerPage() {
               {/* Search must leave the editor mounted until its unsaved guard approves navigation. */}
               <div className="fm-view" hidden={searchActive}>
                 {section === "recycle" ? (
-                  <RecycleBin />
-                ) : section === "directory" ? (
+                  <RecycleBin position={position} />
+                ) : section === "directory" && !restoring ? (
                   <ResizablePanelGroup orientation="horizontal" className="file-manager-columns">
                     <ResizablePanel id="file-manager-current" minSize="25%">
                       <FileEntryPane
@@ -1191,6 +1250,7 @@ export function FileManagerPage() {
                         entries={entries}
                         tree={tree}
                         view={tree ? "list" : resolveFileView(viewPreference, entries.length)}
+                        hasMore={!!directoryQuery.data?.nextCursor}
                         loading={directoryQuery.isPending}
                         error={directoryQuery.isError ? fileErrorMessage(directoryQuery.error) : null}
                         selectedRef={nextColumn?.entryRef ?? selectedEntry?.entryRef ?? null}
@@ -1206,13 +1266,15 @@ export function FileManagerPage() {
                         <ResizablePanel id="file-manager-next" defaultSize="50%" minSize="25%">
                           <FileEntryPane
                             {...entryActions}
+                            next
                             key={nextColumn.entryRef}
                             revision={nextQuery.dataUpdatedAt}
                             title={"下一级目录 · " + nextColumn.name}
                             entries={nextEntries}
                             tree={false}
                             view={resolveFileView(viewPreference, nextEntries.length)}
-                            loading={nextQuery.isPending}
+                            hasMore={!!nextQuery.data?.nextCursor}
+                        loading={nextQuery.isPending}
                             error={nextQuery.isError ? fileErrorMessage(nextQuery.error) : null}
                             selectedRef={selectedEntry?.entryRef ?? null}
                             selection={selection?.directoryRef === nextColumn.entryRef ? selection : null}
@@ -1228,6 +1290,7 @@ export function FileManagerPage() {
                         <ResizableHandle aria-label="调整文件预览宽度" />
                         <ResizablePanel id="file-manager-preview" defaultSize="50%" minSize="30%">
                           <FilePreviewPane
+                            position={position}
                             entry={selectedEntry}
                             onEntrySaved={(entryRef, response) => {
                               setSelectedEntry((current) =>
@@ -1269,6 +1332,7 @@ export function FileManagerPage() {
 
         <TextEntryDialog
           open={Boolean(renameEntry)}
+          onDirtyChange={setRenameDirty}
           title="重命名"
           label="新名称"
           initialValue={renameEntry?.name ?? ""}
@@ -1280,6 +1344,7 @@ export function FileManagerPage() {
         />
         <TextEntryDialog
           open={Boolean(creation)}
+          onDirtyChange={setCreationDirty}
           title={creation?.kind === "file" ? "新建文件" : "新建文件夹"}
           label={creation?.kind === "file" ? "文件名称" : "文件夹名称"}
           confirmLabel="创建"
