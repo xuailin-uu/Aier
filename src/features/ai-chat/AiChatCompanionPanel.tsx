@@ -158,6 +158,7 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
   projectDraft: FileDraftSlot;
   activeTabId: string;
   messages: readonly AiChatMessage[];
+  wakeSubagent: (conversationId: string, id: string, runId: string) => void;
   visible: boolean;
   expanded: boolean;
   onToggleExpanded: () => void;
@@ -176,6 +177,7 @@ export function AiChatCompanionPanel({
   replyDraft, projectDraft,
   activeTabId,
   messages,
+  wakeSubagent,
   visible,
   expanded,
   onToggleExpanded,
@@ -348,7 +350,9 @@ export function AiChatCompanionPanel({
               visible && tab.id === activeTabId && subagentMessage && (
                 <Suspense fallback={<p className="ai-project-panel__message" role="status">正在加载执行过程…</p>}>
                   <SubagentExecution key={tab.callId} calls={subagentMessage.toolCalls}
-                    status={subagentMessage.status} callId={tab.callId} />
+                    status={subagentMessage.status} callId={tab.callId}
+                    conversationId={subagentMessage.conversationId} messages={messages}
+                    archived={tab.receipts ?? []} wakeSubagent={wakeSubagent} />
                 </Suspense>
               )
             ) : tab.kind === "artifact" ? (

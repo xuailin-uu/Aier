@@ -26,7 +26,7 @@ export type ToolStageModel = {
   mcpNames?: { service: string; tool: string };
   mcpOperation?: string | null;
   displayArguments?: string;
-  delegation?: { role: string; objective: string; tools: ToolStageModel[] };
+  delegation?: SubagentAssignment & { tools: ToolStageModel[] };
   file?: { verb: string; name: string; path: string };
 };
 
@@ -208,6 +208,12 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   ls: ["list-files", "列出文件"], list_project_files: ["list-files", "浏览项目目录"],
   glob: ["code-searching", "匹配文件路径"], grep: ["search-files", "搜索文件内容"],
   task: ["code-searching", "检索上下文"],
+  spawn_agent: ["code-searching", "创建子智能体"],
+  followup_task: ["call-tool", "追加任务"],
+  send_message: ["call-tool", "补充消息"],
+  list_agents: ["list-files", "查询子智能体"],
+  wait_agent: ["code-thinking", "等待子智能体"],
+  interrupt_agent: ["call-tool", "中断子智能体"],
   code_search: ["code-searching", "搜索代码"], search_files: ["code-searching", "搜索文件"],
   read_file: ["read-file", "读取文件"], read_project_file: ["read-file", "读取项目源码"],
   read_thread_reference: ["read-file", "读取会话引用"],
@@ -365,19 +371,42 @@ export function countSubagentCalls(calls: readonly AgentToolCall[]): number {
   return count;
 }
 
-function delegationAssignment(call: AgentToolCall) {
-  if (call.name !== "task" || !call.id.startsWith("subagent:")) return null;
-  try {
-    const args: unknown = JSON.parse(call.arguments);
-    if (!args || typeof args !== "object" || !("subagent_type" in args) || typeof args.subagent_type !== "string"
-      || !("description" in args) || typeof args.description !== "string") return null;
-    const role = delegationRoles.get(args.subagent_type);
-    const objective = args.description.split(/\r?\n/u).map(line => line.trim())
-      .find(line => line && !line.startsWith("Skills:"));
-    return role && objective ? { role, objective: Array.from(objective).slice(0, 160).join("") } : null;
-  } catch {
-    return null;
+type SubagentAssignment = {
+  title: string;
+  objective: string;
+  mode?: "fork" | "isolated";
+};
+
+export function delegationAssignment(call: AgentToolCall): SubagentAssignment | null {
+  if (!call.id.startsWith("subagent:") || (call.name !== "task" && call.name !== "spawn_agent")) return null;
+  const args = toolArguments(call.arguments);
+  if (!args || typeof args.description !== "string") return null;
+  const title = typeof args.name === "string" ? stripUserSkillPrefix(args.name).trim() : "";
+  if (call.name === "spawn_agent") {
+    const mode = asRecord(args.context)?.mode;
+    const objective = stripUserSkillPrefix(args.description).trim();
+    if (!title || !objective || (mode !== "fork" && mode !== "isolated")) return null;
+    return { title, objective, mode };
   }
+  const role = typeof args.subagent_type === "string" && delegationRoles.get(args.subagent_type);
+  const legacy = args.description.split(/\r?\n/u).map(line => line.trim())
+    .find(line => line && !line.startsWith("Skills:"));
+  const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+  const objective = summary || Array.from(legacy ?? "").slice(0, 160).join("");
+  return role && objective ? { title: title || role, objective: stripUserSkillPrefix(objective) } : null;
+}
+
+export function subagentToolRows(
+  messages: readonly { conversationId: string; toolCalls: readonly AgentToolCall[] }[],
+  conversationId: string,
+  parentCallId: string | null | undefined,
+  archived: readonly AgentToolCall[] = [],
+) {
+  if (!parentCallId) return [];
+  const matches = (call: AgentToolCall) => call.parentCallId === parentCallId && isVisibleAgentTool(call);
+  const receipts = messages.flatMap(message => message.conversationId === conversationId
+    ? message.toolCalls.filter(matches) : []);
+  return (receipts.length ? receipts : archived.filter(matches)).map(describeTool);
 }
 
 function describeTool(call: AgentToolCall): ToolStageModel {

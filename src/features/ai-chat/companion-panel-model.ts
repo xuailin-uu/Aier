@@ -57,6 +57,7 @@ type SubagentCompanionTab = {
   title: string;
   message: Pick<AiChatMessage, "id" | "conversationId" | "status" | "toolCalls">;
   callId: string;
+  receipts?: AiChatMessage["toolCalls"];
 };
 
 export type SummaryTarget = Omit<ArtifactTab, "id"> | Omit<SubagentCompanionTab, "id"> | { kind: "browser"; url: string };

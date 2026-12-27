@@ -9,7 +9,8 @@ import { ToggleGroup, ToggleGroupItem } from "../../components/ui/ToggleGroup";
 import type { AiChatMessage } from "../../lib/ipc/bindings";
 import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { errorMessage } from "../local-terminal/ipc";
-import { isSubagentCall } from "./agent-execution-model";
+import { branchStates, useSubagentRuns } from "./subagent-runs";
+import { delegationAssignment } from "./agent-execution-model";
 import { SubagentAvatar } from "../../components/ai-elements/SubagentAvatar";
 import type { SummaryTarget } from "./companion-panel-model";
 import { type artifactPage, summaryRecords, type SummaryRecord, artifactPreview, artifactTypes, downloadArtifact, type ChatArtifact } from "./chat-artifacts";
@@ -102,13 +103,6 @@ function ArtifactList({ items, select }: { items: ChatArtifact[]; select: (item:
 
 type SummarySection = "artifacts" | "subagents" | "sources";
 
-const subagentRoleLabels = new Map([
-  ["context-reader", "上下文子智能体"],
-  ["researcher", "调研子智能体"],
-  ["verifier", "复核子智能体"],
-  ["general-purpose", "通用子智能体"],
-]);
-
 const subagentStatusLabels = {
   running: "执行中",
   completed: "已完成",
@@ -120,8 +114,9 @@ type SummarySubagentItem = {
   id: string;
   callId: string;
   message: SummaryRecord;
-  role: string;
+  title: string;
   objective: string;
+  mode?: "fork" | "isolated";
   status: keyof typeof subagentStatusLabels;
   createdAt: string;
 };
@@ -134,24 +129,20 @@ type SummarySourceItem = {
 
 function collectSubagents(messages: readonly SummaryRecord[]): SummarySubagentItem[] {
   const items: SummarySubagentItem[] = [];
+  const titles = new Set<string>();
+  const repeated = new Set<string>();
   for (const message of messages) {
     for (const call of [...message.toolCalls].reverse()) {
-      if (!isSubagentCall(call)) continue;
-      let role = "子智能体";
-      let objective = call.id;
-      try {
-        const args = JSON.parse(call.arguments) as { subagent_type?: unknown; description?: unknown };
-        if (typeof args.subagent_type === "string") {
-          role = subagentRoleLabels.get(args.subagent_type) ?? args.subagent_type;
-        }
-        if (typeof args.description === "string") {
-          objective = args.description.split(/\r?\n/u).map(line => line.trim()).find(line => line && !line.startsWith("Skills:")) ?? objective;
-        }
-      } catch { /* Keep fallback labels for malformed historical payloads. */ }
-      items.push({ id: `${message.id}:${call.id}`, callId: call.id, message, role, objective, status: call.status, createdAt: message.createdAt });
+      const assignment = delegationAssignment(call);
+      if (!assignment) continue;
+      if (titles.has(assignment.title)) repeated.add(assignment.title);
+      titles.add(assignment.title);
+      items.push({ ...assignment, id: `${message.id}:${call.id}`, callId: call.id, message, status: call.status, createdAt: message.createdAt });
     }
   }
-  return items;
+  return items.map(item => repeated.has(item.title)
+    ? { ...item, title: item.title + " · " + item.callId.slice("subagent:".length, "subagent:".length + 8) }
+    : item);
 }
 
 function sourceHostLabel(url: string): string {
@@ -232,6 +223,8 @@ export default function ChatArtifacts({ pages, pending, failed, retry, messages,
   const activeSection: SummarySection | null = availableSections.includes(section)
     ? section
     : availableSections[0] ?? null;
+  const runs = useSubagentRuns(records[0]?.conversationId ?? "",
+    activeSection === "subagents" && subagents.some(item => item.mode));
   const types = ["全部", ...artifactTypes.filter(category => items.some(item => item.category === category))];
   const active = types.includes(type) ? type : "全部";
   const term = search.trim().toLowerCase();
@@ -266,20 +259,31 @@ export default function ChatArtifacts({ pages, pending, failed, retry, messages,
       </>
     ) : activeSection === "subagents" ? (
       <div className="chat-artifacts__list" role="list" aria-label="子智能体列表">
-        {subagents.map(item => (
-          <div className="chat-artifacts__row" key={item.id} role="listitem">
+        {runs.isError && <p role="alert">无法获取最新状态，显示上次调用记录。</p>}
+        {subagents.map(item => {
+          const latest = runs.data?.get(item.callId)?.at(-1);
+          const state = latest ? `第 ${latest.ordinal} 轮 · ${branchStates[latest.state]}`
+            : item.mode && item.status === "completed" ? "已创建" : subagentStatusLabels[item.status];
+          return <div className="chat-artifacts__row" key={item.id} role="listitem">
             <button type="button" className="chat-artifacts__open" title={stripUserSkillPrefix(item.objective)}
-              onClick={() => onOpenItem({ kind: "subagent", message: item.message, callId: item.callId, title: item.role })}>
+              onClick={() => {
+                const rounds = runs.data?.get(item.callId);
+                const otherCalls = new Set(rounds?.map(run => run.parentCallId));
+                otherCalls.delete(item.callId);
+                const receipts = otherCalls.size ? records.flatMap(record => record.conversationId === item.message.conversationId
+                  ? record.toolCalls.filter(call => call.parentCallId && otherCalls.has(call.parentCallId)) : []) : [];
+                onOpenItem({ kind: "subagent", message: item.message, callId: item.callId, title: item.title, receipts });
+              }}>
               <span className="chat-artifacts__thumbnail" aria-hidden="true">
                 <SubagentAvatar id={item.callId} size={22} className="chat-artifacts__avatar" />
               </span>
               <span className="chat-artifacts__name">
-                {stripUserSkillPrefix(item.role)} · {stripUserSkillPrefix(item.objective)}
-                <small>{subagentStatusLabels[item.status]} · {new Date(item.createdAt).toLocaleString()}</small>
+                {stripUserSkillPrefix(item.title)} · {stripUserSkillPrefix(item.objective)}
+                <small>{state} · {new Date(item.createdAt).toLocaleString()}</small>
               </span>
             </button>
-          </div>
-        ))}
+          </div>;
+        })}
       </div>
     ) : (
       <WebSourceList sources={sources} onOpen={url => onOpenItem({ kind: "browser", url })} />

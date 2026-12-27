@@ -3716,6 +3716,17 @@ export function AiChatPage() {
                 <AiChatCompanionPanel
                   {...replyContextActions}
                   visible={companionOpen && pathname === "/ai/chat"}
+                  wakeSubagent={(conversationId, id, runId) => {
+                    if (!selected || selected.id !== conversationId || !selected.agentMode || selectedIdRef.current !== conversationId) {
+                      throw new Error("请回到原智能体会话继续执行已排队任务。");
+                    }
+                    agentMessageQueue.add({
+                      conversationId, immediate: false, modelConfigId: queuedModelId, commandPermission,
+                      mcpPluginIds: [...selectedMcpPluginIds],
+                      extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
+                      content: `请收取子智能体 ${id} 已排队的任务结果（轮次 ID ${runId}）。该轮已创建，请勿重复追加任务。`,
+                    });
+                  }}
                   expanded={companionExpanded}
                   project={activeProject ? selectedGroup : undefined}
                   onExpandForFile={() => setCompanionView("expanded")}

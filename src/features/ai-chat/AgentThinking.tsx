@@ -11,7 +11,10 @@ import {
 } from "lucide-react";
 import { Collapsible } from "radix-ui";
 import { SubagentAvatar } from "../../components/ai-elements/SubagentAvatar";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { TextEntryDialog } from "../../components/ui/TextEntryDialog";
+import { branchQueryKey, branchStates, acceptsMail, useSubagentRuns } from "./subagent-runs";
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import type { AgentProcessDisplay } from "../../stores/agent-process-display";
@@ -19,10 +22,11 @@ import { agentFileIcon } from "./agent-file-icons";
 import { planModeMarkdown } from "./composer-commands";
 import { JsonCode, MessageAction, MessageResponse, Shimmer } from "../../components/ai-elements";
 import { commandData, errorMessage } from "../local-terminal/ipc";
-import { type AgentOutputRef, type AgentReplySurface, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
+import { commands, type AiChatMessage, type AiSubagentOperation, type AgentOutputRef, type AgentReplySurface, type AgentToolCall, type AiChatMessageStatus, type AiChatTaskStatus, type AiChatWebSearchStatus } from "../../lib/ipc/bindings";
 import {
   formatToolPayload,
   buildAgentExecutionLayout,
+  subagentToolRows,
   currentStageLabel,
   summarizeOperations,
   type AgentExecutionStage,
@@ -185,7 +189,7 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
   icon: AgentActivityIconName; label: string; running: boolean; pulse: string | undefined;
   command: string | undefined; file: ToolStageModel["file"]; isGroupItem: boolean;
   compact?: boolean;
-  subagent?: { id: string; status: AgentToolCall["status"] } | undefined;
+  subagent?: { id: string; status: AgentToolCall["status"]; spawned: boolean } | undefined;
 }) {
   const fileIcon = file && agentFileIcon(file.name);
   const text = stripUserSkillPrefix(file?.name ?? label);
@@ -212,7 +216,7 @@ function ToolTrigger({ icon, label, running, pulse, command, file, isGroupItem, 
         ? <Shimmer as="span" className="ai-chat-agent-stage__label">{text}</Shimmer>
         : <span className="ai-chat-agent-stage__label">{text}</span>)}
       {subagent && <span className="ai-chat-agent-tool__subagent-status" data-status={subagent.status}>
-        {subagentStatuses[subagent.status]}
+        {subagent.spawned && subagent.status === "completed" ? "已创建" : subagentStatuses[subagent.status]}
       </span>}
       {commandLine && <code className="ai-chat-agent-tool__command" dir="ltr">{commandLine}</code>}
       <ChevronRight aria-hidden="true" className="ai-chat-agent-stage__chevron" size={14} />
@@ -260,7 +264,7 @@ function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
   const latest = stage.kind === "tool" ? stage : stage.tools.at(-1) ?? stage.tools[0];
   const displayed = active ?? latest;
   const delegation = displayed.delegation;
-  let label = delegation ? `${delegation.role} · ${delegation.objective}` : groupItemLabel ?? active?.runningLabel ?? latest.label;
+  let label = delegation ? `${delegation.title} · ${delegation.objective}` : groupItemLabel ?? active?.runningLabel ?? latest.label;
   if (stage.kind === "operations") {
     label = summarizeOperations(stage.tools, live);
     if (tools.some(tool => tool.call.status === "interrupted")) label += " · 有中断记录";
@@ -270,7 +274,7 @@ function ToolStage({ stage, now, live, isGroupItem = false, groupItemLabel }: {
       {...(displayed.icon === "image-scanning" && displayed.call.name !== "analyze_image" ? { defaultOpen: true } : {})}>
       <ToolTrigger icon={displayed.icon} label={label} running={!!active} pulse={toolPulse(displayed, live)}
         command={displayed.command} file={isGroupItem ? displayed.file : undefined} isGroupItem={isGroupItem}
-        subagent={delegation ? { id: displayed.call.id, status: displayed.call.status } : undefined} />
+        subagent={delegation ? { id: displayed.call.id, status: displayed.call.status, spawned: !!delegation.mode } : undefined} />
       <Collapsible.Content className={stage.kind === "operations" ? "ai-chat-agent-tool__children" : "ai-chat-agent-tool__content"}>
         {stage.kind === "operations"
           ? <ToolRows tools={stage.tools} live={live} now={now} nested />
@@ -305,13 +309,13 @@ function CompactToolRun({ tools, live, now }: {
   const childTools = active?.delegation?.tools;
   const tool = (childTools && lastRunningTool(childTools)) ?? childTools?.at(-1) ?? parent;
   const running = live && tool.call.status === "running";
-  const label = tool.delegation ? `${tool.delegation.role} · ${tool.delegation.objective}`
+  const label = tool.delegation ? `${tool.delegation.title} · ${tool.delegation.objective}`
     : running ? tool.runningLabel : tool.label;
   return (
     <Collapsible.Root className="ai-chat-agent-tool">
       <ToolTrigger compact icon={tool.icon} label={label} running={running}
         pulse={toolPulse(tool, live)} command={tool.command} file={undefined} isGroupItem={false}
-        subagent={tool.delegation ? { id: tool.call.id, status: tool.call.status } : undefined} />
+        subagent={tool.delegation ? { id: tool.call.id, status: tool.call.status, spawned: !!tool.delegation.mode } : undefined} />
       <Collapsible.Content className={directDetails ? "ai-chat-agent-tool__content" : "ai-chat-agent-tool__children"}>
         {directDetails ? <ToolDetails tool={latest} now={now} />
           : <ToolRows tools={tools} live={live} now={now} />}
@@ -410,7 +414,96 @@ function AgentResult({ content, streaming }: { content: string; streaming: boole
   );
 }
 
-export function SubagentExecution({ calls, status, callId }: {
+type BranchPanelProps = {
+  conversationId: string;
+  messages: readonly AiChatMessage[];
+  archived: AgentToolCall[];
+  wakeSubagent: (conversationId: string, id: string, runId: string) => void;
+};
+
+function BranchExecution({ stage, conversationId, messages, archived, wakeSubagent }: BranchPanelProps & { stage: ToolStageModel }) {
+  const [selected, select] = useState<string>();
+  const [entry, setEntry] = useState<{ kind: "send" | "followup"; key: string; runId: string }>();
+  const client = useQueryClient();
+  const query = useSubagentRuns(conversationId, true);
+  const rounds = query.data?.get(stage.call.id) ?? [];
+  const run = rounds.find(item => item.runId === selected) ?? rounds.find(item => item.state === "running") ?? rounds.at(-1);
+  const live = run?.state === "running";
+  const now = useProcessingNow(live);
+  const mutation = useMutation({
+    retry: false,
+    mutationFn: async (operation: Exclude<AiSubagentOperation, { action: "list" }>) => {
+      const reply = await commandData(commands.controlAiSubagent(conversationId, operation));
+      if (reply.kind !== "accepted") throw new Error("未收到子智能体的操作回执");
+      if (operation.action === "followup" && reply.runId && !reply.parentActive) {
+        try { wakeSubagent(conversationId, operation.id, reply.runId); }
+        catch (error) { toast.warning("任务已排队，尚未唤醒会话", { description: errorMessage(error) }); }
+      }
+      return reply;
+    },
+    onSuccess: (reply, operation) => {
+      setEntry(undefined);
+      if (operation.action === "followup" && reply.runId) select(reply.runId);
+      if (operation.action === "send") toast.success("补充消息已加入该轮信箱");
+    },
+    onError: error => toast.error(errorMessage(error)),
+    onSettled: () => client.invalidateQueries({ queryKey: branchQueryKey(conversationId) }),
+  });
+  const refresh = <MessageAction tooltip="刷新执行记录" disabled={query.isFetching}
+    onClick={() => void query.refetch()}><RotateCw size={14} aria-hidden="true" /></MessageAction>;
+  if (!run) {
+    return <div className="ai-chat-subagent-execution system-scroll-surface">
+      <p role="status">{query.isPending ? "正在加载分支记录…" : query.isError ? errorMessage(query.error) : "暂未找到该分支的执行记录。"} {refresh}</p>
+      <ToolDetails tool={stage} now={now} />
+    </div>;
+  }
+  const pos = rounds.indexOf(run);
+  const canSend = acceptsMail(run.state);
+  const pending = mutation.isPending || query.isError;
+  const tools = run.parentCallId === stage.call.id ? stage.delegation?.tools ?? []
+    : subagentToolRows(messages, conversationId, run.parentCallId, archived);
+  return <div className="ai-chat-subagent-execution system-scroll-surface">
+    <header>
+      <SubagentAvatar id={stage.call.id} size={22} />
+      <h2>{stage.delegation?.title}</h2>
+      <span role="status">{branchStates[run.state]}</span>
+    </header>
+    <p data-selectable-text>{stripUserSkillPrefix(run.description)}</p>
+    <div>
+      {stage.delegation?.mode === "fork" ? "继承上下文" : "独立上下文"}
+      <MessageAction tooltip="上一轮" disabled={pos <= 0} onClick={() => select(rounds[pos - 1]?.runId)}>
+        <ChevronLeft size={14} aria-hidden="true" />
+      </MessageAction>
+      第 {run.ordinal} 轮 / 共 {rounds.length} 轮
+      <MessageAction tooltip="下一轮" disabled={pos + 1 >= rounds.length} onClick={() => select(rounds[pos + 1]?.runId)}>
+        <ChevronRight size={14} aria-hidden="true" />
+      </MessageAction>
+      {refresh}
+    </div>
+    {query.isError && <p role="alert">记录已过期，请刷新。{errorMessage(query.error)}</p>}
+    <div role="group" aria-label="子智能体操作">
+      <button type="button" className="button button--quiet" disabled={pending || !canSend}
+        onClick={() => setEntry({ kind: "send", runId: run.runId, key: crypto.randomUUID() })}>补充消息</button>
+      <button type="button" className="button button--quiet" disabled={pending || run.state === "cancelling"}
+        onClick={() => setEntry({ kind: "followup", runId: run.runId, key: crypto.randomUUID() })}>追加任务</button>
+      <button type="button" className="button button--quiet" disabled={pending || (!canSend && run.state !== "paused")}
+        onClick={() => mutation.mutate({ action: "interrupt", operationId: crypto.randomUUID(), id: run.id, runId: run.runId })}>中断本轮</button>
+    </div>
+    {entry && <TextEntryDialog open pending={mutation.isPending} title={entry.kind === "send" ? "补充消息" : "追加任务"}
+      label={entry.kind === "send" ? "向当前轮次发送补充信息"
+        : rounds.some(item => item.state === "paused") ? "继续已暂停的轮次，并新建一轮任务" : "沿用该分支历史，新建一轮任务"}
+      confirmLabel={entry.kind === "send" ? "发送" : "追加"}
+      onOpenChange={open => { if (!open) setEntry(undefined); }}
+      onConfirm={text => mutation.mutate(entry.kind === "send"
+        ? { action: "send", operationId: entry.key, id: run.id, runId: entry.runId, text }
+        : { action: "followup", operationId: entry.key, id: run.id, prompt: text })} />}
+    {rounds.some(item => item.state === "paused") && <p role="status">前一轮未成功完成。追加任务会继续已暂停的轮次。</p>}
+    <ToolRows tools={tools} live={live} now={now} nested />
+    {run.result && <ToolPayload label="本轮结果" value={run.result} />}
+  </div>;
+}
+
+export function SubagentExecution({ calls, status, callId, conversationId, messages, archived = [], wakeSubagent }: Partial<BranchPanelProps> & {
   calls: AgentToolCall[];
   status: AiChatMessageStatus;
   callId: string;
@@ -424,11 +517,14 @@ export function SubagentExecution({ calls, status, callId }: {
   if (!stage?.delegation) {
     return <p className="ai-project-panel__message" role="status">没有找到该子智能体的执行记录。</p>;
   }
+  if (stage.delegation.mode && conversationId && messages && wakeSubagent) {
+    return <BranchExecution stage={stage} conversationId={conversationId} messages={messages} archived={archived} wakeSubagent={wakeSubagent} />;
+  }
   return <div className="ai-chat-subagent-execution system-scroll-surface">
     <header>
       <SubagentAvatar id={callId} size={22} />
-      <h2>{stage.delegation.role}</h2>
-      <span>{subagentStatuses[stage.call.status]}</span>
+      <h2>{stage.delegation.title}</h2>
+      <span>{stage.delegation.mode && stage.call.status === "completed" ? "已创建" : subagentStatuses[stage.call.status]}</span>
     </header>
     <p data-selectable-text>{stripUserSkillPrefix(stage.delegation.objective)}</p>
     <ToolRows tools={stage.delegation.tools} live={live} now={now} nested />

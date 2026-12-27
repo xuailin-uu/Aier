@@ -86,10 +86,12 @@ export function summaryRecords(messages: readonly AiChatMessage[]) {
     const sources = webSearch?.status === "completed" && webSearch.results.length
       ? webSearch.results : messageSources({ webSearch, toolCalls });
     const hasSubagent = toolCalls.some(isSubagentCall);
-    if (!hasSubagent && !sources.length) return [];
+    // A follow-up can belong to another assistant message, including one on an older page.
+    const receipts = hasSubagent ? toolCalls : toolCalls.filter(call => call.parentCallId?.startsWith("subagent:"));
+    if (!receipts.length && !sources.length) return [];
     return [{
       id, conversationId, status, createdAt,
-      toolCalls: hasSubagent ? toolCalls : [],
+      toolCalls: receipts,
       sources: sources.map(({ url, title, snippet }) => ({ url, title, snippet })),
     }];
   });
