@@ -1,17 +1,62 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{
-    LazyLock, Mutex,
-    atomic::{AtomicBool, Ordering},
+    Arc, LazyLock, Mutex, MutexGuard,
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
-const RETAINED_EVENTS: usize = 2_048;
+#[cfg(windows)]
+use super::platform::windows::developer_symbols;
+#[cfg(windows)]
+pub use super::platform::windows::developer_symbols::run_symbol_helper_if_requested;
+use crate::error::{AppErrorDto, AppResult};
+
+pub(crate) const RETAINED_EVENTS: usize = 2_048;
 const PAGE_SIZE: usize = 100;
-const STACK_FRAMES: usize = 24;
+pub(crate) const STACK_FRAMES: usize = 24;
+pub(crate) const SYMBOL_CHARS: usize = 240;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static LOG: LazyLock<Mutex<DiagnosticLog>> = LazyLock::new(Mutex::default);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticStackState {
+    None,
+    Pending,
+    Resolving,
+    Resolved,
+    Failed,
+}
+
+// Only the native helper receives these build-relative positions. A missing
+// frame stays in place so unresolved DLLs never shift subsequent frame numbers.
+#[derive(Clone, Copy, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Frame {
+    pub image: [u8; 16],
+    pub age: u32,
+    pub offset: u32,
+}
+
+pub(crate) type Frames = Arc<[Option<Frame>]>;
+
+#[derive(Default)]
+enum Resolution {
+    #[default]
+    Pending,
+    Resolving,
+    Resolved(Vec<String>),
+    Failed(&'static str),
+}
+
+struct Trace {
+    frames: Frames,
+    state: parking_lot::Mutex<Resolution>,
+}
 
 #[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +68,35 @@ pub struct DiagnosticEntry {
     location: Option<String>,
     fields: BTreeMap<String, String>,
     stack: Vec<String>,
+    stack_state: DiagnosticStackState,
+    stack_error: Option<String>,
+    #[serde(skip)]
+    #[specta(skip)]
+    native: Option<Arc<Trace>>,
+}
+
+impl DiagnosticEntry {
+    pub(crate) fn stack_failed(&self) -> bool {
+        self.stack_state == DiagnosticStackState::Failed
+    }
+
+    fn project(mut self) -> Self {
+        if let Some(trace) = self.native.take() {
+            self.stack_state = match &*trace.state.lock() {
+                Resolution::Pending => DiagnosticStackState::Pending,
+                Resolution::Resolving => DiagnosticStackState::Resolving,
+                Resolution::Resolved(frames) => {
+                    self.stack.clone_from(frames);
+                    DiagnosticStackState::Resolved
+                }
+                Resolution::Failed(reason) => {
+                    self.stack_error = Some((*reason).into());
+                    DiagnosticStackState::Failed
+                }
+            };
+        }
+        self
+    }
 }
 
 #[derive(Serialize, Type)]
@@ -42,6 +116,8 @@ pub struct DeveloperLogPage {
 #[derive(Default)]
 struct DiagnosticLog {
     entries: VecDeque<DiagnosticEntry>,
+    // Count retained events, independent of any read or export snapshot.
+    traces: HashMap<Frames, (Arc<Trace>, usize)>,
     last_id: u32,
     omitted: u32,
 }
@@ -51,8 +127,23 @@ impl DiagnosticLog {
         self.last_id = self.last_id.saturating_add(1);
         entry.id = self.last_id;
         if self.entries.len() == RETAINED_EVENTS {
-            self.entries.pop_front();
+            if let Some(trace) = self.entries.pop_front().and_then(|entry| entry.native)
+                && let Some((_, count)) = self.traces.get_mut(&trace.frames)
+            {
+                *count -= 1;
+                if *count == 0 {
+                    self.traces.remove(&trace.frames);
+                }
+            }
             self.omitted = self.omitted.saturating_add(1);
+        }
+        if let Some(trace) = &mut entry.native {
+            let (shared, count) = self
+                .traces
+                .entry(trace.frames.clone())
+                .or_insert_with(|| (trace.clone(), 0));
+            *count += 1;
+            *trace = shared.clone();
         }
         self.entries.push_back(entry);
     }
@@ -85,17 +176,223 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-pub fn page(before: Option<u32>) -> DeveloperLogPage {
-    LOG.lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .page(before, PAGE_SIZE)
+// A panic may interrupt a writer on the same thread. Buffer it without
+// waiting for the log and drain it on the next normal log access.
+static PANICS: LazyLock<parking_lot::Mutex<VecDeque<DiagnosticEntry>>> =
+    LazyLock::new(Default::default);
+static OMITTED_PANICS: AtomicU32 = AtomicU32::new(0);
+
+fn log() -> MutexGuard<'static, DiagnosticLog> {
+    let mut log = LOG.lock().unwrap_or_else(|error| error.into_inner());
+    log.omitted = log
+        .omitted
+        .saturating_add(OMITTED_PANICS.swap(0, Ordering::Relaxed));
+    for entry in PANICS.lock().drain(..) {
+        log.push(entry);
+    }
+    log
 }
 
-#[cfg(all(windows, feature = "desktop"))]
-pub fn export_snapshot() -> DeveloperLogPage {
-    LOG.lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .page(None, RETAINED_EVENTS)
+pub fn page(before: Option<u32>) -> DeveloperLogPage {
+    let mut page = log().page(before, PAGE_SIZE);
+    page.entries = page
+        .entries
+        .into_iter()
+        .map(DiagnosticEntry::project)
+        .collect();
+    page
+}
+
+fn expired() -> AppErrorDto {
+    AppErrorDto::diagnostic(
+        "developer.entry_expired",
+        "这条运行日志已被淘汰，请刷新后查看",
+    )
+}
+
+fn cancelled() -> AppErrorDto {
+    AppErrorDto::diagnostic("developer.cancelled", "错误栈解析已取消")
+}
+
+pub async fn resolve_stack(
+    id: u32,
+    cancellation: &CancellationToken,
+    slots: Arc<Semaphore>,
+) -> AppResult<DiagnosticEntry> {
+    let entry = log()
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .cloned()
+        .ok_or_else(expired)?;
+    resolve_entries(std::slice::from_ref(&entry), cancellation, slots).await?;
+    if !log().entries.iter().any(|retained| retained.id == id) {
+        return Err(expired());
+    }
+    Ok(entry.project())
+}
+
+pub async fn resolved_export_snapshot(
+    cancellation: &CancellationToken,
+    slots: Arc<Semaphore>,
+) -> AppResult<DeveloperLogPage> {
+    // Freeze the selection once the destination is confirmed. Rollover during
+    // resolution must not change which entries the user gets.
+    let mut snapshot = log().page(None, RETAINED_EVENTS);
+    resolve_entries(&snapshot.entries, cancellation, slots).await?;
+    snapshot.entries = snapshot
+        .entries
+        .into_iter()
+        .map(DiagnosticEntry::project)
+        .collect();
+    Ok(snapshot)
+}
+
+struct Batch(Vec<Arc<Trace>>);
+
+impl Batch {
+    fn begin(entries: &[DiagnosticEntry]) -> Self {
+        let mut batch = Batch(Vec::new());
+        for trace in entries.iter().filter_map(|entry| entry.native.as_ref()) {
+            let mut state = trace.state.lock();
+            if matches!(*state, Resolution::Pending) {
+                *state = Resolution::Resolving;
+                batch.0.push(trace.clone());
+            }
+        }
+        batch
+    }
+
+    fn complete(&self, result: ResolvedStacks) {
+        match result {
+            Ok(stacks) if stacks.len() == self.0.len() => {
+                for (trace, frames) in self.0.iter().zip(stacks) {
+                    *trace.state.lock() = match frames {
+                        Some(symbols) if !symbols.is_empty() => Resolution::Resolved(symbols),
+                        _ => Resolution::Failed("本机缺少匹配的调试符号，无法解析错误栈"),
+                    };
+                }
+            }
+            result => {
+                let reason = result.err().unwrap_or("错误栈解析结果不完整");
+                for trace in &self.0 {
+                    *trace.state.lock() = Resolution::Failed(reason);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        for trace in &self.0 {
+            let mut state = trace.state.lock();
+            if matches!(*state, Resolution::Resolving) {
+                *state = Resolution::Pending;
+            }
+        }
+    }
+}
+
+async fn resolve_entries(
+    entries: &[DiagnosticEntry],
+    cancellation: &CancellationToken,
+    slots: Arc<Semaphore>,
+) -> AppResult<()> {
+    static RESOLVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static WAITERS: Semaphore = Semaphore::const_new(RETAINED_EVENTS + 1);
+    if cancellation.is_cancelled() {
+        return Err(cancelled());
+    }
+    if !entries.iter().any(|entry| entry.native.is_some()) {
+        return Ok(());
+    }
+    let _waiter = WAITERS.try_acquire().map_err(|_| {
+        AppErrorDto::diagnostic("developer.busy", "错误栈解析队列已满，请稍后再试").retryable()
+    })?;
+    let _owner = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(cancelled()),
+        owner = RESOLVER.lock() => owner,
+    };
+    let batch = Batch::begin(entries);
+    if batch.0.is_empty() {
+        return Ok(());
+    }
+    let permit = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => return Err(cancelled()),
+        permit = slots.acquire_owned() => permit.map_err(|_| cancelled())?,
+    };
+    let frames = batch.0.iter().map(|trace| trace.frames.clone()).collect();
+    let result = resolve_native(frames, cancellation, permit).await;
+    if cancellation.is_cancelled() {
+        return Err(cancelled());
+    }
+    batch.complete(result);
+    Ok(())
+}
+
+pub(crate) type ResolvedStacks = Result<Vec<Option<Vec<String>>>, &'static str>;
+
+#[cfg(windows)]
+use developer_symbols::resolve as resolve_native;
+
+#[cfg(not(windows))]
+async fn resolve_native(
+    _: Vec<Frames>,
+    _: &CancellationToken,
+    _: tokio::sync::OwnedSemaphorePermit,
+) -> ResolvedStacks {
+    Err("当前环境不支持 Windows 调试符号")
+}
+
+enum RecordedStack {
+    Text(Vec<String>),
+    #[cfg(any(windows, test))]
+    Native(Frames),
+}
+
+fn make_entry(
+    level: &str,
+    target: &str,
+    location: Option<String>,
+    fields: BTreeMap<String, String>,
+    stack: RecordedStack,
+) -> DiagnosticEntry {
+    let mut entry = DiagnosticEntry {
+        id: 0,
+        time: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        level: level.into(),
+        target: target.into(),
+        location,
+        fields,
+        stack: Vec::new(),
+        stack_state: DiagnosticStackState::None,
+        stack_error: None,
+        native: None,
+    };
+    match stack {
+        RecordedStack::Text(frames) if !frames.is_empty() => {
+            entry.stack_state = DiagnosticStackState::Resolved;
+            entry.stack = frames;
+        }
+        RecordedStack::Text(_) => {}
+        #[cfg(any(windows, test))]
+        RecordedStack::Native(frames) if frames.is_empty() => {
+            entry.stack_state = DiagnosticStackState::Failed;
+            entry.stack_error = Some("未能捕获原生错误栈".into());
+        }
+        #[cfg(any(windows, test))]
+        RecordedStack::Native(frames) => {
+            entry.stack_state = DiagnosticStackState::Pending;
+            entry.native = Some(Arc::new(Trace {
+                frames,
+                state: Default::default(),
+            }));
+        }
+    }
+    entry
 }
 
 fn record(
@@ -103,21 +400,27 @@ fn record(
     target: &str,
     location: Option<String>,
     fields: BTreeMap<String, String>,
-    stack: Vec<String>,
+    stack: RecordedStack,
 ) {
-    if enabled() {
-        LOG.lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(DiagnosticEntry {
-                id: 0,
-                time: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                level: level.into(),
-                target: target.into(),
-                location,
-                fields,
-                stack,
-            });
+    if !enabled() {
+        return;
     }
+    let entry = make_entry(level, target, location, fields, stack);
+    if target == "app::panic" {
+        if let Ok(mut log) = LOG.try_lock() {
+            log.push(entry);
+        } else if let Some(mut pending) = PANICS.try_lock() {
+            if pending.len() == RETAINED_EVENTS {
+                pending.pop_front();
+                OMITTED_PANICS.fetch_add(1, Ordering::Relaxed);
+            }
+            pending.push_back(entry);
+        } else {
+            OMITTED_PANICS.fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+    }
+    log().push(entry);
 }
 
 fn source_location(file: &str, line: u32) -> String {
@@ -135,21 +438,30 @@ fn source_location(file: &str, line: u32) -> String {
     )
 }
 
-fn native_stack() -> Vec<String> {
-    std::backtrace::Backtrace::force_capture()
-        .to_string()
-        .lines()
-        .filter_map(|line| {
-            let (index, symbol) = line.trim().split_once(": ")?;
-            index.parse::<u16>().ok()?;
-            let symbol = symbol
-                .strip_prefix("0x")
-                .and_then(|value| value.split_once(" - ").map(|(_, name)| name))
-                .unwrap_or(symbol);
-            Some(symbol.chars().take(240).collect())
-        })
-        .take(STACK_FRAMES)
-        .collect()
+#[cfg(windows)]
+#[inline(never)]
+fn native_stack() -> RecordedStack {
+    RecordedStack::Native(developer_symbols::capture())
+}
+
+#[cfg(not(windows))]
+fn native_stack() -> RecordedStack {
+    RecordedStack::Text(
+        std::backtrace::Backtrace::force_capture()
+            .to_string()
+            .lines()
+            .filter_map(|line| {
+                let (index, symbol) = line.trim().split_once(": ")?;
+                index.parse::<u16>().ok()?;
+                let symbol = symbol
+                    .strip_prefix("0x")
+                    .and_then(|value| value.split_once(" - ").map(|(_, name)| name))
+                    .unwrap_or(symbol);
+                Some(symbol.chars().take(SYMBOL_CHARS).collect())
+            })
+            .take(STACK_FRAMES)
+            .collect(),
+    )
 }
 
 pub fn application_error(code: &str, request_id: &str, caller: &std::panic::Location<'_>) {
@@ -181,7 +493,7 @@ pub fn command_dispatched(name: &str) {
             "app::command",
             None,
             BTreeMap::from([("function".into(), name.into())]),
-            Vec::new(),
+            RecordedStack::Text(Vec::new()),
         );
     }
 }
@@ -215,7 +527,7 @@ pub fn frontend_error(kind: FrontendDiagnosticKind, frames: Vec<FrontendDiagnost
         "app::webview",
         None,
         BTreeMap::from([("kind".into(), kind.into())]),
-        stack,
+        RecordedStack::Text(stack),
     );
 }
 
@@ -325,7 +637,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DiagnosticLayer {
             metadata.target(),
             location,
             fields.0,
-            Vec::new(),
+            RecordedStack::Text(Vec::new()),
         );
     }
 }
@@ -414,19 +726,134 @@ pub use preferences::{install_panic_hook, restore, set_enabled};
 mod tests {
     use super::*;
 
+    fn captured(request: &str, age: u32) -> DiagnosticEntry {
+        make_entry(
+            "ERROR",
+            "app::error",
+            Some("fixture.rs:19".into()),
+            BTreeMap::from([("request_id".into(), request.into())]),
+            RecordedStack::Native(Arc::from([Some(Frame {
+                image: [31; 16],
+                age,
+                offset: 0x123456,
+            })])),
+        )
+    }
+
+    #[test]
+    fn same_build_and_frames_are_resolved_once_without_exposing_native_positions() {
+        let mut log = DiagnosticLog::default();
+        log.push(captured("a", 1));
+        log.push(captured("b", 1));
+        log.push(captured("c", 2));
+        let snapshot = log.page(None, RETAINED_EVENTS);
+        let wire = serde_json::to_string(&snapshot).unwrap();
+        for forbidden in ["native", "image", "offset", "1193046"] {
+            assert!(!wire.contains(forbidden));
+        }
+        let view = || {
+            log.page(None, PAGE_SIZE)
+                .entries
+                .into_iter()
+                .map(DiagnosticEntry::project)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            view()
+                .iter()
+                .all(|entry| entry.stack_state == DiagnosticStackState::Pending
+                    && entry.stack.is_empty())
+        );
+        let batch = Batch::begin(&snapshot.entries);
+        assert!(
+            view()
+                .iter()
+                .all(|entry| entry.stack_state == DiagnosticStackState::Resolving)
+        );
+        batch.complete(Ok(vec![None, Some(vec!["fixture::caller".into()])]));
+        let rows = view();
+        assert_eq!(rows[0].stack_state, DiagnosticStackState::Failed);
+        assert!(rows[0].stack_error.is_some());
+        assert_eq!(rows[0].location.as_deref(), Some("fixture.rs:19"));
+        assert_eq!(rows[1].stack, ["fixture::caller"]);
+        assert_eq!(rows[2].stack, ["fixture::caller"]);
+        assert_eq!(rows[1].fields["request_id"], "b");
+        assert_eq!(rows[2].fields["request_id"], "a");
+        assert_ne!(rows[1].id, rows[2].id);
+    }
+
+    #[test]
+    fn rollover_removes_last_cached_trace_without_changing_an_in_flight_export() {
+        let mut log = DiagnosticLog::default();
+        log.push(captured("old", 1));
+        let export = log.page(None, RETAINED_EVENTS);
+        let batch = Batch::begin(&export.entries);
+        for _ in 0..RETAINED_EVENTS {
+            log.push(make_entry(
+                "INFO",
+                "app::command",
+                None,
+                BTreeMap::new(),
+                RecordedStack::Text(Vec::new()),
+            ));
+        }
+        log.push(captured("new", 1));
+        batch.complete(Ok(vec![Some(vec!["old::symbol".into()])]));
+        assert_eq!(export.entries[0].clone().project().stack, ["old::symbol"]);
+        let current = log.page(None, PAGE_SIZE).entries[0].clone().project();
+        assert_eq!(current.stack_state, DiagnosticStackState::Pending);
+        assert_eq!(current.fields["request_id"], "new");
+        assert!(current.stack.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_wait_restores_pending_and_expired_id_is_a_diagnostic_error() {
+        let entries = [captured("active", 1)];
+        let cancellation = CancellationToken::new();
+        let slots = Arc::new(Semaphore::new(0));
+        let mut read = std::pin::pin!(resolve_entries(&entries, &cancellation, slots.clone()));
+        assert!(futures::poll!(&mut read).is_pending());
+        assert_eq!(
+            entries[0].clone().project().stack_state,
+            DiagnosticStackState::Resolving
+        );
+        cancellation.cancel();
+        assert_eq!(read.await.unwrap_err().code, "developer.cancelled");
+        assert_eq!(
+            entries[0].clone().project().stack_state,
+            DiagnosticStackState::Pending
+        );
+        let stale = resolve_stack(0, &CancellationToken::new(), slots).await;
+        assert_eq!(stale.err().unwrap().code, "developer.entry_expired");
+    }
+
+    #[test]
+    fn empty_native_capture_is_distinct_from_commands_and_frontend_locations() {
+        let entry =
+            |stack| make_entry("ERROR", "app::test", None, BTreeMap::new(), stack).project();
+        let missing = entry(RecordedStack::Native(Arc::from([])));
+        assert!(missing.stack_failed());
+        assert!(missing.stack_error.is_some());
+        assert_eq!(
+            entry(RecordedStack::Text(vec![])).stack_state,
+            DiagnosticStackState::None
+        );
+        let frontend = entry(RecordedStack::Text(vec!["line 13, column 42".into()]));
+        assert_eq!(frontend.stack_state, DiagnosticStackState::Resolved);
+        assert_eq!(frontend.stack, ["line 13, column 42"]);
+    }
+
     #[test]
     fn pages_return_all_retained_entries_in_order_after_rollover() {
         let mut log = DiagnosticLog::default();
         for _ in 0..(RETAINED_EVENTS + 3) {
-            log.push(DiagnosticEntry {
-                id: 0,
-                time: String::new(),
-                level: "INFO".into(),
-                target: "app::test".into(),
-                location: None,
-                fields: BTreeMap::new(),
-                stack: Vec::new(),
-            });
+            log.push(make_entry(
+                "INFO",
+                "app::test",
+                None,
+                BTreeMap::new(),
+                RecordedStack::Text(Vec::new()),
+            ));
         }
         let mut before = None;
         let mut observed = Vec::new();

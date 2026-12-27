@@ -106,6 +106,7 @@ tokio-tungstenite = { version = "=0.30.0", default-features = false, features = 
 
 [target.'cfg(windows)'.dependencies]
 minisign-verify = "=0.2.5"
+rustc-demangle = "=0.1.27"
 # Match Tauri's existing WebView2 COM ABI for reversible memory targets.
 webview2-com = { version = "=0.38.2", optional = true }
 wv-core = { package = "windows-core", version = "=0.61.2", optional = true }
@@ -132,6 +133,7 @@ windows = { version = "=0.62.2", features = [
   "Win32_Security_Cryptography_Catalog",
   "Win32_Security_Cryptography_Sip",
   "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
@@ -145,8 +147,13 @@ windows = { version = "=0.62.2", features = [
   "Win32_System_Performance",
   "Win32_System_Registry",
   "Win32_System_Services",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_Security_WinTrust",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_UI_Shell_PropertiesSystem",

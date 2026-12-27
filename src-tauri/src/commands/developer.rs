@@ -6,7 +6,7 @@ use crate::{
     app::AppState,
     error::{AppErrorDto, AppResult},
     infrastructure::developer_diagnostics::{
-        self, DeveloperLogPage, FrontendDiagnosticFrame, FrontendDiagnosticKind,
+        self, DeveloperLogPage, DiagnosticEntry, FrontendDiagnosticFrame, FrontendDiagnosticKind,
     },
 };
 
@@ -29,6 +29,32 @@ pub async fn developer_log_page<R: Runtime>(
 ) -> AppResult<DeveloperLogPage> {
     ensure_main(&window)?;
     Ok(developer_diagnostics::page(before))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn developer_log_resolve_stack<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    id: u32,
+) -> AppResult<DiagnosticEntry> {
+    use crate::tasks::TaskState;
+    ensure_main(&window)?;
+    let task = state
+        .tasks
+        .register(window.label(), "developer_log_resolve_stack");
+    state.tasks.set_state(&task.id, TaskState::Running);
+    let result =
+        developer_diagnostics::resolve_stack(id, &task.cancellation, state.blocking_slots.clone())
+            .await;
+    let terminal = match &result {
+        _ if task.cancellation.is_cancelled() => TaskState::Cancelled,
+        Ok(entry) if !entry.stack_failed() => TaskState::Completed,
+        _ => TaskState::Failed,
+    };
+    state.tasks.set_state(&task.id, terminal);
+    state.tasks.remove(&task.id);
+    result
 }
 
 #[tauri::command]
@@ -111,6 +137,15 @@ pub async fn developer_log_export<R: Runtime>(
                 return Ok(false);
             };
             let slots = state.blocking_slots.clone();
+            let snapshot = match developer_diagnostics::resolved_export_snapshot(
+                &task.cancellation,
+                slots.clone(),
+            )
+            .await
+            {
+                Err(_) if task.cancellation.is_cancelled() => return Ok(false),
+                result => result?,
+            };
             let permit = tokio::select! {
                 _ = task.cancellation.cancelled() => return Ok(false),
                 permit = slots.acquire_owned() => permit.map_err(|_| {
@@ -124,7 +159,6 @@ pub async fn developer_log_export<R: Runtime>(
                 let failure = || AppErrorDto::new("developer.export", "无法写入诊断日志");
                 let parent = path.parent().ok_or_else(failure)?;
                 let temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| failure())?;
-                let snapshot = developer_diagnostics::export_snapshot();
                 serde_json::to_writer_pretty(temporary.as_file(), &snapshot)
                     .map_err(|_| failure())?;
                 temporary.as_file().sync_all().map_err(|_| failure())?;

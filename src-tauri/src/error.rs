@@ -14,18 +14,22 @@ pub struct AppErrorDto {
 impl AppErrorDto {
     #[track_caller]
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        let code = code.into();
-        let request_id = uuid::Uuid::new_v4().to_string();
+        let error = Self::diagnostic(code, message);
         crate::infrastructure::developer_diagnostics::application_error(
-            &code,
-            &request_id,
+            &error.code,
+            &error.request_id,
             std::panic::Location::caller(),
         );
+        error
+    }
+
+    // A failed diagnostic read must not insert a new stack into the log it reads.
+    pub(crate) fn diagnostic(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.into(),
             message: message.into(),
             retryable: false,
-            request_id,
+            request_id: uuid::Uuid::new_v4().to_string(),
             field: None,
         }
     }

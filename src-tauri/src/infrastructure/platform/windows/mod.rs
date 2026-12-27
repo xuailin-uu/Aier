@@ -11,6 +11,8 @@ pub(crate) mod collection_files;
 #[cfg(windows)]
 pub(crate) mod collection_io;
 pub mod database_clients;
+#[cfg(windows)]
+pub(crate) mod developer_symbols;
 pub mod environment_variables;
 pub mod everything;
 #[cfg(windows)]
