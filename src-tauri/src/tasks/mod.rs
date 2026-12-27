@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -28,19 +29,9 @@ pub struct TaskCompletion {
     pub target: TaskCompletionTarget,
 }
 
-#[derive(Default)]
-pub(crate) struct TaskCompletionNavigation(parking_lot::Mutex<Option<TaskCompletion>>);
-
-impl TaskCompletionNavigation {
-    pub(crate) fn take(&self) -> Option<TaskCompletion> {
-        self.0.lock().take()
-    }
-
-    #[cfg(all(windows, feature = "desktop"))]
-    pub(crate) fn activate(&self, completion: TaskCompletion) {
-        self.0.lock().replace(completion);
-    }
-}
+mod navigation;
+pub(crate) use navigation::TaskCompletionNavigation;
+pub use navigation::{TrayActivation, TrayDestination};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -90,6 +81,13 @@ impl TaskState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ownership {
+    Window,
+    Host,
+    Service,
+}
+
 #[derive(Clone)]
 pub struct TaskRegistration {
     pub id: String,
@@ -97,7 +95,7 @@ pub struct TaskRegistration {
     pub task_type: &'static str,
     pub state: TaskState,
     pub cancellation: CancellationToken,
-    blocks_update: bool,
+    ownership: Ownership,
     completion_target: Option<TaskCompletionTarget>,
 }
 
@@ -105,6 +103,8 @@ pub struct TaskRegistration {
 pub struct TaskRegistry {
     tasks: Arc<RwLock<HashMap<String, TaskRegistration>>>,
     completion_sink: Arc<RwLock<Option<CompletionSink>>>,
+    finished: Arc<AtomicU64>,
+    window_consumer_finished: Arc<tokio::sync::Notify>,
 }
 
 impl TaskRegistry {
@@ -119,7 +119,7 @@ impl TaskRegistry {
         owner: impl Into<String>,
         task_type: &'static str,
     ) -> TaskRegistration {
-        self.register_with_policy(uuid::Uuid::new_v4().to_string(), owner, task_type, false)
+        self.register_with_policy(uuid::Uuid::new_v4().to_string(), owner, task_type, Ownership::Service)
     }
 
     pub(crate) fn register_id(
@@ -128,7 +128,25 @@ impl TaskRegistry {
         owner: impl Into<String>,
         task_type: &'static str,
     ) -> TaskRegistration {
-        self.register_with_policy(id, owner, task_type, true)
+        self.register_with_policy(id, owner, task_type, Ownership::Window)
+    }
+
+    /// Work with an authoritative result outside the renderer still blocks installation.
+    pub(crate) fn register_hosted(
+        &self,
+        owner: impl Into<String>,
+        task_type: &'static str,
+    ) -> TaskRegistration {
+        self.register_hosted_id(uuid::Uuid::new_v4().to_string(), owner, task_type)
+    }
+
+    pub(crate) fn register_hosted_id(
+        &self,
+        id: String,
+        owner: impl Into<String>,
+        task_type: &'static str,
+    ) -> TaskRegistration {
+        self.register_with_policy(id, owner, task_type, Ownership::Host)
     }
 
     fn register_with_policy(
@@ -136,7 +154,7 @@ impl TaskRegistry {
         id: String,
         owner: impl Into<String>,
         task_type: &'static str,
-        blocks_update: bool,
+        ownership: Ownership,
     ) -> TaskRegistration {
         let registration = TaskRegistration {
             id,
@@ -144,7 +162,7 @@ impl TaskRegistry {
             task_type,
             state: TaskState::Starting,
             cancellation: CancellationToken::new(),
-            blocks_update,
+            ownership,
             completion_target: None,
         };
         self.tasks
@@ -181,11 +199,15 @@ impl TaskRegistry {
             let Some(task) = tasks.get_mut(task_id) else {
                 return;
             };
-            let was_success_eligible = task.state.is_active() && !task.cancellation.is_cancelled();
+            if !task.state.is_active() {
+                return;
+            }
+            let was_success_eligible = !task.cancellation.is_cancelled();
             task.state = state;
             if state.is_active() {
                 None
             } else {
+                self.record_finished(task);
                 let target = task.completion_target.take();
                 if state == TaskState::Completed && was_success_eligible {
                     target.map(|target| TaskCompletion {
@@ -216,7 +238,45 @@ impl TaskRegistry {
     }
 
     pub fn remove(&self, task_id: &str) {
-        self.tasks.write().remove(task_id);
+        if let Some(task) = self.tasks.write().remove(task_id)
+            && task.state.is_active()
+        {
+            self.record_finished(&task);
+        }
+    }
+
+    fn record_finished(&self, task: &TaskRegistration) {
+        self.finished.fetch_add(1, Ordering::Relaxed);
+        if task.ownership == Ownership::Window {
+            self.window_consumer_finished.notify_waiters();
+        }
+    }
+
+    // Commit only the phase change under this lock. Native calls can re-enter the registry.
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn detach_if_idle(&self, commit: impl FnOnce()) -> bool {
+        let tasks = self.tasks.read();
+        if tasks.values().any(|task| task.ownership == Ownership::Window && task.state.is_active()) {
+            return false;
+        }
+        commit();
+        true
+    }
+
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) async fn wait_for_window_idle(&self) {
+        loop {
+            let changed = self.window_consumer_finished.notified();
+            if self.detach_if_idle(|| {}) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn finished_count(&self) -> u64 {
+        self.finished.load(Ordering::Relaxed)
     }
 
     pub(crate) fn active_counts(&self) -> std::collections::BTreeMap<&'static str, usize> {
@@ -234,7 +294,7 @@ impl TaskRegistry {
         self.tasks
             .read()
             .values()
-            .any(|task| task.blocks_update && task.state.is_active())
+            .any(|task| task.ownership != Ownership::Service && task.state.is_active())
     }
 
     pub fn cancel_all(&self) {
@@ -297,6 +357,61 @@ mod tests {
         let unregistered = registry.register("owner", "test");
         registry.set_state(&unregistered.id, TaskState::Completed);
         assert_eq!(*events.lock(), expected);
+    }
+
+    #[test]
+    fn lifecycle_counts_real_terminal_transitions_once_even_after_late_delivery() {
+        let registry = TaskRegistry::default();
+        let worker = registry.register_background_service("system", "index");
+        let user = registry.register("main", "transfer");
+        registry.cancel(&user.id);
+        assert_eq!(registry.finished_count(), 0);
+        registry.set_state(&user.id, TaskState::Cancelled);
+        registry.set_state(&user.id, TaskState::Running);
+        registry.set_state(&user.id, TaskState::Completed);
+        registry.remove(&user.id);
+        assert_eq!(registry.finished_count(), 1);
+        assert_eq!(registry.active_counts().get("index"), Some(&1));
+        registry.remove(&worker.id);
+        registry.remove(&worker.id);
+        assert_eq!(registry.finished_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn consumers_hold_the_window_until_the_last_confirmed_end_without_blocking_hosted_work() {
+        use std::{future::Future, task::{Context, Poll, Waker}};
+
+        let registry = TaskRegistry::default();
+        let worker = registry.register_background_service("application", "index");
+        let host = registry.register_hosted("application", "operation");
+        assert!(registry.has_update_blockers());
+        assert!(registry.detach_if_idle(|| {}));
+        let one = registry.register("main", "unknown");
+        let two = registry.register("main", "consumer");
+        let mut committed = false;
+        assert!(!registry.detach_if_idle(|| committed = true));
+        assert!(!committed);
+        let wait = registry.wait_for_window_idle();
+        tokio::pin!(wait);
+        let mut ctx = Context::from_waker(Waker::noop());
+        assert_eq!(wait.as_mut().poll(&mut ctx), Poll::Pending);
+        registry.cancel(&one.id);
+        registry.set_state(&two.id, TaskState::Paused);
+        assert_eq!(wait.as_mut().poll(&mut ctx), Poll::Pending);
+        registry.set_state(&one.id, TaskState::Cancelled);
+        assert_eq!(wait.as_mut().poll(&mut ctx), Poll::Pending);
+        registry.remove(&two.id);
+        assert_eq!(wait.as_mut().poll(&mut ctx), Poll::Ready(()));
+        let late = registry.register("main", "late");
+        assert!(!registry.detach_if_idle(|| committed = true));
+        registry.set_state(&late.id, TaskState::Failed);
+        assert!(registry.detach_if_idle(|| committed = true));
+        assert!(committed);
+        assert!(registry.has_update_blockers());
+        registry.remove(&host.id);
+        assert!(!registry.has_update_blockers());
+        registry.cancel_all();
+        assert!(worker.cancellation.is_cancelled());
     }
 
     #[test]

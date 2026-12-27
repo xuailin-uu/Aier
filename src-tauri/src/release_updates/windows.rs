@@ -299,7 +299,7 @@ impl ReleaseChecks {
         let path = stage.path().join(setup_name(version));
         let task = services
             .tasks
-            .register_id(id.to_string(), "main", "release_download");
+            .register_hosted_id(id.to_string(), "main", "release_download");
         services.tasks.set_state(&task.id, TaskState::Running);
         let version_tuple = (current.major, current.minor, current.patch);
         let result = private_github::download(

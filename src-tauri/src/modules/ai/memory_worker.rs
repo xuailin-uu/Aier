@@ -34,7 +34,7 @@ impl MemoryWorker {
         let done = self.done.clone();
         let current = self.current.clone();
         let stop = self.shutdown.clone();
-        let registration = tasks.register("ai-memory", "memory-session");
+        let registration = tasks.register_hosted("ai-memory", "memory-session");
         tasks.set_state(&registration.id, TaskState::Running);
         files.begin_loading();
         *handle = Some(tauri::async_runtime::spawn(async move {

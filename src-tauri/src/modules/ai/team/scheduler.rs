@@ -242,7 +242,7 @@ impl TeamService {
                     .insert(id.clone(), (token.clone(), wake.clone()));
                 let owner = self.clone();
                 let registry = self.0.registry.clone();
-                let task = registry.register(format!("team:{id}"), "ai_team");
+                let task = registry.register_hosted(format!("team:{id}"), "ai_team");
                 self.0.tracker.spawn(async move {
                     registry.set_state(&task.id, TaskState::Running);
                     let outcome = owner.drive(&id, &token, &wake, &task.cancellation).await;

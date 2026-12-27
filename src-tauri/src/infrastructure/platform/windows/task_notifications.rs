@@ -80,7 +80,11 @@ fn show<R: Runtime>(
                 let Some(navigation) = app.try_state::<TaskCompletionNavigation>() else {
                     return;
                 };
-                navigation.activate(completion);
+                if navigation.activate(completion).is_err() {
+                    // The same wake delivers a retry warning through the main
+                    // window. Never replace a prior unacknowledged request.
+                    tracing::warn!("task navigation busy, user retry requested");
+                }
                 crate::app_lifecycle::restore(&app);
                 // On tray resume the new WebView may not have subscribed yet.
                 // The consumer also pulls the pending activation when mounting.
