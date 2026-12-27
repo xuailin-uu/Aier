@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -83,6 +84,7 @@ export const configuration = z.strictObject({
   unavailableDelegationModels: z.array(z.enum(["light", "standard", "advanced"])).optional(),
   hostedTools: z.array(z.looseObject({ type: z.enum(["image_generation", "web_search", "web_search_preview"]) })).max(32).optional(),
   // Trusted startup override for new tasks. Recovery follows the saved checkpoint protocol.
+  subagentProtocol: z.literal(1).optional(),
   toolProtocol: z.enum(["legacy", "concise"]).optional(),
   session: z.strictObject({ thread: z.uuid(), task: z.uuid().optional(), resume: z.boolean(), savedImages: z.uint32().optional() }).optional(),
   benchmarkBudget: z.strictObject({ modelCalls: z.int().min(0).max(24), toolDispatches: z.int().min(0).max(20),
@@ -251,11 +253,14 @@ export type OutputPolicy = {
   recovery?: "continue_text" | "rebuild_tool" | "retry_step";
 };
 
+// Retry, summary and main model diagnostics must keep the same branch attribution.
+export const branchDiagnostics = new AsyncLocalStorage<string>();
+
 export async function diagnostic(emit: Emit, stage: string, outcome: string, step = 0,
   started = performance.now(), error?: unknown, details?: { output_policy?: OutputPolicy; input_tokens?: number; output_tokens?: number; tool_name?: string; queue_ms?: number; parent_call_id?: string }) {
   const info = errorInfo(error);
   const kind = error instanceof AgentFailure && info.name === "unknown" ? "AgentFailure" : info.name;
-  await emit({ type: "diagnostic", stage, outcome, step, ...details, elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
+  await emit({ type: "diagnostic", stage, outcome, step, parent_call_id: branchDiagnostics.getStore(), ...details, elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
     error_code: error ? errorCode(error) : null, exception_kind: error ? kind : "none", http_status: info.status ?? null });
 }
 
@@ -304,6 +309,9 @@ export class RunControl {
   private readonly pending = new Map<string, { type: "questionRequest" | "mcpRequest" | "sandboxRequest"; resolve: (value: Reply) => void }>();
   private readonly expired = new Map<string, "questionRequest" | "mcpRequest" | "sandboxRequest">();
   private readonly storageRequests = new Map<string, (value: z.infer<typeof storageReply>) => void>();
+  // Subscribed branch observers can coexist with ordinary checkpoint operations.
+  // Backpressure the producers instead of exceeding the existing 64 RPC budget.
+  private readonly storageWaiters = new Set<() => void>();
   readonly abort = new AbortController();
   private readWidth = runtimeDefaults.MAX_PARALLEL_READS;
   private projectCommandTimeoutMs = runtimeDefaults.PROJECT_COMMAND_TIMEOUT_S * 1000;
@@ -382,7 +390,18 @@ export class RunControl {
 
   private async hostValue(frame: (id: string) => Record<string, unknown>, timeoutMs = 300_000) {
     this.abort.signal.throwIfAborted();
-    if (this.storageRequests.size >= 64) throw new AgentFailure("ai.agent_protocol_error");
+    while (this.storageRequests.size >= 64) {
+      const wake = Promise.withResolvers<void>();
+      this.storageWaiters.add(wake.resolve);
+      const resume = () => wake.resolve();
+      this.abort.signal.addEventListener("abort", resume, {once:true});
+      try { await wake.promise; }
+      finally {
+        this.storageWaiters.delete(wake.resolve);
+        this.abort.signal.removeEventListener("abort", resume);
+      }
+      this.abort.signal.throwIfAborted();
+    }
     const id = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<z.infer<typeof storageReply>>();
     this.storageRequests.set(id, resolve);
@@ -396,6 +415,11 @@ export class RunControl {
     } finally {
       clearTimeout(timer);
       this.storageRequests.delete(id);
+      const next = this.storageWaiters.values().next().value;
+      if (next) {
+        this.storageWaiters.delete(next);
+        next();
+      }
       this.abort.signal.removeEventListener("abort", cancel);
     }
   }

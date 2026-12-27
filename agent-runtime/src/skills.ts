@@ -128,6 +128,20 @@ export class SkillsSession {
     return parts.join("\n");
   }
 
+  revisions() {
+    return this.active.map(item => JSON.stringify([item.skillId, item.revision, item.contentHash]));
+  }
+
+  fork(revisions: string[], restored?: unknown) {
+    const session = new SkillsSession(this.control);
+    session.catalog = [...this.catalog];
+    session.explicit = this.explicit;
+    const source = restored === undefined ? this.active : activations.parse(restored);
+    session.active = source.filter(item => revisions.includes(JSON.stringify([item.skillId, item.revision, item.contentHash])));
+    if (session.active.length !== revisions.length) throw new AgentFailure("ai.agent_skill_start_failed");
+    return session;
+  }
+
   activeIds() {
     return this.active.map(item => item.skillId);
   }

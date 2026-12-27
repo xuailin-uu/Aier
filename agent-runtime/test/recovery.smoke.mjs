@@ -318,3 +318,24 @@ for (const [format, model, parameters, readLimit] of [
     }
   });
 }
+
+test("resuming a branch checkpoint without its protocol stops before a legacy tool or model can be replayed", async t => {
+  const server = await provider(() => sse("chatCompletions", { text: "finished" }));
+  t.after(() => server.close());
+  const { storage } = journal();
+  const session = { thread: randomUUID(), task: randomUUID(), resume: false };
+  const attempt = subagentProtocol => runSidecar(config(server.url, { session, subagentProtocol, toolProtocol: undefined }), {
+    frame(event, io) {
+      if (event.request?.op === "subagent") {
+        assert.equal(event.request.action, "list");
+        io.write({storageResult:{id:event.id, value:{items:[],seq:0}}});
+      } else storage(event, io);
+    },
+  });
+  assert.equal((await attempt(1)).text, "finished");
+  session.resume = true;
+  const rolledBack = await attempt(undefined);
+  assert.equal(rolledBack.frames.at(-1).code, "ai.agent_checkpoint_invalid", JSON.stringify(rolledBack.frames.at(-1)));
+  assert.equal((await attempt(1)).text, "finished");
+  assert.equal(server.requests.length, 1);
+});

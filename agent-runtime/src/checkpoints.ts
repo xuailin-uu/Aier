@@ -30,6 +30,8 @@ const digest = (data: Uint8Array) => createHash("sha256").update(data).digest("h
 export class DesktopCheckpointer extends BaseCheckpointSaver {
   constructor(private readonly thread: string, private readonly control: RunControl) { super(); }
 
+  subagentProtocol?: 1;
+  pendingFork?: string;
   toolProtocol?: "concise" | "concise-v2";
   loadedMcp?: string[];
 
@@ -126,6 +128,8 @@ export class DesktopCheckpointer extends BaseCheckpointSaver {
   async put(config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata) {
     const tagged = {
       ...metadata,
+      ...(this.pendingFork && {desktopPendingFork: this.pendingFork}),
+      ...(this.subagentProtocol && { desktopSubagentProtocol: this.subagentProtocol }),
       ...(this.toolProtocol ? { desktopToolProtocol: this.toolProtocol } : {}),
       ...(this.loadedMcp?.length ? { desktopLoadedMcp: [...this.loadedMcp] } : {}),
     };

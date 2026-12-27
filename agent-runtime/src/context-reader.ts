@@ -1,6 +1,6 @@
 import { rejectedCall, type RejectedCall } from "./tool-validation.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { AIMessage, HumanMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { RunnableLambda } from "@langchain/core/runnables";
 import { createSubAgentMiddleware } from "deepagents";
 import type { createAgent } from "langchain";
@@ -8,7 +8,7 @@ import { AgentFailure, isControlFailure, runtimeDefaults, TOOL_ARGUMENT_LIMIT } 
 
 export const readerCallPrefix = "context-reader:";
 export const delegationCallPrefix = "subagent:";
-const roles = {
+export const roles = {
   "context-reader": {
     description: "Find exact facts in scoped files or evidence; isolate long logs and tool output.",
     instruction: "Investigate only the delegated question using scoped read-only files and evidence references.",
@@ -31,7 +31,7 @@ const roles = {
   },
 } as const;
 
-type DelegationRole = keyof typeof roles;
+export type DelegationRole = keyof typeof roles;
 
 // Select once per isolated task, using the entire validated assignment.
 export function delegationTier(role: DelegationRole, description: string, params = runtimeDefaults) {
@@ -79,13 +79,33 @@ export function requestedDelegations(text: string): number {
   return 0;
 }
 
-export function delegationRequests(messages: readonly unknown[]): { count: number; assignments: Set<string> } {
+export function delegationRequests(messages: readonly unknown[]): { count: number; branches: number; assignments: Set<string> } {
   const assignments = new Set<string>();
   let count = 0;
+  let branches = 0;
+  const pending = new Map<string, Record<string, unknown>>();
+  const accepted = new Set<string>();
   for (const message of messages) {
     if (HumanMessage.isInstance(message) && !message.id?.startsWith("steer:")) {
-      count = 0;
+      count = branches = 0;
       assignments.clear();
+      pending.clear();
+      accepted.clear();
+    }
+    if (ToolMessage.isInstance(message) && message.name === "spawn_agent") {
+      const spec = pending.get(message.tool_call_id);
+      pending.delete(message.tool_call_id);
+      if (!spec || message.status === "error" || typeof message.content !== "string") continue;
+      try {
+        const receipt = JSON.parse(message.content);
+        if (typeof receipt?.id !== "string" || !receipt.id || accepted.has(receipt.id)) continue;
+        accepted.add(receipt.id);
+        assignments.add(delegationAssignment(spec));
+        count++;
+        branches++;
+      } catch {
+        // Invalid results cannot satisfy an explicit delegation request.
+      }
     }
     if (AIMessage.isInstance(message)) {
       for (const call of message.tool_calls ?? []) {
@@ -95,13 +115,15 @@ export function delegationRequests(messages: readonly unknown[]): { count: numbe
           if(!assignments.has(key))count++;
           assignments.add(key);
         }
+        if (call.name === "spawn_agent" && call.id) pending.set(call.id, call.args);
         if (call.name !== "task") continue;
+        branches++;
         count++;
         assignments.add(delegationAssignment(call.args));
       }
     }
   }
-  return { count, assignments };
+  return { count, branches, assignments };
 }
 
 export function delegationAssignment(args: Record<string, unknown>) {

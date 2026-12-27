@@ -21,7 +21,7 @@ export function retryDelay(attempt: number, header: string | null, remaining: nu
 export async function retryModelRequest<T>(
   control: RunControl, stream: ModelStream, budgetMs: number, invoke: () => Promise<T>,
   beforeRetry: (error: unknown, action: Recovery["action"]) => Promise<void>, allowLocalContinuation = false, params = runtimeDefaults,
-  recoverInterrupted?: () => Recovery | undefined,
+  recoverInterrupted?: () => Recovery | undefined, branchSignal?: AbortSignal,
 ) {
   let deadline = performance.now() + budgetMs;
   const timeout = new AbortController();
@@ -33,7 +33,7 @@ export async function retryModelRequest<T>(
     timer.refresh();
   };
   const limit = timeout.signal;
-  const signal = AbortSignal.any([control.abort.signal, limit]);
+  const signal = AbortSignal.any([control.abort.signal, limit, ...(branchSignal ? [branchSignal] : [])]);
   let attempt = 0;
   stream.requestSignal = signal;
   try {

@@ -49,6 +49,7 @@ const schemas = {
   capability: z.strictObject({ ...operationSchema, target: capabilityTarget }),
   ask_user: z.strictObject({ questions: z.array(option) }),
   task: z.strictObject({ op: z.enum(["delegate", "start", "collect", "cancel"]),
+    name: text.trim().min(1).optional(), description: text.trim().min(1).optional(),
     prompt: text.optional(), role: z.enum(["context-reader", "researcher", "verifier", "general-purpose"]).optional(),
     capability: z.enum(["search", "download", "evidence", "command"]).optional(), input: object.optional(), handle: text.optional(),
     completeTodo: text.min(1).optional(), independent: z.literal(true).optional(), waitMs: z.int().min(0).max(360_000).optional() }),
@@ -89,6 +90,13 @@ export function coreTools(available: ReadonlySet<string>, windowsShell: boolean 
     .map(definition => {
       const { name, parameters } = definition.function;
       const properties = { ...parameters.properties };
+      if (name === "task" && !available.has("task")) {
+        properties.op = {type: "string", enum: ["start", "collect", "cancel"]};
+        for (const key of ["name","description","role","prompt"]) delete properties[key];
+        return { ...definition, function: { ...definition.function,
+          description: "Start, collect, or cancel a background job. Use waitMs:0 to poll. A command job runs offline in WSL. Only verify authorized edits.",
+          parameters: { ...parameters, properties } } };
+      }
       if (name === "read" && !available.has("extract_archive")) delete properties.entry;
       if (name === "read" && !available.has("read_evidence")) delete properties.target;
       if (name === "search" && !memory) delete properties.offset;
@@ -281,9 +289,10 @@ export function expandCore(name: string, args: Record<string, unknown>, options:
       })) });
     }
     case "task": {
-      const { op, prompt, role, capability, input, handle, completeTodo, independent, waitMs } = schemas.task.parse(parsed.data);
+      const { op, name: title, description, prompt, role, capability, input, handle, completeTodo, independent, waitMs } = schemas.task.parse(parsed.data);
+      if ((title || description) && (op !== "delegate" || !title || !description)) return error("name", "Supply both title and description only for delegation.");
       if (op === "delegate" && prompt && role && capability === undefined && input === undefined && handle === undefined && completeTodo === undefined && independent === undefined && waitMs === undefined) {
-        return select("task", { subagent_type: role, description: prompt });
+        return select("task", { subagent_type: role, description: prompt, ...(title && {name: title, summary: description}) });
       }
       if (op === "start" && capability && input && prompt === undefined && role === undefined && handle === undefined && waitMs === undefined) {
         return select("background_task", { action: "start", job: { ...input, kind: capability }, completeTodo, independent });
