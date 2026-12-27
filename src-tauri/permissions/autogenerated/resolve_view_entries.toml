@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-view-entries"
+description = "Enables the resolve_view_entries command without any pre-configured scope."
+commands.allow = ["resolve_view_entries"]
+
+[[permission]]
+identifier = "deny-resolve-view-entries"
+description = "Denies the resolve_view_entries command without any pre-configured scope."
+commands.deny = ["resolve_view_entries"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resume-database-file-task"
+description = "Enables the resume_database_file_task command without any pre-configured scope."
+commands.allow = ["resume_database_file_task"]
+
+[[permission]]
+identifier = "deny-resume-database-file-task"
+description = "Denies the resume_database_file_task command without any pre-configured scope."
+commands.deny = ["resume_database_file_task"]

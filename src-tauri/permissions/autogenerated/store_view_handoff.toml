@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-store-view-handoff"
+description = "Enables the store_view_handoff command without any pre-configured scope."
+commands.allow = ["store_view_handoff"]
+
+[[permission]]
+identifier = "deny-store-view-handoff"
+description = "Denies the store_view_handoff command without any pre-configured scope."
+commands.deny = ["store_view_handoff"]

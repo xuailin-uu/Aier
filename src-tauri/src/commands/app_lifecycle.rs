@@ -38,21 +38,64 @@ pub fn request_application_close<R: Runtime>(
     crate::app_lifecycle::request_close(window.app_handle(), window.label(), &id, update_install_id)
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn take_deferred_draft_exit<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    id: String,
+    generation: String,
+) -> AppResult<bool> {
+    require_main(&window)?;
+    Ok(state.window_close_guard.take_draft_exit(&id, &generation))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn report_window_residency<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    id: String,
+    report: crate::app_lifecycle::residency::WindowReport,
+) -> AppResult<bool> {
+    require_main(&window)?;
+    if !state.window_close_guard.owns(&id) {
+        return Ok(false);
+    }
+    #[cfg(all(windows, feature = "desktop"))]
+    return Ok(crate::app_lifecycle::report_window_residency(
+        &window, id, report,
+    ));
+    #[cfg(not(all(windows, feature = "desktop")))]
+    {
+        let _ = report;
+        Ok(false)
+    }
+}
+
 #[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowCloseDisposition {
     hidden: bool,
+    generation: Option<String>,
     update_install_id: Option<String>,
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn hide_for_ai_schedules<R: Runtime>(
-    can_hibernate: bool,
+    id: String,
     window: WebviewWindow<R>,
     state: State<'_, AppState>,
 ) -> AppResult<WindowCloseDisposition> {
-    if window.label() != "main" || state.window_close_guard.consume_exit() {
+    require_main(&window)?;
+    if !state.window_close_guard.owns(&id) {
+        return Err(crate::error::AppErrorDto::new(
+            "app.stale_close_guard",
+            "退出保护已变化，请重试",
+        ));
+    }
+    if state.window_close_guard.consume_exit() {
         #[cfg(all(windows, feature = "desktop"))]
         let update_install_id = if window.label() == "main" {
             crate::app_lifecycle::take_update_exit(&state)
@@ -63,24 +106,39 @@ pub async fn hide_for_ai_schedules<R: Runtime>(
         let update_install_id = None;
         return Ok(WindowCloseDisposition {
             hidden: false,
+            generation: None,
             update_install_id,
         });
     }
     #[cfg(all(windows, feature = "desktop"))]
     {
-        crate::app_lifecycle::hide_in_tray(&window, can_hibernate).map_err(|_| {
-            crate::error::AppErrorDto::new("app.tray_failed", "无法创建托盘图标，窗口已保留")
-        })?;
+        let failure =
+            || crate::error::AppErrorDto::new("app.tray_failed", "无法创建托盘图标，窗口已保留");
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let main = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let generation = main
+                    .state::<AppState>()
+                    .window_close_guard
+                    .owns(&id)
+                    .then(|| crate::app_lifecycle::hide_in_tray(&main).ok())
+                    .flatten();
+                let _ = send.send(generation);
+            })
+            .map_err(|_| failure())?;
+        let generation = receive.await.ok().flatten().ok_or_else(failure)?;
         Ok(WindowCloseDisposition {
             hidden: true,
+            generation: Some(generation),
             update_install_id: None,
         })
     }
     #[cfg(not(all(windows, feature = "desktop")))]
     {
-        let _ = can_hibernate;
         Ok(WindowCloseDisposition {
             hidden: false,
+            generation: None,
             update_install_id: None,
         })
     }
@@ -116,11 +174,11 @@ pub struct ReleaseUpdateChanged {
     pub open_panel: bool,
 }
 
-fn require_main<R: Runtime>(window: &WebviewWindow<R>) -> AppResult<()> {
+pub(super) fn require_main<R: Runtime>(window: &WebviewWindow<R>) -> AppResult<()> {
     if window.label() != "main" {
         return Err(crate::error::AppErrorDto::new(
             "app.owner_mismatch",
-            "仅主窗口可访问 Aier 更新",
+            "仅主窗口可执行此操作",
         ));
     }
     Ok(())
@@ -228,4 +286,46 @@ pub async fn install_release_update<R: Runtime>(
         let _ = version;
         Err(updates_unavailable())
     }
+}
+
+#[derive(Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
+pub struct TrayActivated {}
+
+#[tauri::command]
+#[specta::specta]
+pub fn take_tray_activation<R: Runtime>(
+    window: WebviewWindow<R>,
+    acknowledged_id: Option<String>,
+) -> AppResult<Option<crate::tasks::TrayActivation>> {
+    require_main(&window)?;
+    let navigation = window
+        .try_state::<crate::tasks::TaskCompletionNavigation>()
+        .ok_or_else(|| crate::error::AppErrorDto::new("app.closing", "应用正在退出"))?;
+    Ok(navigation.next(acknowledged_id.as_deref()))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_tray_theme<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    theme: crate::infrastructure::appearance_package::AppearanceTheme,
+) -> AppResult<()> {
+    require_main(&window)?;
+    let pref = state.tray_theme.clone();
+    if !pref.select(theme) {
+        return Ok(());
+    }
+    let permit = state
+        .blocking_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| crate::error::AppErrorDto::new("app.closing", "应用正在退出"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        pref.flush()
+    })
+    .await
+    .map_err(|_| crate::error::AppErrorDto::new("tray.theme_write", "未能写入托盘主题"))?
 }

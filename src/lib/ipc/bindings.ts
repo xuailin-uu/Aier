@@ -180,6 +180,7 @@ export const commands = {
 	developerLogExport: () => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("developer_log_export")),
 	developerLogFrontendError: (kind: FrontendDiagnosticKind, frames: FrontendDiagnosticFrame[]) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_frontend_error", { kind, frames })),
 	developerLogPage: (before: number | null) => typedError<DeveloperLogPage, AppErrorDto>(__TAURI_INVOKE("developer_log_page", { before })),
+	developerLogResolveStack: (id: number) => typedError<DiagnosticEntry, AppErrorDto>(__TAURI_INVOKE("developer_log_resolve_stack", { id })),
 	developerLogSetEnabled: (enabled: boolean) => typedError<null, AppErrorDto>(__TAURI_INVOKE("developer_log_set_enabled", { enabled })),
 	listTrayChatTasks: () => typedError<TrayChatTask[], AppErrorDto>(__TAURI_INVOKE("list_tray_chat_tasks")),
 	setTrayChatTaskPaused: (conversationId: string, taskId: string, paused: boolean) => typedError<AiChatTaskStatus, AppErrorDto>(__TAURI_INVOKE("set_tray_chat_task_paused", { conversationId, taskId, paused })),
@@ -212,7 +213,103 @@ export const commands = {
 	reorderAiModels: (request: ReorderAiModelsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reorder_ai_models", { request })),
 	listAiSchedules: () => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("list_ai_schedules")),
 	changeAiSchedule: (change: AiScheduleChange) => typedError<AiSchedules, AppErrorDto>(__TAURI_INVOKE("change_ai_schedule", { change })),
-	hideForAiSchedules: (canHibernate: boolean) => typedError<WindowCloseDisposition, AppErrorDto>(__TAURI_INVOKE("hide_for_ai_schedules", { canHibernate })),
+	hideForAiSchedules: (id: string) => typedError<WindowCloseDisposition, AppErrorDto>(__TAURI_INVOKE("hide_for_ai_schedules", { id })),
+	detachApiCapture: (sessionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("detach_api_capture", { sessionId })),
+	closeDetachedApiCapture: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_detached_api_capture", { id })),
+	detachAiChatTask: (request: DetachAiChatTaskRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("detach_ai_chat_task", { request })),
+	subscribeAiTransientChat: (request: AiTransientChatIdentity, onEvent: Channel<AiTransientChatStreamEvent_Deserialize>) => typedError<AiTransientChatTask, AppErrorDto>(__TAURI_INVOKE("subscribe_ai_transient_chat", { request, onEvent })),
+	detachAiTransientChat: (request: DetachAiTransientChatRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("detach_ai_transient_chat", { request })),
+	closeAiTransientChat: (request: AiTransientChatIdentity) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_ai_transient_chat", { request })),
+	saveAiChatView: (id: string, revision: number, value: {
+	version: number,
+	conversationId: string | null,
+	input: string,
+	attachments: AiChatAttachment[],
+	command: AiComposerCommand | null,
+	translationMode: boolean,
+	translationProvider: TranslationProviderKind | null,
+	translationTargetLanguage: string,
+	imageModelId: string | null,
+	imageOptions: { [key in string]: AiDraftImageOptions },
+	extraBody: { [key in string]: { [key in string]: string[] } },
+	teamDrafts: { [key in string]: AiTeamDraft },
+	teamPosition: AiTeamViewPosition | null,
+	creations: AiCreationViewPosition | null,
+	companionView: AiDraftCompanionView,
+	activeTabId: string,
+	tabs: AiSideTab_Deserialize[],
+	queue?: AiQueuedIntent_Deserialize[],
+	recent?: AiChatReceipt[],
+	acknowledgedFailures?: string[],
+} | null) => typedError<null, AppErrorDto>(__TAURI_INVOKE("save_ai_chat_view", { id, revision, value })),
+	readAiChatView: (id: string) => typedError<{
+	version: number,
+	conversationId: string | null,
+	input: string,
+	attachments: AiChatAttachment[],
+	command: AiComposerCommand | null,
+	translationMode: boolean,
+	translationProvider: TranslationProviderKind | null,
+	translationTargetLanguage: string,
+	imageModelId: string | null,
+	imageOptions: { [key in string]: AiDraftImageOptions },
+	extraBody: { [key in string]: { [key in string]: string[] } },
+	teamDrafts: { [key in string]: AiTeamDraft },
+	teamPosition: AiTeamViewPosition | null,
+	creations: AiCreationViewPosition | null,
+	companionView: AiDraftCompanionView,
+	activeTabId: string,
+	tabs: AiSideTab_Serialize[],
+	queue: AiQueuedIntent_Serialize[],
+	recent: AiChatReceipt[],
+	acknowledgedFailures: string[],
+} | null, AppErrorDto>(__TAURI_INVOKE("read_ai_chat_view", { id })),
+	getTerminalTransfer: (sessionId: string) => typedError<{
+	sessionId: string,
+	transferId: string,
+	sequence: number,
+	protocol: TerminalTransferProtocol,
+	receive: boolean,
+	bytes: string,
+	status: TerminalTransferStatus,
+} | null, AppErrorDto>(__TAURI_INVOKE("get_terminal_transfer", { sessionId })),
+	subscribeTerminalTransfer: (sessionId: string, transferId: string, subscriptionId: string, onProgress: Channel<TerminalTransferSnapshot>) => typedError<TerminalTransferSnapshot, AppErrorDto>(__TAURI_INVOKE("subscribe_terminal_transfer", { sessionId, transferId, subscriptionId, onProgress })),
+	unsubscribeTerminalTransfer: (sessionId: string, transferId: string, subscriptionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("unsubscribe_terminal_transfer", { sessionId, transferId, subscriptionId })),
+	storeViewHandoff: (id: string, generation: string, revision: number, value: ViewHandoff) => typedError<string, AppErrorDto>(__TAURI_INVOKE("store_view_handoff", { id, generation, revision, value })),
+	readViewHandoff: (generation: string, token: string) => typedError<ViewHandoff, AppErrorDto>(__TAURI_INVOKE("read_view_handoff", { generation, token })),
+	releaseViewHandoff: (generation: string, token: string) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("release_view_handoff", { generation, token })),
+	resolveViewEntries: (entries: ExplorerEntryHandoff[]) => typedError<DirectoryEntry_Serialize[], AppErrorDto>(__TAURI_INVOKE("resolve_view_entries", { entries })),
+	startSettingsOperation: (key: SettingsOperationKey, request: SettingsOperationRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("start_settings_operation", { key, request })),
+	readSettingsOperation: (key: SettingsOperationKey, after: number | null) => typedError<SettingsOperationSnapshot, AppErrorDto>(__TAURI_INVOKE("read_settings_operation", { key, after })),
+	cancelSettingsOperation: (key: SettingsOperationKey) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_settings_operation", { key })),
+	releaseSettingsOperation: (key: SettingsOperationKey, revision: number) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("release_settings_operation", { key, revision })),
+	detachDatabaseFileTask: (taskId: string, subscriptionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("detach_database_file_task", { taskId, subscriptionId })),
+	resumeDatabaseFileTask: (taskId: string, subscriptionId: string, onEvent: Channel<DatabaseFileTaskFrame>) => typedError<{
+	taskId: string,
+	sequence: number,
+	phase: DatabaseFileTaskPhase,
+	bytesProcessed: number,
+	totalBytes: number | null,
+	statementsCompleted: number,
+	statementsTotal: number | null,
+	rowsExported: number,
+	failedLine: number | null,
+	partial: boolean,
+	terminal: boolean,
+	outcome: DatabaseFileTaskOutcome | null,
+	error: AppErrorDto | null,
+} | null, AppErrorDto>(__TAURI_INVOKE("resume_database_file_task", { taskId, subscriptionId, onEvent })),
+	takeDeferredDraftExit: (id: string, generation: string) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("take_deferred_draft_exit", { id, generation })),
+	detachCollectionObserver: (ownerId: string, observerId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("detach_collection_observer", { ownerId, observerId })),
+	resumeCollectionObserver: (ownerId: string, previousId: string, observerId: string, channel: Channel<CollectionHttpNotice>) => typedError<null, AppErrorDto>(__TAURI_INVOKE("resume_collection_observer", { ownerId, previousId, observerId, channel })),
+	resolveCloudView: (libraryId: string, id: string) => typedError<CloudDocument, AppErrorDto>(__TAURI_INVOKE("resolve_cloud_view", { libraryId, id })),
+	reportWindowResidency: (id: string, report: WindowReport) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("report_window_residency", { id, report })),
+	syncTrayTheme: (theme: AppearanceTheme) => typedError<null, AppErrorDto>(__TAURI_INVOKE("sync_tray_theme", { theme })),
+	takeTrayActivation: (acknowledgedId: string | null) => typedError<{
+	id: string,
+	destination: TrayDestination,
+	retryRequired: boolean,
+} | null, AppErrorDto>(__TAURI_INVOKE("take_tray_activation", { acknowledgedId })),
 	listAiChatGroups: () => typedError<AiChatGroup_Serialize[], AppErrorDto>(__TAURI_INVOKE("list_ai_chat_groups")),
 	prepareAiChatProject: (request: PrepareAiProjectRequest) => typedError<AiProjectEntry_Serialize, AppErrorDto>(__TAURI_INVOKE("prepare_ai_chat_project", { request })),
 	searchAiProjectFiles: (request: AiProjectPathRequest, names: string[], term: string) => typedError<AiProjectSearchHit[], AppErrorDto>(__TAURI_INVOKE("search_ai_project_files", { request, names, term })),
@@ -255,6 +352,7 @@ export const commands = {
 	setAiChatConversationModel: (request: SetAiChatConversationModelRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_model", { request })),
 	setAiChatConversationMode: (request: SetAiChatConversationModeRequest) => typedError<AiChatConversation_Serialize, AppErrorDto>(__TAURI_INVOKE("set_ai_chat_conversation_mode", { request })),
 	deleteAiChatConversation: (request: AiChatConversationIdRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_ai_chat_conversation", { request })),
+	controlAiSubagent: (conversationId: string, operation: AiSubagentOperation) => typedError<AiSubagentReply, AppErrorDto>(__TAURI_INVOKE("control_ai_subagent", { conversationId, operation })),
 	listAiChatMessages: (request: ListAiChatMessagesRequest) => typedError<AiChatMessagePage_Serialize, AppErrorDto>(__TAURI_INVOKE("list_ai_chat_messages", { request })),
 	readAiTeamToolOutputPage: (reference: AgentOutputRef, page: number) => typedError<string, AppErrorDto>(__TAURI_INVOKE("read_ai_team_tool_output_page", { reference, page })),
 	readAiTeamDiffFiles: (conversationId: string, messageId: string, callId: string, offset: number) => typedError<AgentDiffPage, AppErrorDto>(__TAURI_INVOKE("read_ai_team_diff_files", { conversationId, messageId, callId, offset })),
@@ -393,8 +491,8 @@ export const commands = {
 	changedEntries: number,
 	outputPath: string | null,
 } | null, AppErrorDto>(__TAURI_INVOKE("download_remote_entry", { request })),
-	transferTerminalFile: (sessionId: string, protocol: TerminalTransferProtocol, receive: boolean, onProgress: Channel<number | null>) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("transfer_terminal_file", { sessionId, protocol, receive, onProgress })),
-	cancelTerminalTransfer: (sessionId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_terminal_transfer", { sessionId })),
+	transferTerminalFile: (sessionId: string, protocol: TerminalTransferProtocol, receive: boolean) => typedError<TerminalTransferSnapshot, AppErrorDto>(__TAURI_INVOKE("transfer_terminal_file", { sessionId, protocol, receive })),
+	cancelTerminalTransfer: (sessionId: string, transferId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_terminal_transfer", { sessionId, transferId })),
 	uploadRemoteFiles: (request: RemoteUploadRequest) => typedError<{
 	changedEntries: number,
 	outputPath: string | null,
@@ -623,6 +721,8 @@ export const events = {
 	cloudDocumentsAutoSynced: makeEvent<CloudDocumentsAutoSynced>("cloud-documents-auto-synced"),
 	everythingStatusChanged: makeEvent<EverythingStatusChanged>("everything-status-changed"),
 	releaseUpdateChanged: makeEvent<ReleaseUpdateChanged>("release-update-changed"),
+	trayActivated: makeEvent<TrayActivated>("tray-activated"),
+	windowResidencyChanged: makeEvent<WindowResidencyChanged>("window-residency-changed"),
 };
 
 /* Constants */
@@ -998,11 +1098,22 @@ export type AiChatMessage_Serialize = {
 	updatedAt: string,
 };
 
+export type AiChatReceipt = {
+	taskId: string,
+	conversationId: string,
+	assistantMessageId: string,
+	modelConfigId: string | null,
+	status: AiChatTaskStatus,
+	thought: AiReasoningSnapshot | null,
+	failure: AiDetachedFailure | null,
+};
+
 export type AiChatRole = "user" | "assistant";
 
 export type AiChatStreamEvent = AiChatStreamEvent_Serialize | AiChatStreamEvent_Deserialize;
 
 export type AiChatStreamEvent_Deserialize = {
+	replay: boolean,
 	sequence: number,
 	taskId: string,
 	conversationId: string,
@@ -1010,6 +1121,7 @@ export type AiChatStreamEvent_Deserialize = {
 };
 
 export type AiChatStreamEvent_Serialize = {
+	replay: boolean,
 	sequence: number,
 	taskId: string,
 	conversationId: string,
@@ -1018,9 +1130,9 @@ export type AiChatStreamEvent_Serialize = {
 
 export type AiChatStreamPayload = AiChatStreamPayload_Serialize | AiChatStreamPayload_Deserialize;
 
-export type AiChatStreamPayload_Deserialize = ({ type: "reconnecting"; attempt: number }) & { active?: never; attachments?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "todoSnapshot"; todos: AgentTodo[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; total?: never; turns?: never; usage?: never } | ({ type: "replySurfaceSnapshot"; replySurfaces: AgentReplySurface[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "questionPanel"; batch: AgentQuestionBatch_Deserialize | null }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "agentState"; status: AiChatTaskStatus }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "toolCalls"; calls: AgentToolCall_Deserialize[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "started"; task: AiChatTask }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "sshPreparation"; active: boolean }) & { attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; usage?: never } | ({ type: "contextCompressed"; messages: number; automatic: boolean }) & { active?: never; attachments?: never; attempt?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never } | ({ type: "modelImagesSaved"; attachments: AiChatAttachment[] }) & { active?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "imageProgress"; message: AiChatMessage_Deserialize; completed: number; total: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; turns?: never; usage?: never } | ({ type: "webSearchUpdate"; search: AiChatWebSearch_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "completed"; message: AiChatMessage_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "cancelled"; message: AiChatMessage_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "titleUpdated"; title: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; todos?: never; total?: never; turns?: never; usage?: never };
+export type AiChatStreamPayload_Deserialize = ({ type: "reconnecting"; attempt: number }) & { active?: never; attachments?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "todoSnapshot"; todos: AgentTodo[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; total?: never; turns?: never; usage?: never } | ({ type: "replySurfaceSnapshot"; replySurfaces: AgentReplySurface[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "questionPanel"; batch: AgentQuestionBatch_Deserialize | null }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "agentState"; status: AiChatTaskStatus }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "toolCalls"; calls: AgentToolCall_Deserialize[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "started"; task: AiChatTask }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "sshPreparation"; active: boolean }) & { attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; usage?: never } | ({ type: "contextCompressed"; messages: number; automatic: boolean }) & { active?: never; attachments?: never; attempt?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never } | ({ type: "modelImagesSaved"; attachments: AiChatAttachment[] }) & { active?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "imageProgress"; message: AiChatMessage_Deserialize; completed: number; total: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; turns?: never; usage?: never } | ({ type: "webSearchUpdate"; search: AiChatWebSearch_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "completed"; message: AiChatMessage_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "cancelled"; message: AiChatMessage_Deserialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "titleUpdated"; title: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; todos?: never; total?: never; turns?: never; usage?: never };
 
-export type AiChatStreamPayload_Serialize = ({ type: "reconnecting"; attempt: number }) & { active?: never; attachments?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "todoSnapshot"; todos: AgentTodo[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; total?: never; turns?: never; usage?: never } | ({ type: "replySurfaceSnapshot"; replySurfaces: AgentReplySurface[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "questionPanel"; batch: AgentQuestionBatch_Serialize | null }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "agentState"; status: AiChatTaskStatus }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "toolCalls"; calls: AgentToolCall_Serialize[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "started"; task: AiChatTask }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "sshPreparation"; active: boolean }) & { attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; usage?: never } | ({ type: "contextCompressed"; messages: number; automatic: boolean }) & { active?: never; attachments?: never; attempt?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never } | ({ type: "modelImagesSaved"; attachments: AiChatAttachment[] }) & { active?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "imageProgress"; message: AiChatMessage_Serialize; completed: number; total: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; turns?: never; usage?: never } | ({ type: "webSearchUpdate"; search: AiChatWebSearch_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "completed"; message: AiChatMessage_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "cancelled"; message: AiChatMessage_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "titleUpdated"; title: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; todos?: never; total?: never; turns?: never; usage?: never };
+export type AiChatStreamPayload_Serialize = ({ type: "reconnecting"; attempt: number }) & { active?: never; attachments?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "todoSnapshot"; todos: AgentTodo[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; total?: never; turns?: never; usage?: never } | ({ type: "replySurfaceSnapshot"; replySurfaces: AgentReplySurface[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "questionPanel"; batch: AgentQuestionBatch_Serialize | null }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "agentState"; status: AiChatTaskStatus }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "toolCalls"; calls: AgentToolCall_Serialize[] }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "started"; task: AiChatTask }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "sshPreparation"; active: boolean }) & { attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; usage?: never } | ({ type: "contextCompressed"; messages: number; automatic: boolean }) & { active?: never; attachments?: never; attempt?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never } | ({ type: "modelImagesSaved"; attachments: AiChatAttachment[] }) & { active?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "imageProgress"; message: AiChatMessage_Serialize; completed: number; total: number }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; turns?: never; usage?: never } | ({ type: "webSearchUpdate"; search: AiChatWebSearch_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "completed"; message: AiChatMessage_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "cancelled"; message: AiChatMessage_Serialize }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; completed?: never; delta?: never; messages?: never; replySurfaces?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; title?: never; todos?: never; total?: never; turns?: never; usage?: never } | ({ type: "titleUpdated"; title: string }) & { active?: never; attachments?: never; attempt?: never; automatic?: never; batch?: never; calls?: never; code?: never; completed?: never; delta?: never; message?: never; messages?: never; replySurfaces?: never; retryable?: never; search?: never; snapshot?: never; status?: never; task?: never; thought?: never; todos?: never; total?: never; turns?: never; usage?: never };
 
 export type AiChatTask = {
 	taskId: string,
@@ -1060,6 +1172,54 @@ export type AiChatUsage_Serialize = {
 	trimmedTurns: number,
 };
 
+export type AiChatView = AiChatView_Serialize | AiChatView_Deserialize;
+
+export type AiChatView_Deserialize = {
+	version: number,
+	conversationId: string | null,
+	input: string,
+	attachments: AiChatAttachment[],
+	command: AiComposerCommand | null,
+	translationMode: boolean,
+	translationProvider: TranslationProviderKind | null,
+	translationTargetLanguage: string,
+	imageModelId: string | null,
+	imageOptions: { [key in string]: AiDraftImageOptions },
+	extraBody: { [key in string]: { [key in string]: string[] } },
+	teamDrafts: { [key in string]: AiTeamDraft },
+	teamPosition: AiTeamViewPosition | null,
+	creations: AiCreationViewPosition | null,
+	companionView: AiDraftCompanionView,
+	activeTabId: string,
+	tabs: AiSideTab_Deserialize[],
+	queue?: AiQueuedIntent_Deserialize[],
+	recent?: AiChatReceipt[],
+	acknowledgedFailures?: string[],
+};
+
+export type AiChatView_Serialize = {
+	version: number,
+	conversationId: string | null,
+	input: string,
+	attachments: AiChatAttachment[],
+	command: AiComposerCommand | null,
+	translationMode: boolean,
+	translationProvider: TranslationProviderKind | null,
+	translationTargetLanguage: string,
+	imageModelId: string | null,
+	imageOptions: { [key in string]: AiDraftImageOptions },
+	extraBody: { [key in string]: { [key in string]: string[] } },
+	teamDrafts: { [key in string]: AiTeamDraft },
+	teamPosition: AiTeamViewPosition | null,
+	creations: AiCreationViewPosition | null,
+	companionView: AiDraftCompanionView,
+	activeTabId: string,
+	tabs: AiSideTab_Serialize[],
+	queue: AiQueuedIntent_Serialize[],
+	recent: AiChatReceipt[],
+	acknowledgedFailures: string[],
+};
+
 export type AiChatWebSearch = AiChatWebSearch_Serialize | AiChatWebSearch_Deserialize;
 
 export type AiChatWebSearchResult = {
@@ -1087,6 +1247,35 @@ export type AiChatWebSearch_Serialize = {
 	query: string,
 	status: AiChatWebSearchStatus,
 	results: AiChatWebSearchResult[],
+};
+
+export type AiComposerCommand = "contextCompression" | "imageGeneration" | "mcp" | "planMode" | "promptLibrary" | "securityReview" | "translation" | "webSearch";
+
+export type AiCreationViewPosition = {
+	text: string,
+	dateFrom: string,
+	dateTo: string,
+	format: AiImageGenerationFormat | null,
+	quality: AiImageGenerationQuality | null,
+	anchorId: string | null,
+	top: number | null,
+};
+
+export type AiDetachedFailure = {
+	code: string,
+	message: string,
+	retryable: boolean,
+	generationKind: AiChatGenerationKind,
+};
+
+export type AiDraftCompanionView = "closed" | "split" | "expanded";
+
+export type AiDraftImageOptions = {
+	aspectRatio: string | null,
+	imageSize: string | null,
+	quality: AiImageGenerationQuality,
+	outputFormat: AiImageGenerationFormat,
+	count: number,
 };
 
 export type AiFileSource = { kind: "project"; projectId: string; relativePath: string[] } | { kind: "reply"; conversationId: string; path: string };
@@ -1324,6 +1513,58 @@ export type AiProviderTestResult = {
 	responseExcerpt: string,
 };
 
+export type AiQueueStatus = "waiting" | "held" | "uncertain";
+
+export type AiQueuedCommand = AiQueuedCommand_Serialize | AiQueuedCommand_Deserialize;
+
+export type AiQueuedCommand_Deserialize = ({ kind: "translation"; provider: TranslationProviderKind; targetLanguage: string }) & { contextCompression?: never; generationKind?: never; imageGenerationOptions?: never; webSearchEnabled?: never; webSearchOptions?: never } | ({ kind: "generation"; generationKind: AiChatGenerationKind; webSearchEnabled: boolean; webSearchOptions: WebSearchOptions_Deserialize | null; contextCompression: boolean; imageGenerationOptions: AiDraftImageOptions | null }) & { provider?: never; targetLanguage?: never };
+
+export type AiQueuedCommand_Serialize = ({ kind: "translation"; provider: TranslationProviderKind; targetLanguage: string }) & { contextCompression?: never; generationKind?: never; imageGenerationOptions?: never; webSearchEnabled?: never; webSearchOptions?: never } | ({ kind: "generation"; generationKind: AiChatGenerationKind; webSearchEnabled: boolean; webSearchOptions: WebSearchOptions_Serialize | null; contextCompression: boolean; imageGenerationOptions: AiDraftImageOptions | null }) & { provider?: never; targetLanguage?: never };
+
+export type AiQueuedIntent = AiQueuedIntent_Serialize | AiQueuedIntent_Deserialize;
+
+export type AiQueuedIntent_Deserialize = {
+	id: string,
+	conversationId: string,
+	predecessor: string | null,
+	content: string,
+	modelConfigId: string | null,
+	mcpPluginIds: string[],
+	commandPermission: AgentCommandPermission,
+	extraBodySelections: ExtraBodySelection[],
+	command: AiQueuedCommand_Deserialize | null,
+	immediate: boolean,
+	draft: string | null,
+	status: AiQueueStatus,
+};
+
+export type AiQueuedIntent_Serialize = {
+	id: string,
+	conversationId: string,
+	predecessor: string | null,
+	content: string,
+	modelConfigId: string | null,
+	mcpPluginIds: string[],
+	commandPermission: AgentCommandPermission,
+	extraBodySelections: ExtraBodySelection[],
+	command: AiQueuedCommand_Serialize | null,
+	immediate: boolean,
+	draft: string | null,
+	status: AiQueueStatus,
+};
+
+export type AiReasoningPart = {
+	raw: string,
+	toolCount: number,
+	textOffsetUtf16: number,
+};
+
+export type AiReasoningSnapshot = {
+	parts: AiReasoningPart[],
+	boundary: boolean,
+	incomplete: boolean,
+};
+
 export type AiReplyPreview = {
 	preview: FilePreview,
 	revision: string | null,
@@ -1359,10 +1600,117 @@ export type AiSchedules = {
 	tasks: AiScheduledTask[],
 };
 
+export type AiSideAttachment = {
+	id: string,
+	fileName: string,
+	mediaType: string,
+	byteSize: number,
+	dataBase64: string,
+};
+
+export type AiSideMessage = AiSideMessage_Serialize | AiSideMessage_Deserialize;
+
+export type AiSideMessage_Deserialize = {
+	id: string,
+	role: AiChatRole,
+	status: AiSideStatus,
+	content: string,
+	attachments: AiSideAttachment[],
+	usage: AiChatUsage_Deserialize,
+	gpt: boolean,
+	thought: AiReasoningSnapshot | null,
+};
+
+export type AiSideMessage_Serialize = {
+	id: string,
+	role: AiChatRole,
+	status: AiSideStatus,
+	content: string,
+	attachments: AiSideAttachment[],
+	usage: AiChatUsage_Serialize,
+	gpt: boolean,
+	thought: AiReasoningSnapshot | null,
+};
+
+export type AiSideSession = AiSideSession_Serialize | AiSideSession_Deserialize;
+
+export type AiSideSession_Deserialize = {
+	input: string,
+	selectedModelId: string | null,
+	extraBodySelections: { [key in string]: string[] },
+	taskId: string | null,
+	assistantMessageId: string | null,
+	attachments: AiSideAttachment[],
+	messages: AiSideMessage_Deserialize[],
+};
+
+export type AiSideSession_Serialize = {
+	input: string,
+	selectedModelId: string | null,
+	extraBodySelections: { [key in string]: string[] },
+	taskId: string | null,
+	assistantMessageId: string | null,
+	attachments: AiSideAttachment[],
+	messages: AiSideMessage_Serialize[],
+};
+
+export type AiSideStatus = "streaming" | "completed" | "cancelled" | "failed";
+
+export type AiSideTab = AiSideTab_Serialize | AiSideTab_Deserialize;
+
+export type AiSideTab_Deserialize = {
+	id: string,
+	session: AiSideSession_Deserialize | null,
+};
+
+export type AiSideTab_Serialize = {
+	id: string,
+	session: AiSideSession_Serialize | null,
+};
+
+export type AiSubagentOperation = { action: "list" } | { action: "send"; operationId: string; id: string; runId: string; text: string } | { action: "followup"; operationId: string; id: string; prompt: string } | { action: "interrupt"; operationId: string; id: string; runId: string };
+
+export type AiSubagentReply = { kind: "runs"; items: AiSubagentRun[] } | { kind: "accepted"; runId: string | null; parentActive: boolean };
+
+export type AiSubagentRun = {
+	id: string,
+	runId: string,
+	parentCallId: string | null,
+	name: string,
+	description: string,
+	ordinal: number,
+	state: AiSubagentState,
+	result: string | null,
+};
+
+export type AiSubagentState = "queued" | "running" | "cancelling" | "succeeded" | "failed" | "interrupted" | "paused";
+
+export type AiTeamDraft = {
+	id: string,
+	text: string,
+	mentions: string[],
+	materials: string[],
+};
+
+export type AiTeamViewPosition = {
+	roomId: string,
+	revision: number,
+	turnId: string | null,
+	jobId: string | null,
+	replyId: string | null,
+	top: number | null,
+	bottom: boolean,
+};
+
 export type AiTransientChatAttachment = {
 	fileName: string,
 	mediaType: string,
 	dataBase64: string,
+};
+
+export type AiTransientChatIdentity = {
+	sessionId: string,
+	taskId: string,
 };
 
 export type AiTransientChatMessage = {
@@ -1374,12 +1722,14 @@ export type AiTransientChatMessage = {
 export type AiTransientChatStreamEvent = AiTransientChatStreamEvent_Serialize | AiTransientChatStreamEvent_Deserialize;
 
 export type AiTransientChatStreamEvent_Deserialize = {
+	sequence: number,
 	taskId: string,
 	sessionId: string,
 	payload: AiTransientChatStreamPayload_Deserialize,
 };
 
 export type AiTransientChatStreamEvent_Serialize = {
+	sequence: number,
 	taskId: string,
 	sessionId: string,
 	payload: AiTransientChatStreamPayload_Serialize,
@@ -1387,11 +1737,12 @@ export type AiTransientChatStreamEvent_Serialize = {
 
 export type AiTransientChatStreamPayload = AiTransientChatStreamPayload_Serialize | AiTransientChatStreamPayload_Deserialize;
 
-export type AiTransientChatStreamPayload_Deserialize = ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; retryable?: never; task?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Deserialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Deserialize }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; snapshot?: never; task?: never; turns?: never; usage?: never };
+export type AiTransientChatStreamPayload_Deserialize = ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; retryable?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Deserialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Deserialize }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never };
 
-export type AiTransientChatStreamPayload_Serialize = ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; retryable?: never; task?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Serialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Serialize }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; snapshot?: never; task?: never; turns?: never; usage?: never };
+export type AiTransientChatStreamPayload_Serialize = ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; retryable?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Serialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Serialize }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never };
 
 export type AiTransientChatTask = {
+	replayable: boolean,
 	taskId: string,
 	sessionId: string,
 	status: AiChatTaskStatus,
@@ -1680,7 +2031,19 @@ export type CaptureHistoryEntry = {
 	count: number,
 };
 
+export type CaptureHistoryKind = "debug" | "api";
+
 export type CaptureHistoryMutation = { kind: "rename"; id: string; name: string } | { kind: "delete"; ids: string[] };
+
+export type CaptureHistoryPosition = {
+	tabs: CaptureHistoryPositionTab[],
+	selected: string,
+	collapsed: string[],
+	offset: number | null,
+	record: HistoryRecordPosition | null,
+};
+
+export type CaptureHistoryPositionTab = { kind: "debug"; id: string; name: string } | { kind: "api"; id: string; collectionId: string; name: string; method: CollectionHttpMethod };
 
 export type CaptureHistorySession = {
 	entry: CaptureHistoryEntry,
@@ -1709,6 +2072,8 @@ export type CaptureNotice = {
 	sequence: number,
 	status: CaptureStatus,
 };
+
+export type CapturePage = "debug" | "favorites" | "collections" | "settings" | "history";
 
 export type CaptureRecord = {
 	summary: CaptureSummary,
@@ -1759,6 +2124,37 @@ export type CaptureSummary = {
 	highlight: CaptureHighlight,
 };
 
+export type CaptureViewFilters = {
+	search: string,
+	transport: string,
+	protocol: string,
+	content: string,
+	status: string,
+	methods: string[],
+	statuses: string[],
+	servers: string[],
+	applications: string[],
+	resources: string[],
+};
+
+export type CaptureViewHandoff = {
+	history?: CaptureHistoryPosition | null,
+	previous?: CapturePage | null,
+	collections: CollectionViewPosition | null,
+	page: CapturePage,
+	historyKind: CaptureHistoryKind,
+	ip: string,
+	port: string,
+	systemProxy: boolean,
+	searchOpen: boolean,
+	debugFilters: CaptureViewFilters,
+	favoriteFilters: CaptureViewFilters,
+	selected: number | null,
+	checked: number[],
+	widths: { [key in string]: number },
+	offset: number | null,
+};
+
 export type ChangeCloudDocumentRequest = {
 	id: string,
 	expectedRevision: string,
@@ -1776,6 +2172,20 @@ export type ChangeRecycleBinRequest = {
 export type ChangeTerminalDirectoryRequest = {
 	entryRef: string,
 	sessionId: string,
+};
+
+export type ChatHandoff = {
+	conversationId: string | null,
+	teamView: string,
+	workspaceView: string,
+	roomId: string | null,
+	scroll: ChatScrollHandoff | null,
+};
+
+export type ChatScrollHandoff = {
+	conversationId: string,
+	bottom: boolean,
+	top: number | null,
 };
 
 export type CloudBatchAction = { type: "copy" } | { type: "move"; value: string | null } | { type: "trash" };
@@ -1802,6 +2212,11 @@ export type CloudBatchRequest = {
 export type CloudCopySource = {
 	id: string,
 	revision: string,
+};
+
+export type CloudCrumbHandoff = {
+	id: string,
+	name: string,
 };
 
 export type CloudDocument = {
@@ -1867,6 +2282,24 @@ export type CloudDocumentsAutoSynced = {
 
 export type CloudFolderColor = "amber" | "blue" | "cyan" | "green" | "purple" | "rose";
 
+export type CloudHandoff = {
+	homeFilter: string,
+	homeScroll: number | null,
+	libraryId: string | null,
+	location: CloudCrumbHandoff[],
+	expanded: string[],
+	selectedFolderId: string | null,
+	revealId: string | null,
+	search: string,
+	trash: boolean,
+	pinnedOnly: boolean,
+	pinnedExpanded: boolean,
+	libraryExpanded: boolean,
+	document: CloudOpenHandoff | null,
+	pinnedScroll: number | null,
+	treeScroll: number | null,
+};
+
 export type CloudLibrary = {
 	schemaVersion: number,
 	id: string,
@@ -1897,6 +2330,16 @@ export type CloudMigrationReport = {
 	existing: number,
 	failures: CloudMigrationFailure[],
 	nextOffset: number | null,
+};
+
+export type CloudOpenHandoff = {
+	scrollLeft: number | null,
+	id: string,
+	revision: string,
+	waitingForSync: boolean,
+	anchor: number | null,
+	head: number | null,
+	scrollTop: number | null,
 };
 
 /**  Nearest ancestor rule wins. Rules include revisions to reject stale selections. */
@@ -2263,6 +2706,14 @@ export type CollectionSearchPage = {
 
 export type CollectionSecretPurpose = { type: "authorization"; kind: CollectionAuthType } | { type: "parameter"; rowId: string } | { type: "header"; rowId: string } | { type: "formData"; rowId: string };
 
+export type CollectionSocketPosition = {
+	sessionId: string,
+	before: number | null,
+	selected: number,
+	mode: string,
+	offset: number | null,
+};
+
 export type CollectionUrlSuggestion = {
 	url: string,
 	lastUsedAt: string,
@@ -2273,6 +2724,19 @@ export type CollectionUvStatus = {
 	version: string | null,
 	usable: boolean,
 	problem: AppErrorDto | null,
+};
+
+export type CollectionViewPosition = {
+	ownerId: string,
+	observerId: string,
+	selected: string,
+	nodes: string[],
+	active?: boolean,
+	expanded?: string[],
+	sections?: { [key in string]: string },
+	revisions?: { [key in string]: number },
+	search: string,
+	socket: CollectionSocketPosition | null,
 };
 
 export type CollectionWsConfiguration = {
@@ -2577,6 +3041,18 @@ export type DatabaseEditValue = { type: "null" } | { type: "scalar"; value: stri
 
 export type DatabaseEngine = "mySql" | "postgresql" | "sqlite" | "redis" | "mongoDb";
 
+export type DatabaseFilePosition = {
+	taskId: string,
+	connectionId: string,
+	database: string,
+	export: boolean,
+	schema: string | null,
+	table: string | null,
+	structure: boolean,
+	data: boolean,
+	notified: boolean,
+};
+
 export type DatabaseFileTaskFrame = {
 	taskId: string,
 	sequence: number,
@@ -2833,7 +3309,21 @@ export type DatabaseTransactionStatus = {
 	state: DatabaseTransactionState,
 };
 
+export type DatabaseTreePosition = {
+	expanded: string[],
+	favoritesExpanded: boolean,
+	selected: string,
+	search: string,
+};
+
 export type DatabaseValue = { type: "null" } | { type: "integer"; value: string } | { type: "decimal"; value: string } | { type: "float"; value: string } | { type: "text"; value: string; truncated: boolean } | { type: "temporal"; value: string; nativeType: string; zone: string | null } | { type: "binary"; base64: string; bytes: number; truncated: boolean } | { type: "json"; value: string; truncated: boolean } | { type: "unsupported"; nativeType: string; base64: string; truncated: boolean };
+
+export type DatabaseViewHandoff = {
+	connectionId: string | null,
+	database: string | null,
+	tree: DatabaseTreePosition | null,
+	file: DatabaseFilePosition | null,
+};
 
 export type DeleteAiProviderApiKeyRequest = {
 	id: string,
@@ -2867,6 +3357,18 @@ export type DeleteSpeedTestSiteRequest = {
 	id: string,
 };
 
+export type DetachAiChatTaskRequest = {
+	conversationId: string,
+	taskId: string,
+	channelId: number,
+};
+
+export type DetachAiTransientChatRequest = {
+	sessionId: string,
+	taskId: string,
+	channelId: number,
+};
+
 export type DeveloperLogPage = {
 	enabled: boolean,
 	version: string,
@@ -2887,7 +3389,11 @@ export type DiagnosticEntry = {
 	location: string | null,
 	fields: { [key in string]: string },
 	stack: string[],
+	stackState: DiagnosticStackState,
+	stackError: string | null,
 };
+
+export type DiagnosticStackState = "none" | "pending" | "resolving" | "resolved" | "failed";
 
 export type DirectoryEntry = DirectoryEntry_Serialize | DirectoryEntry_Deserialize;
 
@@ -3015,6 +3521,12 @@ export type EntryRefsRequest = {
 
 export type EnvironmentColor = "red" | "orange" | "yellow" | "green" | "blue" | "cyan" | "purple";
 
+export type EnvironmentHandoff = {
+	scope: string,
+	pathScope: string,
+	showPath: boolean,
+};
+
 export type EnvironmentScope = "windowsUser" | "windowsSystem" | "wsl";
 
 export type EnvironmentSource = {
@@ -3085,6 +3597,70 @@ export type ExecuteDatabaseTableOperationRequest = {
 	schema?: string | null,
 	operation: DatabaseTableOperation,
 	confirmationToken: string,
+};
+
+export type ExplorerClipboardHandoff = {
+	entries: ExplorerEntryHandoff[],
+	mode: string,
+};
+
+export type ExplorerEditorHandoff = {
+	entryRef: string,
+	revision: string,
+	anchor: number,
+	head: number,
+	scrollTop: number | null,
+	scrollLeft: number | null,
+	preview: boolean,
+};
+
+export type ExplorerEntryHandoff = {
+	entryRef: string,
+	modifiedAt: string | null,
+	createdAt: string | null,
+	sizeBytes: number | null,
+	isDirectory: boolean,
+};
+
+export type ExplorerHandoff = {
+	hiddenParent: boolean,
+	expanded: ExplorerEntryHandoff[],
+	nextOffset: number | null,
+	editor: ExplorerEditorHandoff | null,
+	recycle: ExplorerRecycleHandoff | null,
+	section: string,
+	tree: boolean,
+	showHidden: boolean,
+	showNext: boolean,
+	selectedDriveId: string | null,
+	location: DirectoryLocation | null,
+	viewPreference: string,
+	sort: string,
+	offset: number | null,
+	searchOpen: boolean,
+	searchScope: string,
+	searchDraft: string,
+	searchRegex: boolean,
+	searchMatchCase: boolean,
+	searchFileType: string | null,
+	selection: ExplorerSelectionHandoff | null,
+	clipboard: ExplorerClipboardHandoff | null,
+	selected: ExplorerEntryHandoff | null,
+	column: ExplorerEntryHandoff | null,
+	searchFolder: ExplorerEntryHandoff | null,
+};
+
+export type ExplorerRecycleHandoff = {
+	sort: string,
+	descending: boolean,
+	selectedId: string | null,
+	offset: number | null,
+};
+
+export type ExplorerSelectionHandoff = {
+	entries: ExplorerEntryHandoff[],
+	directoryRef: string,
+	anchor: string | null,
 };
 
 export type ExportCloudDocumentRequest = {
@@ -3366,6 +3942,28 @@ export type GetNetworkDetailsRequest = {
 	source?: NetworkEgressSource,
 };
 
+export type HistoryRecordPosition = {
+	id: string,
+	selected: number | null,
+	search: string,
+	offset: number | null,
+};
+
+export type HostedCloudBatch = {
+	libraryId: string,
+	request: CloudBatchRequest,
+};
+
+export type HostedCloudBatchResult = {
+	action: CloudBatchAction,
+	report: CloudBatchReport,
+};
+
+export type HostedCloudUpload = {
+	libraryId: string,
+	request: UploadCloudDocumentsRequest,
+};
+
 export type ImageProtocol = "openAi" | "gemini" | "custom";
 
 export type ImportCloudDocumentRequest = {
@@ -3491,9 +4089,28 @@ export type KnowledgeDocumentTrace = {
 	requestId: string | null,
 };
 
+export type KnowledgeDocumentsHandoff = {
+	id: string,
+	page: number,
+	pageSize: number,
+	view: string,
+	traceId: string | null,
+	previewId: string | null,
+	selected: string[],
+};
+
 export type KnowledgeDocumentsRequest = {
 	knowledgeBaseId: string,
 	documentIds: string[],
+};
+
+export type KnowledgeHandoff = {
+	baseId: string | null,
+	managementPage: string,
+	section: string,
+	page: number,
+	filter: string,
+	documents: KnowledgeDocumentsHandoff | null,
 };
 
 export type KnowledgeMinerUModelVersion = "auto" | "pipeline" | "vlm" | "MinerU-HTML";
@@ -4385,6 +5002,36 @@ export type PickSqliteFileRequest = {
 	createNew: boolean,
 };
 
+export type PlannerChildHandoff = {
+	id: string,
+	title: string,
+};
+
+export type PlannerEditHandoff = {
+	unsaved: boolean,
+	sourceId: string,
+	occurrence: string,
+	baseVersion: string,
+	title: string,
+	body: string,
+	child: string,
+	children: PlannerChildHandoff[],
+};
+
+export type PlannerHandoff = {
+	source: string,
+	view: string,
+	anchor: string,
+	filter: string,
+	fold: { [key in string]: boolean },
+	status: number,
+	sidebar: boolean,
+	sidebarWidth: number | null,
+	rail: boolean,
+	query: string,
+	edit: PlannerEditHandoff | null,
+};
+
 export type PortConflict = {
 	groupId: string,
 	reason: string,
@@ -4592,6 +5239,15 @@ export type PromptEntry = {
 	tags: PromptTag[],
 	createdAt: string,
 	updatedAt: string,
+};
+
+export type PromptHandoff = {
+	view: string,
+	categoryId: string,
+	tagId: string,
+	page: number,
+	offset: number | null,
+	preview: string | null,
 };
 
 export type PromptIdRequest = {
@@ -5151,6 +5807,58 @@ export type SetPortDevelopmentMarkerRequest = {
 	marked: boolean,
 };
 
+export type SettingsModelOutcome = {
+	id: string,
+	failure: string | null,
+};
+
+export type SettingsModelTarget = {
+	id: string,
+	modelVersion: string,
+	providerVersion: string,
+};
+
+export type SettingsOperationHandoff = {
+	entries: SettingsOperationPosition[],
+};
+
+export type SettingsOperationKey = {
+	id: string,
+	token: string,
+};
+
+export type SettingsOperationKind = "modelBatch" | "modelTest" | "providerProbe" | "providerLogin" | "mcpInstall" | "mcpTest" | "mcpLogin" | "markitdownTest" | "markitdownInstall" | "markitdownSamples" | "mineruTest" | "mineruSample" | "searchTest" | "firecrawlTest" | "translationTest" | "vectorTest" | "syncTest" | "cloudSync" | "cloudUpload" | "cloudBatch";
+
+export type SettingsOperationPosition = {
+	target: SettingsOperationTarget | null,
+	kind: SettingsOperationKind,
+	key: SettingsOperationKey,
+	subject: string | null,
+	open: boolean,
+	notified: boolean,
+};
+
+export type SettingsOperationProgress = { kind: "mineru"; value: MinerUSampleProgressEvent } | { kind: "cloud"; value: CloudSyncProgress } | { kind: "upload"; value: CloudUploadProgress } | { kind: "loginLink"; value: McpAuthorizationLink } | { kind: "deviceCode"; value: string };
+
+export type SettingsOperationRequest = { kind: "modelBatch"; request: SettingsModelTarget[] } | { kind: "modelTest"; request: AiModelIdRequest } | { kind: "providerProbe"; request: ProbeAiProviderRequest } | { kind: "providerLogin"; request: ProviderOAuthRequest } | { kind: "mcpInstall"; request: InstallMcpPluginRequest } | { kind: "mcpTest"; request: McpPluginOperationRequest } | { kind: "mcpLogin"; request: AuthorizeMcpPluginRequest } | { kind: "markitdownTest"; request: TestMarkItDownRequest } | { kind: "markitdownInstall"; request: TestMarkItDownRequest } | { kind: "markitdownSamples"; request: RunMarkItDownSamplesRequest } | { kind: "mineruTest"; request: TestMinerURequest } | { kind: "mineruSample"; request: TestMinerUSampleRequest } | { kind: "searchTest"; request: TestWebSearchProviderRequest } | { kind: "firecrawlTest"; request: TestFirecrawlRequest | null } | { kind: "translationTest"; request: TestTranslationProviderRequest } | { kind: "vectorTest"; request: TestVectorDatabaseConnectionRequest } | { kind: "syncTest"; request: SaveCloudSyncSettingsRequest } | { kind: "cloudSync" } | { kind: "cloudUpload"; request: HostedCloudUpload } | { kind: "cloudBatch"; request: HostedCloudBatch };
+
+export type SettingsOperationResult = { kind: "modelBatch" } | { kind: "modelTest"; value: AiProviderTestResult } | { kind: "providerProbe"; value: FetchAiModelsResponse } | { kind: "providerLogin"; value: string } | { kind: "mcpInstall"; value: string } | { kind: "mcpTest"; value: McpPluginTestResult } | { kind: "mcpLogin"; value: string } | { kind: "markitdownTest"; value: ParserEngineTestResult } | { kind: "markitdownInstall"; value: ParserEngineTestResult } | { kind: "markitdownSamples"; value: MarkItDownSampleSuiteResult } | { kind: "mineruTest"; value: ParserEngineTestResult } | { kind: "mineruSample"; value: MinerUSampleTestResult } | { kind: "searchTest"; value: WebSearchProviderTestResult } | { kind: "firecrawlTest"; value: FirecrawlTestResult } | { kind: "translationTest"; value: TranslationProviderTestResult } | { kind: "vectorTest"; value: VectorDatabaseTestResult } | { kind: "syncTest" } | { kind: "cloudSync"; value: CloudSyncReport } | { kind: "cloudUpload"; value: CloudUploadReport | null } | { kind: "cloudBatch"; value: HostedCloudBatchResult };
+
+export type SettingsOperationSnapshot = {
+	revision: number,
+	status: SettingsOperationStatus,
+	modelIds: string[],
+	testing: string[],
+	models: SettingsModelOutcome[],
+	progress: SettingsOperationProgress | null,
+	result: SettingsOperationResult | null,
+	error: AppErrorDto | null,
+};
+
+export type SettingsOperationStatus = "running" | "cancelling" | "cancelled" | "failed" | "completed";
+
+export type SettingsOperationTarget = { kind: "translation"; value: TranslationProviderKind } | { kind: "search"; value: WebSearchProviderKind } | { kind: "vector"; value: VectorDatabaseEngine };
+
 export type ShellCapabilities = {
 	commandBlocks: boolean,
 	cwdTracking: boolean,
@@ -5588,6 +6296,18 @@ export type TerminalTabSnapshot = {
 
 export type TerminalTransferProtocol = "Xmodem" | "Xmodem1K" | "Ymodem";
 
+export type TerminalTransferSnapshot = {
+	sessionId: string,
+	transferId: string,
+	sequence: number,
+	protocol: TerminalTransferProtocol,
+	receive: boolean,
+	bytes: string,
+	status: TerminalTransferStatus,
+};
+
+export type TerminalTransferStatus = { kind: "picking" } | { kind: "running" } | { kind: "stopping" } | { kind: "completed"; location: string } | { kind: "cancelled" } | { kind: "failed"; error: AppErrorDto };
+
 export type TerminalWorkspaceSnapshot = {
 	schemaVersion: number,
 	activeTabId: string,
@@ -5747,6 +6467,14 @@ export type TranslationSettings = {
 
 export type TransportProtocol = "tcp" | "udp";
 
+export type TrayActivated = Record<string, never>;
+
+export type TrayActivation = {
+	id: string,
+	destination: TrayDestination,
+	retryRequired: boolean,
+};
+
 export type TrayChatTask = {
 	taskId: string,
 	model: TrayTaskModel | null,
@@ -5761,6 +6489,8 @@ export type TrayChatTask = {
 	subagentIds: string[],
 	elapsedSeconds: number,
 };
+
+export type TrayDestination = { kind: "settings" } | { kind: "new" } | { kind: "conversation"; conversationId: string } | { kind: "completion"; completion: TaskCompletion };
 
 export type TrayTaskModel = {
 	modelId: string,
@@ -5977,6 +6707,19 @@ export type VectorDatabaseTestStatus = "untested" | "healthy" | "warning" | "fai
 
 export type VectorSecretChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
 
+export type ViewHandoff = {
+	api: CaptureViewHandoff | null,
+	database: DatabaseViewHandoff | null,
+	settings: SettingsOperationHandoff | null,
+	schedule: PlannerHandoff | null,
+	explorer: ExplorerHandoff | null,
+	cloud: CloudHandoff | null,
+	prompt: PromptHandoff | null,
+	knowledge: KnowledgeHandoff | null,
+	environment: EnvironmentHandoff | null,
+	chat: ChatHandoff | null,
+};
+
 export type WeaviateSchema = "http" | "https";
 
 export type WebSearchApiKeyChange = { type: "unchanged" } | { type: "replace"; value: string } | { type: "clear" };
@@ -6026,7 +6769,31 @@ export type WebSourceParseStatus = "notRequested" | "success" | "failed";
 
 export type WindowCloseDisposition = {
 	hidden: boolean,
+	generation: string | null,
 	updateInstallId: string | null,
+};
+
+export type WindowReport = {
+	generation: string,
+	revision: number,
+	review: number | null,
+	resources: WindowResources,
+};
+
+export type WindowResidencyChanged = { kind: "review"; generation: string; revision: number } | { kind: "visible" } | { kind: "minimized" };
+
+export type WindowResources = {
+	activeViews: number,
+	retainedViews: number,
+	emptyContainers: number,
+	consumers: number,
+	dirty: number,
+	pending: number,
+	settingsBlocked: number,
+	settings: boolean,
+	guarded: boolean,
+	composing: boolean,
+	prepared: boolean,
 };
 
 export type WindowsPtyBackend = "conpty";

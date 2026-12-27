@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-unsubscribe-terminal-transfer"
+description = "Enables the unsubscribe_terminal_transfer command without any pre-configured scope."
+commands.allow = ["unsubscribe_terminal_transfer"]
+
+[[permission]]
+identifier = "deny-unsubscribe-terminal-transfer"
+description = "Denies the unsubscribe_terminal_transfer command without any pre-configured scope."
+commands.deny = ["unsubscribe_terminal_transfer"]

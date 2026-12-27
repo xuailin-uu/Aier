@@ -561,6 +561,29 @@ pub async fn read_ai_chat_attachment(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn save_ai_chat_view(
+    state: State<'_, AppState>,
+    id: String,
+    revision: u32,
+    value: Option<view::AiChatView>,
+) -> AppResult<()> {
+    let services = QueueServices {
+        ai: state.ai.clone(), search: Some(state.web_search.clone()), translation: Some(state.translation.clone()),
+    };
+    state.ai_chat.save_view(services, id.clone(), revision, value, || state.window_close_guard.owns(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_ai_chat_view(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<Option<view::AiChatView>> {
+    state.ai_chat.read_view(|| state.window_close_guard.owns(&id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn start_ai_chat_generation(
     state: State<'_, AppState>,
     request: StartAiChatGenerationRequest,
@@ -585,6 +608,15 @@ pub async fn subscribe_ai_chat_task(
     on_event: Channel<AiChatStreamEvent>,
 ) -> AppResult<AiChatTask> {
     state.ai_chat.subscribe(request, on_event).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn detach_ai_chat_task(
+    state: State<'_, AppState>,
+    request: DetachAiChatTaskRequest,
+) -> AppResult<()> {
+    state.ai_chat.detach(request)
 }
 
 #[tauri::command]
@@ -625,6 +657,34 @@ pub async fn start_ai_transient_chat(
     state
         .ai_transient_chat
         .start(state.ai.clone(), request, on_event)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn subscribe_ai_transient_chat(
+    state: State<'_, AppState>,
+    request: AiTransientChatIdentity,
+    on_event: Channel<AiTransientChatStreamEvent>,
+) -> AppResult<AiTransientChatTask> {
+    state.ai_transient_chat.subscribe(request, on_event)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn detach_ai_transient_chat(
+    state: State<'_, AppState>,
+    request: DetachAiTransientChatRequest,
+) -> AppResult<()> {
+    state.ai_transient_chat.detach(request)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn close_ai_transient_chat(
+    state: State<'_, AppState>,
+    request: AiTransientChatIdentity,
+) -> AppResult<()> {
+    state.ai_transient_chat.close(request).await
 }
 
 #[tauri::command]

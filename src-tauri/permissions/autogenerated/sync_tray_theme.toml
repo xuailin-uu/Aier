@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-tray-theme"
+description = "Enables the sync_tray_theme command without any pre-configured scope."
+commands.allow = ["sync_tray_theme"]
+
+[[permission]]
+identifier = "deny-sync-tray-theme"
+description = "Denies the sync_tray_theme command without any pre-configured scope."
+commands.deny = ["sync_tray_theme"]

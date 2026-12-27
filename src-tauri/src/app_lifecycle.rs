@@ -5,6 +5,14 @@ use crate::{
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, Runtime};
 
+pub(crate) mod residency;
+#[cfg(all(windows, feature = "desktop"))]
+use residency::host::{Action, Hidden, LOW_AFTER, Open, Phase, RELEASE_AFTER};
+#[cfg(all(windows, feature = "desktop"))]
+use residency::{WindowReport, WindowResidencyChanged};
+#[cfg(all(windows, feature = "desktop"))]
+use tauri_specta::Event;
+
 struct Registration {
     id: String,
     requested: bool,
@@ -14,10 +22,12 @@ struct Registration {
 #[derive(Default)]
 pub struct WindowCloseGuard {
     #[cfg(all(windows, feature = "desktop"))]
-    idle: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    phase: Mutex<Phase>,
     #[cfg(all(windows, feature = "desktop"))]
-    sleeping: std::sync::atomic::AtomicBool,
+    minimized: std::sync::atomic::AtomicBool,
     exit: std::sync::atomic::AtomicBool,
+    draft_exit: Mutex<Option<uuid::Uuid>>,
+    restoring_draft: Mutex<Option<uuid::Uuid>>,
     #[cfg(all(windows, feature = "desktop"))]
     update_exit: Mutex<Option<(uuid::Uuid, std::time::Instant)>>,
     registration: Mutex<Option<Registration>>,
@@ -61,6 +71,36 @@ impl WindowCloseGuard {
     }
     pub fn is_registered(&self) -> bool {
         self.registration.lock().is_some()
+    }
+    pub(crate) fn owns(&self, id: &str) -> bool {
+        self.registration
+            .lock()
+            .as_ref()
+            .is_some_and(|record| !record.requested && record.id == id)
+    }
+    pub(crate) fn hiding(&self, generation: &str) -> bool {
+        #[cfg(all(windows, feature = "desktop"))]
+        return matches!(&*self.phase.lock(), Phase::Hidden(h) if h.generation.to_string() == generation);
+        #[cfg(not(all(windows, feature = "desktop")))]
+        {
+            let _ = generation;
+            false
+        }
+    }
+    pub(crate) fn take_draft_exit(&self, id: &str, generation: &str) -> bool {
+        if !self.owns(id) {
+            return false;
+        }
+        let Ok(generation) = uuid::Uuid::parse_str(generation) else {
+            return false;
+        };
+        self.restoring_draft
+            .lock()
+            .take_if(|pending| *pending == generation);
+        self.draft_exit
+            .lock()
+            .take_if(|pending| *pending == generation)
+            .is_some()
     }
     fn begin(&self, owner: &str, id: &str) -> AppResult<bool> {
         Self::owner(owner)?;
@@ -157,12 +197,22 @@ pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) -> AppResult<(
         return Err(update_tasks_active());
     }
     restore(app);
-    let main = app.get_webview_window("main")
+    let main = app
+        .get_webview_window("main")
         .filter(|_| guard.is_registered())
-        .ok_or_else(|| AppErrorDto::new("update.close_guard_unavailable", "主窗口还在准备退出保护，请稍后重试。").retryable())?;
+        .ok_or_else(|| {
+            AppErrorDto::new(
+                "update.close_guard_unavailable",
+                "主窗口还在准备退出保护，请稍后重试。",
+            )
+            .retryable()
+        })?;
     {
         let mut intent = guard.update_exit.lock();
-        if intent.as_ref().is_some_and(|(_, time)| time.elapsed() <= std::time::Duration::from_secs(5)) {
+        if intent
+            .as_ref()
+            .is_some_and(|(_, time)| time.elapsed() <= std::time::Duration::from_secs(5))
+        {
             return Err(AppErrorDto::new("update.busy", "正在等待主窗口退出").retryable());
         }
         *intent = Some((id, std::time::Instant::now()));
@@ -171,14 +221,20 @@ pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) -> AppResult<(
     if main.close().is_err() {
         guard.update_exit.lock().take();
         guard.consume_exit();
-        return Err(crate::release_updates::handoff::handoff_error("update.close_request_failed"));
+        return Err(crate::release_updates::handoff::handoff_error(
+            "update.close_request_failed",
+        ));
     }
     Ok(())
 }
 
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) fn update_tasks_active() -> AppErrorDto {
-    AppErrorDto::new("update.tasks_active", "请先完成或停止正在执行的任务，再安装更新。").retryable()
+    AppErrorDto::new(
+        "update.tasks_active",
+        "请先完成或停止正在执行的任务，再安装更新。",
+    )
+    .retryable()
 }
 
 #[cfg(all(windows, feature = "desktop"))]
@@ -262,53 +318,39 @@ fn show_update_stop<R: Runtime>(app: &AppHandle<R>, error: &AppErrorDto) {
         });
 }
 
-#[cfg(any(test, all(windows, feature = "desktop")))]
-#[derive(Debug, PartialEq, Eq)]
-enum TrayAction {
-    Restore,
-    Exit,
-}
-
-#[cfg(any(test, all(windows, feature = "desktop")))]
-impl TrayAction {
-    fn parse(payload: &str) -> Option<Self> {
-        let value = serde_json::from_str::<String>(payload).ok()?;
-        match value.as_str() {
-            "new" | "open" | "settings" => Some(Self::Restore),
-            "exit" => Some(Self::Exit),
-            other => {
-                let id = other.strip_prefix("conversation:")?;
-                (!id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b)))
-                .then_some(Self::Restore)
-            }
+#[cfg(all(windows, feature = "desktop"))]
+fn exit_from_tray<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let owner = &state.window_close_guard;
+    let recovering = *owner.restoring_draft.lock();
+    if state.view_handoffs.has_unsaved() || recovering.is_some() {
+        let generation = match &*owner.phase.lock() {
+            Phase::Releasing { hidden, .. } => Some(hidden.generation),
+            Phase::Dormant(id) | Phase::Opening(id) => *id,
+            Phase::Visible => recovering,
+            _ => None,
+        };
+        if let Some(id) = generation {
+            *owner.draft_exit.lock() = Some(id);
+            restore(app);
+            return;
+        }
+        if !owner.is_registered() {
+            restore(app);
+            return;
         }
     }
-}
-
-#[cfg(all(windows, feature = "desktop"))]
-fn handle_tray_action<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
-    if action == TrayAction::Exit
-        && app.state::<AppState>().window_close_guard.sleeping()
-        && app.get_webview_window("main").is_none()
-    {
-        app.state::<AppState>().shutdown();
+    if owner.sleeping() && app.get_webview_window("main").is_none() {
+        owner.stop_idle();
+        state.shutdown();
         app.exit(0);
         return;
     }
     restore(app);
-    if action == TrayAction::Exit
-        && let Some(main) = app.get_webview_window("main")
-    {
-        let state = app.state::<AppState>();
-        state
-            .window_close_guard
-            .exit
-            .store(true, std::sync::atomic::Ordering::Release);
+    if let Some(main) = app.get_webview_window("main") {
+        owner.exit.store(true, std::sync::atomic::Ordering::Release);
         if main.close().is_err() {
-            state.window_close_guard.consume_exit();
+            owner.consume_exit();
         }
     }
 }
@@ -321,90 +363,70 @@ pub(crate) fn tray_axis(cursor: f64, origin: i32, span: u32, preferred: f64) -> 
     (origin.saturating_add_unsigned(offset as u32), size)
 }
 
+#[cfg(any(test, all(windows, feature = "desktop")))]
+fn tray_conversation(id: String) -> Option<crate::tasks::TrayDestination> {
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:".contains(&b)))
+    .then_some(crate::tasks::TrayDestination::Conversation {
+        conversation_id: id,
+    })
+}
+
 #[cfg(all(windows, feature = "desktop"))]
 fn show_tray_popup<R: Runtime>(
     app: &AppHandle<R>,
     click: tauri::PhysicalPosition<f64>,
 ) -> tauri::Result<()> {
-    use tauri::{Listener, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    const LABEL: &str = "tray-popup";
-    if let Some(popup) = app.get_webview_window(LABEL) {
-        return popup.set_focus();
-    }
-    let Some(monitor) = app.monitor_from_point(click.x, click.y)? else {
-        restore(app);
-        return Ok(());
-    };
-    let work = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let (x, width) = tray_axis(click.x, work.position.x, work.size.width, 320.0 * scale);
-    let (y, height) = tray_axis(click.y, work.position.y, work.size.height, 480.0 * scale);
-    let popup = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html?tray=1".into()))
-        .title("Aier")
-        .visible(false)
-        .decorations(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .resizable(false)
-        .disable_drag_drop_handler()
-        .build()?;
-    let handle = app.clone();
-    let source = popup.clone();
-    let action_listener = popup.listen("tray-action", move |event| {
-        let Some(action) = TrayAction::parse(event.payload()) else {
-            return;
+    use crate::commands::app_lifecycle::TrayActivated;
+    use crate::infrastructure::platform::windows::tray_popup::{self, Action as Menu};
+    use crate::tasks::{TaskCompletionNavigation, TrayDestination};
+    let theme = app.state::<AppState>().tray_theme.current();
+    tray_popup::show(app, click, theme, move |app, action| {
+        let destination = match &action {
+            Menu::Open | Menu::Exit { .. } => None,
+            Menu::Settings => Some(TrayDestination::Settings),
+            Menu::New => Some(TrayDestination::New),
+            Menu::Conversation(id) => Some(tray_conversation(id.clone()).ok_or("无法定位该会话")?),
         };
-        handle.unlisten(event.id());
-        let app = handle.clone();
-        let source = source.clone();
-        // Restoring a hibernated main WebView inside a synchronous event can deadlock WebView2.
-        tauri::async_runtime::spawn_blocking(move || {
-            handle_tray_action(&app, action);
-            let _ = source.destroy();
-        });
-    });
-    let handle = app.clone();
-    popup.on_window_event(move |event| match event {
-        WindowEvent::Focused(false) => {
-            // WebView2 can report a blur during startup while the popup is still
-            // the foreground window. Only dismiss when focus leaves the popup.
-            if let Some(window) = handle.get_webview_window(LABEL)
-                && let Ok(hwnd) = window.hwnd()
-            {
-                // SAFETY: GetForegroundWindow takes no arguments. Only compare the borrowed handles.
-                let foreground = unsafe { GetForegroundWindow() };
-                if foreground.0 != hwnd.0 {
-                    let _ = window.destroy();
-                }
-            }
+        let pending = destination.is_some();
+        if let Some(target) = destination {
+            app.state::<TaskCompletionNavigation>().enqueue(target)?;
         }
-        WindowEvent::Destroyed => handle.unlisten(action_listener),
-        _ => {}
-    });
-    let result = popup
-        .set_position(tauri::PhysicalPosition::new(x, y))
-        .and_then(|_| popup.set_size(tauri::PhysicalSize::new(width, height)))
-        .and_then(|_| popup.show())
-        .and_then(|_| popup.set_focus());
-    if result.is_err() {
-        let _ = popup.destroy();
-    }
-    result
+        // Reserve the navigation before dismissal. A WebView may deadlock
+        // if its restoration runs inline inside the Win32 window procedure.
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Menu::Exit { confirmed } = action {
+                let state = app.state::<AppState>();
+                if !confirmed
+                    && !tauri::async_runtime::block_on(state.ai_chat.tray_tasks())
+                        .is_ok_and(|rows| rows.is_empty())
+                {
+                    let _ = show_tray_popup(&app, click);
+                    return;
+                }
+                exit_from_tray(&app);
+                return;
+            }
+            restore(&app);
+            if pending {
+                let _ = TrayActivated {}.emit_to(&app, "main");
+            }
+        });
+        Ok(())
+    })
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-pub fn hide_in_tray<R: Runtime>(
-    window: &tauri::WebviewWindow<R>,
-    can_hibernate: bool,
-) -> tauri::Result<()> {
+fn ensure_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-    let app = window.app_handle();
     if app.tray_by_id("ai-schedules").is_none() {
         let mut tray = TrayIconBuilder::with_id("ai-schedules")
             .tooltip("Aier · 后台运行")
@@ -435,81 +457,207 @@ pub fn hide_in_tray<R: Runtime>(
                     restore(&app);
                 } else if show_tray_popup(&app, position).is_err() {
                     tracing::warn!("could not open tray popup");
-                    restore(&app);
                 }
                 opening.store(false, Ordering::Release);
             });
         })
         .build(app)?;
     }
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub fn hide_in_tray<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<String> {
+    let app = window.app_handle();
+    ensure_tray(app)?;
     let state = app.state::<AppState>();
+    let owner = &state.window_close_guard;
+    let hidden = Hidden::new(state.tasks.finished_count());
+    let generation = hidden.generation;
+    let token = hidden.timer.clone();
+    {
+        let mut phase = owner.phase.lock();
+        match &*phase {
+            Phase::Hidden(h) => return Ok(h.generation.to_string()),
+            Phase::Visible => *phase = Phase::Hidden(hidden),
+            _ => return Err(tauri::Error::WindowNotFound),
+        }
+    }
     state.ai_chat.set_window_hidden(true);
     if let Err(error) = window.hide() {
+        owner.cancel_hide(generation);
         state.ai_chat.set_window_hidden(false);
         return Err(error);
     }
-    let _ = app.run_on_main_thread(|| {
-        crate::infrastructure::platform::windows::side_browser::native::clear();
-    });
-    let token = tokio_util::sync::CancellationToken::new();
-    if let Some(old) = state.window_close_guard.idle.lock().replace(token.clone()) {
-        old.cancel()
-    }
-    tracing::info!(target:"app::performance",can_hibernate,active=?state.tasks.active_counts(),"window hidden");
+    crate::infrastructure::platform::windows::side_browser::native::hide();
+    tracing::info!(target:"app::performance", %generation, active=?state.tasks.active_counts(), "window hidden");
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        for seconds in [15, 105] {
-            tokio::select! {_=token.cancelled()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(seconds))=>{}}
-            let guard = token.clone();
-            let app = handle.clone();
-            if handle
-                .run_on_main_thread(move || {
-                    if guard.is_cancelled() {
-                        return;
-                    }
-                    let Some(main) = app.get_webview_window("main") else {
-                        return;
-                    };
-                    if main.is_visible().unwrap_or(true) {
-                        return;
-                    }
-                    if seconds == 15 {
-                        memory_target(&main, true);
-                        return;
-                    }
-                    if !can_hibernate {
-                        return;
-                    }
-                    let state = app.state::<AppState>();
-                    let owner = &state.window_close_guard;
-                    if owner
-                        .registration
-                        .lock()
-                        .as_ref()
-                        .is_none_or(|r| r.requested)
-                    {
-                        return;
-                    }
-                    owner
-                        .sleeping
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    if main.destroy().is_err() {
-                        owner
-                            .sleeping
-                            .store(false, std::sync::atomic::Ordering::Release);
-                        tracing::warn!("could not release hidden webview");
-                    }
-                })
-                .is_err()
-            {
-                return;
+        let start = tokio::time::Instant::now();
+        for deadline in [LOW_AFTER, RELEASE_AFTER] {
+            tokio::select! {
+                _ = token.cancelled() => return,
+                _ = tokio::time::sleep_until(start + deadline) => {}
             }
-            if !can_hibernate {
+            let app = handle.clone();
+            if handle.run_on_main_thread(move || {
+                let Some(main) = app.get_webview_window("main") else { return };
+                if main.is_visible().unwrap_or(true) { return; }
+                let state = app.state::<AppState>();
+                let mut phase = state.window_close_guard.phase.lock();
+                let Phase::Hidden(h) = &mut *phase else { return };
+                if h.generation != generation { return; }
+                if deadline == LOW_AFTER {
+                    drop(phase);
+                    memory_target(&main, true);
+                    tracing::info!(target:"app::performance", %generation, "low memory target requested");
+                    return;
+                }
+                let action = h.mature();
+                log_visibility(&state, h, &action);
+                drop(phase);
+                if let Action::Review(revision) = action {
+                    review(&app, generation, revision);
+                }
+            }).is_err() {
                 return;
             }
         }
     });
-    Ok(())
+    Ok(generation.to_string())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn review<R: Runtime>(app: &AppHandle<R>, generation: uuid::Uuid, revision: u32) {
+    if (WindowResidencyChanged::Review {
+        generation: generation.to_string(),
+        revision,
+    })
+    .emit_to(app, "main")
+    .is_err()
+    {
+        tracing::warn!(target:"app::performance", %generation, "release review undelivered");
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn log_visibility(state: &AppState, h: &Hidden, action: &Action) {
+    tracing::info!(
+        target:"app::performance",
+        generation=%h.generation, elapsed_ms=h.started.elapsed().as_millis() as u64,
+        revision=h.revision, resources=?h.resources, ?action,
+        finished=state.tasks.finished_count().saturating_sub(h.finished),
+        active=?state.tasks.active_counts(), "window residency"
+    );
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn report_window_residency<R: Runtime>(
+    main: &tauri::WebviewWindow<R>,
+    id: String,
+    report: WindowReport,
+) -> bool {
+    let state = main.state::<AppState>();
+    let owner = &state.window_close_guard;
+    let mut phase = owner.phase.lock();
+    let Phase::Hidden(h) = &mut *phase else {
+        return false;
+    };
+    if report.generation != h.generation.to_string() || !owner.owns(&id) {
+        return false;
+    }
+    let action = h.receive(report);
+    let generation = h.generation;
+    let revision = h.revision;
+    if action != Action::Unchanged {
+        log_visibility(&state, h, &action);
+    }
+    drop(phase);
+    match action {
+        Action::Review(revision) => review(main.app_handle(), generation, revision),
+        Action::Release => {
+            let window = main.clone();
+            if main
+                .run_on_main_thread(move || {
+                    release_if_current(&window, &id, generation, revision);
+                })
+                .is_err()
+            {
+                tracing::warn!(target:"app::performance", %generation, "could not schedule release");
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn release_if_current<R: Runtime>(
+    main: &tauri::WebviewWindow<R>,
+    id: &str,
+    generation: uuid::Uuid,
+    revision: u32,
+) {
+    let state = main.state::<AppState>();
+    let owner = &state.window_close_guard;
+    if main.is_visible().unwrap_or(true)
+        || crate::infrastructure::platform::windows::side_browser::native::occupied()
+    {
+        return;
+    }
+    {
+        let mut phase = owner.phase.lock();
+        let Phase::Hidden(h) = &*phase else { return };
+        let registration = owner.registration.lock();
+        if h.generation != generation
+            || h.revision != revision
+            || !h.resources.is_some_and(|r| r.allows_release())
+            || registration
+                .as_ref()
+                .is_none_or(|r| r.id != id || r.requested)
+        {
+            return;
+        }
+        if !state.tasks.detach_if_idle(|| phase.begin_release()) {
+            let Phase::Hidden(h) = &mut *phase else {
+                return;
+            };
+            let Some(cancel) = h.wait_on_consumers() else {
+                return;
+            };
+            let tasks = state.tasks.clone();
+            let window = main.clone();
+            tracing::info!(target:"app::performance", %generation, active=?tasks.active_counts(), "waiting for window consumers");
+            tauri::async_runtime::spawn(async move {
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tasks.wait_for_window_idle() => {}
+                }
+                let state = window.state::<AppState>();
+                let action = {
+                    let mut phase = state.window_close_guard.phase.lock();
+                    let Phase::Hidden(h) = &mut *phase else {
+                        return;
+                    };
+                    if h.generation != generation {
+                        return;
+                    }
+                    h.consumers_idle()
+                };
+                if let Action::Review(revision) = action {
+                    review(window.app_handle(), generation, revision);
+                }
+            });
+            return;
+        }
+    }
+    if main.destroy().is_err() {
+        let pending = owner.phase.lock().release_failed();
+        tracing::warn!(target:"app::performance", %generation, "could not release hidden WebView");
+        if pending == Some(true) {
+            restore(main.app_handle());
+        }
+    }
 }
 
 #[cfg(all(windows, feature = "desktop"))]
@@ -544,10 +692,7 @@ pub(crate) fn report_scheduled_backup<R: Runtime>(
         Err(error) => {
             tracing::warn!(target: "app::storage", code = %error.code, request_id = %error.request_id, "scheduled backup failed");
             app.dialog()
-                .message(format!(
-                    "{}\n\n错误码 {}",
-                    error.message, error.code
-                ))
+                .message(format!("{}\n\n错误码 {}", error.message, error.code))
                 .title("本地数据备份未完成")
                 .kind(MessageDialogKind::Warning)
                 .show(|_| {});
@@ -558,15 +703,16 @@ pub(crate) fn report_scheduled_backup<R: Runtime>(
 #[cfg(all(windows, feature = "desktop"))]
 impl WindowCloseGuard {
     pub(crate) fn sleeping(&self) -> bool {
-        self.sleeping.load(std::sync::atomic::Ordering::Acquire)
+        self.phase.lock().suspended()
     }
     pub(crate) fn stop_idle(&self) {
-        if let Some(token) = self.idle.lock().take() {
-            token.cancel()
-        }
+        *self.phase.lock() = Phase::Exiting;
     }
-    pub(crate) fn released(&self) {
-        self.registration.lock().take();
+    fn cancel_hide(&self, generation: uuid::Uuid) {
+        let mut phase = self.phase.lock();
+        if matches!(&*phase, Phase::Hidden(h) if h.generation == generation) {
+            *phase = Phase::Visible;
+        }
     }
 }
 
@@ -598,37 +744,171 @@ fn memory_target<R: Runtime>(main: &tauri::WebviewWindow<R>, low: bool) {
 
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) fn restore<R: Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    if app
+        .run_on_main_thread(move || restore_on_ui(&handle))
+        .is_err()
+    {
+        tracing::warn!(target:"app::performance", "could not schedule tray restore");
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn restore_on_ui<R: Runtime>(app: &AppHandle<R>) {
+    crate::infrastructure::platform::windows::tray_popup::dismiss();
     let state = app.state::<AppState>();
-    let guard = &state.window_close_guard;
-    guard.stop_idle();
-    let main = if let Some(main) = app.get_webview_window("main") {
-        main
-    } else if guard.sleeping() {
-        let Some(config) = app.config().app.windows.iter().find(|c| c.label == "main") else {
-            return;
-        };
-        match tauri::WebviewWindowBuilder::from_config(app, config)
-            .and_then(|builder| builder.build())
-        {
-            Ok(window) => window,
-            Err(_) => {
-                tracing::error!("tray restore failed");
-                return;
+    let action = state.window_close_guard.phase.lock().open();
+    match action {
+        Open::Deferred => {}
+        Open::Existing => {
+            if let Some(main) = app.get_webview_window("main") {
+                show_main(&main);
             }
         }
-    } else {
-        return;
-    };
-    if main.show().is_err() {
+        Open::Create(generation) => {
+            // Showing an HWND does not imply that the recovered editor has registered
+            // its close protection. Only the matching ready signal can complete recovery.
+            let draft = state.view_handoffs.has_unsaved();
+            *state.window_close_guard.restoring_draft.lock() = generation.filter(|_| draft);
+            // Notifications can arrive on the native event loop. Building a WebView
+            // synchronously inside a Windows event handler can deadlock WebView2.
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let built = app.config().app.windows.iter().find(|c| c.label == "main")
+                    .ok_or(tauri::Error::WindowNotFound)
+                    .and_then(|config| tauri::WebviewWindowBuilder::from_config(&app, config))
+                    .and_then(|builder| {
+                        let builder = match generation {
+                            Some(id) => builder.initialization_script(format!(
+                                "Object.defineProperties(window,{{__toolboxResumeGeneration:{{value:'{id}'}},__toolboxDraftPending:{{value:{draft}}}}});"
+                            )),
+                            None => builder,
+                        };
+                        builder.build()
+                    });
+                match built {
+                    Ok(main) => {
+                        if app.run_on_main_thread(move || show_main(&main)).is_err() {
+                            tracing::error!(target:"app::performance", ?generation, "could not show rebuilt window");
+                        }
+                    }
+                    Err(_) => {
+                        app.state::<AppState>()
+                            .window_close_guard
+                            .phase
+                            .lock()
+                            .open_failed();
+                        tracing::error!(target:"app::performance", ?generation, "tray restore failed");
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+fn show_main<R: Runtime>(main: &tauri::WebviewWindow<R>) {
+    let state = main.state::<AppState>();
+    let guard = &state.window_close_guard;
+    if matches!(
+        *guard.phase.lock(),
+        Phase::Exiting | Phase::Releasing { .. } | Phase::Dormant(_)
+    ) {
         return;
     }
-    guard
-        .sleeping
-        .store(false, std::sync::atomic::Ordering::Release);
+    if main.show().is_err() {
+        let mut phase = guard.phase.lock();
+        if matches!(*phase, Phase::Opening(_)) {
+            *phase = Phase::Visible;
+        }
+        tracing::warn!(target:"app::performance", "could not show main window");
+        return;
+    }
+    {
+        let mut phase = guard.phase.lock();
+        if matches!(
+            *phase,
+            Phase::Exiting | Phase::Releasing { .. } | Phase::Dormant(_)
+        ) {
+            return;
+        }
+        if let Phase::Hidden(h) = &*phase {
+            tracing::info!(target:"app::performance", generation=%h.generation,
+                finished=state.tasks.finished_count().saturating_sub(h.finished), "resume retained main window");
+        }
+        *phase = Phase::Visible;
+    }
     state.ai_chat.set_window_hidden(false);
-    memory_target(&main, false);
+    guard
+        .minimized
+        .store(false, std::sync::atomic::Ordering::Release);
+    memory_target(main, false);
     let _ = main.unminimize();
     let _ = main.set_focus();
+    let _ = WindowResidencyChanged::Visible.emit_to(main.app_handle(), "main");
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn on_released<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let state = app.state::<AppState>();
+    let guard = &state.window_close_guard;
+    let result = guard.phase.lock().released();
+    if let Some((generation, pending)) = result {
+        guard.registration.lock().take();
+        tracing::info!(target:"app::performance", %generation, active=?state.tasks.active_counts(), "main webview released");
+        if pending {
+            restore(app);
+        }
+        return true;
+    }
+    false
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn start_background<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let state = app.state::<AppState>();
+    *state.window_close_guard.phase.lock() = Phase::Dormant(None);
+    if ensure_tray(app).is_err() {
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|c| c.label == "main")
+            .ok_or(tauri::Error::WindowNotFound)?;
+        tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+        *state.window_close_guard.phase.lock() = Phase::Visible;
+    } else {
+        state.ai_chat.set_window_hidden(true);
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn resized<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let guard = &state.window_close_guard;
+    if !matches!(*guard.phase.lock(), Phase::Visible) {
+        return;
+    }
+    let Some(main) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(minimized) = main.is_minimized() else {
+        return;
+    };
+    if guard
+        .minimized
+        .swap(minimized, std::sync::atomic::Ordering::AcqRel)
+        != minimized
+    {
+        let event = if minimized {
+            WindowResidencyChanged::Minimized
+        } else {
+            WindowResidencyChanged::Visible
+        };
+        let _ = event.emit_to(app, "main");
+    }
 }
 
 #[cfg(test)]
@@ -636,22 +916,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_accepts_only_menu_actions() {
-        for action in ["settings", "new", "open", "conversation:abc-1"] {
-            assert_eq!(
-                TrayAction::parse(&format!(r#""{action}""#)),
-                Some(TrayAction::Restore)
-            );
-        }
-        assert_eq!(TrayAction::parse(r#""exit""#), Some(TrayAction::Exit));
-        for bad in [
-            "exit",
-            "null",
-            r#""conversation:""#,
-            r#""conversation:../x""#,
-            r#""other""#,
-        ] {
-            assert_eq!(TrayAction::parse(bad), None);
+    fn a_tray_exit_waits_for_the_restored_draft_owner_and_is_consumed_once() {
+        let guard = WindowCloseGuard::default();
+        let old = guard.register("main").expect("first");
+        let id = guard.register("main").expect("restored");
+        let phase = uuid::Uuid::new_v4();
+        *guard.draft_exit.lock() = Some(phase);
+        *guard.restoring_draft.lock() = Some(phase);
+        assert!(!guard.take_draft_exit(&old, &phase.to_string()));
+        assert!(!guard.take_draft_exit(&id, &uuid::Uuid::new_v4().to_string()));
+        assert_eq!(*guard.restoring_draft.lock(), Some(phase));
+        assert!(guard.take_draft_exit(&id, &phase.to_string()));
+        assert!(guard.restoring_draft.lock().is_none());
+        assert!(!guard.take_draft_exit(&id, &phase.to_string()));
+    }
+
+    #[test]
+    fn tray_accepts_only_conversation_ids() {
+        assert!(tray_conversation("abc-1_x:2".into()).is_some());
+        for bad in ["", "../x", "https://invalid", "a?x=y", "a#b"] {
+            assert!(tray_conversation(bad.into()).is_none());
         }
     }
 

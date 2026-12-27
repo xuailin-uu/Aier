@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-view-handoff"
+description = "Enables the read_view_handoff command without any pre-configured scope."
+commands.allow = ["read_view_handoff"]
+
+[[permission]]
+identifier = "deny-read-view-handoff"
+description = "Denies the read_view_handoff command without any pre-configured scope."
+commands.deny = ["read_view_handoff"]

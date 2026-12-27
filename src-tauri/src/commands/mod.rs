@@ -4,6 +4,8 @@ pub mod ai_chat;
 pub mod ai_team_evidence;
 pub mod appearance_package;
 pub mod api_capture;
+pub mod settings_operations;
+pub mod view_handoffs;
 pub mod api_collections;
 pub mod cloud_documents;
 pub mod credential_field;

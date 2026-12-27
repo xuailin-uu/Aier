@@ -84,6 +84,31 @@ pub async fn update<R: tauri::Runtime>(
     }
 }
 
+#[cfg(any(test, all(windows, feature = "desktop")))]
+#[derive(Default)]
+struct Activity {
+    updating: bool,
+    clear_requested: bool,
+    hide_requested: bool,
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+impl Activity {
+    fn occupied(&self, has_tab: bool) -> bool {
+        self.updating || has_tab
+    }
+
+    fn defer_hide(&mut self) -> bool {
+        self.hide_requested = self.updating;
+        self.updating
+    }
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+fn applies_to(current: Option<uuid::Uuid>, target: uuid::Uuid, action: &SideBrowserAction) -> bool {
+    matches!(action, SideBrowserAction::Show { .. }) || current == Some(target)
+}
+
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) mod native {
     use super::*;
@@ -119,8 +144,7 @@ pub(crate) mod native {
     #[derive(Default)]
     struct Slot {
         tab: Option<Tab>,
-        updating: bool,
-        clear_requested: bool,
+        activity: Activity,
     }
 
     // WebView2 can dispatch nested window messages while creating or closing a controller.
@@ -135,34 +159,55 @@ pub(crate) mod native {
         BROWSER.with(|browser| {
             let mut tab = {
                 let mut slot = browser.borrow_mut();
-                if slot.updating {
+                if slot.activity.updating {
                     return Err(unavailable());
                 }
-                slot.updating = true;
+                slot.activity.updating = true;
                 slot.tab.take()
             };
             let result = update(&mut tab);
-            {
-                let mut slot = browser.borrow_mut();
-                if !slot.clear_requested {
-                    slot.tab = tab;
-                    slot.updating = false;
-                    return result;
+            // Never hold the slot across a WebView2 call. A tray transition may arrive
+            // during creation or navigation, before there is a controller to hide.
+            if browser.borrow().activity.hide_requested {
+                if let Some(tab) = tab.as_ref() {
+                    let _ = tab.view.set_visible(false);
                 }
             }
-            drop(tab);
+            if browser.borrow().activity.clear_requested {
+                drop(tab);
+                browser.borrow_mut().activity = Activity::default();
+                return Err(unavailable());
+            }
             let mut slot = browser.borrow_mut();
-            slot.clear_requested = false;
-            slot.updating = false;
-            Err(unavailable())
+            slot.tab = tab;
+            slot.activity = Activity::default();
+            result
         })
+    }
+
+    pub(crate) fn occupied() -> bool {
+        BROWSER.with(|browser| {
+            let slot = browser.borrow();
+            slot.activity.occupied(slot.tab.is_some())
+        })
+    }
+
+    pub(crate) fn hide() {
+        if !BROWSER.with(|browser| browser.borrow_mut().activity.defer_hide()) {
+            let _ = with_tab(|tab| {
+                if let Some(tab) = tab {
+                    tab.view.set_visible(false).map_err(|_| unavailable())?;
+                }
+                Ok(())
+            });
+        }
     }
 
     pub(crate) fn clear() {
         let updating = BROWSER.with(|browser| {
             let mut slot = browser.borrow_mut();
-            slot.clear_requested = slot.updating;
-            slot.updating
+            slot.activity.clear_requested = slot.activity.updating;
+            slot.activity.updating
         });
         if !updating {
             let _ = with_tab(|tab| {
@@ -180,6 +225,14 @@ pub(crate) mod native {
     ) -> AppResult<Option<SideBrowserLocation>> {
         use SideBrowserAction::*;
         with_tab(|tab| {
+            if !applies_to(tab.as_ref().map(|tab| tab.id), id, &action) {
+                return Ok(None);
+            }
+            if matches!(action, Show { .. })
+                && (!parent.is_visible().unwrap_or(false) || parent.is_minimized().unwrap_or(true))
+            {
+                return Ok(None);
+            }
             let released =
                 if matches!(action, Close) || tab.as_ref().is_some_and(|tab| tab.id != id) {
                     tab.take().and_then(|previous| previous.location())
@@ -218,7 +271,7 @@ pub(crate) mod native {
                         tab.revision = revision;
                         tab.view.set_visible(true).map_err(|_| unavailable())?;
                     } else {
-                        if BROWSER.with(|browser| browser.borrow().clear_requested) {
+                        if BROWSER.with(|browser| browser.borrow().activity.clear_requested) {
                             return Err(unavailable());
                         }
                         let instance = Uuid::new_v4();
@@ -236,23 +289,29 @@ pub(crate) mod native {
                             })
                             .with_on_page_load_handler(move |event, url| {
                                 if !matches!(event, PageLoadEvent::Finished)
-                                    || crate::modules::ai::message_links::validate_link(&url).is_err()
+                                    || crate::modules::ai::message_links::validate_link(&url)
+                                        .is_err()
                                 {
                                     return;
                                 }
                                 let window = navigation_owner.clone();
                                 let _ = navigation_owner.run_on_main_thread(move || {
-                                    let location = BROWSER.with(|browser| {
-                                        let slot = browser.try_borrow().ok()?;
-                                        let tab = slot.tab.as_ref().filter(|tab| tab.instance == instance)?;
-                                        (tab.view.url().ok()? == url).then(|| SideBrowserLocation {
-                                            tab_id: format!("browser-{}", tab.id),
-                                            requested_url: tab.requested_url.clone(),
-                                            revision: tab.revision,
-                                            url,
-                                        })
+                                    let location = with_tab(|tab| {
+                                        let Some(tab) =
+                                            tab.as_ref().filter(|tab| tab.instance == instance)
+                                        else {
+                                            return Ok(None);
+                                        };
+                                        Ok((tab.view.url().ok().as_ref() == Some(&url)).then(
+                                            || SideBrowserLocation {
+                                                tab_id: format!("browser-{}", tab.id),
+                                                requested_url: tab.requested_url.clone(),
+                                                revision: tab.revision,
+                                                url,
+                                            },
+                                        ))
                                     });
-                                    if let Some(location) = location {
+                                    if let Ok(Some(location)) = location {
                                         let _ = window.emit_to(
                                             EventTarget::webview_window(window.label()),
                                             "ai-side-browser-location",
@@ -291,5 +350,48 @@ pub(crate) mod native {
             }
             Ok(released)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn stale_release_cannot_hide_or_close_the_next_browser() {
+        let old = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        for action in [SideBrowserAction::Hide, SideBrowserAction::Close] {
+            assert!(!applies_to(Some(current), old, &action));
+            assert!(!applies_to(None, current, &action));
+            assert!(applies_to(Some(current), current, &action));
+        }
+        assert!(applies_to(
+            Some(old),
+            current,
+            &SideBrowserAction::Show {
+                url: "https://example.com/".into(),
+                resume_url: None,
+                revision: 0,
+                x: 1,
+                y: 1,
+                width: 128,
+                height: 128,
+            }
+        ));
+    }
+
+    #[test]
+    fn a_reentrant_tray_transition_keeps_the_creating_controller_reserved() {
+        let mut activity = Activity::default();
+        assert!(!activity.occupied(false));
+        assert!(activity.occupied(true));
+        assert!(!activity.defer_hide());
+        activity.updating = true;
+        assert!(activity.occupied(false));
+        assert!(activity.defer_hide());
+        assert!(activity.hide_requested);
+        assert!(!activity.clear_requested);
     }
 }

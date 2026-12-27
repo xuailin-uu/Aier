@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-take-deferred-draft-exit"
+description = "Enables the take_deferred_draft_exit command without any pre-configured scope."
+commands.allow = ["take_deferred_draft_exit"]
+
+[[permission]]
+identifier = "deny-take-deferred-draft-exit"
+description = "Denies the take_deferred_draft_exit command without any pre-configured scope."
+commands.deny = ["take_deferred_draft_exit"]

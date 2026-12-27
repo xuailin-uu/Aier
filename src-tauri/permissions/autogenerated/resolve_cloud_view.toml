@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-cloud-view"
+description = "Enables the resolve_cloud_view command without any pre-configured scope."
+commands.allow = ["resolve_cloud_view"]
+
+[[permission]]
+identifier = "deny-resolve-cloud-view"
+description = "Denies the resolve_cloud_view command without any pre-configured scope."
+commands.deny = ["resolve_cloud_view"]

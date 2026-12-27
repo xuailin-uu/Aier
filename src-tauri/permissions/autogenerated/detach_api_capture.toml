@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-detach-api-capture"
+description = "Enables the detach_api_capture command without any pre-configured scope."
+commands.allow = ["detach_api_capture"]
+
+[[permission]]
+identifier = "deny-detach-api-capture"
+description = "Denies the detach_api_capture command without any pre-configured scope."
+commands.deny = ["detach_api_capture"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-take-tray-activation"
+description = "Enables the take_tray_activation command without any pre-configured scope."
+commands.allow = ["take_tray_activation"]
+
+[[permission]]
+identifier = "deny-take-tray-activation"
+description = "Denies the take_tray_activation command without any pre-configured scope."
+commands.deny = ["take_tray_activation"]

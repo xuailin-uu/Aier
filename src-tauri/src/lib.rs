@@ -51,7 +51,7 @@ use commands::ai_chat::{
     change_ai_memory, change_ai_schedule, close_ai_web_preview, control_ai_agent_task, create_ai_chat_conversation,
     create_ai_chat_group, delete_ai_chat_conversation, delete_ai_chat_group,
     detach_ai_project_directory, expand_ai_archive, get_ai_agent_settings,
-    list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
+    control_ai_subagent, list_ai_chat_conversations, list_ai_chat_groups, list_ai_chat_messages,
     list_ai_generated_images, list_ai_installed_skills, list_ai_memories, list_ai_project_files,
     subscribe_ai_team, unsubscribe_ai_team, get_ai_team, change_ai_team,
     list_ai_remote_project_connections, list_ai_remote_project_directories,
@@ -97,6 +97,7 @@ use commands::api_collections::{
 };
 use commands::app_lifecycle::{
     ReleaseUpdateChanged, check_release_update, get_release_update_status, hide_for_ai_schedules,
+    report_window_residency, sync_tray_theme, take_tray_activation, TrayActivated,
     install_release_update, list_release_history, record_frontend_performance,
     register_window_close_guard, release_window_close_guard, request_application_close,
     skip_release_update,
@@ -111,7 +112,8 @@ use commands::cloud_documents::{
 };
 use commands::credential_field::read_credential_field;
 use commands::developer::{
-    developer_log_export, developer_log_frontend_error, developer_log_page, developer_log_set_enabled,
+    developer_log_export, developer_log_frontend_error, developer_log_page,
+    developer_log_resolve_stack, developer_log_set_enabled,
 };
 use commands::environment_variables::{
     delete_environment_variable, list_environment_variables, open_environment_directory,
@@ -226,7 +228,7 @@ use commands::web_search::{
 };
 use contracts::{CloudDocumentsAutoSynced, EverythingStatusChanged};
 #[cfg(feature = "desktop")]
-use infrastructure::database::Persistence;
+mod storage_startup;
 
 // Specta emits a nested metadata function, so it needs a concrete runtime type.
 // The Tauri handler independently infers the real runtime R for these generic commands.
@@ -244,7 +246,9 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
         .events(collect_events![
             EverythingStatusChanged,
             CloudDocumentsAutoSynced,
-            ReleaseUpdateChanged
+            ReleaseUpdateChanged,
+            TrayActivated,
+            app_lifecycle::residency::WindowResidencyChanged
         ])
         .commands(collect_commands![
             commands::task_completion::take_task_completion_activation,
@@ -391,6 +395,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             developer_log_export::<CommandMetadataRuntime>,
             developer_log_frontend_error::<CommandMetadataRuntime>,
             developer_log_page::<CommandMetadataRuntime>,
+            developer_log_resolve_stack::<CommandMetadataRuntime>,
             developer_log_set_enabled::<CommandMetadataRuntime>,
             list_tray_chat_tasks,
             set_tray_chat_task_paused,
@@ -424,6 +429,34 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             list_ai_schedules,
             change_ai_schedule,
             hide_for_ai_schedules::<CommandMetadataRuntime>,
+            commands::api_capture::detach_api_capture::<CommandMetadataRuntime>,
+            commands::api_capture::close_detached_api_capture::<CommandMetadataRuntime>,
+            commands::ai_chat::detach_ai_chat_task,
+            commands::ai_chat::subscribe_ai_transient_chat,
+            commands::ai_chat::detach_ai_transient_chat,
+            commands::ai_chat::close_ai_transient_chat,
+            commands::ai_chat::save_ai_chat_view,
+            commands::ai_chat::read_ai_chat_view,
+            commands::file_browser::get_terminal_transfer,
+            commands::file_browser::subscribe_terminal_transfer,
+            commands::file_browser::unsubscribe_terminal_transfer,
+            commands::view_handoffs::store_view_handoff::<CommandMetadataRuntime>,
+            commands::view_handoffs::read_view_handoff::<CommandMetadataRuntime>,
+            commands::view_handoffs::release_view_handoff::<CommandMetadataRuntime>,
+            commands::view_handoffs::resolve_view_entries::<CommandMetadataRuntime>,
+            commands::settings_operations::start_settings_operation::<CommandMetadataRuntime>,
+            commands::settings_operations::read_settings_operation::<CommandMetadataRuntime>,
+            commands::settings_operations::cancel_settings_operation::<CommandMetadataRuntime>,
+            commands::settings_operations::release_settings_operation::<CommandMetadataRuntime>,
+            commands::managed_databases::detach_database_file_task::<CommandMetadataRuntime>,
+            commands::managed_databases::resume_database_file_task::<CommandMetadataRuntime>,
+            commands::app_lifecycle::take_deferred_draft_exit::<CommandMetadataRuntime>,
+            commands::api_collections::detach_collection_observer,
+            commands::api_collections::resume_collection_observer,
+            commands::view_handoffs::resolve_cloud_view::<CommandMetadataRuntime>,
+            report_window_residency::<CommandMetadataRuntime>,
+            sync_tray_theme::<CommandMetadataRuntime>,
+            take_tray_activation::<CommandMetadataRuntime>,
             list_ai_chat_groups,
             prepare_ai_chat_project,
             search_ai_project_files::<CommandMetadataRuntime>,
@@ -456,6 +489,7 @@ pub fn specta_builder<R: Runtime>() -> Builder<R> {
             set_ai_chat_conversation_model,
             set_ai_chat_conversation_mode,
             delete_ai_chat_conversation,
+            control_ai_subagent::<CommandMetadataRuntime>,
             list_ai_chat_messages,
             read_ai_team_tool_output_page::<CommandMetadataRuntime>,
             read_ai_team_diff_files::<CommandMetadataRuntime>,
@@ -837,6 +871,16 @@ pub fn run() -> tauri::Result<()> {
     let process_started = process_started_at();
     let context = tauri::generate_context!();
     #[cfg(windows)]
+    let background = std::env::args_os().nth(1).is_some_and(|arg| arg == "--background");
+    #[cfg(windows)]
+    let context = {
+        let mut context = context;
+        if background && let Some(main) = context.config_mut().app.windows.iter_mut().find(|c| c.label == "main") {
+            main.create = false;
+        }
+        context
+    };
+    #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|argument| argument == "--aier-update-handoff") {
         let status = release_updates::handoff::run(context.config(), &context.package_info().version.to_string());
         if status != 0 {
@@ -864,6 +908,7 @@ pub fn run() -> tauri::Result<()> {
         builder
     };
     let invoke_handler = bindings.invoke_handler();
+    let (publish_storage, storage) = std::sync::mpsc::sync_channel(1);
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(move |invoke| {
@@ -878,77 +923,27 @@ pub fn run() -> tauri::Result<()> {
                 app.manage(tasks.clone());
                 tasks
             };
-            let app_data = match application_data_dir(app.handle()) {
-                Ok(path) => path,
-                Err(_) => {
-                    report_storage_startup_failure(
-                        app.handle(),
-                        &crate::error::AppErrorDto::new(
-                            "storage.profile_path",
-                            "Windows 未提供可用的应用数据目录",
-                        ),
-                    );
-                    return Ok(());
-                }
-            };
-            let profile = match infrastructure::desktop_profile::DesktopProfile::open(&app_data) {
-                Ok(profile) => profile,
+            let wait = std::time::Instant::now();
+            let storage_startup::StartupStorage {
+                app_data, profile, log_runtime, restoration, persistence, backup,
+            } = match storage.recv().unwrap_or_else(|_| Err(crate::error::AppErrorDto::new(
+                "storage.startup_interrupted", "应用数据初始化意外中断",
+            ))) {
+                Ok(storage) => storage,
                 Err(error) => {
                     report_storage_startup_failure(app.handle(), &error);
                     return Ok(());
                 }
             };
-            infrastructure::developer_diagnostics::restore(&app_data);
-            infrastructure::developer_diagnostics::install_panic_hook();
-            if let Some(log_runtime) = infrastructure::logging::initialize(&app_data.join("logs")) {
-                app.manage(log_runtime);
+            native_stage("storage_wait", wait);
+            if let Some(runtime) = log_runtime {
+                app.manage(runtime);
             }
-            tracing::info!(target: "app::performance", stage = "bindings", duration_ms = bindings_duration.as_millis() as u64, "native startup stage");
-            native_stage("before_persistence", process_started);
-            let persistence_started = std::time::Instant::now();
-            #[cfg(windows)]
-            let restoration = match infrastructure::database::archive_restore::apply_pending(&profile)
-                .and_then(|id| infrastructure::database::archive_restore::review_needed(&app_data).map(|review| (id, review)))
-            {
-                Ok(result) => result,
-                Err(error) => {
-                    report_storage_startup_failure(app.handle(), &error);
-                    return Ok(());
-                }
-            };
-            #[cfg(not(windows))]
-            let restoration = (None::<uuid::Uuid>, false);
-            let persistence = tauri::async_runtime::block_on(async {
-                let (database, create) = profile.database()?;
-                let persistence = Persistence::initialize(&database, create).await?;
-                if let Err(error) = profile.record_initialized() {
-                    persistence.close().await;
-                    return Err(error);
-                }
-                let backup = async {
-                    let Some(id) = profile.pending_backup()? else {
-                        return Ok(None);
-                    };
-                    persistence.create_manual_backup(&database, id).await?;
-                    profile.clear_backup_request()?;
-                    Ok::<_, crate::error::AppErrorDto>(Some(id))
-                }
-                .await;
-                Ok::<_, crate::error::AppErrorDto>((persistence, backup))
-            });
-            let (persistence, backup) = match persistence {
-                Ok(result) => result,
-                Err(error) => {
-                    report_storage_startup_failure(app.handle(), &error);
-                    return Ok(());
-                }
-            };
             #[cfg(windows)]
             app_lifecycle::report_scheduled_backup(app.handle(), &app_data, backup);
             #[cfg(not(windows))]
             let _ = backup;
             app.manage(profile);
-            native_stage("persistence", persistence_started);
             let state_started = std::time::Instant::now();
             let mut state = AppState::new(persistence, &app_data)?;
             app.manage(tasks::TaskCompletionNavigation::default());
@@ -985,6 +980,10 @@ pub fn run() -> tauri::Result<()> {
             }
             app.manage(state);
             #[cfg(windows)]
+            if background {
+                app_lifecycle::start_background(app.handle())?;
+            }
+            #[cfg(windows)]
             if let Some(id) = restoration.0 {
                 recovery_restore::report_completed(app.handle(), id);
             }
@@ -993,6 +992,15 @@ pub fn run() -> tauri::Result<()> {
         })
         .build(context)?;
 
+    // Tauri builds configured windows before setup. Open the profile once in parallel,
+    // then join it in setup before exposing any database-backed service.
+    let directory = application_data_dir(app.handle()).map_err(|_| crate::error::AppErrorDto::new(
+        "storage.profile_path", "Windows 未提供可用的应用数据目录",
+    ));
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = directory.and_then(|path| storage_startup::open(path, bindings_duration));
+        let _ = publish_storage.send(result);
+    });
     app.run(|handle, event| {
         if handle.try_state::<AppState>().is_none() {
             return;
@@ -1028,11 +1036,12 @@ pub fn run() -> tauri::Result<()> {
                     label,
                     event: tauri::WindowEvent::Destroyed,
                     ..
-                } if label == "main" && owner.sleeping() => {
-                    owner.released();
-                    tracing::info!(target:"app::performance","main webview released");
-                    return;
-                }
+                } if label == "main" && app_lifecycle::on_released(handle) => return,
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Resized(_),
+                    ..
+                } if label == "main" => app_lifecycle::resized(handle),
                 tauri::RunEvent::WindowEvent {
                     label,
                     event: tauri::WindowEvent::CloseRequested { api, .. },
@@ -1040,7 +1049,7 @@ pub fn run() -> tauri::Result<()> {
                 } if label == "main" && !owner.is_registered() && !owner.consume_exit() => {
                     api.prevent_close();
                     if let Some(main) = handle.get_webview_window("main") {
-                        let _ = app_lifecycle::hide_in_tray(&main, false);
+                        let _ = app_lifecycle::hide_in_tray(&main);
                     }
                     return;
                 }
@@ -1064,9 +1073,11 @@ pub fn run() -> tauri::Result<()> {
         };
         if should_shutdown {
             #[cfg(windows)]
-            handle.state::<AppState>().window_close_guard.stop_idle();
-            #[cfg(windows)]
-            infrastructure::platform::windows::side_browser::native::clear();
+            {
+                infrastructure::platform::windows::tray_popup::dismiss();
+                handle.state::<AppState>().window_close_guard.stop_idle();
+                infrastructure::platform::windows::side_browser::native::clear();
+            }
             let state = handle.state::<AppState>();
             state.shutdown();
         }

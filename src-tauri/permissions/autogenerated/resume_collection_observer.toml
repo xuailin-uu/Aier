@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resume-collection-observer"
+description = "Enables the resume_collection_observer command without any pre-configured scope."
+commands.allow = ["resume_collection_observer"]
+
+[[permission]]
+identifier = "deny-resume-collection-observer"
+description = "Denies the resume_collection_observer command without any pre-configured scope."
+commands.deny = ["resume_collection_observer"]

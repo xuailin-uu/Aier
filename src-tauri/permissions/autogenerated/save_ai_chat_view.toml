@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-ai-chat-view"
+description = "Enables the save_ai_chat_view command without any pre-configured scope."
+commands.allow = ["save_ai_chat_view"]
+
+[[permission]]
+identifier = "deny-save-ai-chat-view"
+description = "Denies the save_ai_chat_view command without any pre-configured scope."
+commands.deny = ["save_ai_chat_view"]

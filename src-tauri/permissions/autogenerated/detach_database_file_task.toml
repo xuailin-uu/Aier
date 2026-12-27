@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-detach-database-file-task"
+description = "Enables the detach_database_file_task command without any pre-configured scope."
+commands.allow = ["detach_database_file_task"]
+
+[[permission]]
+identifier = "deny-detach-database-file-task"
+description = "Denies the detach_database_file_task command without any pre-configured scope."
+commands.deny = ["detach_database_file_task"]
