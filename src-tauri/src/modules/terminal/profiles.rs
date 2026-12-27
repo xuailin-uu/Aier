@@ -377,6 +377,8 @@ pub fn validate_terminal_directory(path: &Path) -> AppResult<PathBuf> {
 }
 
 fn powershell_integration_script(nonce: &str) -> String {
+    // Windows 10 ConPTY dropped the entire OSC for a 160-byte command. With
+    // 120 raw bytes, the base64, nonce, byte offset and delimiters fit together.
     format!(
         r#"
 $Global:__ToolsDesktopNonce = '{nonce}'
@@ -385,6 +387,14 @@ $Global:__ToolsDesktopFirstPrompt = $true
 $Global:__ToolsDesktopEsc = [char]27
 $Global:__ToolsDesktopBel = [char]7
 $Global:__ToolsDesktopOriginalPrompt = $function:prompt
+$Global:__ToolsDesktopFragments = {{
+  param([string]$field, [byte[]]$bytes)
+  for ($offset = 0; $offset -lt $bytes.Length; $offset += 120) {{
+    $chunk = [Convert]::ToBase64String($bytes, $offset, [Math]::Min(120, $bytes.Length - $offset))
+    [Console]::Write(([string]$Global:__ToolsDesktopEsc + "]633;F;" + $Global:__ToolsDesktopNonce + ";" + $field + ";" + $offset + ";" + $chunk + [string]$Global:__ToolsDesktopBel))
+  }}
+  return ("@" + $bytes.Length)
+}}
 function Global:prompt {{
   $lastSucceeded = $?
   $nativeExit = $LASTEXITCODE
@@ -398,12 +408,13 @@ function Global:prompt {{
   }} elseif ($null -ne $last -and $last.Id -ne $Global:__ToolsDesktopLastHistoryId) {{
     $exitCode = if ($lastSucceeded) {{ 0 }} elseif ($null -ne $nativeExit) {{ $nativeExit }} else {{ -1 }}
     $commandBytes = [Text.Encoding]::UTF8.GetBytes([string]$last.CommandLine)
-    $command = [Convert]::ToBase64String($commandBytes)
+    $command = if ($commandBytes.Length -le 120) {{ [Convert]::ToBase64String($commandBytes) }} else {{ & $Global:__ToolsDesktopFragments 'D' $commandBytes }}
     [Console]::Write(([string]$Global:__ToolsDesktopEsc + "]633;D;" + $Global:__ToolsDesktopNonce + ";" + $exitCode + ";" + $command + [string]$Global:__ToolsDesktopBel))
     $Global:__ToolsDesktopLastHistoryId = $last.Id
   }}
   $location = [string]$executionContext.SessionState.Path.CurrentLocation
-  $cwd = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($location))
+  $cwdBytes = [Text.Encoding]::UTF8.GetBytes($location)
+  $cwd = if ($cwdBytes.Length -le 120) {{ [Convert]::ToBase64String($cwdBytes) }} else {{ & $Global:__ToolsDesktopFragments 'A' $cwdBytes }}
   [Console]::Write(([string]$Global:__ToolsDesktopEsc + "]633;A;" + $Global:__ToolsDesktopNonce + ";" + $cwd + [string]$Global:__ToolsDesktopBel))
   $rendered = & $Global:__ToolsDesktopOriginalPrompt
   return ([string]$rendered + [string]$Global:__ToolsDesktopEsc + "]633;B;" + $Global:__ToolsDesktopNonce + [string]$Global:__ToolsDesktopBel)
@@ -565,6 +576,9 @@ builtin printf '%s' "$PS1""#
         assert!(capabilities(ShellKind::WslDefault).cwd_tracking);
         let script = powershell_integration_script("trusted");
         assert!(script.contains("633;D;"));
+        assert!(script.contains("633;F;"));
+        assert!(script.contains("__ToolsDesktopFragments 'A' $cwdBytes"));
+        assert!(script.contains("__ToolsDesktopFragments 'D' $commandBytes"));
         assert!(script.contains("[char]27"));
         assert!(script.contains("[char]7"));
         assert!(script.contains("__ToolsDesktopFirstPrompt"));

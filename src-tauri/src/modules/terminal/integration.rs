@@ -14,6 +14,7 @@ pub enum ParsedTerminalItem {
 pub struct IntegrationParser {
     nonce: String,
     buffer: Vec<u8>,
+    fragments: Option<MarkerParts>,
 }
 
 impl IntegrationParser {
@@ -21,6 +22,7 @@ impl IntegrationParser {
         Self {
             nonce,
             buffer: Vec::new(),
+            fragments: None,
         }
     }
 
@@ -30,7 +32,9 @@ impl IntegrationParser {
     }
 
     pub fn finish(&mut self) -> Vec<ParsedTerminalItem> {
-        self.drain(true)
+        let items = self.drain(true);
+        self.fragments = None;
+        items
     }
 
     fn drain(&mut self, finishing: bool) -> Vec<ParsedTerminalItem> {
@@ -70,7 +74,7 @@ impl IntegrationParser {
             };
             let payload_end = marker_start + terminator_index;
             let payload = String::from_utf8_lossy(&self.buffer[marker_start..payload_end]);
-            if let Some(parsed) = parse_marker(&payload, &self.nonce) {
+            if let Some(parsed) = parse_marker(&payload, &self.nonce, &mut self.fragments) {
                 items.push(ParsedTerminalItem::Payload(parsed));
             }
             self.buffer.drain(..payload_end + terminator_len);
@@ -87,27 +91,77 @@ fn push_output(items: &mut Vec<ParsedTerminalItem>, bytes: Vec<u8>) {
     }
 }
 
-fn parse_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
-    if payload.starts_with("W;") {
-        return parse_wsl_directory_marker(payload, nonce);
+struct MarkerParts {
+    field: char,
+    bytes: Vec<u8>,
+}
+
+impl MarkerParts {
+    fn append(pending: Option<Self>, field: &str, offset: &str, data: &str) -> Option<Self> {
+        let field = match field {
+            "D" => 'D',
+            "A" => 'A',
+            _ => return None,
+        };
+        let offset = offset.parse::<usize>().ok()?;
+        let mut value = if offset == 0 {
+            Self {
+                field,
+                bytes: Vec::new(),
+            }
+        } else {
+            pending.filter(|item| item.field == field && item.bytes.len() == offset)?
+        };
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?;
+        if bytes.is_empty() || bytes.len() > MAX_MARKER_BYTES.saturating_sub(offset) {
+            return None;
+        }
+        value.bytes.extend_from_slice(&bytes);
+        Some(value)
     }
-    if payload.starts_with("R;") {
-        return parse_remote_directory_marker(payload, nonce);
+
+    fn complete(self, field: char, bytes: &str) -> Option<String> {
+        if self.field != field || self.bytes.len() != bytes.parse::<usize>().ok()? {
+            return None;
+        }
+        String::from_utf8(self.bytes).ok()
     }
+}
+
+fn parse_marker(
+    payload: &str,
+    nonce: &str,
+    pending: &mut Option<MarkerParts>,
+) -> Option<TerminalStreamPayload> {
     let mut parts = payload.splitn(5, ';');
     let action = parts.next()?;
     if parts.next()? != nonce {
         return None;
     }
+    let fragments = pending.take();
     match action {
+        "W" => parse_wsl_directory_marker(payload, nonce),
+        "R" => parse_remote_directory_marker(payload, nonce),
+        "F" => {
+            *pending = MarkerParts::append(fragments, parts.next()?, parts.next()?, parts.next()?);
+            None
+        }
         "A" => {
             let encoded_or_path = parts.next().unwrap_or_default();
-            let cwd = decode_base64_string(encoded_or_path)
-                .unwrap_or_else(|| encoded_or_path.trim_matches('"').to_string());
+            let cwd = if let Some(size) = encoded_or_path.strip_prefix('@') {
+                fragments.and_then(|data| data.complete('A', size))
+            } else {
+                Some(
+                    decode_base64_string(encoded_or_path)
+                        .unwrap_or_else(|| encoded_or_path.trim_matches('"').to_string()),
+                )
+            };
             Some(TerminalStreamPayload::ShellState {
                 phase: ShellPhase::Prompt,
                 command: None,
-                cwd: (!cwd.is_empty()).then_some(cwd),
+                cwd: cwd.filter(|path| !path.is_empty()),
                 exit_code: None,
             })
         }
@@ -119,7 +173,10 @@ fn parse_marker(payload: &str, nonce: &str) -> Option<TerminalStreamPayload> {
         }),
         "D" => {
             let exit_code = parts.next().and_then(|value| value.parse::<i32>().ok());
-            let command = parts.next().and_then(decode_base64_string);
+            let command = parts.next().and_then(|data| match data.strip_prefix('@') {
+                Some(size) => fragments.and_then(|data| data.complete('D', size)),
+                None => decode_base64_string(data),
+            });
             Some(TerminalStreamPayload::ShellState {
                 phase: ShellPhase::Finished,
                 command,
@@ -231,6 +288,105 @@ mod tests {
 
     use super::{IntegrationParser, ParsedTerminalItem};
     use crate::contracts::{ShellPhase, TerminalStreamPayload};
+
+    fn fragment(field: char, offset: usize, bytes: &[u8]) -> String {
+        let part = base64::engine::general_purpose::STANDARD.encode(bytes);
+        format!("\x1b]633;F;trusted;{field};{offset};{part}\x07")
+    }
+
+    #[test]
+    fn long_powershell_command_and_cwd_survive_utf8_and_stream_boundaries() {
+        let command = format!("{}完成🌲", "x".repeat(119));
+        let path = format!(r"Z:\{}\开发", "y".repeat(116));
+        let mut wire = String::new();
+        for (field, text) in [('D', &command), ('A', &path)] {
+            for (index, part) in text.as_bytes().chunks(120).enumerate() {
+                wire.push_str(&fragment(field, index * 120, part));
+            }
+            let exit = if field == 'D' { "-7;" } else { "" };
+            wire.push_str(&format!(
+                "\x1b]633;{field};trusted;{exit}@{}\x07",
+                text.len()
+            ));
+        }
+        for size in [1, 2, 7, 59, 128, wire.len()] {
+            let mut parser = IntegrationParser::new("trusted".into());
+            let mut items = Vec::new();
+            for chunk in wire.as_bytes().chunks(size) {
+                items.extend(parser.push(chunk));
+            }
+            items.extend(parser.finish());
+            assert_eq!(
+                items,
+                vec![
+                    ParsedTerminalItem::Payload(TerminalStreamPayload::ShellState {
+                        phase: ShellPhase::Finished,
+                        exit_code: Some(-7),
+                        command: Some(command.clone()),
+                        cwd: None,
+                    }),
+                    ParsedTerminalItem::Payload(TerminalStreamPayload::ShellState {
+                        phase: ShellPhase::Prompt,
+                        command: None,
+                        cwd: Some(path.clone()),
+                        exit_code: None,
+                    }),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_mismatched_or_spoofed_fragments_cannot_enter_command_history() {
+        let mut parser = IntegrationParser::new("trusted".into());
+        for invalid in [
+            fragment('D', 1, b"partial"),
+            fragment('A', 0, b"abc"),
+            fragment('D', 0, b"ab"),
+            fragment('D', 0, b"abc").replace("trusted", "other"),
+            fragment('D', 0, b"abc") + &fragment('D', 2, b"c"),
+            fragment('D', 0, b"abc") + "\x1b]633;F;trusted;D;3;?\x07",
+        ] {
+            assert!(parser.push(invalid.as_bytes()).is_empty());
+            for _ in 0..2 {
+                let state = parser.push(b"\x1b]633;D;trusted;12;@3\x07");
+                assert!(matches!(
+                    &state[..],
+                    [ParsedTerminalItem::Payload(
+                        TerminalStreamPayload::ShellState {
+                            phase: ShellPhase::Finished,
+                            exit_code: Some(12),
+                            command: None,
+                            ..
+                        }
+                    )]
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn fragments_are_bounded_and_cleared_by_mismatched_length_or_eof() {
+        let mut parser = IntegrationParser::new("trusted".into());
+        let bytes = vec![b'x'; super::MAX_MARKER_BYTES];
+        for (index, part) in bytes.chunks(120).enumerate() {
+            assert!(
+                parser
+                    .push(fragment('D', index * 120, part).as_bytes())
+                    .is_empty()
+            );
+        }
+        assert_eq!(parser.fragments.as_ref().unwrap().bytes.len(), bytes.len());
+        assert!(
+            parser
+                .push(fragment('D', bytes.len(), b"z").as_bytes())
+                .is_empty()
+        );
+        assert!(parser.fragments.is_none());
+        assert!(parser.push(fragment('D', 0, b"new").as_bytes()).is_empty());
+        assert!(parser.finish().is_empty());
+        assert!(parser.fragments.is_none());
+    }
 
     #[test]
     fn parses_markers_split_between_chunks() {
