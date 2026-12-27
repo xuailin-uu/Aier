@@ -11,7 +11,7 @@ use crate::contracts::{
 };
 use crate::error::{AppErrorDto, AppResult};
 
-async fn blocking<T, F>(slots: Arc<Semaphore>, message: &'static str, operation: F) -> AppResult<T>
+pub(super) async fn blocking<T, F>(slots: Arc<Semaphore>, message: &'static str, operation: F) -> AppResult<T>
 where
     T: Send + 'static,
     F: FnOnce() -> AppResult<T> + Send + 'static,
@@ -34,10 +34,8 @@ where
 #[tauri::command]
 #[specta::specta]
 pub async fn list_file_drives(state: State<'_, AppState>) -> AppResult<Vec<FileDrive>> {
-    // The file page's first drive request is also a valid readiness handshake.
-    // It covers cached/hot-reloaded webviews that miss the one-shot
-    // `frontend_ready` command while keeping startup idempotent.
-    state.mark_frontend_ready();
+    // Browsing drives and Everything use no native catalogue. The native
+    // status query, explicit rebuild or native search starts its sole worker.
     let files = state.files.clone();
     blocking(
         state.blocking_slots.clone(),
@@ -259,7 +257,6 @@ pub async fn get_everything_status(
     state: State<'_, AppState>,
     refresh: Option<bool>,
 ) -> AppResult<EverythingStatus> {
-    state.mark_frontend_ready();
     state.everything.start_initialization();
     if refresh.unwrap_or(false) {
         state.everything.recheck().await
@@ -273,7 +270,6 @@ pub async fn get_everything_status(
 pub async fn retry_everything_connection(
     state: State<'_, AppState>,
 ) -> AppResult<EverythingStatus> {
-    state.mark_frontend_ready();
     state.everything.retry().await
 }
 

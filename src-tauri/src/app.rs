@@ -102,7 +102,6 @@ pub struct AppState {
     #[cfg(all(windows, feature = "desktop"))]
     pub(crate) portable_transfers: crate::portable_transfers::PortableTransfers,
     shutdown_started: AtomicBool,
-    frontend_ready: AtomicBool,
 }
 
 impl AppState {
@@ -278,18 +277,7 @@ impl AppState {
             #[cfg(all(windows, feature = "desktop"))]
             portable_transfers: crate::portable_transfers::PortableTransfers::default(),
             shutdown_started: AtomicBool::new(false),
-            frontend_ready: AtomicBool::new(false),
         })
-    }
-
-    pub fn mark_frontend_ready(&self) {
-        if self.frontend_ready.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // The file page is ready. Build in the background without launching Everything.
-        if let Err(error) = self.file_search.status(false) {
-            tracing::warn!(code = %error.code, "native file index unavailable");
-        }
     }
 
     pub fn shutdown(&self) {

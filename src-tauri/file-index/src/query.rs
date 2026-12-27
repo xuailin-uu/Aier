@@ -105,7 +105,7 @@ impl Query {
         Ok(q)
     }
 
-    fn matches(&self, n: &Name) -> bool {
+    fn matches(&self, n: names::Name<'_>) -> bool {
         if !self.extensions.is_empty()
             && !n
                 .lower()
@@ -115,15 +115,14 @@ impl Query {
             return false;
         }
         if let Some(re) = &self.regex {
-            return re.is_match(&n.raw);
+            return re.is_match(n.raw());
         }
         self.words.iter().all(|(mask, word)| {
             if self.case {
-                return n.raw.contains(word);
+                return n.raw().contains(word);
             }
-            n.bits & mask == *mask
-                && (n.lower().contains(word)
-                    || n.spell.as_ref().is_some_and(|spell| spell.contains(word)))
+            n.bits() & mask == *mask
+                && (n.lower().contains(word) || n.spell().is_some_and(|spell| spell.contains(word)))
         })
     }
 
@@ -166,7 +165,7 @@ impl Query {
                             let accessible = index.check_folder(&dir).is_ok();
                             (dir, accessible)
                         });
-                        let path = dir.join(&*index.names[row.name() as usize].raw);
+                        let path = dir.join(index.names.raw(row.name()));
                         let mut size = u64::MAX;
                         let mut modified_ms = -1;
                         if *accessible

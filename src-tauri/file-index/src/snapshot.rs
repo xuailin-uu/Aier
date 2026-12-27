@@ -70,7 +70,7 @@ impl Index {
                 if i % 2048 == 0 && stop() {
                     return Err(cancelled());
                 }
-                string(&mut out, &self.names[row.name() as usize].raw)?;
+                string(&mut out, self.names.raw(row.name()))?;
                 out.write_all(&[row.directory() as u8])?;
             }
         }

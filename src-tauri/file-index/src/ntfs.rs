@@ -2,6 +2,7 @@
 //! instead of parsing raw sectors. Never enable a privilege or create a journal.
 use super::*;
 use std::{
+    collections::HashMap,
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle},

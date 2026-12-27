@@ -1,11 +1,11 @@
 //! Native filename catalogue. The owner supplies trusted local roots and drives
 //! the scan in batches. No shell, database, WebView or Everything dependency.
-use pinyin::ToPinyin;
+mod names;
+use names::Names;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
-    sync::Arc,
     time::UNIX_EPOCH,
 };
 
@@ -31,48 +31,6 @@ pub fn cancelled() -> io::Error {
 fn mask(text: &str) -> u64 {
     text.bytes()
         .fold(0, |bits, b| bits | (1 << (b.to_ascii_lowercase() & 63)))
-}
-
-struct Name {
-    raw: Arc<str>,
-    folded: Option<Box<str>>,
-    spell: Option<Box<str>>,
-    bits: u64,
-}
-impl Name {
-    fn new(raw: Arc<str>) -> Self {
-        let lower = raw.to_lowercase();
-        let mut bits = mask(&lower);
-        let spell = if lower.chars().any(|c| c.to_pinyin().is_some()) {
-            let mut full = String::new();
-            let mut initials = String::new();
-            for c in lower.chars() {
-                if let Some(py) = c.to_pinyin() {
-                    full.push_str(py.plain());
-                    initials.push_str(&py.plain()[..1]);
-                } else {
-                    full.push(c);
-                    initials.push(c);
-                }
-            }
-            full.push('\0');
-            full.push_str(&initials);
-            bits |= mask(&full);
-            Some(full.into_boxed_str())
-        } else {
-            None
-        };
-        let folded = (lower != raw.as_ref()).then(|| lower.into_boxed_str());
-        Self {
-            raw,
-            folded,
-            spell,
-            bits,
-        }
-    }
-    fn lower(&self) -> &str {
-        self.folded.as_deref().unwrap_or(&self.raw)
-    }
 }
 
 // The name table is already bounded by the catalogue budget. Store only the
@@ -101,8 +59,7 @@ pub struct Index {
     root: PathBuf,
     excluded: PathBuf,
     folders: BTreeMap<Box<[u32]>, Box<[Row]>>,
-    names: Vec<Name>,
-    ids: HashMap<Arc<str>, u32>,
+    names: Names,
     count: usize,
     used: usize,
     budget: usize,
@@ -131,8 +88,7 @@ impl Index {
             root,
             excluded,
             folders: BTreeMap::new(),
-            names: Vec::new(),
-            ids: HashMap::new(),
+            names: Names::default(),
             count: 0,
             used: 0,
             budget,
@@ -172,25 +128,10 @@ impl Index {
     }
 
     fn intern(&mut self, raw: &str) -> io::Result<u32> {
-        if let Some(id) = self.ids.get(raw) {
-            return Ok(*id);
-        }
-        if !safe_name(raw) {
-            return Err(invalid());
-        }
-        let id = u32::try_from(self.names.len()).map_err(|_| invalid())?;
-        if id >= Row::DIRECTORY {
-            return Err(io::ErrorKind::OutOfMemory.into());
-        }
-        let name = Name::new(Arc::from(raw));
-        // Include hash table buckets, string allocations and vector slack.
-        self.charge(
-            160 + raw.len()
-                + name.folded.as_ref().map_or(0, |s| s.len())
-                + name.spell.as_ref().map_or(0, |s| s.len()),
-        )?;
-        self.ids.insert(name.raw.clone(), id);
-        self.names.push(name);
+        let (id, charge) = self
+            .names
+            .intern(raw, self.budget.saturating_sub(self.used))?;
+        self.used += charge;
         Ok(id)
     }
 
@@ -226,7 +167,7 @@ impl Index {
         path.strip_prefix(&self.root)
             .ok()?
             .iter()
-            .map(|s| self.ids.get(s.to_str()?).copied())
+            .map(|s| self.names.id(s.to_str()?))
             .collect()
     }
 
@@ -239,7 +180,7 @@ impl Index {
     fn folder_path(&self, key: &[u32]) -> PathBuf {
         let mut path = self.root.clone();
         for &id in key {
-            path.push(&*self.names[id as usize].raw);
+            path.push(self.names.raw(id));
         }
         path
     }
@@ -264,11 +205,7 @@ impl Index {
     }
 
     fn replace(&mut self, folder: PathBuf, mut rows: Vec<Row>) -> io::Result<()> {
-        rows.sort_unstable_by(|a, b| {
-            self.names[a.name() as usize]
-                .raw
-                .cmp(&self.names[b.name() as usize].raw)
-        });
+        rows.sort_unstable_by(|a, b| self.names.raw(a.name()).cmp(self.names.raw(b.name())));
         if rows.windows(2).any(|w| w[0].name() == w[1].name()) {
             return Err(invalid());
         }
@@ -302,7 +239,7 @@ impl Index {
             .into_iter()
             .flatten()
             .filter(|row| row.directory())
-            .map(|row| folder.join(&*self.names[row.name() as usize].raw))
+            .map(|row| folder.join(self.names.raw(row.name())))
             .filter(|child| self.folder(child).is_none())
             .collect())
     }
@@ -362,7 +299,7 @@ impl Index {
                 .collect();
             old.iter()
                 .filter(|r| r.directory() && !current.contains(&r.name()))
-                .map(|r| folder.join(&*self.names[r.name() as usize].raw))
+                .map(|r| folder.join(self.names.raw(r.name())))
                 .collect::<Vec<_>>()
         } else {
             Vec::new()
@@ -411,7 +348,7 @@ impl Walk {
                     }
                     *offset += 1;
                     if row.directory() {
-                        self.path.push(&*index.names[row.name() as usize].raw);
+                        self.path.push(index.names.raw(row.name()));
                         if index.folder(&self.path).is_none() {
                             return Ok(true);
                         }
