@@ -1,7 +1,10 @@
+import {
+  runWorkspaceOperation, usePageValue, useSettingsResidency, useWorkspaceLease, useWorkspaceVisible,
+} from "../../lib/workspace-resources";
 import { SearchField } from "../../components/ui/SearchField";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
-import { Channel } from "@tauri-apps/api/core";
+import { useSettingsOperation } from "../../lib/settings-operation";
 import { toast } from "sonner";
 import { SecretField, SettingsEntry } from "../../components/ui";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
@@ -71,14 +74,19 @@ import {
   invalidateAiModelsAndProviders,
 } from "./queries";
 
+const path = "/settings/ai/providers";
+
 export function AiProvidersPage() {
+  const visible = useWorkspaceVisible();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const providersQuery = useQuery({
+    enabled: visible,
     queryKey: aiProviderQueryKey,
     queryFn: () => commandData(commands.listAiProviders()),
   });
   const modelsQuery = useQuery({
+    enabled: visible,
     queryKey: aiModelQueryKey,
     queryFn: () => commandData(commands.listAiModels()),
   });
@@ -95,10 +103,32 @@ export function AiProvidersPage() {
   const [catalogLoading, setCatalogLoading] = useState<AiProvider | null>(null);
   const [deletePreview, setDeletePreview] = useState<DeleteAiProviderPreview | null>(null);
   const [search, setSearch] = useState("");
-  const [apiFormatFilter, setApiFormatFilter] = useState<ProviderApiFormatFilter>("all");
-  const [authFilter, setAuthFilter] = useState<ProviderAuthFilter>("all");
-  const [currentPage, setCurrentPage] = useState(1);
+  const [apiFormatFilter, setApiFormatFilter] = usePageValue<ProviderApiFormatFilter>(path, "apiFormat", "all");
+  const [authFilter, setAuthFilter] = usePageValue<ProviderAuthFilter>(path, "auth", "all");
+  const [currentPage, setCurrentPage] = usePageValue(path, "page", 1);
+  useSettingsResidency(path, busyProviderId || catalogLoading ? "pending" :
+    deletePreview || catalog ? "dirty" : "clean");
+  useWorkspaceLease(path, search !== "", "dirty");
 
+  const authorizedHere = useRef(false);
+  const login = useSettingsOperation(path, ["providerLogin"], ({ status, result, error }, owner) => {
+    const attached = authorizedHere.current && editingProvider &&
+      (editingProvider === "new" ? owner.subject === null : owner.subject === editingProvider.id);
+    authorizedHere.current = false;
+    if (status === "cancelled") return;
+    if (error) { toast.error(error.message); return; }
+    if (result?.kind !== "providerLogin") return;
+    void runWorkspaceOperation(path, async () => {
+      // Only continue the original interactive save flow while the same
+      // dialog is attached. A resumed window must never fetch models again.
+      if (attached) {
+        const saved = (await commandData(commands.listAiProviders())).find(item => item.id === result.value);
+        if (saved) { await finishSave(saved, owner.subject === null); return; }
+      }
+      await invalidateAiModelsAndProviders(queryClient);
+      showSaveSuccessToast("供应商授权已保存");
+    }).catch(reason => toast.error(errorMessage(reason)));
+  });
   const providers = providersQuery.data ?? [];
   const filteredProviders = useMemo(
     () => filterProviders(providers, search, apiFormatFilter, authFilter),
@@ -110,16 +140,16 @@ export function AiProvidersPage() {
   );
 
   useEffect(() => {
-    if (currentPage !== providerPage.currentPage) {
+    if (providersQuery.data && currentPage !== providerPage.currentPage) {
       setCurrentPage(providerPage.currentPage);
     }
-  }, [currentPage, providerPage.currentPage]);
+  }, [currentPage, providerPage.currentPage, providersQuery.data]);
 
   const withProviderBusy = async (providerId: string, action: () => Promise<void>) => {
     if (busyProviderId === providerId) return;
     setBusyProviderId(providerId);
     try {
-      await action();
+      await runWorkspaceOperation(path, action);
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -157,7 +187,7 @@ export function AiProvidersPage() {
       );
     }
     value.apiKey = "";
-    await finishSave(null, creating, modelIds.length);
+    await runWorkspaceOperation(path, () => finishSave(null, creating, modelIds.length));
   };
 
   const finishSave = async (created: AiProvider | null, creating: boolean, imported = 0) => {
@@ -199,7 +229,7 @@ export function AiProvidersPage() {
 
   const confirmDelete = async () => {
     if (!deletePreview) return;
-    try {
+    await withProviderBusy(deletePreview.providerId, async () => {
       await commandData(
         commands.deleteAiProvider({
           providerId: deletePreview.providerId,
@@ -208,23 +238,23 @@ export function AiProvidersPage() {
       );
       setDeletePreview(null);
       await invalidateAiModelsAndProviders(queryClient);
-    } catch (error) {
-      toast.error(errorMessage(error));
-    }
+    });
   };
 
-  const addRemoteModel = async (providerId: string, modelId: string, apiKeyId?: string | null): Promise<AiModel> => {
-    const created = await commandData(
-      commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix, apiKeyId)),
-    );
-    await invalidateAiModelsAndProviders(queryClient);
-    return created;
-  };
+  const addRemoteModel = async (providerId: string, modelId: string, apiKeyId?: string | null): Promise<AiModel> =>
+    runWorkspaceOperation(path, async () => {
+      const created = await commandData(
+        commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix, apiKeyId)),
+      );
+      await invalidateAiModelsAndProviders(queryClient);
+      return created;
+    });
 
-  const removeRemoteModel = async (modelId: string) => {
-    await commandData(commands.deleteAiModel({ modelId }));
-    await invalidateAiModelsAndProviders(queryClient);
-  };
+  const removeRemoteModel = async (modelId: string) =>
+    runWorkspaceOperation(path, async () => {
+      await commandData(commands.deleteAiModel({ modelId }));
+      await invalidateAiModelsAndProviders(queryClient);
+    });
 
   return (
     <section className="ai-settings" aria-labelledby="providers-heading">
@@ -239,6 +269,14 @@ export function AiProvidersPage() {
         </Button>
       </header>
 
+      {!editingProvider && login.pending && (
+        <div className="settings-state" role="status">
+          {login.value?.progress?.kind === "deviceCode" ? "请核对设备码 " + login.value.progress.value : "正在等待供应商授权"}
+          <Button className="settings-action settings-action--quiet" disabled={login.cancelling} onClick={() => void login.cancel()}>
+            取消授权
+          </Button>
+        </div>
+      )}
       {providersQuery.isLoading ? (
         <div className="settings-state">
           <LoaderCircle className="is-spinning" size={18} />
@@ -371,12 +409,14 @@ export function AiProvidersPage() {
         renewing={renewing}
         onOpenChange={(open) => {
           if (!open) {
+            authorizedHere.current = false;
             setRenewing(false);
             setEditingProvider(null);
           }
         }}
         onSave={saveProvider}
-        onAuthorized={(saved) => finishSave(saved, editingProvider === "new")}
+        login={login}
+        onAuthorizing={() => { authorizedHere.current = true; }}
         onFetchModels={(target, apiKeyId) => void fetchModels(target, apiKeyId)}
         onKeysChanged={() => void invalidateAiModelsAndProviders(queryClient)}
       />
@@ -447,14 +487,16 @@ function ProviderDialog({
   renewing,
   onOpenChange,
   onSave,
-  onAuthorized,
+  login,
+  onAuthorizing,
   onFetchModels,
   onKeysChanged,
 }: {
   provider: AiProvider | "new" | null;
   renewing: boolean;
   onOpenChange: (open: boolean) => void;
-  onAuthorized: (saved: AiProvider) => Promise<void>;
+  login: ReturnType<typeof useSettingsOperation>;
+  onAuthorizing: () => void;
   onSave: (
     value: ProviderFormValue,
     modelIds: string[],
@@ -485,29 +527,30 @@ function ProviderDialog({
     existing && !existing.oauthService && (isCustomExisting || (existing.apiKeys?.length ?? 0) > 1),
   );
   const service = existing ? existing.oauthService : platform.service;
-  const [deviceCode, setDeviceCode] = useState("");
-  const session = useRef<string | null>(null);
+  const authorizing = login.pending && oauth && (existing?.id ?? null) === login.entry?.subject;
+  const deviceCode = authorizing && login.value?.progress?.kind === "deviceCode" ? login.value.progress.value : "";
   const metadataOnly = Boolean(existing?.oauthService && !renewing);
+  const visible = useWorkspaceVisible();
   const available = useQuery({
     queryKey: ["ai", "oauth-services"],
     queryFn: () => commands.availableAiOauthServices(),
-    enabled: provider !== null && oauth && !metadataOnly && Boolean(service),
+    enabled: visible && provider !== null && oauth && !metadataOnly && Boolean(service),
   });
   const needsRegistration = oauth && !metadataOnly && (!service || !available.data?.includes(service));
-  const cancel = () => {
-    if (session.current)
-      void commandData(commands.cancelAiProviderOauth(session.current)).catch((error) =>
-        toast.error(errorMessage(error)),
-      );
-  };
-  useEffect(
-    () => () => {
-      if (session.current) void commands.cancelAiProviderOauth(session.current).catch(() => undefined);
-    },
-    [],
-  );
-  const [submitting, setSubmitting] = useState(false);
+  const [saving, setSubmitting] = useState(false);
+  const submitting = saving || authorizing;
   const [fieldErrors, setFieldErrors] = useState<ProviderFormErrors>({});
+  // Only a submitted OAuth flow on an unedited preset or saved provider
+  // can reattach through its receipt. Local keys and other drafts stay here.
+  const draftEdited = !!apiKey || !!primaryApiKeyLabel || extraApiKeys.length > 0 ||
+    name !== initial.name || baseUrl !== initial.baseUrl || apiFormat !== initial.apiFormat ||
+    icon?.source !== initial.icon?.source || icon?.value !== initial.icon?.value ||
+    [...drafts.current].some(([preset, draft]) =>
+      draft.name !== (preset.baseUrl ? preset.name : "") || draft.baseUrl !== preset.baseUrl ||
+      draft.apiFormat !== preset.apiFormat || draft.icon?.value !== preset.icon?.value ||
+      draft.icon?.source !== preset.icon?.source);
+  const attached = provider && (!authorizing || draftEdited || probe.pending || probe.catalog);
+  useSettingsResidency(path, saving ? "pending" : attached ? "dirty" : null, !!provider && draftEdited);
 
   function choosePlatform(next: ProviderPreset) {
     drafts.current.set(platform, { name, icon, baseUrl, apiFormat });
@@ -531,15 +574,11 @@ function ProviderDialog({
     // Catalog access requires only the endpoint and credentials.
     delete errors.name;
     setFieldErrors(errors);
-    if (!Object.keys(errors).length) void probe.test({ baseUrl: baseUrl.trim(), apiFormat, apiKey });
+    if (!Object.keys(errors).length) void runWorkspaceOperation(path, () => probe.test({ baseUrl: baseUrl.trim(), apiFormat, apiKey }));
   }
 
   const handleOpenChange = (open: boolean) => {
-    if (!open && session.current) {
-      cancel();
-      return;
-    }
-    if (!open && submitting) return;
+    if (!open && saving) return;
     if (!open) setApiKey("");
     onOpenChange(open);
   };
@@ -555,44 +594,19 @@ function ProviderDialog({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || probe.pending || session.current || needsRegistration) return;
+    if (submitting || probe.pending || (login.pending && oauth && !metadataOnly) || needsRegistration) return;
     if (oauth && !metadataOnly) {
       if (!service) return;
       if (!name.trim()) {
         setFieldErrors({ name: "请填写供应商名称" });
         return;
       }
-      const sessionId = crypto.randomUUID();
-      const channel = new Channel<string>();
-      channel.onmessage = (code) => {
-        if (session.current === sessionId) setDeviceCode(code);
-      };
-      session.current = sessionId;
-      setSubmitting(true);
+      onAuthorizing();
       setFieldErrors({});
-      try {
-        const saved = await commandData(
-          commands.authorizeAiProvider(
-            {
-              sessionId,
-              providerId: existing?.id ?? null,
-              service,
-              name: name.trim(),
-              icon,
-            },
-            channel,
-          ),
-        );
-        session.current = null;
-        await onAuthorized(saved);
-      } catch (error) {
-        if (!(error instanceof AiCommandError && error.detail.code === "ai.oauth_cancelled"))
-          toast.error(errorMessage(error));
-      } finally {
-        session.current = null;
-        setDeviceCode("");
-        setSubmitting(false);
-      }
+      await login.start({
+        kind: "providerLogin",
+        request: { sessionId: crypto.randomUUID(), providerId: existing?.id ?? null, service, name: name.trim(), icon },
+      }, existing?.id ?? null);
       return;
     }
     const value: ProviderFormValue = {
@@ -1059,15 +1073,15 @@ function ProviderDialog({
                   </span>
                 </div>
               )}
-              <Dialog.Close
-                className="el-button settings-action settings-action--quiet"
-                disabled={submitting && (!oauth || metadataOnly)}
-              >
-                {submitting && oauth && !metadataOnly ? "取消授权" : "取消"}
-              </Dialog.Close>
+              {authorizing ? (
+                <Button className="settings-action settings-action--quiet" nativeType="button"
+                  disabled={login.cancelling} onClick={() => void login.cancel()}>取消授权</Button>
+              ) : (
+                <Dialog.Close className="el-button settings-action settings-action--quiet" disabled={saving}>取消</Dialog.Close>
+              )}
               <Button
                 className="settings-action settings-action--primary"
-                disabled={submitting || probe.pending || needsRegistration}
+                disabled={submitting || probe.pending || (login.pending && oauth && !metadataOnly) || needsRegistration}
                 nativeType="submit"
               >
                 {submitting && <LoaderCircle className="is-spinning" size={14} />}

@@ -1,3 +1,4 @@
+import { runWorkspaceOperation, usePageValue, useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -32,13 +33,16 @@ const categoryName: Record<string, string> = {
 };
 
 export function MemorySettings() {
-  const [page, setPage] = useState(0);
-  const [scope, setScope] = useState<AiMemoryScope | "all">("all");
+  const visible = useWorkspaceVisible();
+  const [page, setPage] = usePageValue("/settings/ai/general", "memoryPage", 0);
+  const [scope, setScope] = usePageValue<AiMemoryScope | "all">("/settings/ai/general", "memoryScope", "all");
   const [editor, setEditor] = useState<AiMemoryEntry | null>(null);
   const [removing, setRemoving] = useState<AiMemoryEntry | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = usePageValue("/settings/ai/general", "memoryExpanded", false);
   const client = useQueryClient();
   const query = useQuery({
+    enabled: visible,
+    gcTime: 0,
     queryKey: [...memoryKey, scope, page],
     queryFn: () => commandData(commands.listAiMemories(page * pageSize, scope === "all" ? null : scope)),
     retry: false,
@@ -63,8 +67,12 @@ export function MemorySettings() {
       void query.refetch();
     },
   });
+  const persist = (request: AiMemoryChange) => {
+    void runWorkspaceOperation("/settings/ai/general", () => change.mutateAsync(request)).catch(() => {});
+  };
   const data = query.data;
   const busy = change.isPending;
+  useSettingsResidency("/settings/ai/general", busy ? "pending" : editor || removing ? "dirty" : "clean");
   const update = (entry: AiMemoryEntry) => ({ id: entry.id, revision: entry.revision });
   return (
     <SettingsGroup title="长期记忆">
@@ -72,11 +80,11 @@ export function MemorySettings() {
         <>
           <SettingsRow title="使用已有记忆" description="将适用的偏好带入后续对话。关闭后保留本机记录。">
             <Switch aria-label="使用已有记忆" checked={data.recall} disabled={busy}
-              onCheckedChange={(recall) => change.mutate({ action: "configure", recall, contribute: data.contribute })} />
+              onCheckedChange={(recall) => persist({ action: "configure", recall, contribute: data.contribute })} />
           </SettingsRow>
           <SettingsRow title="自动判断并保存" description="将新消息、必要的上下文和相关记忆交给本轮所选模型独立判断，会额外消耗 Tokens。明确要求保存一次即可，同一偏好经两次纠正后自动生效。关闭后停止后台判断。">
             <Switch aria-label="自动判断并保存" checked={data.contribute} disabled={busy}
-              onCheckedChange={(contribute) => change.mutate({ action: "configure", recall: data.recall, contribute })} />
+              onCheckedChange={(contribute) => persist({ action: "configure", recall: data.recall, contribute })} />
           </SettingsRow>
           <SettingsRow title={`本机记忆（${data.total}）`}>
             <Button className="settings-action" size="small" disabled={query.isFetching} onClick={() => void query.refetch()}>刷新</Button>
@@ -128,10 +136,10 @@ export function MemorySettings() {
       {editor && <TextEntryDialog open title="编辑并保存为长期记忆" label={editor.topic}
         initialValue={editor.rule} confirmLabel="保存" maxLength={2048} pending={busy}
         onOpenChange={(open) => { if (!open) setEditor(null); }}
-        onConfirm={(rule) => change.mutate({ action: "edit", ...update(editor), rule })} />}
+        onConfirm={(rule) => persist({ action: "edit", ...update(editor), rule })} />}
       {removing && <ConfirmDialog contentClassName="settings-confirm" open title="忘记这条记忆？" description={`将移除「${removing.topic}」及其记忆索引。原始聊天记录仍会保留。`}
         confirmLabel="忘记" pending={busy} onOpenChange={(open) => { if (!open) setRemoving(null); }}
-        onConfirm={() => change.mutate({ action: "forget", ...update(removing) })} />}
+        onConfirm={() => persist({ action: "forget", ...update(removing) })} />}
     </SettingsGroup>
   );
 }

@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSettingsOperation } from "../../lib/settings-operation";
+import { useQueryClient } from "@tanstack/react-query";
+import { runWorkspaceOperation, useSettingsPath, useSettingsResidency } from "../../lib/workspace-resources";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { ChevronLeft, Download, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
@@ -38,6 +41,20 @@ const sourceLabels = {
   direct: "直接配置",
 } as const;
 
+// Closing the configuration panel detaches its stale navigation callback.
+// A later visit refreshes the list and reports completion without installing
+// again or opening a different plugin.
+export function useDetachedInstall(panelOpen: boolean) {
+  const path = useSettingsPath("/settings/ai/plugins");
+  const client = useQueryClient();
+  return useSettingsOperation(path, panelOpen ? [] : ["mcpInstall"], ({ result, error }) => {
+    if (result?.kind === "mcpInstall") {
+      void client.invalidateQueries({ queryKey: ["mcp-plugins"] });
+      showSaveSuccessToast("MCP 服务已安装");
+    } else if (error) toast.error(error.message);
+  });
+}
+
 export function McpInstallPanel({
   identifier,
   displayName,
@@ -51,11 +68,33 @@ export function McpInstallPanel({
   const [selectedId, setSelectedId] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [phase, setPhase] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [manual, setManual] = useState(false);
   const [manualValues, setManualValues] = useState<Record<string, string>>({ kind: manualNpmKind });
+  const path = useSettingsPath("/settings/ai/plugins");
+  const installation = useSettingsOperation(path, ["mcpInstall"], ({ result, error }, operation) => {
+    if (operation.subject !== plan?.planId) {
+      if (result?.kind === "mcpInstall") showSaveSuccessToast("MCP 服务已安装");
+      else if (error) toast.error(error.message);
+      return;
+    }
+    setPhase("");
+    if (error) { setError(error.message); return; }
+    if (result?.kind !== "mcpInstall") return;
+    const currentGeneration = generation.current;
+    void runWorkspaceOperation(path, async () => {
+      const installed = await commandData(commands.getMcpPlugin({ pluginId: result.value }));
+      if (generation.current !== currentGeneration) return;
+      onInstalled(installed);
+      close();
+      if (installed.enabled) showSaveSuccessToast(`${installed.name} 已安装并启用。`);
+      else toast.info(installed.testStatus === "authRequired" ? "已安装，请继续配置访问凭据" : "已安装，连接待检查");
+    }).catch(() => toast.warning("MCP 服务已安装，请从插件列表查看最新状态"));
+  });
+  const submitting = installation.pending;
+  const initialName = useEffectEvent(() => displayName ?? identifier ?? "");
+  const operating = useRef(false);
   const generation = useRef(0);
   const options = plan?.options ?? [];
   const setupUrl = safeMarketUrl(plan?.websiteUrl) ?? safeMarketUrl(plan?.repositoryUrl);
@@ -64,20 +103,29 @@ export function McpInstallPanel({
     [options, selectedId],
   );
 
+  const hasOverrides = Object.entries(values).some(([key, value]) => {
+    const field = selected?.fields?.find(item => item.id === key);
+    return value !== (field?.kind === "path" ? "" : field?.defaultValue ?? "");
+  });
+  const submittedPlan = !!plan && installation.pending && installation.entry?.subject === plan.planId;
+  const canDetach = submittedPlan && !!identifier && !manual && !hasOverrides &&
+    !Object.keys(manualValues).some(key => key !== "kind" && key !== "name");
+  useSettingsResidency(path, loading ? "pending" : canDetach ? null : "dirty", hasOverrides);
+
   useEffect(() => {
     let active = true;
+    let preparing = false;
     const prepareOwnerId = `${ownerId}-prepare-${crypto.randomUUID()}`;
     generation.current += 1;
     setManual(false);
     setValues({});
-    setManualValues({ kind: manualNpmKind, name: displayName ?? identifier ?? "" });
+    setManualValues({ kind: manualNpmKind, name: initialName() });
     setPlan(null);
-    setSubmitting(false);
     const cleanup = () => {
       active = false;
       generation.current += 1;
-      void commands.cancelMcpPluginOperation(prepareOwnerId);
-      void commands.cancelMcpPluginOperation(ownerId);
+      if (preparing) void commands.cancelMcpPluginOperation(prepareOwnerId);
+      if (operating.current) void commands.cancelMcpPluginOperation(ownerId);
     };
     if (preparedPlan || !identifier) {
       setManual(!preparedPlan);
@@ -91,11 +139,17 @@ export function McpInstallPanel({
     setLoading(true);
     setError(null);
     setPhase("正在解析安全安装方案…");
-    void commandData(
-      commands.prepareMcpPluginInstall({ ownerId: prepareOwnerId, marketIdentifier: identifier, manual: null }),
-    )
+    // A StrictMode probe can unmount before this microtask. Only the surviving
+    // panel may start a plan request, and its lease ends with the IPC response.
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      preparing = true;
+      return runWorkspaceOperation(path, () => commandData(
+        commands.prepareMcpPluginInstall({ ownerId: prepareOwnerId, marketIdentifier: identifier, manual: null }),
+      ));
+    })
       .then((nextPlan) => {
-        if (!active) return;
+        if (!active || !nextPlan) return;
         setPlan(nextPlan);
         const preferred = (nextPlan.options ?? []).find((option) => option.recommended)
           ?? nextPlan.options?.[0];
@@ -111,13 +165,14 @@ export function McpInstallPanel({
         }
       })
       .finally(() => {
+        preparing = false;
         if (active) {
           setLoading(false);
           setPhase("");
         }
       });
     return cleanup;
-  }, [displayName, identifier, ownerId, preparedPlan]);
+  }, [identifier, ownerId, path, preparedPlan]);
 
   useEffect(() => {
     if (!selected) {
@@ -140,7 +195,6 @@ export function McpInstallPanel({
   const close = () => {
     generation.current += 1;
     setValues({});
-    if (loading || submitting) void commands.cancelMcpPluginOperation(ownerId);
     onClose();
   };
 
@@ -158,9 +212,10 @@ export function McpInstallPanel({
       setLoading(true);
       setError(null);
       setPhase("正在检查安装配置…");
-      const nextPlan = await commandData(commands.prepareMcpPluginInstall({
-        ...target, ownerId,
-      }));
+      operating.current = true;
+      const nextPlan = await runWorkspaceOperation(path, () => commandData(
+        commands.prepareMcpPluginInstall({ ...target, ownerId }),
+      ));
       if (generation.current !== currentGeneration) return;
       setPlan(nextPlan);
       setSelectedId(nextPlan.options?.[0]?.id ?? "");
@@ -168,6 +223,7 @@ export function McpInstallPanel({
     } catch (failure) {
       if (generation.current === currentGeneration) setError(errorMessage(failure));
     } finally {
+      operating.current = false;
       if (generation.current === currentGeneration) {
         setLoading(false);
         setPhase("");
@@ -189,35 +245,12 @@ export function McpInstallPanel({
       setError(`请填写“${missing.label}”。`);
       return;
     }
-    const currentGeneration = generation.current;
-    setSubmitting(true);
     setError(null);
     setPhase(selected.installKind === "remote" ? "正在连接并检查服务…" : "正在安装并检查服务…");
-    try {
-      const installed = await commandData(
-        commands.installMcpPlugin({
-          ownerId,
-          planId: plan.planId,
-          optionId: selected.id,
-          values,
-        }),
-      );
-      if (generation.current !== currentGeneration) return;
-      onInstalled(installed);
-      close();
-      if (installed.enabled) {
-        showSaveSuccessToast(`${installed.name} 已安装并启用。`);
-      } else {
-        toast.info(installed.testStatus === "authRequired" ? "已安装，请继续配置访问凭据" : "已安装，连接待检查");
-      }
-    } catch (failure) {
-      if (generation.current === currentGeneration) setError(errorMessage(failure));
-    } finally {
-      if (generation.current === currentGeneration) {
-        setSubmitting(false);
-        setPhase("");
-      }
-    }
+    await installation.start({
+      kind: "mcpInstall",
+      request: { ownerId, planId: plan.planId, optionId: selected.id, values },
+    }, plan.planId);
   };
 
   return (
@@ -341,6 +374,12 @@ export function McpInstallPanel({
         >
           {manual && plan ? backLabel : <><ChevronLeft size={18} aria-hidden="true" /><span className="sr-only">{backLabel}</span></>}
         </button>
+        {submitting && installation.entry?.subject === plan?.planId && (
+          <Button className="settings-action settings-action--quiet" nativeType="button"
+            disabled={installation.cancelling} onClick={() => void installation.cancel()}>
+            {installation.cancelling ? "正在取消" : "取消安装"}
+          </Button>
+        )}
         {!loading && !submitting && !plan?.existingPluginId && !manual && !preparedPlan && (
           <Button
             className="settings-action settings-action--quiet"

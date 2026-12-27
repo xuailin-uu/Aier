@@ -161,10 +161,13 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(appSource).toContain('path="ai/parser-engines"');
     expect(parserEngineSource).toContain("commands.getParserEngineSettings");
     expect(parserEngineSource).toContain("commands.saveMarkitdownConfig");
-    expect(parserEngineSource).toContain("commands.testMarkitdown");
-    expect(parserEngineSource).toContain("commands.runMarkitdownSampleSuite");
+    expect(parserEngineSource).toContain("useSettingsOperation");
+    expect(parserEngineSource).toContain('kind: "markitdownTest"');
+    expect(parserEngineSource).toContain('kind: "markitdownInstall"');
+    expect(parserEngineSource).toContain('kind: "markitdownSamples"');
     expect(parserEngineSource).toContain("commands.saveMineruConfig");
-    expect(parserEngineSource).toContain("commands.testMineruConnection");
+    expect(parserEngineSource).toContain('kind: "mineruTest"');
+    expect(parserEngineSource).toContain('kind: "mineruSample"');
     expect(parserEngineSource).toContain('type: "mineru"');
     expect(parserEngineSource).toContain("保存后清除 API Token");
     expect(parserEngineSource).toContain("<SettingsEntry");
@@ -176,8 +179,8 @@ describe("设置页 Element 组件与视觉规范", () => {
     expect(webSearchSource).toContain('type: "search"');
     expect(webSearchSource).toContain('type: "firecrawl"');
     expect(webSearchSource).toContain("eligibleDefaultProviders");
-    expect(webSearchSource).toContain("commands.testWebSearchProvider");
-    expect(webSearchSource).toContain("commands.testFirecrawl");
+    expect(webSearchSource).toContain('probe.start({ kind: "searchTest"');
+    expect(webSearchSource).toContain('probe.start({ kind: "firecrawlTest"');
     expect(webSearchSource).toContain("parseBoundedInteger(generalDraft.resultLimit, 1, 20)");
     expect(webSearchSource).toContain("firecrawlDraft.concurrency, 1, 10");
     expect(webSearchSource).toContain("firecrawlDraft.maxSourcesForLlm");

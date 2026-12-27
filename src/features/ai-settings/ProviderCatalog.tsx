@@ -1,16 +1,15 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, Plus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useSettingsOperation } from "../../lib/settings-operation";
 
 import { SearchField } from "../../components/ui/SearchField";
 import {
-  commands,
   type AiIcon,
   type FetchAiModelsResponse,
   type ProbeAiProviderRequest,
 } from "../../lib/ipc/bindings";
 import { AiEntityIcon } from "./AiEntityIcon";
-import { commandData, errorMessage } from "./ipc";
 import { providerPresets, type ProviderPreset } from "./provider-presets";
 
 export function ProviderPlatforms({
@@ -48,45 +47,35 @@ export function ProviderPlatforms({
 }
 
 export function useProviderProbe() {
-  const sequence = useRef(0);
-  const [pending, setPending] = useState(false);
+  const attached = useRef(false);
   const [catalog, setCatalog] = useState<FetchAiModelsResponse | null>(null);
   const [selected, setSelected] = useState(new Set<string>());
   const [error, setError] = useState("");
-  useEffect(
-    () => () => {
-      sequence.current++;
-    },
-    [],
-  );
-
+  const probe = useSettingsOperation("/settings/ai/providers", ["providerProbe"], ({ result, error }) => {
+    if (!attached.current) return;
+    attached.current = false;
+    if (result?.kind === "providerProbe") {
+      setCatalog(result.value);
+      const ids = new Set(result.value.models.map(item => item.id));
+      setSelected(previous => new Set([...previous].filter(item => ids.has(item))));
+    } else {
+      setCatalog(null);
+      setSelected(new Set());
+      setError(error?.message ?? "");
+    }
+  });
+  const pending = probe.pending;
   function clear() {
-    sequence.current++;
-    setPending(false);
+    attached.current = false;
     setError("");
     setCatalog(null);
     setSelected(new Set());
   }
-
   async function test(request: ProbeAiProviderRequest) {
     if (pending) return;
-    const id = ++sequence.current;
-    setPending(true);
+    attached.current = true;
     setError("");
-    try {
-      const result = await commandData(commands.probeAiProvider(request));
-      if (sequence.current !== id) return;
-      setCatalog(result);
-      const ids = new Set(result.models.map((m) => m.id));
-      setSelected((prev) => new Set([...prev].filter((item) => ids.has(item))));
-    } catch (reason) {
-      if (sequence.current !== id) return;
-      setCatalog(null);
-      setSelected(new Set());
-      setError(errorMessage(reason));
-    } finally {
-      if (sequence.current === id) setPending(false);
-    }
+    await probe.start({ kind: "providerProbe", request });
   }
 
   return { pending, catalog, selected, setSelected, test, error, clear };

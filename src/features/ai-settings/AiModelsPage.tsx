@@ -1,3 +1,7 @@
+import {
+  readPageMetadata, runWorkspaceOperation, usePageMetadata, usePageValue, useSettingsResidency,
+  useWorkspaceLease, useWorkspaceVisible,
+} from "../../lib/workspace-resources";
 import { SearchField } from "../../components/ui/SearchField";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
@@ -125,9 +129,10 @@ import { AiSettingsPagination } from "./AiSettingsPagination";
 import { pageItems } from "./ai-settings-pagination";
 import {
   countModels, facetGroupValue, FacetFilterSection, FilterPill, formatContextWindow, ModelCapabilityList,
-  ModelFilterPopover, normalizeFacetSelection, shortApiFormatLabel, useModelFilters,
+  ModelFilterPopover, normalizeFacetSelection, shortApiFormatLabel, useModelFilters, type ModelFilterPosition,
 } from "./ModelFilters";
-import { runModelPoolTest, selectedTestModels } from "./model-pool-test";
+import { useSettingsOperation } from "../../lib/settings-operation";
+import { selectedTestModels } from "./model-pool-test";
 import { ModelTestProgressDialog, type ModelTestReport } from "./ModelTestProgressDialog";
 import { providerApiFormatLabel } from "./provider-form";
 import { RemoteModelDialog } from "./RemoteModelDialog";
@@ -142,22 +147,30 @@ type EditorState =
   | { kind: "new"; providerId: string; modelId: string }
   | { kind: "edit"; model: AiModel };
 
+const path = "/settings/ai/models";
+
 export function AiModelsPage() {
+  const visible = useWorkspaceVisible();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const modelsQuery = useQuery({
+    enabled: visible,
     queryKey: aiModelQueryKey,
     queryFn: () => commandData(commands.listAiModels()),
   });
   const providersQuery = useQuery({
+    enabled: visible,
     queryKey: aiProviderQueryKey,
     queryFn: () => commandData(commands.listAiProviders()),
   });
   const [providerFilters, setProviderFilterState] = useState<Set<string>>(() =>
-    providerFiltersFromSearchParams(searchParams),
+    searchParams.has("provider") ? providerFiltersFromSearchParams(searchParams) :
+      new Set(readPageMetadata<string[]>(path, "providers", [])),
   );
-  const [currentPage, setCurrentPage] = useState(1);
-  const [excluded, setExcluded] = useState<Set<string>>(() => new Set());
+  const [currentPage, setCurrentPage] = usePageValue(path, "page", 1);
+  const [excluded, setExcluded] = useState(() => new Set(readPageMetadata<string[]>(path, "excluded", [])));
+  usePageMetadata(path, "excluded", [...excluded]);
+  usePageMetadata(path, "providers", [...providerFilters]);
   const resetSelection = () => {
     setExcluded(new Set());
     setCurrentPage(1);
@@ -178,7 +191,10 @@ export function AiModelsPage() {
 
   const models = modelsQuery.data ?? [];
   const providers = providersQuery.data ?? [];
+  const params = useRef(searchParams.toString());
   useEffect(() => {
+    if (params.current === searchParams.toString()) return;
+    params.current = searchParams.toString();
     setProviderFilterState(providerFiltersFromSearchParams(searchParams));
     resetSelection();
   }, [searchParams]);
@@ -193,16 +209,56 @@ export function AiModelsPage() {
     setSearchParams(next, { replace: true });
   };
 
-  const batch = useRef<AbortController | null>(null);
-  const [report, setReport] = useState<ModelTestReport | null>(null);
-  const [reportOpen, setReportOpen] = useState(false);
-  const running = !!report && report.results.size < report.models.length;
-  const [failures, setFailures] = useState(() => new Map<string, string>());
-  const [unavailableOnly, setUnavailableOnly] = useState(false);
-  useEffect(() => () => batch.current?.abort(), []);
+  const batch = useSettingsOperation(path, ["modelBatch"], value => {
+    if (value.status === "cancelled") {
+      toast.info(`测试已取消，已完成 ${value.models.length} 项`);
+    } else if (value.error) toast.error(value.error.message);
+    else {
+      const failed = value.models.filter(item => item.failure !== null).length;
+      const summary = `测试完成，可用 ${value.models.length - failed}，不可用 ${failed}`;
+      if (failed) toast.warning(summary);
+      else toast.success(summary);
+    }
+  });
+  const running = batch.pending;
+  const report = useMemo<ModelTestReport | null>(() => {
+    const snapshot = batch.value;
+    if (!snapshot?.modelIds.length || !modelsQuery.data) return null;
+    const byId = new Map(modelsQuery.data.map(model => [model.id, model]));
+    return {
+      models: snapshot.modelIds.map(id => byId.get(id) ?? {
+        id, displayName: "模型已移除", providerName: "配置已变更", modelId: "", icon: null, providerIcon: null,
+      }),
+      results: new Map(snapshot.models.map(item => [item.id, item.failure])),
+      cancelled: snapshot.status === "cancelled" || snapshot.status === "failed",
+    };
+  }, [batch.value, modelsQuery.data]);
+  const batchTesting = new Set(batch.value?.testing);
+  const [manualResults, setManualResults] = useState(() => new Map<string, string | null>());
+  const failures = useMemo(() => {
+    const pending = new Map<string, string>();
+    report?.results.forEach((failure, id) => { if (failure !== null) pending.set(id, failure); });
+    manualResults.forEach((failure, id) => {
+      if (failure === null) pending.delete(id);
+      else pending.set(id, failure);
+    });
+    return pending;
+  }, [manualResults, report]);
+  const [unavailableOnly, setUnavailableOnly] = usePageValue(path, "unavailableOnly", false);
 
   const unavailableCount = countModels(models, model => failures.has(model.id));
-  const filters = useModelFilters(models, providers, providerFilters, resetSelection, () => setProviderFilters([]));
+  const filters = useModelFilters(models, providers, providerFilters, resetSelection, () => setProviderFilters([]),
+    readPageMetadata<ModelFilterPosition | undefined>(path, "filters", undefined));
+  usePageMetadata<ModelFilterPosition>(path, "filters", {
+    categories: [...filters.categoryFilters], formats: [...filters.apiFormatFilters],
+    capabilities: [...filters.capabilityFilters], includeUnset: filters.includeUnsetContextWindow,
+    range: filters.contextWindowRange,
+  });
+  useSettingsResidency(path, busy || testingModelIds.size || fetchingProviderIds.size ? "pending" :
+    editor || deleteModel || catalog || testResult ? "dirty" : "clean");
+  // Single-probe diagnostics are independent of the current hosted batch.
+  useWorkspaceLease(path, manualResults.size > 0);
+  useWorkspaceLease(path, filters.search !== "", "dirty");
   const { search, changeSearch, categoryFilters, updateCategoryFilters, providersById } = filters;
   const resetFilters = () => {
     setUnavailableOnly(false);
@@ -223,10 +279,10 @@ export function AiModelsPage() {
   const modelPage = useMemo(() => pageItems(filteredModels, currentPage), [currentPage, filteredModels]);
 
   useEffect(() => {
-    if (currentPage !== modelPage.currentPage) {
+    if (modelsQuery.data && providersQuery.data && currentPage !== modelPage.currentPage) {
       setCurrentPage(modelPage.currentPage);
     }
-  }, [currentPage, modelPage.currentPage]);
+  }, [currentPage, modelPage.currentPage, modelsQuery.data, providersQuery.data]);
 
   const invalidateModels = async () => {
     await invalidateAiModelsAndProviders(queryClient);
@@ -332,65 +388,55 @@ export function AiModelsPage() {
     }
   };
 
-  const addRemoteModel = async (providerId: string, modelId: string, apiKeyId?: string | null): Promise<AiModel> => {
-    const created = await commandData(
-      commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix, apiKeyId)),
-    );
-    await invalidateModels();
-    return created;
-  };
+  const addRemoteModel = async (providerId: string, modelId: string, apiKeyId?: string | null): Promise<AiModel> =>
+    runWorkspaceOperation(path, async () => {
+      const created = await commandData(
+        commands.createAiModel(createRemoteModelRequest(providerId, modelId, catalog?.provider.modelPrefix, apiKeyId)),
+      );
+      await invalidateModels();
+      return created;
+    });
 
-  const removeRemoteModel = async (modelId: string) => {
-    await commandData(commands.deleteAiModel({ modelId }));
-    await invalidateModels();
-  };
+  const removeRemoteModel = async (modelId: string) =>
+    runWorkspaceOperation(path, async () => {
+      await commandData(commands.deleteAiModel({ modelId }));
+      await invalidateModels();
+    });
 
   const recordResult = (id: string, failure: string | null) => {
-    setFailures(current => {
+    setManualResults(current => {
       const next = new Map(current);
-      if (failure === null) next.delete(id);
+      if (failure === null && !report?.results.get(id)) next.delete(id);
       else next.set(id, failure);
       return next;
     });
   };
 
   const testSelected = async () => {
-    if (batch.current || testingModelIds.size || !selected.length) return;
-    const controller = new AbortController();
-    batch.current = controller;
-    setReport({ models: selected, results: new Map() });
-    setReportOpen(true);
-    try {
-      const result = await runModelPoolTest(selected, async id => {
-        setTestingModelIds(current => new Set(current).add(id));
-        return commandData(commands.testAiModel({ modelId: id }));
-      }, controller.signal, (id, failure) => {
-        recordResult(id, failure);
-        setTestingModelIds(current => {
-          const next = new Set(current);
-          next.delete(id);
-          return next;
-        });
-        setReport(current => current && { ...current, results: new Map(current.results).set(id, failure) });
-      });
-      if (!controller.signal.aborted) {
-        const summary = `测试完成，可用 ${result.completed - result.failed}，不可用 ${result.failed}`;
-        if (result.failed) toast.warning(summary);
-        else toast.success(summary);
-      }
-    } finally {
-      batch.current = null;
+    if (running || testingModelIds.size || !selected.length) return;
+    const targets = selected.map(model => ({
+      id: model.id, modelVersion: model.updatedAt, providerVersion: providersById.get(model.providerId)?.updatedAt ?? "",
+    }));
+    if (targets.some(target => !target.providerVersion)) {
+      toast.error("供应商配置尚未载入，请刷新后重试");
+      return;
     }
+    if (!await batch.start({ kind: "modelBatch", request: targets })) return;
+    setManualResults(() => {
+      const previous = new Map<string, string | null>(failures);
+      for (const item of targets) previous.delete(item.id);
+      return previous;
+    });
   };
 
   const lastResult = report && !running && (
-    <Button type="text" className="settings-action settings-action--quiet" onClick={() => setReportOpen(true)}>
+    <Button type="text" className="settings-action settings-action--quiet" onClick={() => batch.setOpen(true)}>
       查看上次结果
     </Button>
   );
 
   const testModel = async (model: AiModel) => {
-    if (batch.current || testingModelIds.has(model.id)) return;
+    if (running || testingModelIds.has(model.id)) return;
     setTestingModelIds((current) => new Set(current).add(model.id));
     try {
       const result = await commandData(commands.testAiModel({ modelId: model.id }));
@@ -419,7 +465,7 @@ export function AiModelsPage() {
           className="settings-action settings-action--quiet"
           disabled={!running && (busy || testingModelIds.size > 0 || !selected.length)}
           title={running ? "查看模型测试进度" : "测试当前筛选结果中勾选的模型，图像模型暂不支持测试"}
-          onClick={() => running ? setReportOpen(true) : void testSelected()}
+          onClick={() => running ? (batch.value ? batch.setOpen(true) : batch.reconnect()) : void testSelected()}
         >
           {running ? <LoaderCircle className="is-spinning" size={15} /> : <Zap size={15} />}
           {running && report ? `测试中 ${report.results.size}/${report.models.length}` : `测试所选模型 (${selected.length})`}
@@ -454,8 +500,9 @@ export function AiModelsPage() {
         </DropdownMenu>
       </header>
 
-      {report && reportOpen && (
-        <ModelTestProgressDialog report={report} testing={testingModelIds} onClose={() => setReportOpen(false)} />
+      {report && batch.entry?.open && (
+        <ModelTestProgressDialog report={report} testing={batchTesting} onClose={() => batch.setOpen(false)}
+          onCancel={() => void batch.cancel()} cancelling={batch.cancelling} />
       )}
       <div className="settings-list-toolbar">
         <ToggleGroup
@@ -575,7 +622,7 @@ export function AiModelsPage() {
                   checked={categorySupportsModelTest(model.category) && !excluded.has(model.id)}
                   onCheck={checked => toggleTest(model.id, checked)}
                   failure={failures.get(model.id)}
-                  testing={testingModelIds.has(model.id)}
+                  testing={testingModelIds.has(model.id) || batchTesting.has(model.id)}
                   onTest={() => void testModel(model)}
                   onMakeDefault={() => void makeDefault(model)}
                   onEdit={() => setEditor({ kind: "edit", model })}
@@ -601,7 +648,7 @@ export function AiModelsPage() {
           onClose={() => {
             setEditor(null);
           }}
-          onSave={saveModel}
+          onSave={value => runWorkspaceOperation(path, () => saveModel(value))}
         />
       )}
 
@@ -816,6 +863,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   const [clipboardBusy, setClipboardBusy] = useState(false);
   const extraBodyActions = useRef<HTMLDivElement>(null);
   const [submitting, setSubmitting] = useState(false);
+  useSettingsResidency(path, submitting || clipboardBusy ? "pending" : null);
   const [imageProtocol, setImageProtocol] = useState<ImageProtocol>(initialConfig.imageProtocol ?? "openAi");
   const isImage = category === "image";
   const isTextLike = category === "text" || category === "multimodal";
@@ -912,7 +960,7 @@ function ModelDialog({ editor, providers, onClose, onSave }: { editor: EditorSta
   };
 
   return (
-    <Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+    <Dialog.Root open onOpenChange={(open) => !open && !submitting && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content model-dialog">

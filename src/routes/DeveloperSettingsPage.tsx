@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -17,52 +17,96 @@ import {
   showSaveSuccessToast,
 } from "../components/ui";
 import { selectSource, useScheduleSource } from "../features/schedule";
-import { commands } from "../lib/ipc/bindings";
+import { commands, type DiagnosticEntry } from "../lib/ipc/bindings";
+import { developerLogKey, resolveDeveloperStack } from "../lib/developer-log";
+import {
+  acquireWorkspaceLease, usePageValue, useSettingsResidency, useWindowVisibility, useWorkspaceVisible,
+} from "../lib/workspace-resources";
+
+const path = "/settings/developer";
 
 export default function DeveloperSettingsPage() {
   const source = useScheduleSource();
   const queryClient = useQueryClient();
-  const [before, setBefore] = useState<number | null>(null);
+  const [before, setBefore] = usePageValue<number | null>(path, "before", null);
+  const [expandedIds, setExpandedIds] = usePageValue<number[]>(path, "expandedIds", []);
+  const [resolving, setResolving] = useState<number[]>([]);
+  const windowVisible = useWindowVisibility();
+  const visible = useWorkspaceVisible() && windowVisible;
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  useSettingsResidency(path, saving || exporting || resolving.length > 0 ? "pending" : "clean");
   const native = isTauri();
   const query = useQuery({
-    queryKey: ["developer-logs", before],
+    queryKey: [...developerLogKey, visible ? before : "inactive"],
     queryFn: async () => {
       const result = await commands.developerLogPage(before);
       if (result.status === "error") throw result.error;
       return result.data;
     },
-    enabled: native,
-    refetchInterval: ({ state }) => before === null && state.data?.enabled ? 2_000 : false,
+    enabled: native && visible,
+    refetchInterval: ({ state }) => visible && before === null && state.data?.enabled ? 2_000 : false,
     gcTime: 0,
   });
-  const page = query.data;
+  const page = visible ? query.data : undefined;
+  const omitted = page?.omitted;
+  useEffect(() => {
+    if (omitted && expandedIds.some(id => id <= omitted)) {
+      setExpandedIds(ids => ids.filter(id => id > omitted));
+      toast.info("已展开的旧日志已被淘汰。");
+    }
+  }, [omitted, expandedIds, setExpandedIds]);
+
+  async function toggleStack(entry: DiagnosticEntry) {
+    const open = expandedIds.includes(entry.id);
+    setExpandedIds(ids => open ? ids.filter(id => id !== entry.id) : [...ids, entry.id]);
+    if (open || resolving.includes(entry.id) ||
+      (entry.stackState !== "pending" && entry.stackState !== "resolving")) return;
+    const release = acquireWorkspaceLease(path, "pending");
+    setResolving(ids => [...ids, entry.id]);
+    try {
+      await resolveDeveloperStack(queryClient, entry);
+    } catch (error) {
+      toast.error(diagnosticError(error));
+      setExpandedIds(ids => ids.filter(id => id !== entry.id));
+      await queryClient.invalidateQueries({ queryKey: developerLogKey });
+    } finally {
+      setResolving(ids => ids.filter(id => id !== entry.id));
+      release();
+    }
+  }
 
   async function setCapture(enabled: boolean) {
+    const release = acquireWorkspaceLease(path, "pending");
     setSaving(true);
     try {
       const result = await commands.developerLogSetEnabled(enabled);
       if (result.status === "error") throw result.error;
-      await queryClient.invalidateQueries({ queryKey: ["developer-logs"] });
+      await queryClient.invalidateQueries({ queryKey: developerLogKey });
       showSaveSuccessToast("开发者模式设置已保存");
     } catch (error) {
       toast.error(diagnosticError(error));
     } finally {
       setSaving(false);
+      release();
     }
   }
 
   async function exportLogs() {
+    const release = acquireWorkspaceLease(path, "pending");
     setExporting(true);
     try {
       const result = await commands.developerLogExport();
       if (result.status === "error") throw result.error;
-      if (result.data) showSaveSuccessToast("运行日志已导出");
+      if (result.data) {
+        showSaveSuccessToast("运行日志已导出");
+        await queryClient.invalidateQueries({ queryKey: developerLogKey });
+      }
     } catch (error) {
       toast.error(diagnosticError(error));
     } finally {
       setExporting(false);
+      release();
     }
   }
 
@@ -124,10 +168,20 @@ export default function DeveloperSettingsPage() {
                         {Object.entries(entry.fields).map(([field, value]) => (
                           <div key={field}><code>{field} = {value}</code></div>
                         ))}
-                        {entry.stack.length > 0 && (
-                          <details>
-                            <summary>错误栈</summary>
-                            <pre>{entry.stack.join("\n")}</pre>
+                        {entry.stackState !== "none" && (
+                          <details open={expandedIds.includes(entry.id)}>
+                            <summary onClick={(event) => {
+                              event.preventDefault();
+                              void toggleStack(entry);
+                            }}>错误栈</summary>
+                            {entry.stackState === "resolved" ? (
+                              <pre>{entry.stack.join("\n")}</pre>
+                            ) : (
+                              <div role="status">
+                                {entry.stackError ?? (resolving.includes(entry.id) || entry.stackState === "resolving"
+                                  ? "正在解析错误栈…" : "等待解析错误栈，请收起后重新展开。")}
+                              </div>
+                            )}
                           </details>
                         )}
                       </TableCell>

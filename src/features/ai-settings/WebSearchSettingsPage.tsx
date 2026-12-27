@@ -1,3 +1,5 @@
+import { useSettingsOperation } from "../../lib/settings-operation";
+import { useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { Fragment, useRef, useMemo, useState } from "react";
@@ -101,7 +103,9 @@ function testedAtLabel(value: string | null): string {
 
 export function WebSearchSettingsPage() {
   const queryClient = useQueryClient();
+  const visible = useWorkspaceVisible();
   const settingsQuery = useQuery({
+    enabled: visible,
     queryKey: webSearchSettingsQueryKey,
     queryFn: () => commandData(commands.getWebSearchSettings()),
   });
@@ -111,21 +115,45 @@ export function WebSearchSettingsPage() {
   const keyInput = useRef<HTMLInputElement>(null);
   const [hasDraftKey, setHasDraftKey] = useState(false);
   const updateDraftKey = (value: string) => {
+    previewVersion.current++;
     setHasDraftKey(Boolean(value.trim()));
     if (editor === "firecrawl") setFirecrawlPreview(null);
     else setProviderPreview(null);
   };
   const closeEditor = () => {
+    previewVersion.current++;
     setEditor(null);
     setFirecrawlDraft(null);
     setHasDraftKey(false);
     setProviderPreview(null);
     setFirecrawlPreview(null);
   };
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [localAction, setBusyAction] = useState<string | null>(null);
+  const [editingLimit, setEditingLimit] = useState(false);
+  const [editingTimeout, setEditingTimeout] = useState(false);
   const [providerPreview, setProviderPreview] = useState<WebSearchProviderTestResult | null>(null);
   const [firecrawlPreview, setFirecrawlPreview] = useState<FirecrawlTestResult | null>(null);
 
+  const previewVersion = useRef(0);
+  const testedVersion = useRef<number | null>(null);
+  const probe = useSettingsOperation("/settings/ai/web-search", ["searchTest", "firecrawlTest"], ({ result, error }) => {
+    void queryClient.invalidateQueries({ queryKey: webSearchSettingsQueryKey });
+    if (error) { toast.error(error.message); return; }
+    // Never attach an old probe to credentials edited while it was running.
+    const unchanged = previewVersion.current === testedVersion.current;
+    if (result?.kind === "searchTest") {
+      if (unchanged) setProviderPreview(result.value);
+      toast.success(`${providerLabel(result.value.provider)} 测试成功，耗时 ${result.value.latencyMs}ms。`);
+    } else if (result?.kind === "firecrawlTest") {
+      if (unchanged) setFirecrawlPreview(result.value);
+      toast.success(`Firecrawl 测试成功，耗时 ${result.value.latencyMs}ms。`);
+    }
+  });
+  const busyAction = localAction ?? (probe.pending
+    ? probe.entry?.kind === "firecrawlTest" ? "test-firecrawl" : "test-" + (probe.entry?.target?.value ?? "")
+    : null);
+  useSettingsResidency("/settings/ai/web-search",
+    localAction ? "pending" : editor || clearing || editedFirecrawl || hasDraftKey || editingLimit || editingTimeout ? "dirty" : "clean", !!editedFirecrawl || hasDraftKey || editingLimit || editingTimeout);
   const settings = settingsQuery.data;
   const generalDraft = settings && generalDraftFrom(settings);
   const firecrawlDraft = editedFirecrawl ?? (settings && firecrawlDraftFrom(settings));
@@ -146,12 +174,14 @@ export function WebSearchSettingsPage() {
   };
 
   const runAction = async (action: string, operation: () => Promise<void>, refreshAfter = false) => {
-    if (busyAction) return;
+    if (busyAction) return false;
     setBusyAction(action);
     try {
       await operation();
+      return true;
     } catch (error) {
       setNotice({ kind: "error", message: errorMessage(error) });
+      return false;
     } finally {
       if (refreshAfter) {
         await queryClient.invalidateQueries({ queryKey: webSearchSettingsQueryKey });
@@ -168,9 +198,9 @@ export function WebSearchSettingsPage() {
         kind: "error",
         message: "请检查保留结果数（1–20）和搜索超时（1000–60000ms）。",
       });
-      return;
+      return false;
     }
-    await runAction("save-general", async () => {
+    return runAction("save-general", async () => {
       const nextSettings = await commandData(
         commands.updateWebSearchPreferences({
           defaultProvider:
@@ -239,18 +269,9 @@ export function WebSearchSettingsPage() {
   const testProvider = async (provider: WebSearchProviderConfig, useDraft = false) => {
     const apiKey = useDraft ? keyInput.current?.value.trim() || null : null;
     setProviderPreview(null);
-    await runAction(
-      `test-${provider.provider}`,
-      async () => {
-        const result = await commandData(commands.testWebSearchProvider({ provider: provider.provider, apiKey }));
-        setProviderPreview(result);
-        setNotice({
-          kind: "success",
-          message: `${providerLabel(provider.provider)} 测试成功，耗时 ${result.latencyMs}ms。`,
-        });
-      },
-      apiKey === null,
-    );
+    if (busyAction) return;
+    testedVersion.current = previewVersion.current;
+    await probe.start({ kind: "searchTest", request: { provider: provider.provider, apiKey } });
   };
 
   const parseFirecrawlDraft = () => {
@@ -335,18 +356,9 @@ export function WebSearchSettingsPage() {
     const request = draftTimeout !== null && (apiKey !== null || draftTimeout !== settings?.firecrawl.scrapeTimeoutMs)
       ? { apiKey, scrapeTimeoutMs: draftTimeout } : null;
     setFirecrawlPreview(null);
-    await runAction(
-      "test-firecrawl",
-      async () => {
-        const result = await commandData(commands.testFirecrawl(request));
-        setFirecrawlPreview(result);
-        setNotice({
-          kind: "success",
-          message: `Firecrawl 测试成功，耗时 ${result.latencyMs}ms。`,
-        });
-      },
-      request === null,
-    );
+    if (busyAction) return;
+    testedVersion.current = previewVersion.current;
+    await probe.start({ kind: "firecrawlTest", request });
   };
 
   return (
@@ -401,22 +413,24 @@ export function WebSearchSettingsPage() {
               </Select>
             </SettingsRow>
             <SettingsNumberRow
+              onDraftChange={setEditingLimit}
               title="保留结果数"
               description="每次搜索保留 1 到 20 条结果。"
               disabled={!!busyAction}
               min={1}
               max={20}
               value={settings.resultLimit}
-              onCommit={(resultLimit) => void saveGeneralSettings({ ...generalDraft, resultLimit })}
+              onCommit={(resultLimit) => saveGeneralSettings({ ...generalDraft, resultLimit })}
             />
             <SettingsNumberRow
+              onDraftChange={setEditingTimeout}
               title="搜索超时（毫秒）"
               description="范围为 1,000 到 60,000。"
               disabled={!!busyAction}
               min={1000}
               max={60000}
               value={settings.searchTimeoutMs}
-              onCommit={(searchTimeoutMs) => void saveGeneralSettings({ ...generalDraft, searchTimeoutMs })}
+              onCommit={(searchTimeoutMs) => saveGeneralSettings({ ...generalDraft, searchTimeoutMs })}
             />
           </SettingsGroup>
           <SettingsGroup title="搜索供应商">

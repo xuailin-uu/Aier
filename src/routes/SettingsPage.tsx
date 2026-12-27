@@ -47,6 +47,9 @@ import {
 } from "../components/ui";
 import { useUiStore, type NavigationLayout, type ThemePreference } from "../stores/ui-store";
 import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
+import {
+  recordSettingsInput, useDetachedSettings, usePageScroll, usePageValue, useSettingsResidency, useWorkspaceLease, useWorkspaceVisible,
+} from "../lib/workspace-resources";
 import { useWorkspaceProtection } from "../components/shell/WorkspaceProtection";
 
 type ThemeOption = {
@@ -137,18 +140,20 @@ export function SettingsPage() {
   const navigate = useNavigate();
   const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
   const [menuSearch, setMenuSearch] = useState("");
-  const [category, setCategory] = useState("全部");
+  const [category, setCategory] = usePageValue(location.pathname, "navCategory", "全部");
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement>(null);
+  const visible = useWorkspaceVisible();
+  const detached = useDetachedSettings(location.pathname);
+  useWorkspaceLease(location.pathname, menuSearch !== "", "dirty");
+  usePageScroll(location.pathname, "scrollTop", content);
   useEffect(() => {
-    content.current?.scrollTo(0, 0);
-  }, [location.pathname]);
-  useEffect(() => {
+    if (!visible) return;
     const target: unknown = location.state?.settingTarget;
     if (content.current && typeof target === "string" && target) {
       return locateSetting(content.current, target);
     }
-  }, [location.key, location.state]);
+  }, [location.key, location.state, visible]);
 
   const openSetting = (match: SettingsMatch) => {
     void protection.request([location.pathname], () => {
@@ -263,10 +268,10 @@ export function SettingsPage() {
         </aside>
 
         <div className="settings-pane">
-          <div className="settings-content" ref={content}>
+          <div className="settings-content" ref={content} onChangeCapture={() => recordSettingsInput(location.pathname)}>
             <div className="settings-column">
               <SettingsFooterTarget.Provider value={footer}>
-                <Outlet />
+                {!detached && <Outlet />}
               </SettingsFooterTarget.Provider>
             </div>
           </div>
@@ -278,6 +283,7 @@ export function SettingsPage() {
 }
 
 export function AppearanceSettingsPage() {
+  useSettingsResidency("/settings/appearance", "clean");
   const theme = useUiStore((state) => state.theme);
   const setTheme = useUiStore((state) => state.setTheme);
   const navigationLayout = useUiStore((state) => state.navigationLayout);

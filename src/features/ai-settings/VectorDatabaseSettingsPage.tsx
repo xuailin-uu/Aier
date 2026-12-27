@@ -1,3 +1,6 @@
+import { useRef } from "react";
+import { useSettingsOperation } from "../../lib/settings-operation";
+import { useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { useMemo, useState, type ReactNode } from "react";
@@ -71,7 +74,9 @@ type BusyAction = "save" | "test" | "default" | "delete" | null;
 
 export function VectorDatabaseSettingsPage() {
   const queryClient = useQueryClient();
+  const visible = useWorkspaceVisible();
   const settingsQuery = useQuery({
+    enabled: visible,
     queryKey: vectorDatabaseSettingsQueryKey,
     queryFn: () => commandData(commands.getVectorDatabaseSettings()),
   });
@@ -80,9 +85,27 @@ export function VectorDatabaseSettingsPage() {
   const [fieldErrors, setFieldErrors] = useState<VectorDatabaseFieldErrors>({});
   const [testResults, setTestResults] = useState<Partial<Record<VectorDatabaseEngine, VectorDatabaseTestResult>>>({});
   const [editing, setEditing] = useState(false);
-  const [busyAction, setBusyAction] = useState<BusyAction>(null);
+  const [localAction, setBusyAction] = useState<BusyAction>(null);
   const [deleteEngine, setDeleteEngine] = useState<VectorDatabaseEngine | null>(null);
 
+  const draftVersion = useRef(0);
+  const testedVersion = useRef<number | null>(null);
+  const probe = useSettingsOperation("/settings/ai/vector-databases", ["vectorTest"], ({ result, error }, owner) => {
+    void queryClient.invalidateQueries({ queryKey: vectorDatabaseSettingsQueryKey });
+    if (error) { toast.error(error.message); return; }
+    if (result?.kind !== "vectorTest") return;
+    // Only the unchanged draft that was tested may consume its save receipt.
+    if (editing && owner.target?.kind === "vector" && owner.target.value === activeEngine &&
+        testedVersion.current === draftVersion.current) {
+      setTestResults(current => ({ ...current, [activeEngine]: result.value }));
+      updateDraft(activeEngine, current => ({ ...current, testReceipt: result.value.receiptId }));
+    }
+    const { status } = result.value;
+    toast[status === "healthy" ? "success" : status === "failed" ? "error" : "warning"](testStatusLabel(status));
+  });
+  const busyAction = localAction ?? (probe.pending ? "test" : null);
+  useSettingsResidency("/settings/ai/vector-databases",
+    localAction ? "pending" : editing || deleteEngine ? "dirty" : "clean");
   const settings = settingsQuery.data;
   const configs = useMemo(
     () => new Map(settings?.configs.map((config) => [config.engine, config]) ?? []),
@@ -102,6 +125,7 @@ export function VectorDatabaseSettingsPage() {
     engine: VectorDatabaseEngine,
     updater: (current: VectorDatabaseDraft) => VectorDatabaseDraft,
   ) => {
+    draftVersion.current++;
     setDrafts((current) => ({ ...current, [engine]: updater(current[engine]) }));
   };
 
@@ -137,24 +161,12 @@ export function VectorDatabaseSettingsPage() {
       toast.error("请先修正连接信息后再测试。");
       return;
     }
-    setBusyAction("test");
     setFieldErrors({});
-    try {
-      const result = await commandData(
-        commands.testVectorDatabaseConnection({
-          connection: draft.connection,
-          secretChange: secretChangeForDraft(draft),
-        }),
-      );
-      setTestResults((current) => ({ ...current, [activeEngine]: result }));
-      updateDraft(activeEngine, (current) => ({ ...current, testReceipt: result.receiptId }));
-      await settingsQuery.refetch();
-      toast[result.status === "healthy" ? "success" : result.status === "failed" ? "error" : "warning"](testStatusLabel(result.status));
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusyAction(null);
-    }
+    testedVersion.current = draftVersion.current;
+    await probe.start({
+      kind: "vectorTest",
+      request: { connection: draft.connection, secretChange: secretChangeForDraft(draft) },
+    });
   };
 
   const save = async () => {

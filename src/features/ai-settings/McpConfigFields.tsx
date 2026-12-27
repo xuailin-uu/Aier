@@ -1,3 +1,4 @@
+import { runWorkspaceOperation, useSettingsPath, useSettingsResidency } from "../../lib/workspace-resources";
 import { useState } from "react";
 import { ChevronDown, FolderOpen, LoaderCircle } from "lucide-react";
 import { Collapsible } from "radix-ui";
@@ -41,6 +42,8 @@ export function McpConfigFields({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pathBusy, setPathBusy] = useState<string | null>(null);
   const [pathError, setPathError] = useState<string | null>(null);
+  const path = useSettingsPath("/settings/ai/plugins");
+  useSettingsResidency(path, pathBusy ? "selecting" : null);
   const primary = fields.filter((field) => !field.advanced);
   const advanced = fields.filter((field) => field.advanced);
 
@@ -49,12 +52,12 @@ export function McpConfigFields({
     setPathBusy(field.id);
     setPathError(null);
     try {
-      const selected = await commandData(
+      const selected = await runWorkspaceOperation(path, () => commandData(
         commands.selectMcpPluginPath({
           ownerId,
           kind: field.pathKind ?? "directory",
         }),
-      );
+      ));
       if (selected) onChange(field.id, selected);
     } catch (error) {
       setPathError(errorMessage(error));

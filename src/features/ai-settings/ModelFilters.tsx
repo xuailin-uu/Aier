@@ -58,18 +58,27 @@ export function filterModels(
 }
 
 // The pool stores provider selections in the URL. A tier picker keeps them local until it closes.
+export type ModelFilterPosition = {
+  categories: AiModelCategory[];
+  formats: AiApiFormat[];
+  capabilities: CapabilityFilter[];
+  includeUnset: boolean;
+  range: [number, number];
+};
+
 export function useModelFilters(
   models: readonly AiModel[],
   providers: readonly AiProvider[],
   providerFilters: ReadonlySet<string>,
   onChange: () => void,
   resetProviders: () => void,
+  initial?: ModelFilterPosition,
 ) {
-  const [categoryFilters, setCategoryFilters] = useState<Set<AiModelCategory>>(() => new Set());
-  const [apiFormatFilters, setApiFormatFilters] = useState<Set<AiApiFormat>>(() => new Set());
-  const [capabilityFilters, setCapabilityFilters] = useState<Set<CapabilityFilter>>(() => new Set());
-  const [includeUnsetContextWindow, setIncludeUnsetContextWindow] = useState(true);
-  const [contextWindowRange, setContextWindowRange] = useState<[number, number]>([0, unlimitedContextWindow]);
+  const [categoryFilters, setCategoryFilters] = useState<Set<AiModelCategory>>(() => new Set(initial?.categories));
+  const [apiFormatFilters, setApiFormatFilters] = useState<Set<AiApiFormat>>(() => new Set(initial?.formats));
+  const [capabilityFilters, setCapabilityFilters] = useState<Set<CapabilityFilter>>(() => new Set(initial?.capabilities));
+  const [includeUnsetContextWindow, setIncludeUnsetContextWindow] = useState(initial?.includeUnset ?? true);
+  const [contextWindowRange, setContextWindowRange] = useState<[number, number]>(initial?.range ?? [0, unlimitedContextWindow]);
   const [search, setSearch] = useState("");
   const changeSearch = (value: string) => {
     setSearch(value);

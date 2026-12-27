@@ -1,3 +1,6 @@
+import {
+  usePageScroll, usePageValue, useSettingsResidency, useWorkspaceLease, useWorkspaceVisible,
+} from "../../lib/workspace-resources";
 import { SearchField } from "../../components/ui/SearchField";
 import { skillDisplayName, stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
@@ -89,7 +92,7 @@ import { commands } from "../../lib/ipc/bindings";
 import { AiEntityIcon, serviceBrand } from "./AiEntityIcon";
 import { McpRepositoryIcon } from "./McpRepositoryIcon";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
-import { McpInstallPanel } from "./McpInstallDialog";
+import { McpInstallPanel, useDetachedInstall } from "./McpInstallDialog";
 import {
   aggregateMarketCategoryCounts,
   defaultMarketSort,
@@ -219,19 +222,20 @@ async function loadVisibleIcon(identifier: string, signal: AbortSignal) {
 }
 
 function MarketIcon({ item, size = 44 }: { item: McpMarketItem; size?: number }) {
+  const active = useWorkspaceVisible();
   const iconUrl = safeMarketUrl(item.icon);
   const element = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   useEffect(() => {
-    if (!element.current || !iconUrl) return;
+    if (!active || !element.current || !iconUrl) return;
     const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting));
     observer.observe(element.current);
     return () => observer.disconnect();
-  }, [iconUrl]);
+  }, [active, iconUrl]);
   const image = useQuery({
     queryKey: ["market-icon", iconUrl],
     queryFn: ({ signal }) => loadVisibleIcon(item.identifier, signal),
-    enabled: !!iconUrl && visible, retry: false, gcTime: 0, staleTime: Infinity,
+    enabled: active && !!iconUrl && visible, retry: false, gcTime: 0, staleTime: Infinity,
   });
   return (
     <span ref={element} className="mcp-market__service-icon" style={{ width: size, height: size }}>
@@ -806,22 +810,26 @@ export function MarketDetailPanels({ detail }: { detail: McpMarketDetail }) {
 }
 
 export function McpMarketPage() {
+  const path = "/settings/ai/mcp-market";
+  const visible = useWorkspaceVisible();
   const navigate = useNavigate();
   const location = useLocation();
+  const [fromSkills] = usePageValue(path, "fromSkills", location.state?.fromSkills === true);
   const queryClient = useQueryClient();
   const prefix = marketQueryPrefix;
   const [requests] = useState(createMarketRequests);
   const [draft, setDraft] = useState("");
   const [q, setQ] = useState("");
-  const [category, setCategory] = useState<MarketCategoryId>("all");
-  const [serviceType, setServiceType] = useState<MarketServiceType>("all");
-  const [sort, setSort] = useState<McpMarketSort>(defaultMarketSort);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [identifier, setIdentifier] = useState<string | null>(null);
+  const [category, setCategory] = usePageValue<MarketCategoryId>(path, "category", "all");
+  const [serviceType, setServiceType] = usePageValue<MarketServiceType>(path, "serviceType", "all");
+  const [sort, setSort] = usePageValue<McpMarketSort>(path, "sort", defaultMarketSort);
+  const [page, setPage] = usePageValue(path, "page", 1);
+  const [pageSize, setPageSize] = usePageValue(path, "pageSize", 20);
+  const [identifier, setIdentifier] = usePageValue<string | null>(path, "identifier", null);
   const [installIdentifier, setInstallIdentifier] = useState<string | null>(null);
+  useDetachedInstall(installIdentifier !== null);
   const [cancelling, setCancelling] = useState(false);
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = usePageValue(path, "paused", false);
   const [categoryCountsRequested, setCategoryCountsRequested] = useState(false);
   const [catalogFallback, setCatalogFallback] = useState<{
     categories: string[];
@@ -829,11 +837,15 @@ export function McpMarketPage() {
   } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const columns = 1;
+  const [editingSize, setEditingSize] = useState(false);
+  useSettingsResidency(path, cancelling ? "pending" :
+    editingSize ? "dirty" : "clean");
+  useWorkspaceLease(path, draft !== "" || q !== "", "dirty");
 
   const catalogQuery = useQuery({
     ...queryOptions,
     queryKey: [...prefix, "catalog"],
-    enabled: !cancelling && !paused && !catalogFallback && (category !== "all" || q !== ""),
+    enabled: visible && !cancelling && !paused && !catalogFallback && (category !== "all" || q !== ""),
     queryFn: ({ signal }) => {
       requireDesktopRuntime();
       return loadMarketCatalog(requests, signal);
@@ -865,7 +877,7 @@ export function McpMarketPage() {
   const cached = useQuery({
     ...queryOptions,
     queryKey: [...prefix, "public-v1"],
-    enabled: publicPage && !paused && !cancelling && !queryClient.getQueryData(pageKey(1)),
+    enabled: visible && publicPage && !paused && !cancelling && !queryClient.getQueryData(pageKey(1)),
     queryFn: () => commandData(commands.cachedMarketPage()),
     gcTime: 0, staleTime: Infinity,
   });
@@ -873,7 +885,7 @@ export function McpMarketPage() {
     ...queryOptions,
     queryKey: pageKey(page),
     enabled:
-      !cancelling && !paused && (category === "all" || rawCategories.length > 0),
+      visible && !cancelling && !paused && (category === "all" || rawCategories.length > 0),
     queryFn: ({ signal }) => loadPage(page, signal),
   });
   const fallback = publicPage && !livePage.data ? cached.data : null;
@@ -893,7 +905,7 @@ export function McpMarketPage() {
   const detailQuery = useQuery({
     ...queryOptions,
     queryKey: [...prefix, "detail", identifier],
-    enabled: identifier !== null && !cancelling,
+    enabled: visible && identifier !== null && !cancelling,
     queryFn: ({ signal }) => {
       requireDesktopRuntime();
       if (identifier === null) throw new Error("未选择服务");
@@ -909,7 +921,7 @@ export function McpMarketPage() {
     queryKey: [...prefix, "category-counts-file-v1", rawCategories, catalogTotal],
     staleTime: Infinity,
     enabled:
-      categoryCountsRequested &&
+      visible && categoryCountsRequested &&
       !cancelling &&
       !paused &&
       catalogTotal !== undefined &&
@@ -949,7 +961,7 @@ export function McpMarketPage() {
   const installations = useQuery({
     ...queryOptions,
     queryKey: ["mcp-plugins", "market-index", marketIds],
-    enabled: marketIds.length > 0 && !cancelling,
+    enabled: visible && marketIds.length > 0 && !cancelling,
     gcTime: 0,
     staleTime: 0,
     queryFn: () => commandData(commands.marketInstallations(marketIds)),
@@ -967,6 +979,7 @@ export function McpMarketPage() {
       : activeError;
   const controlsDisabled = cancelling;
   const virtualizer = useVirtualizer({
+    enabled: visible,
     count: Math.ceil(items.length / columns),
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 112,
@@ -976,7 +989,7 @@ export function McpMarketPage() {
   useEffect(() => {
     const current = pageQuery.data;
     if (
-      !current ||
+      !visible || !current ||
       category !== "all" ||
       categoryCountQuery.isFetching ||
       identifier !== null ||
@@ -1008,15 +1021,21 @@ export function McpMarketPage() {
     pageKey,
     pageQuery.data,
     paused,
+    visible,
     queryClient,
   ]);
   useEffect(() => retainMarketQueries(queryClient), [queryClient]);
+  usePageScroll(path, "marketScrollTop", scrollRef, !!pageQuery.data);
+  const listKey = JSON.stringify([category, currentPage, pageSize, q, serviceType, sort]);
+  const previousList = useRef(listKey);
   useEffect(() => {
+    if (previousList.current === listKey) return;
+    previousList.current = listKey;
     scrollRef.current?.scrollTo({ top: 0 });
-  }, [category, currentPage, pageSize, q, serviceType, sort]);
+  }, [listKey]);
   useEffect(
     () => () => {
-      void queryClient.cancelQueries({ queryKey: prefix });
+      void queryClient.cancelQueries({ queryKey: prefix, type: "inactive" });
       void requests.cancelAll().catch(() => undefined);
     },
     [prefix, queryClient, requests],
@@ -1054,7 +1073,8 @@ export function McpMarketPage() {
         </div>
         <Button
           className="settings-action settings-action--quiet"
-          onClick={() => navigate(location.state?.fromSkills ? "/settings/ai/plugins?tab=skills" : "/settings/ai/plugins")}
+          disabled={cancelling}
+          onClick={() => navigate(fromSkills ? "/settings/ai/plugins?tab=skills" : "/settings/ai/plugins")}
         >
           <ArrowLeft size={15} aria-hidden="true" />
           返回插件
@@ -1306,6 +1326,8 @@ export function McpMarketPage() {
                 每页
                 <InputNumber
                   aria-label="每页服务数量"
+                  onFocus={() => setEditingSize(true)}
+                  onBlur={() => setEditingSize(false)}
                   min={1}
                   max={marketPageSizeLimit}
                   precision={0}

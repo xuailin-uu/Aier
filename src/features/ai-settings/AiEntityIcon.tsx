@@ -7,14 +7,14 @@ import "./model-icon.css";
 
 import { SearchField } from "../../components/ui/SearchField";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
+import { ElementButton as Button } from "../../components/ui/Element";
 import {
-  ElementButton as Button,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "../../components/ui";
+} from "../../components/ui/Select";
 import type { AiIcon } from "../../lib/ipc/bindings";
 
 type LobeIconProps = {

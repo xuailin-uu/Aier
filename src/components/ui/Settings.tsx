@@ -1,6 +1,6 @@
 import { Ellipsis, Settings2, Star, type LucideIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { DialogCloseButton } from "./DialogCloseButton";
@@ -44,6 +44,27 @@ export function SettingsRow({
   );
 }
 
+type CommitNumber = (next: string) => void | Promise<boolean>;
+
+export function useSettingsNumberDraft(
+  value: number, onCommit: CommitNumber, onDraftChange?: (dirty: boolean) => void,
+) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const revision = useRef(0);
+  const change = (next: string | null) => {
+    revision.current++;
+    setDraft(next);
+    onDraftChange?.(next !== null && next !== String(value));
+  };
+  const commit = async () => {
+    const current = revision.current;
+    if (draft !== null && draft !== String(value) && await onCommit(draft) === false) return;
+    // A slow write must never clear a newer edit or reapply a cancelled one.
+    if (revision.current === current) change(null);
+  };
+  return { value: draft ?? value, change, commit };
+}
+
 export function SettingsNumberRow({
   title,
   description,
@@ -52,6 +73,7 @@ export function SettingsNumberRow({
   max,
   disabled,
   onCommit,
+  onDraftChange,
 }: {
   title: string;
   description: string;
@@ -59,9 +81,10 @@ export function SettingsNumberRow({
   min: number;
   max: number;
   disabled: boolean;
-  onCommit: (next: string) => void;
+  onCommit: CommitNumber;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
-  const [draft, setDraft] = useState<string | null>(null);
+  const draft = useSettingsNumberDraft(value, onCommit, onDraftChange);
   return (
     <SettingsRow title={title} description={description}>
       <input
@@ -72,16 +95,13 @@ export function SettingsNumberRow({
         min={min}
         max={max}
         disabled={disabled}
-        value={draft ?? value}
-        onChange={(event) => setDraft(event.target.value)}
+        value={draft.value}
+        onChange={(event) => draft.change(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") setDraft(null);
+          if (event.key === "Escape") draft.change(null);
         }}
-        onBlur={() => {
-          if (draft !== null && draft !== String(value)) onCommit(draft);
-          setDraft(null);
-        }}
+        onBlur={() => void draft.commit()}
       />
     </SettingsRow>
   );

@@ -1,3 +1,6 @@
+import {
+  usePageValue, useSettingsResidency, useWorkspaceLease, useWorkspaceVisible,
+} from "../../lib/workspace-resources";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpenText, LoaderCircle, RefreshCw } from "lucide-react";
@@ -22,17 +25,23 @@ import { pageItems } from "./ai-settings-pagination";
 import { commandData, errorMessage } from "./ipc";
 
 export function InstalledSkillsPanel() {
-  const [groupId, setGroupId] = useState<string | null>(null);
+  const path = "/settings/ai/plugins";
+  const visible = useWorkspaceVisible();
+  const [groupId, setGroupId] = usePageValue<string | null>(path, "group", null);
   const [search, setSearch] = useState("");
-  const [page, setPage] = useState(1);
+  const [page, setPage] = usePageValue(path, "skillsPage", 1);
   const [selected, setSelected] = useState<InstalledSkill | null>(null);
+  useSettingsResidency(path, selected ? "selecting" : null);
+  useWorkspaceLease(path, search !== "", "dirty");
   const groups = useQuery({
+    enabled: visible,
     queryKey: ["ai", "settings-skills", "projects"],
     queryFn: () => commandData(commands.listAiChatGroups()),
     select: (items) => items.filter((group) => group.projectDirectory),
     retry: false,
   });
   const skills = useQuery({
+    enabled: visible,
     queryKey: ["ai", "settings-skills", "installed", groupId],
     queryFn: () => commandData(commands.listAiSettingsSkills(groupId)),
     retry: false,

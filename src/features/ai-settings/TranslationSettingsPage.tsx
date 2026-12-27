@@ -1,3 +1,5 @@
+import { useSettingsOperation } from "../../lib/settings-operation";
+import { useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { SettingsServiceIcon } from "./SettingsServiceIcon";
 import { toast } from "sonner";
 import { Fragment, useRef, useMemo, useState } from "react";
@@ -105,7 +107,9 @@ function settingsLoadErrorMessage(error: unknown): string {
 
 export function TranslationSettingsPage() {
   const queryClient = useQueryClient();
+  const visible = useWorkspaceVisible();
   const settingsQuery = useQuery({
+    enabled: visible,
     queryKey: translationSettingsQueryKey,
     queryFn: () => {
       if (!isTauri()) {
@@ -116,7 +120,23 @@ export function TranslationSettingsPage() {
   });
   const [editor, setEditor] = useState<TranslationProviderKind | null>(null);
   const fields = useRef<Partial<Record<TranslationCredentialField, HTMLInputElement | null>>>({});
-  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [localAction, setBusyAction] = useState<string | null>(null);
+  const [editingNumber, setEditingNumber] = useState(false);
+  const probe = useSettingsOperation("/settings/ai/translation", ["translationTest"], ({ result, error }) => {
+    void queryClient.invalidateQueries({ queryKey: translationSettingsQueryKey });
+    if (error) { toast.error(error.message); return; }
+    if (result?.kind !== "translationTest") return;
+    const value = result.value;
+    setNotice({
+      kind: value.status === "success" ? "success" : "error",
+      message: value.status === "success"
+        ? `${translationProviderLabel(value.provider)}测试成功，耗时 ${value.latencyMs}ms。`
+        : `${translationTestStatusLabel(value.status)}，${value.errorMessage ?? "请检查配置后重试"}`,
+    });
+  });
+  const busyAction = localAction ?? (probe.pending ? "test-" + (probe.entry?.target?.value ?? "") : null);
+  useSettingsResidency("/settings/ai/translation",
+    localAction ? "pending" : editor || editingNumber ? "dirty" : "clean", editingNumber);
   const settings = settingsQuery.data;
   const preferences = settings && preferencesDraftFrom(settings);
   const eligibleProviders = useMemo(
@@ -131,12 +151,14 @@ export function TranslationSettingsPage() {
   };
 
   const runAction = async (action: string, operation: () => Promise<void>) => {
-    if (busyAction) return;
+    if (busyAction) return false;
     setBusyAction(action);
     try {
       await operation();
+      return true;
     } catch (error) {
       setNotice({ kind: "error", message: errorMessage(error) });
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -146,9 +168,9 @@ export function TranslationSettingsPage() {
     const requestTimeoutMs = Number(next.requestTimeoutMs);
     if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1000 || requestTimeoutMs > 60000) {
       toast.error("请求超时必须是 1000–60000 毫秒之间的整数。");
-      return;
+      return false;
     }
-    await runAction("save-preferences", async () => {
+    return runAction("save-preferences", async () => {
       const saved = await commandData(
         commands.updateTranslationPreferences({
           ...next,
@@ -197,17 +219,7 @@ export function TranslationSettingsPage() {
   };
 
   const testProvider = async (provider: TranslationProviderConfig) => {
-    await runAction(`test-${provider.provider}`, async () => {
-      const result = await commandData(commands.testTranslationProvider({ provider: provider.provider }));
-      await queryClient.invalidateQueries({ queryKey: translationSettingsQueryKey });
-      setNotice({
-        kind: result.status === "success" ? "success" : "error",
-        message:
-          result.status === "success"
-            ? `${translationProviderLabel(provider.provider)}测试成功，耗时 ${result.latencyMs}ms。`
-            : `${translationTestStatusLabel(result.status)}：${result.errorMessage ?? "请检查配置后重试"}`,
-      });
-    });
+    if (!busyAction) await probe.start({ kind: "translationTest", request: { provider: provider.provider } });
   };
 
   return (
@@ -304,13 +316,14 @@ export function TranslationSettingsPage() {
               </Select>
             </SettingsRow>
             <SettingsNumberRow
+              onDraftChange={setEditingNumber}
               title="请求超时（毫秒）"
               description="范围为 1,000 到 60,000。"
               value={settings.requestTimeoutMs}
               min={1000}
               max={60000}
               disabled={!!busyAction}
-              onCommit={(requestTimeoutMs) => void savePreferences({ ...preferences, requestTimeoutMs })}
+              onCommit={(requestTimeoutMs) => savePreferences({ ...preferences, requestTimeoutMs })}
             />
             <SettingsRow title="原文语言自动检测" description="翻译时自动识别输入语言。">
               <Switch

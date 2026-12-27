@@ -1,3 +1,4 @@
+import { useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useState } from "react";
 import { saveChatPreference, useChatPreferences, type ChatPreferences } from "../../stores/chat-preferences";
 import { MemorySettings } from "./MemorySettings";
@@ -54,7 +55,9 @@ function changePreference(save: () => void) {
 
 export function AiGeneralSettingsPage() {
   const queryClient = useQueryClient();
+  const visible = useWorkspaceVisible();
   const settingsQuery = useQuery({
+    enabled: visible,
     queryKey: aiGeneralSettingsQueryKey,
     retry: false,
     queryFn: () => commandData(commands.getAiGeneralSettings()),
@@ -66,6 +69,9 @@ export function AiGeneralSettingsPage() {
     retry: false,
   });
   const [saving, setSaving] = useState(false);
+  const [editingLimit, setEditingLimit] = useState(false);
+  useSettingsResidency("/settings/ai/general",
+    saving || toolchain.isFetching ? "pending" : editingLimit ? "dirty" : "clean", editingLimit);
   const display = useAgentProcessDisplay();
   const delivery = useAgentMessageDelivery();
   const preferences = useChatPreferences();
@@ -73,7 +79,7 @@ export function AiGeneralSettingsPage() {
   const [terminal, setTerminal] = useState(readProjectTerminalPreference);
   const popupStyle = useContextPopupStyle();
   const save = async (value: string) => {
-    if (saving || !settingsQuery.data) return;
+    if (saving || !settingsQuery.data) return false;
     const maxTokens = parseContextCompressionMaxTokens(value);
     if (maxTokens === null) {
       toast.error(
@@ -83,10 +89,10 @@ export function AiGeneralSettingsPage() {
           MAX_CONTEXT_COMPRESSION_MAX_TOKENS +
           " 之间的整数。",
       );
-      return;
+      return false;
     }
     if (maxTokens === settingsQuery.data?.contextCompressionMaxTokens) {
-      return;
+      return true;
     }
     setSaving(true);
     try {
@@ -97,8 +103,10 @@ export function AiGeneralSettingsPage() {
       );
       queryClient.setQueryData(aiGeneralSettingsQueryKey, settings);
       showSaveSuccessToast("AI 通用设置已保存。");
+      return true;
     } catch (error) {
       toast.error(errorMessage(error));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -217,7 +225,8 @@ export function AiGeneralSettingsPage() {
             disabled={saving}
             min={MIN_CONTEXT_COMPRESSION_MAX_TOKENS}
             max={MAX_CONTEXT_COMPRESSION_MAX_TOKENS}
-            onCommit={(value) => void save(value)}
+            onDraftChange={setEditingLimit}
+            onCommit={save}
           />
         ) : (
           <SettingsRow title="压缩摘要最大输出 Tokens">

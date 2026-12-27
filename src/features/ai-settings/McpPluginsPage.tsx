@@ -1,7 +1,10 @@
+import {
+  readPageMetadata, runWorkspaceOperation, usePageMetadata, usePageValue, useSettingsResidency, useWorkspaceLease, useWorkspaceVisible,
+} from "../../lib/workspace-resources";
 import { SearchField } from "../../components/ui/SearchField";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
-import { Channel } from "@tauri-apps/api/core";
+import { useSettingsOperation } from "../../lib/settings-operation";
 import { InstalledSkillsPanel } from "./InstalledSkillsPanel";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -39,7 +42,6 @@ import {
 import {
   commands,
   type McpPluginDetail,
-  type McpAuthorizationLink,
   type McpInstallPlan,
   type McpPluginListFilter,
   type McpPluginSummary,
@@ -52,7 +54,7 @@ import { safeMarketUrl } from "./mcp-market-config";
 import { AiSettingsPagination } from "./AiSettingsPagination";
 import { AI_SETTINGS_PAGE_SIZE } from "./ai-settings-pagination";
 import { commandData, errorMessage } from "./ipc";
-import { McpInstallPanel } from "./McpInstallDialog";
+import { McpInstallPanel, useDetachedInstall } from "./McpInstallDialog";
 import { McpConfigFields } from "./McpConfigFields";
 import { pluginTestTone, pluginUpdateValues } from "./mcp-plugin-editor";
 import { createMarketRequests, marketQueryOptions, retainMarketQueries } from "./mcp-market-query";
@@ -87,22 +89,27 @@ const statusLabels: Record<McpPluginTestStatus, string> = {
   authRequired: "需要授权",
 };
 
+const path = "/settings/ai/plugins";
+
 export function McpPluginsPage() {
+  const visible = useWorkspaceVisible();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const [ownerId] = useState(() => `mcp-plugins-${crypto.randomUUID()}`);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<McpPluginListFilter>("all");
-  const [page, setPage] = useState(1);
-  const [busyPluginId, setBusyPluginId] = useState<string | null>(null);
+  const [filter, setFilter] = usePageValue<McpPluginListFilter>(path, "filter", "all");
+  const [page, setPage] = usePageValue(path, "page", 1);
+  const [localBusyId, setBusyPluginId] = useState<string | null>(null);
   const busyPluginIdRef = useRef<string | null>(null);
-  const [testingPluginId, setTestingPluginId] = useState<string | null>(null);
   // Keep the selected plugin in one place: router updates may be deferred.
   // Mirroring it in local state can reopen the dialog while closing navigation commits.
-  const detailId = searchParams.get("plugin");
-  const showSkills = !detailId && searchParams.get("tab") === "skills";
-  const [editorTab, setEditorTab] = useState<PluginEditorTab>(
+  const [restoredPlugin, setRestoredPlugin] = useState(() => readPageMetadata<string | null>(path, "detail", null));
+  const detailId = searchParams.get("plugin") ?? restoredPlugin;
+  usePageMetadata(path, "detail", detailId);
+  const [skills, setSkills] = usePageValue(path, "skills", searchParams.get("tab") === "skills");
+  const showSkills = !detailId && (skills || searchParams.get("tab") === "skills");
+  const [editorTab, setEditorTab] = usePageValue<PluginEditorTab>(path, "editorTab",
     searchParams.get("plugin") ? "configuration" : "overview",
   );
   const [uninstall, setUninstall] = useState<{
@@ -113,16 +120,22 @@ export function McpPluginsPage() {
   } | null>(null);
 
   const [install, setInstall] = useState<"direct" | McpInstallPlan | null>(null);
+  useDetachedInstall(install !== null);
+  useSettingsResidency(path, localBusyId ? "pending" :
+    uninstall ? "dirty" : "clean");
+  useWorkspaceLease(path, query !== "", "dirty");
   const pendingPlans = useQuery({
     queryKey: [...pluginQueryPrefix, "pending"],
-    enabled: !showSkills,
+    enabled: visible && !showSkills,
+    gcTime: 0,
     queryFn: () => commandData(commands.listMcpAgentInstallPlans()),
     staleTime: 0,
   });
 
   const listQuery = useQuery({
     queryKey: [...pluginQueryPrefix, "list", query.trim(), filter, page],
-    enabled: !showSkills,
+    enabled: visible && !showSkills,
+    gcTime: 0,
     queryFn: () => commandData(commands.listMcpPlugins({
       query: query.trim() || null,
       filter,
@@ -132,7 +145,8 @@ export function McpPluginsPage() {
   });
   const detailQuery = useQuery({
     queryKey: [...pluginQueryPrefix, "detail", detailId],
-    enabled: detailId !== null,
+    enabled: visible && detailId !== null,
+    gcTime: 0,
     queryFn: () => {
       if (!detailId) throw new Error("未选择插件");
       return commandData(commands.getMcpPlugin({ pluginId: detailId }));
@@ -145,7 +159,7 @@ export function McpPluginsPage() {
   }, [data, page]);
   useEffect(
     () => () => {
-      void commands.cancelMcpPluginOperation(ownerId);
+      if (busyPluginIdRef.current) void commands.cancelMcpPluginOperation(ownerId);
     },
     [ownerId],
   );
@@ -173,28 +187,27 @@ export function McpPluginsPage() {
     }
   };
 
-  const testPlugin = async (plugin: McpPluginSummary | McpPluginDetail) => {
-    if (busyPluginIdRef.current) return;
-    setTestingPluginId(plugin.id);
-    try {
-      await withBusy(plugin.id, async () => {
-        const result = await commandData(
-          commands.testMcpPluginConnection({ ownerId, pluginId: plugin.id }),
-        );
-        await refresh(plugin.id);
-        if (result.status === "healthy") {
-          toast.success(`${plugin.name} 连接正常`, {
-            description: result.warning ?? `耗时 ${result.latencyMs} ms`,
-          });
-        } else {
-          toast.warning(`${plugin.name} 测试未通过`, {
-            description: result.errorMessage ?? statusLabels[result.status],
-          });
-        }
-      });
-    } finally {
-      setTestingPluginId(null);
+  const probe = useSettingsOperation(path, ["mcpTest"], ({ result, error }, owner) => {
+    void refresh(owner.subject ?? undefined);
+    if (error) { toast.error(error.message); return; }
+    if (result?.kind !== "mcpTest") return;
+    const plugin = data?.items.find(item => item.id === owner.subject);
+    const name = plugin?.name ?? "MCP 服务";
+    const value = result.value;
+    if (value.status === "healthy") {
+      toast.success(`${name} 连接正常`, { description: value.warning ?? `耗时 ${value.latencyMs} ms` });
+    } else {
+      toast.warning(`${name} 测试未通过`, { description: value.errorMessage ?? statusLabels[value.status] });
     }
+  });
+  const testingPluginId = probe.pending ? probe.entry?.subject ?? null : null;
+  const busyPluginId = localBusyId ?? testingPluginId;
+  const testPlugin = async (plugin: McpPluginSummary | McpPluginDetail) => {
+    if (busyPluginIdRef.current || probe.pending) return;
+    await probe.start({
+      kind: "mcpTest",
+      request: { ownerId: `mcp-test-${crypto.randomUUID()}`, pluginId: plugin.id },
+    }, plugin.id);
   };
 
   const setEnabled = (plugin: McpPluginSummary, enabled: boolean) =>
@@ -209,12 +222,14 @@ export function McpPluginsPage() {
     });
 
   const openEditor = (pluginId: string, tab: PluginEditorTab) => {
+    setRestoredPlugin(null);
     setEditorTab(tab);
     setSearchParams({ plugin: pluginId }, { replace: true });
   };
 
   const closeDetail = () => {
-    if (busyPluginId !== null) {
+    setRestoredPlugin(null);
+    if (localBusyId !== null) {
       void commands.cancelMcpPluginOperation(ownerId);
     }
     setSearchParams({}, { replace: true });
@@ -421,6 +436,7 @@ export function McpPluginsPage() {
         )}
         <Button
           className="settings-action settings-action--quiet"
+          disabled={!!busyPluginId || !!testingPluginId}
           onClick={() => navigate("/settings/ai/mcp-market", { state: { fromSkills: showSkills } })}
         >
           <Store size={15} aria-hidden="true" />
@@ -429,7 +445,10 @@ export function McpPluginsPage() {
       </header>
       <Tabs.Root
         value={showSkills ? "skills" : "mcp"}
-        onValueChange={(tab) => setSearchParams(tab === "skills" ? { tab } : {}, { replace: true })}
+        onValueChange={(tab) => {
+          setSkills(tab === "skills");
+          setSearchParams(tab === "skills" ? { tab } : {}, { replace: true });
+        }}
       >
         <Tabs.List aria-label="插件类型" className="settings-inline-tabs">
           <Tabs.Trigger value="mcp">MCP</Tabs.Trigger>
@@ -559,22 +578,27 @@ function PluginEditorDialog({
   }, [detail?.id, open]);
 
   const [clientId, setClientId] = useState("");
-  const [authorization, setAuthorization] = useState<"idle" | "starting" | McpAuthorizationLink>("idle");
   const [loginError, setLoginError] = useState<string | null>(null);
-  const loginAttempt = useRef(0);
-  const loginOwner = useRef<string | null>(null);
-  const authorizing = authorization !== "idle";
-  const activeBusy = busy || submitting || authorizing;
-  const link = typeof authorization === "object" ? authorization : null;
+  const login = useSettingsOperation(path, ["mcpLogin"], ({ result, error }, owner) => {
+    if (error) {
+      if (detail?.id === owner.subject) setLoginError(error.message);
+      else toast.error(error.message);
+      return;
+    }
+    if (result?.kind !== "mcpLogin" || result.value !== owner.subject) return;
+    void runWorkspaceOperation(path, async () => {
+      const authorized = await commandData(commands.getMcpPlugin({ pluginId: result.value }));
+      await onAuthorized(authorized);
+    }).catch(reason => toast.error(errorMessage(reason)));
+  });
+  const authorizing = login.pending && login.entry?.subject === detail?.id;
+  const activeBusy = busy || submitting || login.pending;
+  const changed = !!clientId || (!!detail && Object.keys(values).some(id => values[id] !== detail.values[id]));
+  useSettingsResidency(path, submitting ? "pending" : open && changed ? "dirty" : null, changed);
+  const link = authorizing && login.value?.progress?.kind === "loginLink" ? login.value.progress.value : null;
   useEffect(() => {
-    setAuthorization("idle");
     setLoginError(null);
     setClientId("");
-    return () => {
-      loginAttempt.current += 1;
-      if (loginOwner.current) void commands.cancelMcpPluginOperation(loginOwner.current);
-      loginOwner.current = null;
-    };
   }, [detail?.id, open]);
 
   const copyLoginLink = async (url: string) => {
@@ -586,44 +610,20 @@ function PluginEditorDialog({
     }
   };
   const cancelLogin = () => {
-    loginAttempt.current += 1;
     setLoginError(null);
-    setAuthorization("idle");
-    if (loginOwner.current) void commands.cancelMcpPluginOperation(loginOwner.current);
-    loginOwner.current = null;
+    void login.cancel();
   };
   const authorize = async (plugin: McpPluginDetail) => {
-    if (activeBusy || loginOwner.current) return;
-    const attempt = ++loginAttempt.current;
-    const authorizationOwner = `mcp-login-${crypto.randomUUID()}`;
-    loginOwner.current = authorizationOwner;
-    const channel = new Channel<McpAuthorizationLink>();
-    channel.onmessage = (event) => {
-      if (attempt === loginAttempt.current) setAuthorization(event);
-    };
-    setAuthorization("starting");
+    if (activeBusy) return;
     setLoginError(null);
-    try {
-      const authorized = await commandData(commands.authorizeMcpPlugin({
-        ownerId: authorizationOwner, pluginId: plugin.id, clientId: clientId.trim() || null,
-      }, channel));
-      if (attempt !== loginAttempt.current) return;
-      setValues(authorized.values);
-      await onAuthorized(authorized);
-    } catch (failure) {
-      if (attempt === loginAttempt.current) setLoginError(errorMessage(failure));
-    } finally {
-      if (attempt === loginAttempt.current) {
-        loginAttempt.current += 1;
-        loginOwner.current = null;
-        setAuthorization("idle");
-      }
-    }
+    await login.start({
+      kind: "mcpLogin",
+      request: { ownerId: `mcp-login-${crypto.randomUUID()}`, pluginId: plugin.id, clientId: clientId.trim() || null },
+    }, plugin.id);
   };
   const repositoryUrl = safeMarketUrl(detail?.repositoryUrl);
   const close = (next: boolean) => {
-    if (!next && authorizing) cancelLogin();
-    else if (!next && (activeBusy || submittingRef.current)) {
+    if (!next && (submitting || submittingRef.current)) {
       void commands.cancelMcpPluginOperation(ownerId);
     }
     if (!next) onClose();
@@ -636,11 +636,11 @@ function PluginEditorDialog({
     setSubmitting(true);
     setLoginError(null);
     try {
-      const updated = await commandData(commands.updateMcpPlugin({
+      const updated = await runWorkspaceOperation(path, () => commandData(commands.updateMcpPlugin({
         ownerId,
         pluginId: detail.id,
         values: pluginUpdateValues(detail, values),
-      }));
+      })));
       setValues(updated.values);
       await onSaved(updated);
     } catch (failure) {
@@ -806,7 +806,7 @@ function PluginEditorDialog({
                           <div>
                             <strong>浏览器授权 · OAuth</strong>
                             <small role="status">
-                              {authorization === "starting" ? "正在查找登录服务…"
+                              {authorizing && !link ? "正在查找登录服务…"
                                 : link ? (link.opened ? "请在系统浏览器完成登录，返回后会自动验证连接。" : "系统浏览器未能打开。请重试或复制登录链接到本机浏览器，保持此窗口打开。")
                                 : detail.oauthConfigured ? "已授权，可重新登录。" : "仅适用于支持 OAuth 的服务。使用访问令牌或 API Key 时，请按服务商说明填写凭据。"}
                             </small>
@@ -940,8 +940,10 @@ function PluginMarketPanels({ identifier }: { identifier: string }) {
   const [requests] = useState(createMarketRequests);
   const queryClient = useQueryClient();
   useEffect(() => retainMarketQueries(queryClient), [queryClient]);
+  const visible = useWorkspaceVisible();
   const marketQuery = useQuery({
     ...marketQueryOptions,
+    enabled: visible,
     queryKey: ["mcp-market", "detail", identifier],
     queryFn: ({ signal }) => requests.run(signal, (ownerId) =>
       commands.viewMcpMarketService({ ownerId, identifier })),

@@ -1,3 +1,4 @@
+import { runWorkspaceOperation, useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Plus, Trash2 } from "lucide-react";
@@ -35,11 +36,14 @@ const emptyRow = (): AgentEnvironmentEntry => ({ key: "", value: "", description
 
 export function AiAgentSettingsPage() {
   const client = useQueryClient();
+  const visible = useWorkspaceVisible();
   const settings = useQuery({
+    enabled: visible,
     queryKey: settingsKey, retry: false, gcTime: 0,
     queryFn: () => commandData(commands.getAiAgentSettings()),
   });
   const models = useQuery({
+    enabled: visible,
     queryKey: aiModelQueryKey, retry: false,
     queryFn: () => commandData(commands.listAiModels()),
   });
@@ -59,8 +63,11 @@ export function AiAgentSettingsPage() {
     onError(error) { toast.error(errorMessage(error)); },
     gcTime: 0,
   });
+  const persist = (request: AiAgentSettings) => runWorkspaceOperation("/settings/ai/agent",
+    () => save.mutateAsync(request)).catch(() => undefined);
   const data = settings.data;
   const busy = save.isPending;
+  useSettingsResidency("/settings/ai/agent", busy ? "pending" : editor?.kind === "model" ? "selecting" : editor || resetting ? "dirty" : "clean");
   const canReset = !data && settings.error instanceof AiCommandError
     && ["ai.agent_settings_unreadable", "ai.invalid_agent_settings", "storage.unprotect_failed"].includes(settings.error.detail.code);
   const update = (patch: Partial<AiAgentSettings>) => {
@@ -71,7 +78,7 @@ export function AiAgentSettingsPage() {
         if (!choices.some(model => model.id === next[key])) next[key] = null;
       }
     }
-    save.mutate(next);
+    void persist(next);
   };
 
   return (
@@ -99,7 +106,7 @@ export function AiAgentSettingsPage() {
         {data && <SettingsRow title="自动使用交互式界面"
           description="Agent 根据回复内容决定是否展示选项、表单等交互组件。">
           <Switch aria-label="自动使用交互式界面" checked={data.renderUiEnabled ?? false}
-            disabled={busy} onCheckedChange={renderUiEnabled => save.mutate({ ...data, renderUiEnabled })} />
+            disabled={busy} onCheckedChange={renderUiEnabled => void persist({ ...data, renderUiEnabled })} />
         </SettingsRow>}
         {data && <SettingsRow title="Agent 运行参数" description={parameterSummary(data.parameters)}>
           <Button disabled={busy} className="settings-action settings-action--quiet"
@@ -119,8 +126,8 @@ export function AiAgentSettingsPage() {
         description="将覆盖无法读取的配置，清空用户级指令、运行参数改动、环境变量和协作模型选择，并关闭自动使用交互式界面。执行权限和通用设置保持不变。"
         confirmLabel="恢复默认" pending={busy} onOpenChange={setResetting}
         onConfirm={async () => {
-          await save.mutateAsync({ instructions: "", environment: [], lightModelId: null,
-            standardModelId: null, advancedModelId: null, renderUiEnabled: false }).catch(() => undefined);
+          await persist({ instructions: "", environment: [], lightModelId: null,
+            standardModelId: null, advancedModelId: null, renderUiEnabled: false });
         }} />}
       {settings.isPending && <p role="status">正在读取智能体配置…</p>}
       {data && <>

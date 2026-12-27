@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Dialog } from "radix-ui";
 import { CheckCircle2, CircleAlert, LoaderCircle } from "lucide-react";
+import { ElementButton } from "../../components/ui";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import type { AiModel } from "../../lib/ipc/bindings";
 import { AiEntityIcon } from "./AiEntityIcon";
@@ -9,16 +10,19 @@ import { AiEntityIcon } from "./AiEntityIcon";
 export type ModelTestReport = {
   models: readonly Pick<AiModel, "id" | "providerName" | "modelId" | "displayName" | "icon" | "providerIcon">[];
   results: ReadonlyMap<string, string | null>;
+  cancelled: boolean;
 };
 
-export function ModelTestProgressDialog({ report, testing, onClose }: {
+export function ModelTestProgressDialog({ report, testing, onClose, onCancel, cancelling }: {
   report: ModelTestReport;
   testing: ReadonlySet<string>;
   onClose: () => void;
+  onCancel: () => void;
+  cancelling: boolean;
 }) {
   const { models, results } = report;
   const total = models.length;
-  const pending = results.size < total;
+  const pending = !report.cancelled && results.size < total;
   const failed = [...results.values()].filter(value => value !== null).length;
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const virtualizer = useVirtualizer({
@@ -34,11 +38,14 @@ export function ModelTestProgressDialog({ report, testing, onClose }: {
       <Dialog.Content className="dialog-content remote-model-dialog model-test-progress">
         <div className="dialog-heading">
           <div>
-            <Dialog.Title>{pending ? "模型测试进度" : "模型测试完成"}</Dialog.Title>
+            <Dialog.Title>{report.cancelled ? "模型测试已停止" : pending ? "模型测试进度" : "模型测试完成"}</Dialog.Title>
             <Dialog.Description aria-live="polite">
               已完成 {results.size} / {total}　可用 {results.size - failed}　不可用 {failed}
             </Dialog.Description>
           </div>
+          {pending && <ElementButton className="settings-action settings-action--quiet" onClick={onCancel} disabled={cancelling}>
+            {cancelling ? "正在取消" : "取消测试"}
+          </ElementButton>}
           <DialogCloseButton aria-label={pending ? "隐藏测试进度" : "关闭测试结果"} title={pending ? "隐藏进度，测试继续" : "关闭"} />
         </div>
         <progress aria-label="模型测试进度" value={results.size} max={total} />
@@ -59,7 +66,7 @@ export function ModelTestProgressDialog({ report, testing, onClose }: {
                 <span data-test-status={status}>
                   {status === "running" ? <><LoaderCircle className="is-spinning" size={14} />测试中</>
                     : status === "success" ? <><CheckCircle2 size={14} />可用</>
-                    : status === "failed" ? <><CircleAlert size={14} />不可用</> : "等待中"}
+                    : status === "failed" ? <><CircleAlert size={14} />不可用</> : report.cancelled ? "未完成" : "等待中"}
                 </span>
               </div>;
             })}

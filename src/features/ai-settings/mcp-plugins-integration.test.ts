@@ -54,10 +54,10 @@ describe("MCP 插件安装与管理入口", () => {
     expect(market).toContain("installedByMarketIdentifier.get");
     expect(market).toContain('navigate(`/settings/ai/plugins?plugin=');
     expect(installPanel).toContain("commands.prepareMcpPluginInstall");
-    expect(installPanel).toContain("commands.installMcpPlugin");
+    expect(installPanel).toContain('kind: "mcpInstall"');
     expect(installPanel).not.toContain("commands.authorizeMcpPlugin");
-    expect(plugins).toContain("commands.authorizeMcpPlugin");
-    expect(plugins).toContain("new Channel<McpAuthorizationLink>");
+    expect(plugins).toContain('kind: "mcpLogin"');
+    expect(plugins).toContain('login.value?.progress?.kind === "loginLink"');
     expect(plugins).toContain("复制登录链接");
     expect(plugins).toContain('openEditor(plugin.id, "configuration")');
   });
@@ -66,7 +66,7 @@ describe("MCP 插件安装与管理入口", () => {
     for (const command of [
       "commands.getMcpPlugin",
       "commands.updateMcpPlugin",
-      "commands.testMcpPluginConnection",
+      'kind: "mcpTest"',
       "commands.setMcpPluginEnabled",
       "commands.previewUninstallMcpPlugin",
       "commands.uninstallMcpPlugin",

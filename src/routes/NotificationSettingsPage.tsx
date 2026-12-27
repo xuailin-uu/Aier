@@ -1,3 +1,4 @@
+import { runWorkspaceOperation, useSettingsResidency, useWorkspaceVisible } from "../lib/workspace-resources";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -9,9 +10,10 @@ const key = ["task-notifications"] as const;
 export default function NotificationSettingsPage() {
   const client = useQueryClient();
   const native = isTauri();
+  const visible = useWorkspaceVisible();
   const query = useQuery({
     queryKey: key,
-    enabled: native,
+    enabled: native && visible,
     retry: false,
     queryFn: async () => {
       const result = await commands.getTaskNotificationSettings();
@@ -31,10 +33,14 @@ export default function NotificationSettingsPage() {
     },
     onError: error => toast.error("通知设置保存失败", { description: error.message }),
   });
+  useSettingsResidency("/settings/notifications", save.isPending ? "pending" : "clean");
+  const persist = (value: TaskNotificationSettings) => {
+    void runWorkspaceOperation("/settings/notifications", () => save.mutateAsync(value)).catch(() => {});
+  };
   const settings = query.data;
   const control = (name: keyof TaskNotificationSettings, label: string) => (
     <Switch aria-label={label} checked={settings?.[name] ?? false} disabled={!settings || save.isPending}
-      onCheckedChange={enabled => { if (settings) save.mutate({ ...settings, [name]: enabled }); }} />
+      onCheckedChange={enabled => { if (settings) persist({ ...settings, [name]: enabled }); }} />
   );
 
   return (
@@ -46,7 +52,7 @@ export default function NotificationSettingsPage() {
       {!native ? <p role="status">请在桌面应用中管理通知。</p> : query.isError ? (
         <SettingsRow title="无法读取通知设置" description="恢复默认设置将重新开启所有任务通知。">
           <ElementButton className="settings-action settings-action--quiet" disabled={save.isPending}
-            onClick={() => save.mutate({ agent: true, cloudDocuments: true, knowledgeDocument: true })}>恢复默认设置</ElementButton>
+            onClick={() => persist({ agent: true, cloudDocuments: true, knowledgeDocument: true })}>恢复默认设置</ElementButton>
         </SettingsRow>
       ) : !settings ? <p role="status">正在读取通知设置…</p> : (
         <SettingsGroup title="任务完成通知">

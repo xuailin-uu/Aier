@@ -1,5 +1,6 @@
+import { useSettingsResidency, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { SettingsServiceIcon } from "./SettingsServiceIcon";
-import { Channel } from "@tauri-apps/api/core";
+import { useSettingsOperation } from "../../lib/settings-operation";
 import { toast } from "sonner";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -110,7 +111,9 @@ type MinerUTestFeedback =
 
 export function ParserEngineSettingsPage() {
   const queryClient = useQueryClient();
+  const visible = useWorkspaceVisible();
   const settingsQuery = useQuery({
+    enabled: visible,
     queryKey: parserEngineSettingsQueryKey,
     queryFn: () => commandData(commands.getParserEngineSettings()),
   });
@@ -121,10 +124,51 @@ export function ParserEngineSettingsPage() {
   const [markItDownTest, setMarkItDownTest] = useState<ParserEngineTestResult | null>(null);
   const [minerUTest, setMinerUTest] = useState<MinerUTestFeedback | null>(null);
   const [sampleSuite, setSampleSuite] = useState<MarkItDownSampleSuiteResult | null>(null);
-  const [minerUProgress, setMinerUProgress] = useState<MinerUSampleProgressEvent | null>(null);
-  const [busyAction, setBusyAction] = useState<BusyAction>(null);
-  const [editor, setEditor] = useState<"markItDown" | "minerU" | null>(null);
+  const [saving, setBusyAction] = useState<BusyAction>(null);
+  const operation = useSettingsOperation("/settings/ai/parser-engines", [
+    "markitdownTest", "markitdownInstall", "markitdownSamples", "mineruTest", "mineruSample",
+  ], ({ status, result, error }) => {
+    if (status === "cancelled") toast.info("解析操作已取消");
+    else if (error) toast.error(error.message);
+    else if (result?.kind === "mineruSample") {
+      const healthy = result.value.status === "healthy";
+      toast[healthy ? "success" : "error"](healthy ? "MinerU 解析成功" : "MinerU 解析失败");
+    } else if (result?.kind === "markitdownTest" || result?.kind === "markitdownInstall" || result?.kind === "mineruTest") {
+      const name = result.kind === "mineruTest" ? "MinerU" : "MarkItDown";
+      toast[result.value.status === "healthy" ? "success" : "error"](name + " " + testLabel(result.value.status));
+    }
+    if (result && result.kind !== "markitdownSamples") void settingsQuery.refetch();
+  });
+  const engine = operation.entry?.kind.startsWith("mineru") ? "minerU" : "markItDown";
+  const [editor, setEditor] = useState<"markItDown" | "minerU" | null>(() =>
+    operation.entry?.open ? engine : null);
+  const busyAction: BusyAction = saving ?? (!operation.pending ? null :
+    operation.entry?.kind === "mineruSample" ? "sample-mineru" :
+    operation.entry?.kind === "mineruTest" ? "test-mineru" :
+    operation.entry?.kind === "markitdownInstall" ? "install-markitdown" :
+    operation.entry?.kind === "markitdownSamples" ? "samples-markitdown" : "test-markitdown");
+  const minerUProgress = operation.value?.progress?.kind === "mineru" ? operation.value.progress.value : null;
+  const saved = settingsQuery.data;
+  const unsaved = !!saved && (editor === "markItDown"
+    ? !!markItDownDraft && JSON.stringify(markItDownDraft) !== JSON.stringify(markItDownDraftFrom(saved.markItDown))
+    : editor === "minerU" && !!minerUDraft && !minerUDraftMatchesSaved(minerUDraft, saved.minerU));
+  useSettingsResidency("/settings/ai/parser-engines", saving ? "pending" :
+    editor && (unsaved || !operation.entry?.open || editor !== engine) ? "dirty" : "clean", unsaved);
+
+  useEffect(() => {
+    const result = operation.value?.result;
+    if (result?.kind === "markitdownTest" || result?.kind === "markitdownInstall") setMarkItDownTest(result.value);
+    else if (result?.kind === "markitdownSamples") setSampleSuite(result.value);
+    else if (result?.kind === "mineruTest") setMinerUTest({ kind: "connection", display: resultDisplay(result.value) });
+    else if (result?.kind === "mineruSample") setMinerUTest({ kind: "parsing", display: resultDisplay(result.value), result: result.value });
+    else if (operation.value?.error && engine === "minerU") setMinerUTest({
+      kind: operation.entry?.kind === "mineruSample" ? "parsing" : "connection",
+      display: failedTestDisplay(operation.value.error.message),
+    });
+  }, [operation.value, operation.entry?.kind, engine, editor]);
+
   const closeEditor = () => {
+    operation.setOpen(false);
     setEditor(null);
     setMarkItDownDraft(null);
     setMinerUDraft(null);
@@ -133,7 +177,7 @@ export function ParserEngineSettingsPage() {
     setMarkItDownTest(null);
     setMinerUTest(null);
     setSampleSuite(null);
-    setMinerUProgress(null);
+
   };
 
   useEffect(() => {
@@ -164,6 +208,7 @@ export function ParserEngineSettingsPage() {
       setMarkItDownDraft(markItDownDraftFrom(saved));
       setMarkItDownTest(null);
       updateSettings((current) => ({ ...current, markItDown: saved }));
+      operation.setOpen(false);
       setEditor(null);
       showSaveSuccessToast("MarkItDown 配置已保存。");
     } catch (error) {
@@ -181,20 +226,10 @@ export function ParserEngineSettingsPage() {
       toast.error("请先修正 MarkItDown 配置。");
       return;
     }
-    setBusyAction(install ? "install-markitdown" : "test-markitdown");
-    try {
-      const config = markItDownConfigFrom(markItDownDraft);
-      const result = await commandData(install
-        ? commands.installAndTestMarkitdown({ config })
-        : commands.testMarkitdown({ config }));
-      setMarkItDownTest(result);
-      toast[result.status === "healthy" ? "success" : "error"]("MarkItDown " + testLabel(result.status));
-      await settingsQuery.refetch();
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusyAction(null);
-    }
+    const config = markItDownConfigFrom(markItDownDraft);
+    await operation.start(install
+      ? { kind: "markitdownInstall", request: { config } }
+      : { kind: "markitdownTest", request: { config } });
   };
 
   const runMarkItDownSamples = async () => {
@@ -205,18 +240,8 @@ export function ParserEngineSettingsPage() {
       toast.error("请先修正 MarkItDown 配置。");
       return;
     }
-    setBusyAction("samples-markitdown");
     setSampleSuite(null);
-    try {
-      const result = await commandData(
-        commands.runMarkitdownSampleSuite({ config: markItDownConfigFrom(markItDownDraft) }),
-      );
-      setSampleSuite(result);
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusyAction(null);
-    }
+    await operation.start({ kind: "markitdownSamples", request: { config: markItDownConfigFrom(markItDownDraft) } });
   };
 
   const saveMinerU = async () => {
@@ -238,6 +263,7 @@ export function ParserEngineSettingsPage() {
       setMinerUDraft(minerUDraftFrom(saved));
       setMinerUTest(null);
       updateSettings((current) => ({ ...current, minerU: saved }));
+      operation.setOpen(false);
       setEditor(null);
       showSaveSuccessToast("MinerU 配置已保存。");
     } catch (error) {
@@ -255,25 +281,10 @@ export function ParserEngineSettingsPage() {
       toast.error("请先修正 MinerU 配置。");
       return;
     }
-    setBusyAction("test-mineru");
     setMinerUTest(null);
-    try {
-      const result = await commandData(
-        commands.testMineruConnection({
-          config: minerUConfigFrom(minerUDraft),
-          apiKeyChange: minerUApiKeyChange(minerUDraft),
-        }),
-      );
-      setMinerUTest({ kind: "connection", display: resultDisplay(result) });
-      toast[result.status === "healthy" ? "success" : "error"]("MinerU " + testLabel(result.status));
-      await settingsQuery.refetch();
-    } catch (error) {
-      const message = errorMessage(error);
-      setMinerUTest({ kind: "connection", display: failedTestDisplay(message) });
-      toast.error(message);
-    } finally {
-      setBusyAction(null);
-    }
+    await operation.start({ kind: "mineruTest", request: {
+      config: minerUConfigFrom(minerUDraft), apiKeyChange: minerUApiKeyChange(minerUDraft),
+    } });
   };
 
   const runMinerUSample = async () => {
@@ -284,49 +295,18 @@ export function ParserEngineSettingsPage() {
       toast.error("请先修正 MinerU 配置。");
       return;
     }
-    setBusyAction("sample-mineru");
     setMinerUTest(null);
-    setMinerUProgress({
-      stage: "preparing",
-      percent: 2,
-      message: "准备测试文件",
-      loadedBytes: null,
-      totalBytes: null,
-      extractedPages: null,
-      totalPages: null,
-      reusedCache: false,
-    });
-    const onProgress = new Channel<MinerUSampleProgressEvent>();
-    onProgress.onmessage = (event) => {
-      if (event.stage !== "done" && event.stage !== "failed") setMinerUProgress(event);
-    };
-    try {
-      const result = await commandData(
-        commands.testMineruSample(
-          {
-            config: minerUConfigFrom(minerUDraft),
-            apiKeyChange: minerUApiKeyChange(minerUDraft),
-          },
-          onProgress,
-        ),
-      );
-      setMinerUTest({ kind: "parsing", display: resultDisplay(result), result });
-      toast[result.status === "healthy" ? "success" : "error"](
-        result.status === "healthy" ? "MinerU 解析成功" : "MinerU 解析失败",
-      );
-      await settingsQuery.refetch();
-    } catch (error) {
-      const message = errorMessage(error);
-      setMinerUTest({ kind: "parsing", display: failedTestDisplay(message) });
-      toast.error(message);
-    } finally {
-      onProgress.onmessage = () => {};
-      setMinerUProgress(null);
-      setBusyAction(null);
-    }
+    await operation.start({ kind: "mineruSample", request: {
+      config: minerUConfigFrom(minerUDraft), apiKeyChange: minerUApiKeyChange(minerUDraft),
+    } });
   };
 
   const isBusy = busyAction !== null;
+  const cancelOperation = operation.pending && (
+    <Button className="settings-action settings-action--quiet" disabled={operation.cancelling} onClick={() => void operation.cancel()}>
+      {operation.cancelling ? "正在取消" : "取消操作"}
+    </Button>
+  );
   const markItDownDisplay = resultDisplay(
     markItDownTest,
     settingsQuery.data?.markItDown.test,
@@ -346,6 +326,11 @@ export function ParserEngineSettingsPage() {
           <h2 id="parser-engine-heading">解析引擎</h2>
           <p>配置知识库导入文档时使用的通用解析与复杂版面解析能力。</p>
         </div>
+        {!editor && operation.pending && <Button className="settings-action settings-action--quiet" onClick={() => {
+          operation.setOpen(true);
+          setEditor(engine);
+          operation.reconnect();
+        }}>查看进度</Button>}
       </header>
 
       {settingsQuery.isError ? (
@@ -397,7 +382,7 @@ export function ParserEngineSettingsPage() {
             name="MinerU"
             icon={<SettingsServiceIcon service="minerU" />}
             detail={
-              minerUModeLabels[savedMinerU?.config.mode ?? minerUDraft.mode] +
+              "OCR 与复杂表格 · " + minerUModeLabels[savedMinerU?.config.mode ?? minerUDraft.mode] +
               " · " +
               testLabel(savedMinerUDisplay.status)
             }
@@ -426,11 +411,12 @@ export function ParserEngineSettingsPage() {
             <SettingsEditor
               icon={<SettingsServiceIcon service="markItDown" size={20} />}
               title="MarkItDown"
-              busy={isBusy}
+              busy={!!saving || (!!operation.pending && unsaved)}
               onClose={closeEditor}
               description="使用本地命令将常规文档转为 Markdown。"
               footer={
                 <div className="dialog-actions parser-engine-actions">
+                  {cancelOperation}
                   <Button
                     className="settings-action settings-action--quiet"
                     disabled={isBusy}
@@ -558,11 +544,12 @@ export function ParserEngineSettingsPage() {
             <SettingsEditor
               icon={<SettingsServiceIcon service="minerU" />}
               title="MinerU"
-              busy={isBusy}
+              busy={!!saving || (!!operation.pending && unsaved)}
               onClose={closeEditor}
               className="mineru-settings-editor"
               footer={
                 <div className="dialog-actions">
+                  {cancelOperation}
                   <Button className="settings-action settings-action--quiet" disabled={isBusy} onClick={closeEditor}>
                     取消
                   </Button>
