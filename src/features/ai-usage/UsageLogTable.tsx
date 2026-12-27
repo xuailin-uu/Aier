@@ -42,6 +42,7 @@ type UsageLogTableProps = {
   query: AiUsageLogQuery;
   models: string[];
   shares: AiUsageAnalyticsResponse["modelShares"];
+  onSelectorChange?: (open: boolean) => void;
   onQueryChange: (patch: Partial<AiUsageLogQuery>) => void;
   onSelectDetail: (item: AiUsageLogItem) => void;
 };
@@ -55,9 +56,14 @@ export function UsageLogTable({
   models,
   shares,
   onQueryChange,
+  onSelectorChange,
   onSelectDetail,
 }: UsageLogTableProps) {
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerOpen, setOpen] = useState(false);
+  const setPickerOpen = (open: boolean) => {
+    onSelectorChange?.(open);
+    setOpen(open);
+  };
   const modelInfo = new Map(shares.map((model) => [model.modelName, model]));
   const selectedModel = query.model ? modelInfo.get(query.model) : undefined;
   const selectModel = (model: string | null) => {

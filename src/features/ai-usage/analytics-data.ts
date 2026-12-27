@@ -29,10 +29,11 @@ export const usageRangeOptions: readonly { value: Extract<AiUsageRange, string>;
   { value: "all", label: "全部" },
 ];
 
-export function useAiUsageAnalytics(query: AiUsageQuery) {
+export function useAiUsageAnalytics(query: AiUsageQuery, enabled = true) {
   return useQuery({
+    gcTime: 0,
     queryKey: ["ai-usage-analytics", query],
-    enabled: isTauri(),
+    enabled: enabled && isTauri(),
     queryFn: async () => {
       const result = await commands.getAiUsageAnalytics(query);
       if (result.status === "error") throw new Error(result.error.message);
@@ -43,6 +44,7 @@ export function useAiUsageAnalytics(query: AiUsageQuery) {
 
 export function useAiUsageLogs(query: AiUsageLogQuery, enabled = true) {
   return useQuery({
+    gcTime: 0,
     queryKey: ["ai-usage-logs", query],
     enabled: enabled && isTauri(),
     queryFn: async () => {
@@ -53,10 +55,13 @@ export function useAiUsageLogs(query: AiUsageLogQuery, enabled = true) {
   });
 }
 
-export function useAiUsageLogDetail(item: AiUsageLogItem | null) {
+export type UsageLogSelection = Pick<AiUsageLogItem, "id" | "isLegacy">;
+
+export function useAiUsageLogDetail(item: UsageLogSelection | null, enabled = true) {
   return useQuery({
+    gcTime: 0,
     queryKey: ["ai-usage-log-detail", item?.id, item?.isLegacy],
-    enabled: Boolean(item) && isTauri(),
+    enabled: enabled && Boolean(item) && isTauri(),
     queryFn: async () => {
       if (!item) throw new Error("日志项为空");
       const result = await commands.getAiUsageLogDetail(item.id, item.isLegacy);

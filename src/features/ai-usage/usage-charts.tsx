@@ -3,7 +3,7 @@ import dayjs from "dayjs";
 import type { BarSeriesOption, EChartsOption } from "echarts";
 
 import { EChartBox, type ChartPalette } from "../../components/charts/EChartBox";
-import { AiEntityIcon } from "../ai-settings/chat";
+import { AiEntityIcon } from "../ai-settings/identity";
 import type { ModelShareMetric } from "./chart-panel";
 import type { AiUsageAnalyticsResponse } from "./analytics-data";
 import { formatLatencyMs, formatPercent, formatTokenCount, formatUsageRate } from "./analytics-data";

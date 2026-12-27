@@ -1,5 +1,6 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { usePageValue, useWorkspaceTabLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { isTauri } from "@tauri-apps/api/core";
 import { useNavigate } from "react-router-dom";
 import type { DragEndEvent } from "@dnd-kit/core";
@@ -36,7 +37,7 @@ import {
 import {
   showSaveSuccessToast,
   severeToastClassName,
-} from "../../components/ui";
+} from "../../components/ui/Sonner";
 import {
   ModelShareSwitch,
   UsageChart,
@@ -44,7 +45,6 @@ import {
   useUsageCharts,
   isUsageChart,
   type ModelShareMetric,
-  UsageLogDetailModal,
   formatDateTime,
   formatExactCount,
   formatLatencyMs,
@@ -59,9 +59,9 @@ import {
   modelCallBreakdown,
   type AiUsageLogItem,
   type AiUsageRange,
-} from "../ai-usage";
-import { AiEntityIcon } from "../ai-settings/chat";
-import { readTodayScheduleSnapshot, toggleTodayTodo } from "../schedule";
+} from "../ai-usage/overview";
+import { AiEntityIcon } from "../ai-settings/identity";
+import { readTodayScheduleSnapshot, toggleTodayTodo } from "../schedule/today";
 import {
   DEFAULT_OVERVIEW_LAYOUT,
   OVERVIEW_WIDGET_CATALOG,
@@ -76,18 +76,37 @@ import {
 } from "./layout-config";
 import "./overview.css";
 
+const UsageLogDetailModal = lazy(() =>
+  import("../ai-usage").then(({ UsageLogDetailModal }) => ({ default: UsageLogDetailModal })),
+);
+
 export function OverviewPage() {
-  const desktop = isTauri();
-  const navigate = useNavigate();
-  const [range, setRange] = useState<AiUsageRange>("days7");
+  const visible = useWorkspaceVisible();
   const [editing, setEditing] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  useWorkspaceTabLease("/overview", editing || managerOpen);
+
+  // Keep the edit session across pane changes without keeping chart instances,
+  // analytics observers or yesterday's calendar snapshot alive.
+  return visible ? <OverviewContent editing={editing} onToggleEditing={() => setEditing(value => !value)}
+    managerOpen={managerOpen} setManagerOpen={setManagerOpen} /> : null;
+}
+
+function OverviewContent({ editing, onToggleEditing, managerOpen, setManagerOpen }: {
+  editing: boolean;
+  onToggleEditing: () => void;
+  managerOpen: boolean;
+  setManagerOpen: (open: boolean) => void;
+}) {
+  const desktop = isTauri();
+  const navigate = useNavigate();
+  const [range, setRange] = usePageValue<AiUsageRange>("/overview", "range", "days7");
   const [layout, setLayout] = useState<OverviewWidgetInstance[]>(loadOverviewLayout);
-  const [selectedLog, setSelectedLog] = useState<AiUsageLogItem | null>(null);
+  const [selectedLog, setSelectedLog] = usePageValue<Pick<AiUsageLogItem, "id" | "isLegacy"> | null>("/overview", "log", null);
   const [todos, setTodos] = useState(readTodayScheduleSnapshot);
 
   const analyticsQuery = useAiUsageAnalytics({ range, model: null, projectGroupId: null, outcome: null });
-  const [metric, setMetric] = useState<ModelShareMetric>("tokens");
+  const [metric, setMetric] = usePageValue<ModelShareMetric>("/overview", "metric", "tokens");
   const showCharts = layout.some((item) => isUsageChart(item.type) || item.type.startsWith("kpi-"));
   const charts = useUsageCharts(desktop && showCharts);
   const showLogs = layout.some((item) => item.type === "widget-recent-logs");
@@ -255,7 +274,7 @@ export function OverviewPage() {
                   <button
                     type="button"
                     className="usage-detail-link"
-                    onClick={() => setSelectedLog(item)}
+                    onClick={() => setSelectedLog({ id: item.id, isLegacy: item.isLegacy })}
                   >
                     详情
                   </button>
@@ -392,7 +411,7 @@ export function OverviewPage() {
             type="button"
             className={`ov-btn${editing ? " is-primary" : ""}`}
             aria-pressed={editing}
-            onClick={() => setEditing((v) => !v)}
+            onClick={onToggleEditing}
           >
             <LayoutGrid size={14} aria-hidden="true" />
             {editing ? "完成布局" : "自定义布局"}
@@ -515,10 +534,11 @@ export function OverviewPage() {
         </Dialog.Portal>
       </Dialog.Root>
 
-      <UsageLogDetailModal
-        item={selectedLog}
-        onClose={() => setSelectedLog(null)}
-      />
+      {selectedLog && (
+        <Suspense fallback={null}>
+          <UsageLogDetailModal item={selectedLog} onClose={() => setSelectedLog(null)} />
+        </Suspense>
+      )}
     </div>
   );
 }

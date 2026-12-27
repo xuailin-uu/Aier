@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { usePageValue, useSettingsResidency, useWorkspaceLease, useWorkspaceVisible } from "../../lib/workspace-resources";
+import { useUsageModelSelection } from "./usage-model-selection";
 import { isTauri } from "@tauri-apps/api/core";
 import {
   Activity,
@@ -31,7 +33,7 @@ import {
   formatTokenCount,
   useAiUsageAnalytics,
   useAiUsageLogs,
-  type AiUsageLogItem,
+  type UsageLogSelection,
   type AiUsageLogQuery,
   type AiUsageAnalyticsResponse,
 } from "./analytics-data";
@@ -50,8 +52,12 @@ import "./usage-analytics.css";
 
 export function AiUsageAnalyticsPage() {
   const desktop = isTauri();
-  const [selectedLog, setSelectedLog] = useState<AiUsageLogItem | null>(null);
-  const [logQuery, setLogQuery] = useState<AiUsageLogQuery>({
+  const path = "/settings/ai/usage";
+  const visible = useWorkspaceVisible();
+  const [selecting, setSelecting] = useState(false);
+  const [search, setSearch] = useState<string | null>(null);
+  const [selectedLog, setSelectedLog] = usePageValue<UsageLogSelection | null>(path, "selection", null);
+  const [query, setQuery] = usePageValue<AiUsageLogQuery>(path, "logQuery", {
     range: "days7",
     search: null,
     model: null,
@@ -64,18 +70,32 @@ export function AiUsageAnalyticsPage() {
     sortDir: "desc",
   });
 
-  const { range, projectGroupId } = logQuery;
-  const analyticsQuery = useAiUsageAnalytics({ range, model: null, projectGroupId, outcome: null });
-  const logsQuery = useAiUsageLogs(logQuery);
+  useSettingsResidency(path, selecting ? "selecting" : "clean");
+  useWorkspaceLease(path, search !== null, "dirty");
+  const { range, projectGroupId } = query;
+  const analyticsQuery = useAiUsageAnalytics({ range, model: null, projectGroupId, outcome: null }, visible);
   const data = analyticsQuery.data;
-  const charts = useUsageCharts(desktop);
-  const [metric, setMetric] = useState<ModelShareMetric>("tokens");
+  const [model, selectModel] = useUsageModelSelection(analyticsQuery.isFetching ? undefined : data?.filters.models);
+  const logQuery = { ...query, search, model: model ?? null };
+  const logsQuery = useAiUsageLogs(logQuery, visible && model !== undefined);
+  const charts = useUsageCharts(desktop && visible);
+  const [metric, setMetric] = usePageValue<ModelShareMetric>(path, "metric", "tokens");
   const loading = analyticsQuery.isFetching || charts.isFetching;
+  const patchQuery = ({ search: text, model: value, ...patch }: Partial<AiUsageLogQuery>) => {
+    if (text !== undefined) setSearch(text);
+    if (value !== undefined) selectModel(value);
+    setQuery(prev => ({ ...prev, ...patch }));
+  };
+  useEffect(() => {
+    if (!logsQuery.data || logsQuery.isFetching) return;
+    const last = Math.max(1, Math.ceil(logsQuery.data.total / logsQuery.data.pageSize));
+    if ((query.page ?? 1) > last) setQuery(prev => ({ ...prev, page: last }));
+  }, [logsQuery.data, logsQuery.isFetching, query.page, setQuery]);
 
   const refresh = () => {
     if (charts.isError) void charts.refetch();
     void analyticsQuery.refetch();
-    void logsQuery.refetch();
+    if (model !== undefined) void logsQuery.refetch();
   };
 
   return (
@@ -86,15 +106,15 @@ export function AiUsageAnalyticsPage() {
           <p>AI 调用与性能遥测</p>
         </div>
         <div className="usage-header-controls">
-          <UsageRangePicker range={range} label="统计时间范围"
-            onChange={next => setLogQuery(prev => ({ ...prev, range: next, page: 1 }))} />
+          <UsageRangePicker range={range} label="统计时间范围" onOpenChange={setSelecting}
+            onChange={next => patchQuery({ range: next, page: 1 })} />
 
           {desktop && (
             <Select
               value={projectGroupId ?? "__all__"}
               onValueChange={(value) => {
                 const next = value === "__all__" ? null : value;
-                setLogQuery((prev) => ({ ...prev, projectGroupId: next, page: 1 }));
+                patchQuery({ projectGroupId: next, page: 1 });
               }}
             >
               <SelectTrigger className="usage-filter-select" aria-label="按项目或分组筛选">
@@ -137,7 +157,7 @@ export function AiUsageAnalyticsPage() {
 
       {charts.isError && <div className="usage-env-banner is-error" role="alert">图表加载失败，请刷新重试。</div>}
 
-      {data ? <UsageSummary data={data} charts={charts.data} /> : desktop && analyticsQuery.isPending && (
+      {visible && data ? <UsageSummary data={data} charts={charts.data} /> : desktop && analyticsQuery.isPending && (
         <div className="usage-kpi-grid">
           {Array.from({ length: 8 }, (_, index) => (
             <UsageSkeleton key={index} height={92} label="正在加载使用指标" />
@@ -145,7 +165,7 @@ export function AiUsageAnalyticsPage() {
         </div>
       )}
 
-      {desktop && (data || analyticsQuery.isPending) && !charts.isError && (
+      {desktop && visible && (data || analyticsQuery.isPending) && !charts.isError && (
         <div className="usage-charts-grid">
           {chartPanels.map(({ type, title }) => (
             <article key={type} className={type === "chart-token-trend" ? "usage-card usage-card--wide" : "usage-card"}>
@@ -168,12 +188,13 @@ export function AiUsageAnalyticsPage() {
           query={logQuery}
           models={data?.filters.models ?? []}
           shares={data?.modelShares ?? []}
-          onQueryChange={(patch) => setLogQuery((prev) => ({ ...prev, ...patch }))}
-          onSelectDetail={setSelectedLog}
+          onQueryChange={patchQuery}
+          onSelectorChange={setSelecting}
+          onSelectDetail={({ id, isLegacy }) => setSelectedLog({ id, isLegacy })}
         />
       )}
 
-      <UsageLogDetailModal item={selectedLog} onClose={() => setSelectedLog(null)} />
+      {visible && <UsageLogDetailModal item={selectedLog} onClose={() => setSelectedLog(null)} />}
     </section>
   );
 }

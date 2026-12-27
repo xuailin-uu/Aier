@@ -1,7 +1,7 @@
 import { AlertTriangle } from "lucide-react";
 import { Dialog } from "radix-ui";
 
-import { AiIconName } from "../ai-settings";
+import { AiIconName } from "../ai-settings/identity";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { CopyButton } from "../../components/ui";
 import {
@@ -14,19 +14,29 @@ import {
   statusTone,
   useAiUsageLogDetail,
   type AiUsageLogItem,
+  type UsageLogSelection,
 } from "./analytics-data";
 
 type UsageLogDetailModalProps = {
-  item: AiUsageLogItem | null;
+  item: AiUsageLogItem | UsageLogSelection | null;
   onClose: () => void;
 };
 
 export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps) {
   const detailQuery = useAiUsageLogDetail(item);
   const detail = detailQuery.data;
-  const active = detail?.item ?? item;
+  const active = detail?.item ?? (item && "modelName" in item ? item : null);
   const diagnostic = detail && !detail.responseBody?.trim();
   const payload = detail ? usageResponseJson(detail) : "";
+
+  const status = detailQuery.isError ? (
+    <div className="usage-env-banner is-error" role="alert">
+      读取调用详情失败：{detailQuery.error.message}
+      <button type="button" className="usage-detail-link" onClick={() => void detailQuery.refetch()}>重试</button>
+    </div>
+  ) : detailQuery.isPending ? (
+    <div className="usage-payload-empty">正在读取响应体…</div>
+  ) : null;
 
   return (
     <Dialog.Root open={Boolean(item)} onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -49,6 +59,7 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
             <DialogCloseButton aria-label="关闭调用详情" />
           </header>
 
+          {!active && status}
           {active && (
             <div className="usage-log-dialog__body">
               {active.isLegacy && (
@@ -146,18 +157,11 @@ export function UsageLogDetailModal({ item, onClose }: UsageLogDetailModalProps)
                     <CopyButton text={payload} aria-label={diagnostic ? "复制执行状态" : "复制响应体"} />
                   )}
                 </div>
-                {detailQuery.isError ? (
-                  <div className="usage-env-banner is-error" role="alert">
-                    读取调用详情失败：{detailQuery.error.message}
-                    <button type="button" className="usage-detail-link" onClick={() => void detailQuery.refetch()}>重试</button>
-                  </div>
-                ) : detailQuery.isPending ? (
-                  <div className="usage-payload-empty">正在读取响应体…</div>
-                ) : payload ? (
+                {status ?? (payload ? (
                   <pre className="usage-payload-code">{payload}</pre>
                 ) : (
                   <div className="usage-payload-empty">无响应体内容</div>
-                )}
+                ))}
               </section>
 
               {detail?.messageContent && (

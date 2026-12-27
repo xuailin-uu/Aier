@@ -1,6 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import * as echarts from "echarts";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { init, use } from "echarts/core";
+import { BarChart, LineChart, PieChart } from "echarts/charts";
+import { AxisPointerComponent, GridComponent, LegendComponent, TitleComponent, TooltipComponent } from "echarts/components";
+import { LabelLayout } from "echarts/features";
+import { SVGRenderer } from "echarts/renderers";
 import type { ECharts, EChartsOption } from "echarts";
+
+// Register the series and interactions used by the shared usage dashboard.
+// The SVG renderer and all chart code stay in the on-demand chart graph.
+use([SVGRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent,
+  AxisPointerComponent, TitleComponent, LegendComponent, LabelLayout]);
 
 export type ChartPalette = {
   foreground: string;
@@ -116,38 +125,48 @@ export function EChartBox({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ECharts | null>(null);
   const themeVersion = useThemeVersion();
+  const stale = useRef(true);
+
+  // The first visible ResizeObserver delivery can arrive after data or theme
+  // changes. Use the latest committed option and never start a zero-size SVG.
+  const draw = useEffectEvent((resize: boolean) => {
+    if (!resize) stale.current = true;
+    const el = containerRef.current;
+    if (!el || !el.clientWidth || !el.clientHeight) return;
+    const current = chartRef.current;
+    if (resize && current) {
+      current.resize();
+      if (!stale.current) return;
+    }
+    chartRef.current ??= init(el, undefined, { renderer: "svg" });
+    chartRef.current.setOption(buildOption(readChartPalette()), { notMerge: true });
+    stale.current = false;
+  });
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const instance = echarts.init(el, undefined, { renderer: "svg" });
-    chartRef.current = instance;
-
+    let active = true;
     let rafId: number | undefined;
     const resizeObserver = new ResizeObserver(() => {
-      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      if (!active || rafId !== undefined) return;
       rafId = requestAnimationFrame(() => {
         rafId = undefined;
-        instance.resize();
+        if (active) draw(true);
       });
     });
     resizeObserver.observe(el);
 
     return () => {
+      active = false;
       if (rafId !== undefined) cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
-      instance.dispose();
+      chartRef.current?.dispose();
       chartRef.current = null;
     };
   }, []);
 
-  useEffect(() => {
-    const instance = chartRef.current;
-    if (!instance) return;
-    const palette = readChartPalette();
-    const option = buildOption(palette);
-    instance.setOption(option, { notMerge: true });
-  }, [buildOption, themeVersion]);
+  useEffect(() => { draw(false); }, [buildOption, themeVersion]);
 
   return (
     <div

@@ -6,9 +6,10 @@ import "dayjs/locale/zh-cn";
 import { ToggleGroup, ToggleGroupItem } from "../../components/ui/ToggleGroup";
 import { usageRangeOptions, type AiUsageRange } from "./analytics-data";
 
-export function UsageRangePicker({ range, label, onChange }: {
+export function UsageRangePicker({ range, label, onOpenChange, onChange }: {
   range: AiUsageRange;
   label: string;
+  onOpenChange?: (open: boolean) => void;
   onChange: (range: AiUsageRange) => void;
 }) {
   const custom = typeof range === "string" ? null : range.custom;
@@ -32,6 +33,7 @@ export function UsageRangePicker({ range, label, onChange }: {
       placeholder={["开始日期", "结束日期"]}
       separator="至"
       format="YYYY-MM-DD"
+      onOpenChange={open => onOpenChange?.(open)}
       value={custom ? [dayjs(custom.start), dayjs(custom.end)] : null}
       onChange={dates => {
         if (!dates) onChange("days7");
