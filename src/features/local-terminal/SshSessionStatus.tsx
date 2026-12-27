@@ -1,3 +1,4 @@
+import { useTerminalVisibility } from "./use-terminal-visibility";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { createPortal } from "react-dom";
 import {
@@ -164,7 +165,8 @@ function SshMetricsContent({ metrics }: { metrics: SshSessionMetrics }) {
 }
 
 export function SshSessionStatus({ sessionId }: { sessionId: string }) {
-  const target = useStatusBarTargets("/terminal/local")?.right ?? null;
+  const showing = useTerminalVisibility();
+  const target = useStatusBarTargets("/terminal/local", showing)?.right ?? null;
   const queryClient = useQueryClient();
   const queryKey = ["ssh-session-metrics", sessionId] as const;
   const metricsQuery = useQuery({

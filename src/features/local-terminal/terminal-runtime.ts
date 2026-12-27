@@ -121,6 +121,37 @@ export function resizeTerminalBuffer(terminal: Terminal, columns: number, rows: 
   if (terminal.rows !== rows) terminal.resize(columns, rows);
 }
 
+// xterm 6.1.0-beta.303 has no public API to suspend painting. Its own
+// observer runs after the next frame. Flush the same visibility transition
+// before blur / WebGL disposal can schedule a repaint of the hidden grid.
+// The hidden attribute and xterm's observer remain the fallback on upgrade.
+function notifyRenderer(terminal: Terminal, visible: boolean): void {
+  if (!("_core" in terminal)) return;
+  const core = terminal._core;
+  if (!core || typeof core !== "object" || !("_renderService" in core)) return;
+  const service = core._renderService;
+  if (service && typeof service === "object" && "_handleIntersectionChange" in service &&
+      typeof service._handleIntersectionChange === "function") {
+    service._handleIntersectionChange({ isIntersecting: visible });
+    if (!visible && "_renderDebouncer" in service) {
+      // The queued refresh bypasses the pause check. Clear only its dirty
+      // rows: a later parser callback can reuse the frame before we resume.
+      // Preserve queued callbacks and request a full refresh on return.
+      const queue = service._renderDebouncer;
+      if (queue && typeof queue === "object" && "_rowStart" in queue && "_rowEnd" in queue &&
+          typeof queue._rowStart === "number" && typeof queue._rowEnd === "number" &&
+          "_refreshCallbacks" in queue && Array.isArray(queue._refreshCallbacks)) {
+        queue._rowStart = undefined;
+        queue._rowEnd = undefined;
+        // In this version dispose() only cancels the animation frame.
+        if (!queue._refreshCallbacks.length && "dispose" in queue && typeof queue.dispose === "function") {
+          queue.dispose();
+        }
+      }
+    }
+  }
+}
+
 export class TerminalRuntime {
   readonly terminal: Terminal;
 
@@ -180,12 +211,9 @@ export class TerminalRuntime {
     });
     this.webglRenderer = new TerminalWebglRenderer(this.terminal, () => this.scheduleRefresh());
     this.disposables.push(this.terminal.onData(options.onData));
-    if (typeof window !== "undefined") {
-      window.addEventListener("resize", this.handleWindowResize);
-    }
     // VS Code leaves ordinary wheel handling to xterm. Do not intercept it here:
     // alternate-buffer TUIs depend on xterm forwarding wheel input to the PTY.
-    this.webglRenderer.load();
+    this.updateRenderer(true);
   }
 
   get columns(): number {
@@ -198,7 +226,7 @@ export class TerminalRuntime {
 
   async waitForInitialDimensions(): Promise<TerminalGridSize> {
     const started = performance.now();
-    while (!this.disposed && performance.now() - started < INITIAL_DIMENSION_WAIT_MS) {
+    while (!this.disposed && this.visible && performance.now() - started < INITIAL_DIMENSION_WAIT_MS) {
       const measured = this.measureGrid();
       if (measured) {
         this.resizeDebouncer.resize(measured.columns, measured.rows, true);
@@ -218,7 +246,11 @@ export class TerminalRuntime {
   }
 
   layout(immediate = false): void {
-    if (this.disposed || this.deferDuringDrag()) return;
+    // At fractional DPI xterm's DOM renderer and WebGL can fit different
+    // column counts in the same host. During a renderer switch, measuring
+    // the temporary DOM grid would make ConPTY repaint the entire viewport
+    // twice. Success and fallback both request a fit with the final metrics.
+    if (this.disposed || !this.visible || this.webglRenderer.pending || this.deferDuringDrag()) return;
     if (!immediate && this.windowResizeTimer !== null) return;
     const measured = this.measureGrid();
     if (!measured) return;
@@ -228,12 +260,25 @@ export class TerminalRuntime {
   setVisible(visible: boolean): void {
     if (this.disposed || this.visible === visible) return;
     this.visible = visible;
-    if (!visible) {
+    this.updateRenderer();
+    if (visible) this.scheduleRefresh();
+  }
+
+  private updateRenderer(initial = false): void {
+    // xterm pauses its RenderService when the screen stops intersecting the
+    // viewport. Its parser must still process mode changes, queries and ACKs.
+    // In particular cursorBlink is observable through DECRQM, so do not
+    // override the application's mode just to stop the blink animation.
+    if (this.terminal.element) this.terminal.element.hidden = !this.visible;
+    if (!initial || !this.visible) notifyRenderer(this.terminal, this.visible);
+    if (this.visible) {
+      window.addEventListener("resize", this.handleWindowResize);
+      this.webglRenderer.load();
+    } else {
       this.terminal.blur();
-      return;
+      this.cancelLayout();
+      this.webglRenderer.suspend();
     }
-    this.resizeDebouncer.flush();
-    this.scheduleRefresh();
   }
 
   setTheme(theme: ITheme): void {
@@ -302,7 +347,7 @@ export class TerminalRuntime {
   }
 
   focus(): void {
-    if (!this.disposed) this.terminal.focus();
+    if (!this.disposed && this.visible) this.terminal.focus();
   }
 
   blur(): void {
@@ -313,7 +358,20 @@ export class TerminalRuntime {
     if (this.disposed) return;
     this.disposed = true;
     this.visible = false;
+    this.cancelLayout();
+    this.acknowledger.dispose();
+    this.resizeDebouncer.dispose();
+    this.conptyDa1Disposable?.dispose();
+    this.conptyDa1Disposable = null;
+    this.webglRenderer.dispose();
+    for (const disposable of this.disposables.splice(0)) disposable.dispose();
+    this.terminal.dispose();
+  }
+
+  private cancelLayout(): void {
     if (this.layoutFrame !== null) window.cancelAnimationFrame(this.layoutFrame);
+    this.layoutFrame = null;
+    this.resizeDebouncer.cancel();
     if (this.windowResizeTimer !== null) {
       window.clearTimeout(this.windowResizeTimer);
       this.windowResizeTimer = null;
@@ -323,13 +381,6 @@ export class TerminalRuntime {
     }
     this.stopWaitingForDrag?.();
     this.stopWaitingForDrag = null;
-    this.acknowledger.dispose();
-    this.resizeDebouncer.dispose();
-    this.conptyDa1Disposable?.dispose();
-    this.conptyDa1Disposable = null;
-    this.webglRenderer.dispose();
-    for (const disposable of this.disposables.splice(0)) disposable.dispose();
-    this.terminal.dispose();
   }
 
   // OS window border drags do not trigger internal divider pointer capture.
@@ -356,7 +407,7 @@ export class TerminalRuntime {
   }
 
   private scheduleRefresh(): void {
-    if (this.disposed || this.layoutFrame !== null) return;
+    if (this.disposed || !this.visible || this.layoutFrame !== null) return;
     this.layoutFrame = window.requestAnimationFrame(() => {
       this.layoutFrame = null;
       if (!this.visible || this.disposed) return;
@@ -445,7 +496,7 @@ export class TerminalRuntime {
   }
 
   private resizeGrid(columns: number, rows: number): void {
-    if (this.disposed || this.deferDuringDrag()) return;
+    if (this.disposed || !this.visible || this.deferDuringDrag()) return;
     const safeColumns = clamp(columns, MIN_COLUMNS, MAX_COLUMNS);
     const safeRows = clamp(rows, MIN_ROWS, MAX_ROWS);
     if (this.terminal.cols === safeColumns && this.terminal.rows === safeRows) return;

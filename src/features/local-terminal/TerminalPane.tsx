@@ -291,13 +291,6 @@ export const TerminalPane = memo(function TerminalPane({
     const selectionListener = runtime.terminal.onSelectionChange(() => {
       setHasSelection(runtime.terminal.hasSelection());
     });
-    const themeObserver = new MutationObserver(() => {
-      runtime.setTheme(terminalTheme(host));
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
     const recordHistory = commandHistoryRecorder(pane.shellKind, recordCommand);
     const trackDirectory = createSessionDirectoryTracker(
       pane.lastKnownCwd, Boolean(pane.terminalAssetId), onCwdChange,
@@ -379,8 +372,6 @@ export const TerminalPane = memo(function TerminalPane({
         if (!cancelled) setStarting(false);
       }
     };
-    const resizeObserver = new ResizeObserver(() => runtime.layout());
-    resizeObserver.observe(host);
     startPromise = (async () => {
       await runtime.waitForInitialDimensions();
       if (cancelled) return;
@@ -391,8 +382,6 @@ export const TerminalPane = memo(function TerminalPane({
     return () => {
       cancelled = true;
       channel.onmessage = () => undefined;
-      themeObserver.disconnect();
-      resizeObserver.disconnect();
       selectionListener.dispose();
       input.dispose();
       inputRef.current = null;
@@ -417,9 +406,23 @@ export const TerminalPane = memo(function TerminalPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fontReady, pane.id, pane.shellKind, pane.terminalAssetId, separateWslPrompt, databaseConnectionId, database]);
 
-  useEffect(() => {
-    runtimeRef.current?.setVisible(visible);
-  }, [visible]);
+  useLayoutEffect(() => {
+    const runtime = runtimeRef.current;
+    const host = hostRef.current;
+    if (!runtime || !host) return;
+    runtime.setVisible(visible);
+    if (!visible) return;
+    const resizeObserver = new ResizeObserver(() => runtime.layout());
+    resizeObserver.observe(host);
+    const refreshTheme = () => runtime.setTheme(terminalTheme(host));
+    const themeObserver = new MutationObserver(refreshTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    refreshTheme();
+    return () => {
+      themeObserver.disconnect();
+      resizeObserver.disconnect();
+    };
+  }, [visible, fontReady, pane.id, pane.shellKind, pane.terminalAssetId, separateWslPrompt, databaseConnectionId, database]);
 
   useEffect(() => {
     if (!active || !visible) return;

@@ -1,3 +1,5 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog, RadioGroup } from "radix-ui";
 import { Circle, CircleSlash, LockKeyhole, ShieldOff, FolderOpen, KeyRound, LoaderCircle, PlugZap, Server, Terminal } from "lucide-react";
@@ -60,6 +62,26 @@ export function AssetEditor({ request, profiles, library, pending, error, onClos
   const title = `${request.renameOnly ? "重命名" : request.asset ? "编辑" : "创建"}${assetKindLabels[request.kind]}`;
   const credentialId = initialAuthentication?.method === "password" ? initialAuthentication.credentialId : null;
   const selectedKey = library.privateKeys?.find((key) => key.id === keyId);
+  const [initialShell] = useState(shellKind);
+  useWorkspaceLease("/terminal/local", testing, "pending");
+  useWorkspaceTabDraft("/terminal/local", () => {
+    if (name !== (initial?.name ?? "")) return true;
+    if (request.renameOnly) return false;
+    if (iconColor !== (initial?.iconColor ?? undefined) || notes !== (initial?.notes ?? "")) return true;
+    if (request.kind === "localTerminal") {
+      return shellKind !== initialShell || cwd !== (initial?.target.kind === "localTerminal" ? initial.target.startingDirectory ?? "" : "");
+    }
+    if (request.kind !== "ssh") return false;
+    // Inspect only whether an unsaved credential is present at close. No
+    // password or key material is copied to the draft registry or snapshot.
+    return host !== (ssh?.host ?? "") || port !== String(ssh?.port ?? 22) || username !== (ssh?.username ?? "root") ||
+      method !== (initialAuthentication?.method ?? (ssh ? "none" : "password")) ||
+      (method === "password" && Boolean(passwordRef.current?.value)) ||
+      (method === "privateKey" && keyId !== (initialAuthentication?.method === "privateKey" ? initialAuthentication.keyId : "")) ||
+      hostFingerprint !== (ssh?.hostKeyFingerprint ?? null);
+  }, "终端资产有未保存的修改。", () => {
+    if (!testing && !pending && !pickerOpen) onClose();
+  });
   const input = (fingerprint = hostFingerprint): TerminalAssetInput => ({
     parentId, name: name.trim(), notes, ...(iconColor && { iconColor }), expiresAt: initial?.expiresAt ?? null,
     target: request.kind === "directory" ? { kind: "directory" } : request.kind === "localTerminal" ? { kind: "localTerminal", shellKind, startingDirectory: cwd.trim() || null } : {

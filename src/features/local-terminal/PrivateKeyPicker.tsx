@@ -1,3 +1,5 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
 import { FileKey, FolderOpen, KeyRound, Pencil, Plus, TextCursorInput, Trash2 } from "lucide-react";
@@ -17,6 +19,7 @@ export function PrivateKeyPicker({ library, selectedId, onSelect, onClose, onLib
   const [editor, setEditor] = useState<KeyEditorRequest | null>(null);
   const [deleting, setDeleting] = useState<SshPrivateKey | null>(null);
   const [pending, setPending] = useState(false);
+  useWorkspaceLease("/terminal/local", pending, "pending");
   const [error, setError] = useState<string | null>(null);
   const revisionRef = useRef(library.revision);
   const keys = library.privateKeys ?? [];
@@ -63,8 +66,12 @@ function PrivateKeyEditor({ request, revision, onClose, onSaved }: { request: Ke
   const [name, setName] = useState(request.key?.name ?? "");
   const [file, setFile] = useState<SelectedPrivateKeyFile | null>(null);
   const [pending, setPending] = useState(false);
+  useWorkspaceLease("/terminal/local", pending, "pending");
   const [error, setError] = useState<string | null>(null);
   const passphrase = useRef<HTMLInputElement>(null);
+  useWorkspaceTabDraft("/terminal/local", () =>
+    name !== (request.key?.name ?? "") || !!file || !!passphrase.current?.value,
+    "私钥设置有未保存的修改。", () => { if (!pending) onClose(); });
   const tokenRef = useRef<string | null>(null);
   const busyRef = useRef(false);
   useEffect(() => () => { if (tokenRef.current) void commands.discardSshPrivateKeyFile(tokenRef.current); }, []);

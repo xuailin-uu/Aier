@@ -38,6 +38,7 @@ mockIPC(() => null);
 window.writePayloads = [];
 window.acknowledgements = [];
 window.renderEvents = 0;
+window.hiddenRenders = 0;
 window.inputs = [];
 window.resizeRequests = [];
 window.resizeErrors = [];
@@ -69,7 +70,10 @@ Terminal.prototype.open = function(host) {
   const result = originalOpen.call(this, host);
   if (host.classList.contains('terminal-pane__xterm')) {
     window.term = this;
-    this.onRender(() => { window.renderEvents += 1; });
+    this.onRender(() => {
+      window.renderEvents += 1;
+      if (this.element?.hidden) window.hiddenRenders++;
+    });
   }
   return result;
 };
@@ -260,7 +264,13 @@ try {
   assert.equal((await state()).writes.length, writesBeforeResize);
   check("resize reflows the buffer without replaying terminal data");
 
-  await page.evaluate(() => setTerminalVisible(false));
+  const beforeHide = await page.evaluate(() => {
+    window.beforeHideTerminal = term;
+    term.refresh(0, term.rows - 1);
+    setTerminalVisible(false);
+    return { starts: starts.length, grid: resizeRequests.length, frames: hiddenRenders };
+  });
+  await page.waitForFunction(() => term.element.hidden);
   await page.waitForTimeout(150);
   const hiddenBefore = await state();
   assert.equal(hiddenBefore.hidden, true);
@@ -269,15 +279,36 @@ try {
   const hiddenAfter = await state();
   assert.equal(hiddenAfter.writes.at(-1), hiddenPayload);
   assert.equal(hiddenAfter.renderEvents, hiddenBefore.renderEvents);
-  assert(hiddenAfter.acknowledgements.some((value) => value >= 5_000));
-  check("hidden terminal parses and acknowledges output without pixel render events");
+  const written = hiddenAfter.writes.reduce((sum, chunk) => sum + chunk.length, 0);
+  assert.equal(hiddenAfter.acknowledgements.reduce((sum, n) => sum + n, 0), Math.floor(written / 5_000) * 5_000);
+  await page.evaluate(async () => {
+    window.inputs.length = 0;
+    window.dispatchEvent(new Event("resize"));
+    await output("\x1b[?1049h\x1b[Halt\x1b[6n\x1b[31");
+    await output("mR中\x1b[6n");
+  });
+  await page.waitForFunction(() => inputs.join("").endsWith("\x1b[1;7R"));
+  await page.waitForTimeout(150);
+  assert.deepEqual(await page.evaluate(() => ({
+    starts: starts.length, grid: resizeRequests.length, frames: hiddenRenders,
+  })), beforeHide);
+  assert.equal(await page.evaluate(() => inputs.join("")), "\x1b[1;4R\x1b[1;7R");
+  check("hidden xterm processes UTF-16 ACKs and split CSI without hidden frames or stale grid changes");
 
   await page.evaluate(() => setTerminalVisible(true));
   await page.waitForTimeout(180);
   const shown = await state();
   assert.equal(shown.hidden, false);
   assert(shown.renderEvents > hiddenAfter.renderEvents);
-  check("showing a kept-alive terminal refreshes its latest viewport");
+  assert.equal(shown.bufferType, "alternate");
+  assert.equal(shown.screen[0], "altR中");
+  assert.deepEqual(await page.evaluate(() => ({
+    same: window.beforeHideTerminal === term, starts: starts.length, grid: resizeRequests.length, cursor: term.buffer.active.cursorX,
+    fg: term.buffer.active.getLine(0).getCell(3).getFgColor(), replies: inputs.join(""),
+  })), { same: true, starts: beforeHide.starts, grid: beforeHide.grid, cursor: 6, fg: 1, replies: "\x1b[1;4R\x1b[1;7R" });
+  await page.evaluate(() => output("\x1b[?1049l"));
+  assert.equal((await state()).bufferType, "normal");
+  check("resume refreshes the same terminal without replaying input, output or device replies");
 
   await page.evaluate(() => output("\u001b[?1049hCodex alternate screen\r\n"));
   await page.evaluate(() => { window.inputs.length = 0; });

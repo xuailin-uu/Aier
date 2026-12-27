@@ -36,17 +36,21 @@ export class TerminalWebglRenderer {
     private readonly availability: WebglAvailability = globalAvailability,
   ) {}
 
+  get pending(): boolean {
+    return this.loading;
+  }
+
   load(): void {
     if (this.disposed || this.loading || this.addon || this.availability.unavailable) return;
     this.loading = true;
     const generation = ++this.generation;
     void this.createAddon().then(
       (addon) => {
-        this.loading = false;
         if (this.disposed || generation !== this.generation) {
           addon.dispose();
           return;
         }
+        this.loading = false;
         try {
           this.terminal.loadAddon(addon);
           this.addon = addon;
@@ -64,20 +68,24 @@ export class TerminalWebglRenderer {
         }
       },
       () => {
-        this.loading = false;
         if (this.disposed || generation !== this.generation) return;
+        this.loading = false;
         this.availability.unavailable = true;
         this.onRendererChange();
       },
     );
   }
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
+  suspend(): void {
     this.loading = false;
     this.generation += 1;
     this.disposeRenderer();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.suspend();
   }
 
   private disposeRenderer(): void {

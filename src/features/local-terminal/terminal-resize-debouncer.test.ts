@@ -18,12 +18,6 @@ describe("TerminalResizeDebouncer", () => {
     vi.stubGlobal("window", {
       setTimeout: globalThis.setTimeout.bind(globalThis),
       clearTimeout: globalThis.clearTimeout.bind(globalThis),
-      requestIdleCallback: (callback: IdleRequestCallback) =>
-        globalThis.setTimeout(
-          () => callback({ didTimeout: false, timeRemaining: () => 50 }),
-          0,
-        ),
-      cancelIdleCallback: (handle: number) => globalThis.clearTimeout(handle),
     });
   });
 
@@ -53,24 +47,25 @@ describe("TerminalResizeDebouncer", () => {
     expect(spies.resizeColumns).toHaveBeenCalledWith(120);
   });
 
-  it("schedules hidden long-buffer dimensions during idle time", () => {
-    const spies = callbacks(400, false);
+  it.each([10, 400])("never sends a hidden grid for a %i-line buffer", (lines) => {
+    const spies = callbacks(lines, false);
     const debouncer = new TerminalResizeDebouncer(spies);
     debouncer.resize(132, 48, false);
+    debouncer.resize(130, 42, true);
+    vi.runAllTimers();
     expect(spies.resizeColumns).not.toHaveBeenCalled();
     expect(spies.resizeRows).not.toHaveBeenCalled();
-    vi.runAllTimers();
-    expect(spies.resizeColumns).toHaveBeenCalledWith(132);
-    expect(spies.resizeRows).toHaveBeenCalledWith(48);
+    expect(spies.resizeBoth).not.toHaveBeenCalled();
   });
 
-  it("flushes pending work as one resize and cancels delayed callbacks", () => {
+  it("drops a stale pending width and resumes with the measured grid", () => {
     const spies = callbacks(400, true);
     const debouncer = new TerminalResizeDebouncer(spies);
     debouncer.resize(140, 50, false);
-    debouncer.flush();
-    expect(spies.resizeBoth).toHaveBeenCalledWith(140, 50);
+    debouncer.cancel();
+    debouncer.resize(100, 40, true);
     vi.runAllTimers();
+    expect(spies.resizeBoth).toHaveBeenCalledExactlyOnceWith(100, 40);
     expect(spies.resizeColumns).not.toHaveBeenCalled();
   });
 });

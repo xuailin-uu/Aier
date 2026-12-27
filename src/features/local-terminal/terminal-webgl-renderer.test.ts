@@ -61,11 +61,47 @@ describe("TerminalWebglRenderer", () => {
     renderer.load();
     await Promise.resolve();
     expect(availability.unavailable).toBe(true);
+    expect(renderer.pending).toBe(false);
     expect(addon.dispose).toHaveBeenCalledOnce();
     expect(changed).toHaveBeenCalledOnce();
 
     const secondFactory = vi.fn(async () => addon);
     new TerminalWebglRenderer(terminal, changed, secondFactory, availability).load();
     expect(secondFactory).not.toHaveBeenCalled();
+  });
+  it("releases the canvas while hidden and rejects stale loads across a rapid resume", async () => {
+    function deferred() {
+      let resolve!: (value: ReturnType<typeof addon>) => void;
+      const promise = new Promise<ReturnType<typeof addon>>((done) => { resolve = done; });
+      return { promise, resolve };
+    }
+    const first = deferred();
+    const second = deferred();
+    function addon() {
+      return { activate: vi.fn(), dispose: vi.fn(), onContextLoss: vi.fn(() => ({ dispose: vi.fn() })) };
+    }
+    const create = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const host = { loadAddon: vi.fn() };
+    const renderer = new TerminalWebglRenderer(host, vi.fn(), create, { unavailable: false });
+    renderer.load();
+    expect(renderer.pending).toBe(true);
+    renderer.suspend();
+    expect(renderer.pending).toBe(false);
+    renderer.load();
+    const old = addon();
+    first.resolve(old);
+    await first.promise;
+    expect(renderer.pending).toBe(true);
+    renderer.load();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(old.dispose).toHaveBeenCalledOnce();
+    const current = addon();
+    second.resolve(current);
+    await second.promise;
+    expect(renderer.pending).toBe(false);
+    expect(host.loadAddon).toHaveBeenCalledExactlyOnceWith(current);
+    renderer.suspend();
+    renderer.dispose();
+    expect(current.dispose).toHaveBeenCalledOnce();
   });
 });

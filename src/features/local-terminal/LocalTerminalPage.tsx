@@ -1,11 +1,13 @@
+import { useTerminalVisibility } from "./use-terminal-visibility";
 import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
-import { useWorkspaceLease } from "../../lib/workspace-resources";
+import { acquireWorkspaceLease, useWorkspaceLease } from "../../lib/workspace-resources";
 import {
   lazy,
   memo,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +54,7 @@ import { ShellIcon } from "./ShellIcon";
 import { SshSessionStatus } from "./SshSessionStatus";
 import type { TextEditorOpenRequest } from "./TextEditorDialog";
 import { TerminalTransferDialog } from "./TerminalTransferDialog";
+import { TransferObserver } from "./terminal-transfer";
 import { TextPromptDialog } from "./TerminalDialogs";
 import type { PaneSessionState } from "./TerminalPane";
 import { useTerminalWorkspaceStore } from "./terminal-store";
@@ -69,16 +72,19 @@ const TextEditorDialog = lazy(async () => {
 });
 
 export function LocalTerminalPage() {
+  const showing = useTerminalVisibility();
   const workspace = useTerminalWorkspaceStore((state) => state.workspace);
   const hydrated = useTerminalWorkspaceStore((state) => state.hydrated);
   const hydrate = useTerminalWorkspaceStore((state) => state.hydrate);
   const dispatch = useTerminalWorkspaceStore((state) => state.dispatch);
   const queryClient = useQueryClient();
   const profilesQuery = useQuery({
+    enabled: showing,
     queryKey: ["terminal-profiles"],
     queryFn: () => commandData(commands.listTerminalProfiles()),
   });
   const restoreQuery = useQuery({
+    enabled: showing && !hydrated,
     queryKey: ["terminal-workspace"],
     queryFn: () => commandData(commands.restoreTerminalWorkspace()),
   });
@@ -102,7 +108,7 @@ export function LocalTerminalPage() {
   const [command, setCommand] = useState("");
   const [historyTarget, setHistoryTarget] = useState<HTMLDivElement | null>(null);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
-  const [transfer, setTransfer] = useState<{ paneId: string; sessionId: string } | null>(null);
+  const [transfer, setTransfer] = useState<{ paneId: string; sessionId: string; observer: TransferObserver } | null>(null);
   const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
   useWorkspaceLease("/terminal/local", startedTabs.size > 0 || sessions.size > 0 || !overviewOpen);
   const sessionsRef = useRef(sessions);
@@ -118,6 +124,7 @@ export function LocalTerminalPage() {
     request: TextEditorOpenRequest;
   } | null>(null);
   const editorRequestIdRef = useRef(0);
+  useWorkspaceLease("/terminal/local", temporaryMode || !!command || !!renameTab || !!editorRequest, "dirty");
 
   const profiles = profilesQuery.data ?? [];
   const fallbackShell = useMemo(() => preferredShell(profiles), [profiles]);
@@ -155,13 +162,14 @@ export function LocalTerminalPage() {
 
   useEffect(() => {
     if (hydrated || profilesQuery.isPending || restoreQuery.isPending) return;
-    if (profilesQuery.isError) return;
+    if (profilesQuery.isError && !profilesQuery.data) return;
     if (restoreQuery.isError) setTemporaryMode(true);
     hydrate(restoreQuery.data ?? null, fallbackShell);
   }, [
     fallbackShell,
     hydrate,
     hydrated,
+    profilesQuery.data,
     profilesQuery.isError,
     profilesQuery.isPending,
     restoreQuery.data,
@@ -180,14 +188,20 @@ export function LocalTerminalPage() {
     if (hydrated && workspace.tabs.length === 0) setOverviewOpen(true);
   }, [hydrated, workspace.tabs.length]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!hydrated || temporaryMode) return;
+    const release = acquireWorkspaceLease("/terminal/local", "pending");
+    let started = false;
     const timer = window.setTimeout(() => {
+      started = true;
       void commandData(commands.saveTerminalWorkspace({ snapshot: workspace })).catch(() => {
         setTemporaryMode(true);
-      });
+      }).finally(release);
     }, 350);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      if (!started) release();
+    };
   }, [hydrated, temporaryMode, workspace]);
 
   useEffect(() => {
@@ -296,7 +310,8 @@ export function LocalTerminalPage() {
     return null;
   };
 
-  if (profilesQuery.isError) {
+  // A failed background profile refresh must never unmount running PTYs.
+  if (profilesQuery.isError && !profilesQuery.data) {
     return (
       <div className="terminal-fatal empty-panel empty-panel--fill">
         <TerminalSquare size={28} />
@@ -435,7 +450,7 @@ export function LocalTerminalPage() {
           {[...startedTabs].map((tabId) => {
             const tab = workspace.tabs.find((item) => item.id === tabId);
             if (!tab) return null;
-            const visible = !overviewOpen && tab.id === workspace.activeTabId;
+            const visible = showing && !overviewOpen && tab.id === workspace.activeTabId;
             return (
               <TerminalTabView
                 key={tab.id}
@@ -452,7 +467,7 @@ export function LocalTerminalPage() {
                     return;
                   }
                   const session = sessionsRef.current.get(pane.id);
-                  if (session) setTransfer({ paneId: pane.id, sessionId: session.sessionId });
+                  if (session) setTransfer({ paneId: pane.id, sessionId: session.sessionId, observer: new TransferObserver() });
                 }}
                 historyTarget={historyTarget}
                 canCreateTerminal={workspace.tabs.length < 64}
@@ -485,7 +500,7 @@ export function LocalTerminalPage() {
                 session={session}
                 cwdRevision={cwdRevision.get(paneId) ?? 0}
                 refreshRevision={fileTreeRevisions.get(paneId) ?? 0}
-                visible={paneId === activePane?.id}
+                visible={showing && fileTreeVisible && !overviewOpen && paneId === activePane?.id}
                 onOpenEditor={openTextEditor}
                 onTaskEvent={ignoreFileTaskEvent}
               />
@@ -565,7 +580,9 @@ export function LocalTerminalPage() {
       )}
       {transfer && sessions.get(transfer.paneId)?.sessionId === transfer.sessionId && (
         <TerminalTransferDialog
+          key={transfer.sessionId}
           sessionId={transfer.sessionId}
+          observer={transfer.observer}
           onClose={() => setTransfer(null)}
           onSent={() => setFileTreeRevisions((current) =>
             new Map(current).set(transfer.paneId, (current.get(transfer.paneId) ?? 0) + 1))}
@@ -613,6 +630,7 @@ const SessionFileTree = memo(function SessionFileTree({
 }: SessionFileTreeProps) {
   const handledCwdRevisionRef = useRef(cwdRevision);
   const scopeQuery = useQuery({
+    enabled: visible,
     queryKey: ["directory-scope", session.sessionId],
     queryFn: () =>
       commandData(
@@ -631,16 +649,17 @@ const SessionFileTree = memo(function SessionFileTree({
   useEffect(() => {
     // TanStack Query shares the first pending fetch. Keep a newer revision
     // pending until that request settles, then fetch only the latest scope.
-    if (scopeQuery.isFetching || handledCwdRevisionRef.current === cwdRevision) return;
+    if (!visible || scopeQuery.isFetching || handledCwdRevisionRef.current === cwdRevision) return;
     handledCwdRevisionRef.current = cwdRevision;
     void refetchScope();
-  }, [cwdRevision, refetchScope, scopeQuery.isFetching]);
+  }, [cwdRevision, refetchScope, scopeQuery.isFetching, visible]);
 
   return (
     <div className="terminal-file-tree-session" hidden={!visible} aria-hidden={!visible}>
       {scopeQuery.data ? (
         <FileTree
           key={`${scopeQuery.data.id}:${scopeQuery.data.initialRef}`}
+          visible={visible}
           scope={scopeQuery.data}
           scopeError={scopeQuery.isRefetchError ? errorMessage(scopeQuery.error) : undefined}
           onRetryScope={() => void refetchScope()}

@@ -109,6 +109,7 @@ type FileTreeProps = {
   onRetryScope?: () => void;
   sessionId: string;
   capabilities: ShellCapabilities;
+  visible: boolean;
   refreshRevision: number;
   onOpenEditor: (entry: DirectoryEntry, remoteSessionId?: string) => void;
   onTaskEvent: (event: FileOperationEvent) => void;
@@ -227,6 +228,7 @@ export function FileTree({
   onRetryScope,
   sessionId,
   capabilities,
+  visible,
   refreshRevision,
   onOpenEditor,
   onTaskEvent,
@@ -271,7 +273,7 @@ export function FileTree({
   const recoveriesQuery = useQuery({
     queryKey: ["file-recoveries"],
     queryFn: () => commandData(commands.listFileRecoveries()),
-    enabled: scope.providerKind === "wsl",
+    enabled: visible && scope.providerKind === "wsl",
     retry: false,
   });
   const recoveries = useMemo(() => {
@@ -455,10 +457,10 @@ export function FileTree({
   );
 
   useEffect(() => {
-    if (handledRefreshRevisionRef.current === refreshRevision) return;
+    if (!visible || handledRefreshRevisionRef.current === refreshRevision) return;
     handledRefreshRevisionRef.current = refreshRevision;
     void refreshCurrent();
-  }, [refreshCurrent, refreshRevision]);
+  }, [refreshCurrent, refreshRevision, visible]);
 
   const mutate = useCallback(
     async (operation: () => Promise<unknown>) => {

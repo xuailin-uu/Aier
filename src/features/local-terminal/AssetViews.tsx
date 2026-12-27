@@ -1,3 +1,4 @@
+import { useTerminalVisibility } from "./use-terminal-visibility";
 import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 
 import { SearchField } from "../../components/ui/SearchField";
@@ -297,7 +298,7 @@ export function AssetTable({ preferences, assets, directoryId, selectedId, onSel
   const latencyWasEnabledRef = useRef(false);
   const [visible, setVisible] = useState(false);
   const hasSshAssets = useMemo(() => assets.some((asset) => asset.input.target.kind === "ssh"), [assets]);
-  const latencyEnabled = visible && hasSshAssets && columns.includes("latency");
+  const latencyEnabled = useTerminalVisibility() && visible && hasSshAssets && columns.includes("latency");
   const latencyQuery = useQuery({
     queryKey: ["terminal-asset-latencies", latencyOwnerRef.current],
     queryFn: () => commandData(commands.probeTerminalAssetLatencies({ ownerId: latencyOwnerRef.current })),

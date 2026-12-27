@@ -1,4 +1,4 @@
-import { useWorkspaceLease } from "../../lib/workspace-resources";
+import { useWindowVisibility, useWorkspaceLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { commands, type ShellKind, type TerminalPaneSnapshot } from "../../lib/ipc/bindings";
@@ -8,7 +8,10 @@ import { commandData, errorMessage } from "../local-terminal/ipc";
 
 const ignore = () => undefined;
 
-export function ProjectTerminalTab({ paneId, path, visible }: { paneId: string; path: string; visible: boolean }) {
+export function ProjectTerminalTab({ paneId, path, visible: selected }: { paneId: string; path: string; visible: boolean }) {
+  const workspace = useWorkspaceVisible();
+  const windowVisible = useWindowVisibility();
+  const visible = selected && workspace && windowVisible;
   const [preference, setPreference] = useState(() => visible ? readProjectTerminalPreference() : null);
   useEffect(() => {
     if (visible) setPreference((selected) => selected ?? readProjectTerminalPreference());
@@ -16,7 +19,7 @@ export function ProjectTerminalTab({ paneId, path, visible }: { paneId: string; 
   const profiles = useQuery({
     queryKey: ["terminal-profiles"],
     queryFn: () => commandData(commands.listTerminalProfiles()),
-    enabled: preference === "powershell",
+    enabled: visible && preference === "powershell",
     staleTime: 30_000,
     retry: false,
   });

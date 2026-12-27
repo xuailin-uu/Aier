@@ -1,3 +1,5 @@
+import { useTerminalVisibility } from "./use-terminal-visibility";
+import { useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { usePanelRef } from "react-resizable-panels";
 import { PanelLeftOpen } from "lucide-react";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
@@ -32,7 +34,8 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
   onOpenAsset: (asset: TerminalAsset) => string | null; children: (list: ReactNode, assets: TerminalAsset[]) => ReactNode;
 }) {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey, queryFn: () => commandData(commands.listTerminalAssets()), retry: false });
+  const showing = useTerminalVisibility();
+  const query = useQuery({ queryKey, enabled: showing, queryFn: () => commandData(commands.listTerminalAssets()), retry: false });
   const sidebar = usePanelRef();
   const [collapsed, setCollapsed] = useState(false);
   const assets = query.data?.assets ?? emptyAssets;
@@ -41,12 +44,14 @@ export function TerminalAssets({ profiles, listVisible, onShowList, onOpenAsset,
   const [editor, setEditor] = useState<AssetEditorRequest | null>(null);
   const [deleting, setDeleting] = useState<TerminalAsset | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const targets = useStatusBarTargets("/terminal/local", listVisible);
+  const targets = useStatusBarTargets("/terminal/local", listVisible && showing);
   const busyRef = useRef(false);
   const editorRevisionRef = useRef<number | undefined>(undefined);
   const editorAssetsRef = useRef("");
   const deleteRevisionRef = useRef<number | undefined>(undefined);
   const [mutationPending, setMutationPending] = useState(false);
+  useWorkspaceTabLease("/terminal/local", !!editor || !!deleting);
+  useWorkspaceLease("/terminal/local", mutationPending, "pending");
   const onLibraryChange = (data: TerminalAssetLibrary) => {
     // A successful key mutation already passed the shared revision barrier, so
     // its returned revision is the safe base for this still-open asset editor.
