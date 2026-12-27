@@ -9,6 +9,122 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{Semaphore, oneshot};
 
 #[test]
+fn file_progress_transfers_only_the_matching_subscription_and_preserves_terminal_state() {
+    let id = uuid::Uuid::new_v4().to_string();
+    let state = Arc::new(Mutex::new(FileProgress {
+        owner: "main".into(),
+        task_id: id.clone(),
+        subscription_id: id.clone(),
+        sink: Some(Arc::new(|_| false)),
+        latest: None,
+    }));
+    let sink = state.clone();
+    let cancellation = CancellationToken::new();
+    let reporter = Reporter::new(
+        id.clone(),
+        cancellation.clone(),
+        Arc::new(move |frame| FileProgress::publish(&sink, frame)),
+    );
+    let token = uuid::Uuid::new_v4().to_string();
+    assert!(state.lock().detach("other", &id, &id).is_err());
+    assert!(state.lock().detach("main", &token, &id).is_err());
+    assert!(
+        state
+            .lock()
+            .attach("main", &id, token.clone(), Arc::new(|_| true))
+            .is_err()
+    );
+    state.lock().detach("main", &id, &id).unwrap();
+    reporter.report(
+        DatabaseFileTaskPhase::Executing,
+        |p| p.statements_completed = 1000,
+        None,
+        None,
+        false,
+    );
+    assert!(!cancellation.is_cancelled());
+    let delivered = Arc::new(AtomicU32::new(0));
+    let count = delivered.clone();
+    let frame = state
+        .lock()
+        .attach(
+            "main",
+            &id,
+            token.clone(),
+            Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame.statements_completed, 1000);
+    assert!(state.lock().detach("main", &id, &id).is_err());
+    reporter.report(
+        DatabaseFileTaskPhase::Completed,
+        |p| p.statements_completed += 1,
+        Some(DatabaseFileTaskOutcome::Completed),
+        None,
+        true,
+    );
+    assert!(FileProgress::publish(&state, frame));
+    let latest = state
+        .lock()
+        .attach(
+            "main",
+            &id,
+            uuid::Uuid::new_v4().to_string(),
+            Arc::new(|_| false),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(latest.terminal);
+    assert_eq!(latest.statements_completed, 1001);
+    assert_eq!(delivered.load(Ordering::SeqCst), 1);
+    assert!(state.lock().sink.is_none());
+    assert!(!cancellation.is_cancelled());
+}
+
+#[test]
+fn failed_file_receiver_still_cancels_unless_it_detached_during_send() {
+    for detach in [false, true] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let state = Arc::new(Mutex::new(FileProgress {
+            owner: "main".into(),
+            task_id: id.clone(),
+            subscription_id: id.clone(),
+            ..FileProgress::default()
+        }));
+        let receiver = Arc::downgrade(&state);
+        state.lock().sink = Some(Arc::new(move |frame| {
+            if detach {
+                receiver
+                    .upgrade()
+                    .unwrap()
+                    .lock()
+                    .detach("main", &frame.task_id, &frame.task_id)
+                    .unwrap();
+            }
+            false
+        }));
+        let cancellation = CancellationToken::new();
+        let reporter = Reporter::new(
+            id,
+            cancellation.clone(),
+            Arc::new(move |frame| FileProgress::publish(&state, frame)),
+        );
+        reporter.report(
+            DatabaseFileTaskPhase::Executing,
+            |p| p.statements_completed = 1000,
+            None,
+            None,
+            false,
+        );
+        assert_eq!(cancellation.is_cancelled(), !detach);
+    }
+}
+
+#[test]
 fn text_decoder_preserves_split_utf8_and_utf16_code_points() {
     let mut utf8 = TextDecoder::new(TextEncoding::Utf8);
     assert_eq!(utf8.feed(&[0xe4, 0xb8], false).expect("partial UTF-8"), "");
@@ -170,6 +286,28 @@ async fn sqlite_export_import_roundtrips_native_values_and_import_failure_rolls_
         imported.error
     );
     assert!(!imported.partial);
+    let token = uuid::Uuid::new_v4().to_string();
+    assert!(
+        service
+            .resume_file_progress("other", &import_id, token.clone(), |_| true)
+            .is_err()
+    );
+    assert!(
+        service
+            .resume_file_progress("main", &export_id, token.clone(), |_| true)
+            .is_err()
+    );
+    let recovered = service
+        .resume_file_progress("main", &import_id, token, |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.task_id, imported.task_id);
+    assert_eq!(recovered.sequence, imported.sequence);
+    assert_eq!(
+        recovered.statements_completed,
+        imported.statements_completed
+    );
+    assert!(recovered.terminal);
 
     let verify = SqlitePoolOptions::new()
         .max_connections(1)

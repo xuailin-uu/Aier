@@ -45,6 +45,87 @@ const FILE_PROGRESS_BYTES: u64 = 16 * 1024 * 1024;
 
 type FileSink = Arc<dyn Fn(DatabaseFileTaskFrame) -> bool + Send + Sync>;
 
+#[derive(Default)]
+struct FileProgress {
+    owner: String,
+    task_id: String,
+    subscription_id: String,
+    sink: Option<FileSink>,
+    latest: Option<DatabaseFileTaskFrame>,
+}
+
+impl FileProgress {
+    fn require(&self, owner: &str, id: &str) -> AppResult<()> {
+        validate_id(id)?;
+        if self.owner != owner {
+            return Err(AppErrorDto::new(
+                "database.owner_mismatch",
+                "文件任务属于其他窗口",
+            ));
+        }
+        if self.task_id != id {
+            return Err(stale_file_task());
+        }
+        Ok(())
+    }
+
+    fn detach(&mut self, owner: &str, id: &str, subscription: &str) -> AppResult<()> {
+        self.require(owner, id)?;
+        if self.subscription_id != subscription {
+            return Err(stale_file_task());
+        }
+        self.sink = None;
+        Ok(())
+    }
+
+    fn attach(
+        &mut self,
+        owner: &str,
+        id: &str,
+        subscription: String,
+        sink: FileSink,
+    ) -> AppResult<Option<DatabaseFileTaskFrame>> {
+        self.require(owner, id)?;
+        validate_id(&subscription)?;
+        if self.sink.is_some() && self.subscription_id != subscription {
+            return Err(busy());
+        }
+        self.subscription_id = subscription;
+        if !self.latest.as_ref().is_some_and(|frame| frame.terminal) {
+            self.sink = Some(sink);
+        }
+        Ok(self.latest.clone())
+    }
+
+    fn publish(state: &Mutex<Self>, frame: DatabaseFileTaskFrame) -> bool {
+        let (sink, token) = {
+            let mut current = state.lock();
+            if current.task_id != frame.task_id {
+                return false;
+            }
+            if current
+                .latest
+                .as_ref()
+                .is_some_and(|last| last.terminal || last.sequence >= frame.sequence)
+            {
+                return true;
+            }
+            let sink = if frame.terminal {
+                current.sink.take()
+            } else {
+                current.sink.clone()
+            };
+            current.latest = Some(frame.clone());
+            (sink, current.subscription_id.clone())
+        };
+        if sink.is_none_or(|send| send(frame)) {
+            return true;
+        }
+        let current = state.lock();
+        current.sink.is_none() || current.subscription_id != token
+    }
+}
+
 struct FileTask {
     owner: String,
     id: String,
@@ -77,6 +158,8 @@ pub(super) struct FileRuntime {
     slots: Arc<Semaphore>,
     blocking_slots: Arc<Semaphore>,
     tasks: RwLock<HashMap<String, Arc<FileTask>>>,
+    // One execution slot, one last frame, one replaceable view. Never retain file contents.
+    progress: Arc<Mutex<FileProgress>>,
     #[cfg(feature = "desktop")]
     dialog_app: Mutex<Option<tauri::AppHandle>>,
 }
@@ -87,6 +170,7 @@ impl FileRuntime {
             slots: Arc::new(Semaphore::new(1)),
             blocking_slots,
             tasks: RwLock::new(HashMap::new()),
+            progress: Arc::default(),
             #[cfg(feature = "desktop")]
             dialog_app: Mutex::new(None),
         }
@@ -891,6 +975,24 @@ impl ManagedDatabaseService {
         Err(dialog_unavailable())
     }
 
+    pub fn detach_file_progress(&self, owner: &str, id: &str, subscription: &str) -> AppResult<()> {
+        self.0.files.progress.lock().detach(owner, id, subscription)
+    }
+
+    pub fn resume_file_progress(
+        &self,
+        owner: &str,
+        id: &str,
+        subscription: String,
+        sink: impl Fn(DatabaseFileTaskFrame) -> bool + Send + Sync + 'static,
+    ) -> AppResult<Option<DatabaseFileTaskFrame>> {
+        self.0
+            .files
+            .progress
+            .lock()
+            .attach(owner, id, subscription, Arc::new(sink))
+    }
+
     pub async fn cancel_database_file_task(&self, owner: &str, id: &str) -> AppResult<()> {
         validate_id(id)?;
         let task = self
@@ -1056,7 +1158,7 @@ impl ManagedDatabaseService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| busy())?;
-        let registration = self.0.tasks.register(
+        let registration = self.0.tasks.register_hosted(
             format!("database_file:{owner}:{connection_id}"),
             "database_file",
         );
@@ -1066,10 +1168,18 @@ impl ManagedDatabaseService {
             cancellation: registration.cancellation.clone(),
             finished: CancellationToken::new(),
         });
+        let progress = self.0.files.progress.clone();
+        *progress.lock() = FileProgress {
+            owner: task.owner.clone(),
+            task_id: task.id.clone(),
+            subscription_id: task.id.clone(),
+            sink: Some(sink),
+            latest: None,
+        };
         let reporter = Arc::new(Reporter::new(
             task.id.clone(),
             task.cancellation.clone(),
-            sink,
+            Arc::new(move |frame| FileProgress::publish(&progress, frame)),
         ));
         self.0
             .files

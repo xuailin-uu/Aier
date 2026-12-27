@@ -4,6 +4,50 @@ use specta::Type;
 
 use crate::error::{AppErrorDto, AppResult};
 
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseViewHandoff {
+    pub connection_id: Option<String>,
+    pub database: Option<String>,
+    pub tree: Option<DatabaseTreePosition>,
+    pub file: Option<DatabaseFilePosition>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseFilePosition {
+    pub task_id: String,
+    pub connection_id: String,
+    pub database: String,
+    pub export: bool,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+    pub structure: bool,
+    pub data: bool,
+    pub notified: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DatabaseTreePosition {
+    pub expanded: Vec<String>,
+    pub favorites_expanded: bool,
+    pub selected: String,
+    pub search: String,
+}
+
+impl DatabaseViewHandoff {
+    pub(crate) fn valid(&self) -> bool {
+        self.connection_id.as_ref().is_none_or(|id| uuid::Uuid::try_parse(id).is_ok())
+            && self.database.as_ref().is_none_or(|name| self.connection_id.is_some() && !name.contains('\0'))
+            && self.tree.as_ref().is_none_or(|tree| tree.expanded.iter().all(|key| !key.is_empty()))
+            && self.file.as_ref().is_none_or(|task| {
+                validate_id(&task.task_id).is_ok() && validate_id(&task.connection_id).is_ok()
+                    && validate_database_name(&task.database).is_ok()
+            })
+    }
+}
+
 pub const MAX_CONNECTIONS: usize = 64;
 pub const MAX_ACTIVE_CONNECTIONS: usize = 8;
 pub const MAX_PHYSICAL_CONNECTIONS: usize = 16;

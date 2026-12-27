@@ -308,7 +308,7 @@ impl ManagedDatabaseService {
         let ssh_config = config.clone();
         let ssh_saved_id = saved_id.clone();
         self.0.tracker.spawn(async move {
-            let registration = inner.tasks.register(format!("database:{key}"), "database_connection");
+            let registration = inner.tasks.register_hosted(format!("database:{key}"), "database_connection");
             inner.tasks.set_state(&registration.id, TaskState::Running);
             let credential_repository = inner.repository.clone();
             let mut credentials = tokio::spawn(async move {

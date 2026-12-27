@@ -361,6 +361,61 @@ async fn sqlite_query_tabs_stream_results_edit_rows_and_reject_stale_hashes() {
         .await
         .expect("open SQLite query session");
 
+    use super::super::domain::{
+        ControlDatabaseTransactionRequest, DatabaseQueryOutcome, DatabaseTransactionAction,
+        DatabaseTransactionMode, DatabaseTransactionState,
+    };
+    for (action, expected) in [
+        (
+            Some(DatabaseTransactionAction::Begin),
+            DatabaseTransactionState::Active,
+        ),
+        (None, DatabaseTransactionState::Active),
+        (
+            Some(DatabaseTransactionAction::Rollback),
+            DatabaseTransactionState::Idle,
+        ),
+    ] {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let task_id = if let Some(action) = action {
+            service.control_transaction(
+                "main",
+                ControlDatabaseTransactionRequest {
+                    session_id: session.id.clone(),
+                    operation_id,
+                    action,
+                },
+                move |frame| sender.send(frame).is_ok(),
+            )
+        } else {
+            service.start_query(
+                "main",
+                StartDatabaseQueryRequest {
+                    session_id: session.id.clone(),
+                    operation_id,
+                    sql: "INSERT INTO items VALUES (2, 'uncommitted')".into(),
+                    timeout_seconds: 10,
+                    allow_implicit_commit: false,
+                },
+                move |frame| sender.send(frame).is_ok(),
+            )
+        }
+        .expect("operate on the original SQLite session");
+        let frames = collect_task_frames(&service, &task_id, &mut receiver).await;
+        assert!(matches!(&frames.last().expect("SQLite terminal").payload,
+            DatabaseQueryPayload::Terminal { outcome: DatabaseQueryOutcome::Completed, transaction, .. }
+                if transaction.state == expected && transaction.mode == DatabaseTransactionMode::AutoCommit));
+        assert_eq!(
+            service
+                .session_status("main", &session.id)
+                .expect("status")
+                .state,
+            expected
+        );
+    }
+
+    // A successful rollback leaves the original single row.
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let task_id = service
         .start_query(

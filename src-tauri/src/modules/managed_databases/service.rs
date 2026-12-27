@@ -507,7 +507,7 @@ impl ManagedDatabaseService {
         let mut tunnel_slot = tunnel_slot;
         let worker = connection.clone();
         self.0.tracker.spawn(async move {
-            let registration = inner.tasks.register(format!("database:{key}"), "database_connection");
+            let registration = inner.tasks.register_hosted(format!("database:{key}"), "database_connection");
             inner.tasks.set_state(&registration.id, TaskState::Running);
             // A dropped spawn_blocking join does not cancel DPAPI. This child is
             // owned by the connection worker and drained before releasing its slots.

@@ -472,14 +472,12 @@ async fn session_worker(
             let _ = tokio::time::timeout(Duration::from_secs(1), owned.close()).await;
             session.transaction.write().state = DatabaseTransactionState::Closed;
         } else {
-            let status = *session.transaction.read();
-            session.transaction.write().state = if status.mode == DatabaseTransactionMode::Manual
-                && status.state == DatabaseTransactionState::Active
-            {
-                DatabaseTransactionState::Active
-            } else {
-                DatabaseTransactionState::Idle
-            };
+            // AutoCommit controls implicit BEGIN only. An explicit transaction
+            // remains live across operations until COMMIT, ROLLBACK or close.
+            let mut status = session.transaction.write();
+            if status.state != DatabaseTransactionState::Active {
+                status.state = DatabaseTransactionState::Idle;
+            }
             connection = Some(owned);
         }
         let outcome = match &execution {
@@ -736,7 +734,7 @@ impl SqliteQueryStream<'_> {
                     .map_err(driver_error)?;
                 session.transaction.write().state = DatabaseTransactionState::Active;
             }
-            self.statement(connection, session, sql).await?;
+            self.statement(connection, sql).await?;
         }
         self.window(true).await
     }
@@ -807,7 +805,6 @@ impl SqliteQueryStream<'_> {
     async fn statement(
         &mut self,
         connection: &mut SqlxSqliteConnection,
-        session: &SqliteSession,
         sql: String,
     ) -> AppResult<()> {
         let statement = connection
@@ -875,12 +872,6 @@ impl SqliteQueryStream<'_> {
         }
         drop(rows);
         self.statements_completed = self.statements_completed.saturating_add(1);
-        let status = *session.transaction.read();
-        if status.mode == DatabaseTransactionMode::AutoCommit
-            || status.state != DatabaseTransactionState::Active
-        {
-            session.transaction.write().state = DatabaseTransactionState::Idle;
-        }
         if !batch.is_empty() {
             self.send(DatabaseQueryPayload::Rows { rows: batch })
                 .await?;

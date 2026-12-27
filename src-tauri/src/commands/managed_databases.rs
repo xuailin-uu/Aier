@@ -327,6 +327,36 @@ pub async fn start_database_export<R: Runtime>(
 
 #[tauri::command]
 #[specta::specta]
+pub fn detach_database_file_task<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    task_id: String,
+    subscription_id: String,
+) -> AppResult<()> {
+    state
+        .managed_databases
+        .detach_file_progress(window.label(), &task_id, &subscription_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn resume_database_file_task<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    task_id: String,
+    subscription_id: String,
+    on_event: tauri::ipc::Channel<DatabaseFileTaskFrame>,
+) -> AppResult<Option<DatabaseFileTaskFrame>> {
+    state.managed_databases.resume_file_progress(
+        window.label(),
+        &task_id,
+        subscription_id,
+        move |frame| on_event.send(frame).is_ok(),
+    )
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn cancel_database_file_task<R: Runtime>(
     window: WebviewWindow<R>,
     state: State<'_, AppState>,
