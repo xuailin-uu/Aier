@@ -1,0 +1,14 @@
+scenario,round1_ms,round2_ms,round3_ms,median_ms,worst_ms
+durable isolated isolates child messages and resumes its own history,1415.0741,1809.2814,1559.9059,1559.9059,1809.2814
+durable fork isolates child messages and resumes its own history,1248.7036,1779.0106,1338.8065,1338.8065,1779.0106
+fork rebinds MCP calls to child receipts without exposing raw tool output,1350.4155,1656.556,1295.7403,1350.4155,1656.556
+send_message targets exactly the open child run,1226.9668,1228.9249,1366.2211,1228.9249,1366.2211
+interrupt_agent targets exactly the open child run,1255.3109,1201.1225,1435.3074,1255.3109,1435.3074
+disabling creation keeps query and stop controls available,1531.5453,1251.021,1509.726,1509.726,1531.5453
+"a fresh worker appends to a fork, checks pinned Skill revisions and rejects changed permissions",5671.2121,4965.9146,5430.1681,5430.1681,5671.2121
+"two concurrent forks share a closed prefix, can be listed and polled without exposing private inputs",2021.4796,1485.0764,1215.2784,1485.0764,2021.4796
+the four presets and duplicate names retain distinct IDs under a single execution slot,1898.5732,1875.7228,1547.8932,1875.7228,1898.5732
+explicit delegation beyond the disabled limit is disclosed in the actual model request,1506.8099,1145.6957,1478.7871,1478.7871,1506.8099
+responses forks the same model and system rules without remote thread continuation,896.1352,794.0854,806.2526,806.2526,896.1352
+anthropicMessages forks the same model and system rules without remote thread continuation,879.6891,718.3609,865.6484,865.6484,879.6891
+a partial report retains its gaps and cannot override branch identity or status,1784.6977,1199.1903,1345.9857,1345.9857,1784.6977

@@ -1,0 +1,7 @@
+ts	phase	decision	why	evidence	result
+2026-12-26T17:01:03Z	B0	隔离两套 Windows 运行时	避免跨平台复用依赖	windows.csv	三轮配对取样
+2026-12-26T17:01:03Z	P0	按任务生成标题，保留四种角色	同名任务也要分开查证	agent-runtime/src/subagents/tools.ts	按实例和轮次定位
+2026-12-26T17:01:03Z	H1	以宿主租约和回执作为执行依据	防止重放和跨会话写入	src-tauri/src/infrastructure/ai_agent_repository/subagents.rs	隔离数据库和恢复测试通过
+2026-12-26T17:01:03Z	F1	从已闭合输入分叉	避免未配对调用与历史串线	agent-runtime/src/subagents/context.ts	并发前缀与跨轮权限验证通过
+2026-12-26T17:01:04Z	C4	分别传递轮次状态和结论完整性	已结束的轮次也可能缺证	agent-runtime/test/subagents.smoke.mjs	部分完成回环通过
+2026-12-26T17:01:04Z	V3	分列运行时与桌面指标	模拟仓储无法衡量 WebView 就绪	验收记录.md	桌面门禁未完整验证

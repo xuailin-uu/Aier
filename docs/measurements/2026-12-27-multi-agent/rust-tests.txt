@@ -1,0 +1,28 @@
+running 25 tests
+test infrastructure::ai_agent_repository::agent_storage_tests::agent_checkpoint_accounting_crosses_both_former_quotas_and_requires_its_owner ... ok
+test infrastructure::ai_agent_repository::agent_storage_tests::reply_surface_receipt_is_durable_idempotent_and_task_owned ... ok
+test infrastructure::ai_agent_repository::agent_storage_tests::ssh_operation_replays_uncertain_or_running_and_allows_fresh_observations ... ok
+test infrastructure::ai_agent_repository::subagents::tests::subagent_cancellation_pauses_queue_and_does_not_touch_siblings ... ok
+test infrastructure::ai_agent_repository::subagents::tests::subagent_continuation_after_recovery_uses_last_checkpoint ... ok
+test infrastructure::ai_agent_repository::subagents::tests::subagent_credential_envelope_and_delegation_limit ... ok
+test infrastructure::ai_agent_repository::subagents::tests::subagent_mail_fences_settlement_and_wakes_wait ... ok
+test modules::ai::agent::runtime_path_tests::accepts_fifty_concurrent_children_and_their_parent ... ok
+test modules::ai::agent::runtime_path_tests::subagent_legacy_assignment_keeps_name_separate_from_detailed_prompt ... ok
+test modules::ai::agent::runtime_path_tests::subagent_scope_distinguishes_forks_from_readers_and_control_frames ... ok
+test modules::ai::agent::runtime_path_tests::subagent_zero_limit_allows_existing_run_controls ... ok
+test modules::ai::agent::runtime_path_tests::subagents_share_two_read_slots_and_cannot_publish_or_use_another_role ... ok
+test modules::ai::agent_questions::tests::operation_approval_respects_task_permission ... ok
+test modules::ai::agent_questions::tests::tray_distinguishes_approvals_from_questions ... ok
+test infrastructure::ai_agent_repository::subagents::tests::subagent_scope_and_idempotence ... ok
+test modules::ai::chat::agent_tests::agent_runtime_cancel_terminate_and_shutdown_release_tasks ... ok
+test modules::ai::chat::agent_tests::cancellation_during_worker_backoff_keeps_the_receipt_and_stops_dispatch ... ok
+test modules::ai::chat::agent_tests::background_project_edit_uses_existing_authorization_and_verified_writeback ... ok
+test modules::ai::chat::agent_tests::context::t09_desktop_history_pages_roundtrip_legacy_receipts_and_reject_stale_refs ... ok
+test modules::ai::chat::agent_tests::context::delegation::subagent_fork_uses_authorized_reader_and_persists_result ... ok
+test modules::ai::chat::agent_tests::steering_preserves_turn_order_and_serializes_final_admission ... ok
+test modules::ai::chat::agent_tests::context::t09_pages_obey_thread_ownership_byte_boundaries_and_replay ... ok
+test modules::ai::chat::tests::delegated_reads_stay_out_of_history_while_the_report_keeps_its_evidence ... ok
+test modules::ai::chat::branch_tests::branch_chat_scopes_anchors_and_numbers_project_sessions ... ok
+test modules::ai::chat::tests::tray_targets_the_active_run_and_only_its_running_delegations ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 1262 filtered out; finished in 16.37s
