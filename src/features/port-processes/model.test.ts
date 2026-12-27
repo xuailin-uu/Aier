@@ -3,10 +3,9 @@ import type { PortProcessSnapshot } from "../../lib/ipc/bindings";
 import { describe, expect, it } from "vitest";
 
 import type { PortProcessRow } from "../../lib/ipc/bindings";
-import { buildProcessView, bytes, heat, type ProcessSort } from "./process-view";
+import { buildProcessView, bytes, heat, matchProcessSelection, processSelection, type ProcessSort } from "./process-view";
 import {
   filterPortProcessRows,
-  isPortProcessPageVisible,
   preferredStopMode,
   serviceStatusDetail,
   serviceStatusLabel,
@@ -141,13 +140,6 @@ describe("port process filters", () => {
     expect(serviceStatusLabel({ ...row, port: null, protocol: null })).toBe("未监听端口");
   });
 
-  it("polls only while the main or split pane is visible", () => {
-    expect(isPortProcessPageVisible("/system/ports", null, true)).toBe(true);
-    expect(isPortProcessPageVisible("/terminal", "/system/ports", true)).toBe(true);
-    expect(isPortProcessPageVisible("/system/ports", null, false)).toBe(false);
-    expect(isPortProcessPageVisible("/settings/general", "/system/ports", true)).toBe(false);
-  });
-
   it("prefers a graceful stop and falls back to a forced stop", () => {
     expect(preferredStopMode(row.actions)).toBe("graceful");
     expect(preferredStopMode({
@@ -253,4 +245,18 @@ it("restores changed usage, row ordering, removal and shared icons only against 
   expect(applyProcessChanges(old, { ...delta, base: 9 })).toBeNull();
   expect(applyProcessChanges(old, { ...delta, iconKeys: ["missing"] })).toBeNull();
   expect(applyProcessChanges(undefined, { ...delta, base: null })).toBe(snapshot);
+});
+
+it("restores process details only for the exact original application members", () => {
+  const build = (rows: PortProcessRow[]) => buildProcessView(rows, {
+    query: "", sources: new Set(), category: "all",
+  }, "application", { key: "name", descending: false }, new Set());
+  const second = { ...row, pid: 3, rowId: "other", processFingerprint: "windows:3:1" };
+  const original = build([row, second])[0]!;
+  const selected = processSelection(original);
+  const fresh = build([second, { ...row, port: 4173 }]);
+  expect(matchProcessSelection(fresh, selected)).toBe(fresh[0]);
+  expect(matchProcessSelection(build([row]), selected)).toBeNull();
+  expect(matchProcessSelection(build([row, { ...second, processFingerprint: "windows:3:2" }]), selected)).toBeNull();
+  expect(matchProcessSelection([], selected)).toBeNull();
 });

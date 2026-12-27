@@ -1,10 +1,10 @@
-import { useWorkspaceLeases } from "../lib/workspace-resources";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useWorkspaceLeases, WorkspacePaneContext } from "../lib/workspace-resources";
+import { lazy, Suspense, useContext } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../components/ui";
 import { RoutePerformance } from "../components/shell/RoutePerformance";
-import { systemSections, systemWorkspacePath } from "../lib/workspace-navigation";
+import { isSystemPath, systemSections, systemWorkspacePath } from "../lib/workspace-navigation";
 import { preloadWorkspaceRoute, workspaceFeatureLoaders } from "../lib/workspace-preload";
 import { useWorkspaceTabsStore } from "../stores/workspace-tabs-store";
 import "./system-workspace.css";
@@ -13,20 +13,14 @@ const Processes = lazy(async () => ({ default: (await workspaceFeatureLoaders["/
 const Environment = lazy(async () => ({ default: (await workspaceFeatureLoaders["/system/environment"]()).EnvironmentVariablesPage }));
 const Network = lazy(async () => ({ default: (await workspaceFeatureLoaders["/system/network"]()).NetworkPage }));
 
-type SystemPath = typeof systemSections[number]["path"];
-
 export function SystemWorkspace() {
   const { pathname } = useLocation();
-  const primary = systemSections.find(section => section.path === pathname)?.path;
-  const split = useWorkspaceTabsStore(state => state.split?.path === systemWorkspacePath);
-  const [lastSection, setLastSection] = useState<SystemPath>(primary ?? systemWorkspacePath);
-  const active = primary ?? lastSection;
+  const pane = useContext(WorkspacePaneContext)?.pane ?? "primary";
+  const systemPath = useWorkspaceTabsStore(state => state.systemPath);
+  const selectSystemSection = useWorkspaceTabsStore(state => state.selectSystemSection);
+  const active = pane === "primary" && isSystemPath(pathname) ? pathname : systemPath;
   const leases = useWorkspaceLeases();
   const client = useQueryClient();
-
-  useEffect(() => {
-    if (primary) setLastSection(primary);
-  }, [primary]);
 
   const loading = <div className="route-loading loading-state loading-state--fill" role="status">正在加载系统工具…</div>;
   return <div className="system-workspace split-pane-page">
@@ -41,9 +35,9 @@ export function SystemWorkspace() {
                 onFocus={() => void preloadWorkspaceRoute(path, client)}
                 onPointerEnter={() => void preloadWorkspaceRoute(path, client)}
                 onClick={event => {
-                  if (!primary && split) {
+                  if (pane === "split") {
                     event.preventDefault();
-                    setLastSection(path);
+                    selectSystemSection(path);
                   }
                 }}>
                 <Icon size={19} aria-hidden="true" />{label}
@@ -55,17 +49,20 @@ export function SystemWorkspace() {
       <ResizableHandle aria-label="调整系统侧栏宽度" />
       <ResizablePanel minSize="320px">
         <div className="system-content">
-          <Suspense fallback={loading}>
-            {(active === systemWorkspacePath || leases.includes(systemWorkspacePath)) &&
-              <div className="system-panel" hidden={active !== systemWorkspacePath}>
-                <RoutePerformance path={systemWorkspacePath}><Processes selectedSection={active === systemWorkspacePath} /></RoutePerformance>
-              </div>}
-            {(active === "/system/environment" || leases.includes("/system/environment")) &&
-              <div className="system-panel" hidden={active !== "/system/environment"}>
-                <RoutePerformance path="/system/environment"><Environment /></RoutePerformance>
-              </div>}
-            {active === "/system/network" && <RoutePerformance path={active}><Network /></RoutePerformance>}
-          </Suspense>
+          {systemSections.map(({ path }) => {
+            const live = pane !== "retained" && path === active;
+            if (!live && !leases.includes(path)) return null;
+            return <div className="system-panel" hidden={!live} key={path}>
+              <WorkspacePaneContext.Provider value={{ path, pane: live ? pane : "retained" }}>
+                <Suspense fallback={loading}>
+                  <RoutePerformance path={path}>
+                    {path === systemWorkspacePath ? <Processes selectedSection={live} />
+                      : path === "/system/environment" ? <Environment /> : <Network />}
+                  </RoutePerformance>
+                </Suspense>
+              </WorkspacePaneContext.Provider>
+            </div>;
+          })}
         </div>
       </ResizablePanel>
     </ResizablePanelGroup>

@@ -1,12 +1,11 @@
 import { SearchField } from "../../components/ui/SearchField";
-import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useWorkspaceLease, usePageValue, useWorkspaceVisible } from "../../lib/workspace-resources";
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { arrayMove, SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
 import { Check, Columns3, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
-import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import {
   ConfirmDialog, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, Popover, PopoverContent, PopoverTrigger, DropdownMenuTrigger,
@@ -14,12 +13,11 @@ import {
 } from "../../components/ui";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { commands, type PortProcessRow, type ProcessStopPreview, type SystemSourceKind } from "../../lib/ipc/bindings";
-import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
 import { useNetworkTraffic } from "../network/preload";
 import { commandData, portProcessErrorMessage } from "./ipc";
 import { portProcessQueryKey, portProcessQueryOptions } from "./preload";
-import { isPortProcessPageVisible, sourcesWithPortProcessRows, toggleSourceFilter, type PortProcessCategoryFilter } from "./model";
-import { buildProcessView, columns, type SortKey, type ProcessItem, type ProcessSort, type ProcessView } from "./process-view";
+import { sourcesWithPortProcessRows, toggleSourceFilter, type PortProcessCategoryFilter } from "./model";
+import { buildProcessView, columns, matchProcessSelection, processSelection, type SortKey, type ProcessItem, type ProcessSort, type ProcessView } from "./process-view";
 import { ProcessTable } from "./ProcessTable";
 import { ProcessDetails } from "./ProcessDetails";
 import "./processes.css";
@@ -32,28 +30,31 @@ const sources = [["windows", "Windows"], ["wsl", "WSL"], ["docker", "Docker"]] a
 type PendingStop = { item: ProcessItem; previews: ProcessStopPreview[] };
 
 export function PortProcessesPage({ selectedSection = true }: { selectedSection?: boolean }) {
-  const { pathname } = useLocation();
-  const splitPath = useWorkspaceTabsStore(state => state.split?.path ?? null);
-  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
-  useEffect(() => {
-    const update = () => setVisible(document.visibilityState !== "hidden");
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  const active = selectedSection && isPortProcessPageVisible(pathname, splitPath, visible);
+  const visible = useWorkspaceVisible();
+  const active = selectedSection && visible;
+  const generation = useRef<symbol | null>(null);
   const status = useStatusBarTargets("/system/ports");
   const client = useQueryClient();
   const [menu, setMenu] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingStop | null>(null);
-  const [details, setDetails] = useState<ProcessItem | null>(null);
+  const [selection, setSelection] = usePageValue<ReturnType<typeof processSelection> | null>("/system/ports", "details", null);
+  useLayoutEffect(() => {
+    if (active) generation.current = Symbol();
+    else {
+      setPending(null);
+      setMenu(null);
+    }
+    return () => { generation.current = null; };
+  }, [active]);
   const lock = useRef(false);
   const [refreshMs, setRefreshMs] = usePageValue<typeof refreshIntervals[number]>("/system/ports", "refreshMs", 2000);
-  const polling = active && !menu && !pending && !busy && !details;
+  const polling = active && !menu && !pending && !busy && !selection;
   const interval = polling && refreshMs !== 0 ? refreshMs : false;
   const query = useQuery({
     ...portProcessQueryOptions(),
     enabled: active,
+    subscribed: active,
     refetchInterval: interval,
     refetchIntervalInBackground: false,
   });
@@ -63,24 +64,36 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
   const [view, setView] = usePageValue<ProcessView>("/system/ports", "view", "application");
   const [sort, setSort] = usePageValue<ProcessSort>("/system/ports", "sort", { key: "cpuPercent", descending: true });
   const [search, setSearch] = usePageValue("/system/ports", "search", "");
-  useWorkspaceLease("/system/ports", busy || !!pending || !!details);
+  useWorkspaceLease("/system/ports", busy, "pending");
   const keyword = useDeferredValue(search);
   const input = useRef<HTMLInputElement>(null);
   const columnPanel = useRef<HTMLDivElement>(null);
-  const [category, setCategory] = useState<PortProcessCategoryFilter>("all");
-  const [selected, setSelected] = useState<Set<SystemSourceKind>>(new Set());
+  const [category, setCategory] = usePageValue<PortProcessCategoryFilter>("/system/ports", "category", "all");
+  const [selected, setSelected] = usePageValue<Set<SystemSourceKind>>("/system/ports", "sources", new Set());
   const [order, setOrder] = usePageValue<SortKey[]>("/system/ports", "columnOrder", columns.map(([key]) => key));
   const [hidden, setHidden] = usePageValue<SortKey[]>("/system/ports", "hiddenColumns", []);
   const [widths, setWidths] = usePageValue<Partial<Record<SortKey, number>>>("/system/ports", "columnWidths", {});
   const visibleColumns = order.filter(key => !hidden.includes(key));
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const snapshot = query.data;
+  const [expanded, setExpanded] = usePageValue<Set<string>>("/system/ports", "expanded", new Set());
+  const snapshot = active ? query.data : undefined;
   const available = useMemo(() => sourcesWithPortProcessRows(snapshot?.rows ?? []), [snapshot]);
   const options = sources.filter(([key]) => available.has(key) || selected.has(key));
   const selectedNames = sources.filter(([key]) => selected.has(key)).map(([, label]) => label);
   const items = useMemo(() => buildProcessView(snapshot?.rows ?? [], {
     query: keyword, connections: snapshot?.tcpEndpoints ?? {}, category, sources: selected,
   }, view, sort, expanded), [snapshot, keyword, category, selected, view, sort, expanded]);
+
+  const details = matchProcessSelection(items, selection);
+  const confirmedMembers = pending && matchProcessSelection(items, processSelection(pending.item));
+  useEffect(() => {
+    if (pending && !busy && !confirmedMembers) setPending(null);
+  }, [busy, confirmedMembers, pending]);
+  useEffect(() => {
+    if (selection && snapshot && !details && !query.isFetching && !query.isError) {
+      setSelection(null);
+      toast.info("所选进程已变化，请重新选择。");
+    }
+  }, [selection, snapshot, details, query.isFetching, query.isError, setSelection]);
 
   function toggle(id: string) {
     setExpanded(current => {
@@ -92,6 +105,10 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
   }
 
   async function refresh() {
+    if (!generation.current) {
+      await client.invalidateQueries({ queryKey: portProcessQueryKey, refetchType: "none" });
+      return;
+    }
     try {
       await client.cancelQueries({ queryKey: portProcessQueryKey });
       const [next] = await Promise.all([
@@ -115,17 +132,19 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
 
   async function preview(item: ProcessItem) {
     // Capture the exact members before prompting. Never target a name, a new PID or an unrelated descendant.
+    const owner = generation.current;
     const previews: ProcessStopPreview[] = [];
     for (const row of item.members) {
+      if (!owner || generation.current !== owner) return;
       const result = await commandData(commands.previewProcessStop({ rowId: row.rowId, mode: "force" }));
       if (result.processFingerprint !== row.processFingerprint) throw new Error("进程已变化，请刷新后重试");
       previews.push(result);
     }
-    setPending({ item, previews });
+    if (owner && generation.current === owner) setPending({ item, previews });
   }
 
   async function stop() {
-    if (!pending) return;
+    if (!pending || !confirmedMembers || !generation.current) return;
     const failures: string[] = [];
     for (const target of pending.previews) {
       try {
@@ -147,6 +166,7 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
     toast.success(row.developmentMarked ? "已取消开发端口标记" : "已标记为开发端口");
   }
 
+  if (!active) return null;
   return <section className="process-page" aria-label="进程与连接">
     <header className="process-heading">
       <h1>进程与连接</h1>
@@ -238,8 +258,8 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
         onResize={(key, width) => setWidths(current => ({ ...current, [key]: width }))}
         trafficRate={traffic.data && !traffic.isError ? traffic.data.uploadBytesPerSecond + traffic.data.downloadBytesPerSecond : null}
         items={items} sort={sort} onSort={setSort} expanded={expanded}
-        onExpand={toggle} onDetails={setDetails} onStop={item => void run(() => preview(item))} menu={menu} onMenu={setMenu} busy={busy} />
-      {selectedSection && details && <ProcessDetails item={details} snapshot={snapshot} onClose={() => setDetails(null)}
+        onExpand={toggle} onDetails={item => setSelection(processSelection(item))} onStop={item => void run(() => preview(item))} menu={menu} onMenu={setMenu} busy={busy} />
+      {details && <ProcessDetails item={details} snapshot={snapshot} onClose={() => setSelection(null)}
         onMark={row => void run(() => mark(row))} busy={busy}/>}
       {status && createPortal(<span>{snapshot.summary.listeningPorts} 个监听端口</span>, status.left)}
       {status && createPortal(<span className="process-health">{snapshot.sources.map(source =>
@@ -247,7 +267,7 @@ export function PortProcessesPage({ selectedSection = true }: { selectedSection?
           {source.label}{source.state === "stale" ? " · 旧数据" : source.state === "unavailable" ? " · 不可用" : ""}
         </span>)}</span>, status.right)}
     </>}
-    <ConfirmDialog open={selectedSection && !!pending} contentClassName="workspace-dialog" pending={busy}
+    <ConfirmDialog open={!!confirmedMembers} contentClassName="workspace-dialog" pending={busy}
       title={pending?.item.group ? "结束全部进程" : "结束进程"} confirmLabel="确认结束" pendingLabel="正在结束…"
       description={pending && <>{pending.item.row.applicationName ?? pending.item.row.processName} · {pending.item.row.sourceLabel}
         <span className="process-targets system-scroll-surface">将强制结束当前选中的 {pending.previews.length} 个进程，未保存的数据可能丢失。

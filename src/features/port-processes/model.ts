@@ -21,16 +21,6 @@ export function preferredStopMode(actions: ProcessActions): PrimaryStopMode {
   return actions.gracefulSupported ? "graceful" : "force";
 }
 
-export function isPortProcessPageVisible(
-  currentPath: string,
-  splitPath: string | null,
-  documentVisible: boolean,
-): boolean {
-  return documentVisible
-    && !currentPath.startsWith("/settings")
-    && (currentPath === "/system/ports" || splitPath === "/system/ports");
-}
-
 export function filterPortProcessRows(
   rows: readonly PortProcessRow[],
   filters: PortProcessFilters,

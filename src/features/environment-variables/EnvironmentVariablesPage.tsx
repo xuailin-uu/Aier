@@ -1,5 +1,5 @@
 import { SearchField } from "../../components/ui/SearchField";
-import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
+import { useWorkspaceLease, useWorkspaceTabLease, usePageValue, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
@@ -26,21 +26,29 @@ const queryKey = ["environment-variables"] as const;
 
 export function EnvironmentVariablesPage() {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey, queryFn: () => environmentCommandData(commands.listEnvironmentVariables()) });
+  const active = useWorkspaceVisible();
   const searchInput = useRef<HTMLInputElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const mutation = useRef<Promise<void> | null>(null);
-  const [search, setSearch] = usePageValue("/system/ports", "environmentSearch", "");
+  const [search, setSearch] = usePageValue("/system/environment", "search", "");
   const deferredSearch = useDeferredValue(search);
-  const [scope, setScope] = useState<EnvironmentScopeFilter>("all");
+  const [scope, setScope] = usePageValue<EnvironmentScopeFilter>("/system/environment", "scope", "all");
   const [editing, setEditing] = useState<EnvironmentVariableRow | "new" | null>(null);
-  const [showPath, setShowPath] = useState(false);
-  const [pathVisited, setPathVisited] = useState(false);
+  const [showPath, setShowPath] = usePageValue("/system/environment", "showPath", false);
+  const [pathVisited, setPathVisited] = useState(showPath);
   const [pathStatus, setPathStatus] = useState("");
   const [deleting, setDeleting] = useState<EnvironmentVariableRow | null>(null);
   const [busy, setBusy] = useState(false);
-  useWorkspaceLease("/system/environment", busy || editing !== null || deleting !== null);
-  const statusTargets = useStatusBarTargets("/system/environment");
+  const query = useQuery({
+    queryKey,
+    enabled: active && !busy,
+    gcTime: 0,
+    queryFn: () => environmentCommandData(commands.listEnvironmentVariables()),
+  });
+  useWorkspaceLease("/system/environment", busy, "pending");
+  useWorkspaceTabLease("/system/environment", editing !== null || deleting !== null);
+  const targets = useStatusBarTargets("/system/environment");
+  const statusTargets = active ? targets : null;
   const snapshot = query.data;
   const variableRows = useMemo(() => filterEnvironmentRows(snapshot?.rows ?? [], deferredSearch, scope).filter(row => !row.isPath), [deferredSearch, scope, snapshot?.rows]);
   const totalRows = useMemo(() => snapshot?.rows.filter(row => (scope === "all" || row.scope === scope) && !row.isPath).length ?? 0, [scope, snapshot?.rows]);
@@ -95,7 +103,7 @@ export function EnvironmentVariablesPage() {
     <header className="environment-variables-header">
       <h1 aria-live="polite">{showPath ? "PATH 管理" : "环境变量"}</h1>
     </header>
-    {!showPath && <div className="environment-panel">
+    {(!showPath || !snapshot) && <div className="environment-panel">
       <div className="environment-variables-toolbar">
         <div className="environment-toolbar-filter-row">
           <SearchField
@@ -130,12 +138,12 @@ export function EnvironmentVariablesPage() {
           {snapshot.sources.filter(source => source.state === "unavailable").map(source => <span key={`${source.scope}:${source.distribution ?? "windows"}`}>{source.label}：{source.message ?? "不可用"}</span>)}
           {snapshot.truncated && <span>变量数量超过安全上限，当前结果已截断</span>}
         </div>}
-        <EnvironmentVariablesTable key={`${scope}:${deferredSearch}`} rows={variableRows} busy={busy} searching={Boolean(deferredSearch.trim())} onEdit={setEditing} onDelete={setDeleting} onOpenDirectory={openDirectory} onActionFocus={element => { returnFocus.current = element; }} />
+        {active && <EnvironmentVariablesTable key={`${scope}:${deferredSearch}`} rows={variableRows} busy={busy} searching={Boolean(deferredSearch.trim())} onEdit={setEditing} onDelete={setDeleting} onOpenDirectory={openDirectory} onActionFocus={element => { returnFocus.current = element; }} />}
       </>}
       {editing !== null && <VariableDialog target={editing} sources={availableSources} preferredScope={scope === "all" ? "windowsUser" : scope} onClose={() => setEditing(null)} onSaved={next => { updateSnapshot(next); setEditing(null); }} onPendingChange={setBusy} onReturnFocus={restoreFocus} />}
     </div>}
     {pathVisited && snapshot && <div className="environment-panel" hidden={!showPath}>
-      <EnvironmentPathManager snapshot={snapshot} busy={busy} onPendingChange={setBusy} onSaved={updateSnapshot}
+      <EnvironmentPathManager active={active && showPath} snapshot={snapshot} busy={busy} onPendingChange={setBusy} onSaved={updateSnapshot}
         onOpenDirectory={openDirectory} onStatusChange={setPathStatus} onBack={() => setShowPath(false)} />
     </div>}
     <ConfirmDialog open={deleting !== null} title="删除环境变量" description={`将从 ${deleting?.sourceLabel ?? ""} 删除“${deleting?.name ?? ""}”。删除后可撤销最近一次修改。`} contentClassName="workspace-dialog" confirmLabel="确认删除" pendingLabel="删除中…" pending={busy} onOpenChange={open => { if (!open) { setDeleting(null); restoreFocus(); } }} onConfirm={async () => { remove(); await mutation.current; }} />

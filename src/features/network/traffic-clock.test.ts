@@ -44,3 +44,28 @@ it.each([5000, 10000, 30000, 60000] as const)("honors the process refresh interv
   expect(vi.getTimerCount()).toBe(0);
   client.clear();
 });
+
+it("keeps the faster pane's deadline while a slower pane attaches and releases twice", () => {
+  vi.useFakeTimers();
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", doc);
+  const add = vi.spyOn(doc, "addEventListener");
+  const remove = vi.spyOn(doc, "removeEventListener");
+  const client = new QueryClient();
+  const read = vi.spyOn(client, "prefetchQuery").mockResolvedValue();
+  const detachFast = subscribeTraffic(client, 1000);
+  for (let n = 0; n < 3; n++) {
+    vi.advanceTimersByTime(450);
+    const detachSlow = subscribeTraffic(client, 5000);
+    vi.advanceTimersByTime(450);
+    detachSlow();
+    detachSlow();
+    vi.advanceTimersByTime(100);
+    expect(read).toHaveBeenCalledTimes(n + 1);
+  }
+  detachFast();
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+  client.clear();
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { SpeedTestResult } from "../../lib/ipc/bindings";
 import { runSpeedTestSeries, type SpeedTestSample } from "./speed-test-series";
@@ -16,7 +16,7 @@ export function useNetworkTestSeries(
   const batchRef = useRef<Promise<void> | null>(null);
 
   const run = useCallback((ids: string[]) => {
-    if (ids.length === 0 || controllerRef.current) return;
+    if (!active || ids.length === 0 || controllerRef.current) return;
     const controller = new AbortController();
     controllerRef.current = controller;
     const previous = batchRef.current;
@@ -57,10 +57,14 @@ export function useNetworkTestSeries(
       if (batchRef.current === batch) batchRef.current = null;
     });
     batchRef.current = batch;
-  }, [scope, probe]);
+  }, [active, scope, probe]);
 
-  useEffect(() => {
-    if (!active || !sites?.length) return;
+  useLayoutEffect(() => {
+    if (!active || !sites?.length) {
+      setRunning(current => current.size ? new Set() : current);
+      setResults(current => current.size ? new Map() : current);
+      return;
+    }
     run(sites.map((site) => site.id));
     return () => {
       controllerRef.current?.abort();

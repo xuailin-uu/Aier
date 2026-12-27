@@ -1,3 +1,4 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
 import {
   useEffect,
   useRef,
@@ -6,6 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { runWorkspaceOperation, usePageValue, useWorkspaceLease, useWorkspaceTabLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -79,9 +81,11 @@ type NetworkSection = "monitor" | "proxy";
 
 export function NetworkPage() {
   const pageRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  const [section, setSection] = useState<NetworkSection>("monitor");
-  const [egressSource, setEgressSource] = useState<NetworkEgressSource>("automatic");
+  const paneVisible = useWorkspaceVisible();
+  const [intersecting, setIntersecting] = useState(false);
+  const visible = paneVisible && intersecting;
+  const [section, setSection] = usePageValue<NetworkSection>("/system/network", "section", "monitor");
+  const [egressSource, setEgressSource] = usePageValue<NetworkEgressSource>("/system/network", "egress", "automatic");
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const refreshLock = useRef(false);
   const [history, setHistory] = useState<TrafficPoint[]>([]);
@@ -90,26 +94,37 @@ export function NetworkPage() {
     queryKey: [...detailsKey, egressSource],
     queryFn: () => networkCommandData(commands.getNetworkDetails({ source: egressSource })),
     enabled: visible && section === "proxy",
+    subscribed: visible && section === "proxy",
     staleTime: 60_000,
     retry: 1,
   });
 
   useEffect(() => {
+    if (!paneVisible) {
+      setIntersecting(false);
+      return;
+    }
     const element = pageRef.current;
     if (!element || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
+      setIntersecting(true);
       return;
     }
     const observer = new IntersectionObserver(
-      (entries) => setVisible(entries.some((entry) => entry.isIntersecting)),
+      (entries) => setIntersecting(entries.some((entry) => entry.isIntersecting)),
       { threshold: 0.01 },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [paneVisible]);
 
   useEffect(() => {
-    if (!snapshot.data) return;
+    // There is no continuous series across a hidden interval. A stale cached
+    // sample may be displayed while refreshing but must not seed a new chart.
+    if (!visible) {
+      setHistory([]);
+      return;
+    }
+    if (!snapshot.data || snapshot.isStale) return;
     setHistory((points) =>
       appendTrafficPoint(points, {
         sampledAt: snapshot.data.sampledAt,
@@ -117,7 +132,7 @@ export function NetworkPage() {
         download: snapshot.data.downloadBytesPerSecond,
       }),
     );
-  }, [snapshot.data]);
+  }, [visible, snapshot.data, snapshot.isStale]);
 
   const refresh = async () => {
     if (refreshLock.current) return;
@@ -206,25 +221,27 @@ function MonitorPanel({
   error: string | null;
   onRetry: () => void;
 }) {
-  const [range, setRange] = useState<60 | 300 | 600>(60);
-  if (loading) {
-    return <NetworkState icon={<LoaderCircle className="is-spinning" size={22} />}>正在采集网络状态…</NetworkState>;
-  }
-  if (error) {
-    return (
+  const [range, setRange] = usePageValue<60 | 300 | 600>("/system/network", "range", 60);
+  // A site dialog can outlive the traffic cache. Once mounted, keep its
+  // owner at the same tree position while a new sample is being obtained.
+  const [hasSites, setHasSites] = useState(!!snapshot);
+  useEffect(() => { if (snapshot) setHasSites(true); }, [snapshot]);
+  const state = loading
+    ? <NetworkState icon={<LoaderCircle className="is-spinning" size={22} />}>正在采集网络状态…</NetworkState>
+    : error ? (
       <NetworkState icon={<ShieldAlert size={24} />} title="无法读取网络状态">
         <span>{error}</span>
         <button className="button button--primary" type="button" onClick={onRetry}>重试</button>
       </NetworkState>
-    );
-  }
-  if (!snapshot) return null;
+    ) : null;
+  if (!snapshot && !hasSites) return state;
   const selectedHistory = trafficPointsForRange(history, range);
   const volume = trafficVolumeForRange(selectedHistory);
   const rangeLabel = range === 60 ? "最近 60 秒" : range === 300 ? "最近 5 分钟" : "最近 10 分钟";
 
   return (
     <div className="network-monitor">
+      {!snapshot ? state : active && <>
       <section className="network-metrics" aria-label="实时网络摘要">
         <Metric icon={<ArrowDown />} label="下载速度" value={formatRate(snapshot.downloadBytesPerSecond)} tone="download" />
         <Metric icon={<ArrowUp />} label="上传速度" value={formatRate(snapshot.uploadBytesPerSecond)} tone="upload" />
@@ -237,8 +254,9 @@ function MonitorPanel({
         <TrafficChart points={selectedHistory} range={range} onRangeChange={setRange} />
         <AdapterPanel snapshot={snapshot} />
       </section>
+      </>}
 
-      <SpeedTestPanel active={active} />
+      <SpeedTestPanel active={active && !!snapshot} />
     </div>
   );
 }
@@ -381,7 +399,7 @@ function AdapterPanel({ snapshot }: { snapshot: NetworkTrafficSnapshot }) {
     (adapter) => adapter.kind === "wifi" || adapter.kind === "ethernet",
   );
   const primaryId = adapters.find((adapter) => adapter.isPrimary)?.id ?? adapters[0]?.id ?? "";
-  const [selectedId, setSelectedId] = useState(primaryId);
+  const [selectedId, setSelectedId] = usePageValue("/system/network", "adapter", primaryId);
 
   useEffect(() => {
     setSelectedId((current) =>
@@ -391,7 +409,7 @@ function AdapterPanel({ snapshot }: { snapshot: NetworkTrafficSnapshot }) {
 
   const selected = adapters.find((adapter) => adapter.id === selectedId) ?? adapters[0];
   const addresses = selected ? adapterAddresses(selected) : { ipv4: [], ipv6: [] };
-  const [ipv6Expanded, setIpv6Expanded] = useState(false);
+  const [ipv6Expanded, setIpv6Expanded] = usePageValue("/system/network", "ipv6Expanded", false);
   const visibleIpv6 = ipv6Expanded ? addresses.ipv6 : addresses.ipv6.slice(0, 1);
 
   return (
@@ -583,10 +601,11 @@ function ProxyPanel({ active, source, onSourceChange, details, loading, error, r
 
 function LatencyTestPanel({ active }: { active: boolean }) {
   const queryClient = useQueryClient();
-  const sites = useQuery({ queryKey: latencySitesKey, queryFn: () => networkCommandData(commands.listNetworkLatencySites()) });
+  const sites = useQuery({ queryKey: latencySitesKey, enabled: active, queryFn: () => networkCommandData(commands.listNetworkLatencySites()) });
   const { running, results, run, setResults } = useNetworkTestSeries(active, sites.data, "latency", probeLatencySite);
   const [editing, setEditing] = useState<NetworkLatencySite | "new" | null>(null);
   const [deleting, setDeleting] = useState<NetworkLatencySite | null>(null);
+  useWorkspaceTabLease("/system/network", !!editing || !!deleting);
   const update = (value: NetworkLatencySite[]) => {
     const unchanged = new Set(value.filter((site) => sites.data?.some((old) => old.id === site.id && old.url === site.url)).map((site) => site.id));
     setResults((current) => new Map([...current].filter(([id]) => unchanged.has(id))));
@@ -603,9 +622,9 @@ function LatencyTestPanel({ active }: { active: boolean }) {
     <div className="network-speed-meta"><p>进入后自动测试全部站点 · 每站连续 8 次 · HTTP 响应头延迟</p><NetworkTestLegend /></div>
     {sites.isPending && <p className="network-source-note" role="status">正在读取检测站点…</p>}
     {sites.isError && <div className="empty-panel network-state"><span>{networkErrorMessage(sites.error)}</span><button className="button button--secondary" type="button" onClick={() => void sites.refetch()}>重试</button></div>}
-    <NetworkTestCards sites={sites.data ?? []} results={results} running={running} run={run}
+    {active && <NetworkTestCards sites={sites.data ?? []} results={results} running={running} run={run}
       onEdit={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setEditing(site); }}
-      onRemove={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setDeleting(site); }} />
+      onRemove={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setDeleting(site); }} />}
     {sites.data?.length === 0 && <div className="empty-panel network-empty"><Globe2 size={22} aria-hidden="true" /><strong>暂无外网检测站点</strong><span>点击右上角加号添加 HTTPS 站点。</span></div>}
     {editing && <LatencySiteDialog site={editing === "new" ? null : editing} onOpenChange={(open) => !open && setEditing(null)} onSaved={(value) => { update(value); setEditing(null); }} />}
     <DeleteLatencySiteDialog site={deleting} onOpenChange={(open) => !open && setDeleting(null)} onDeleted={(value) => { update(value); setDeleting(null); }} />
@@ -655,11 +674,12 @@ async function probeLatencySite(id: string) {
 function SpeedTestPanel({ active }: { active: boolean }) {
   const queryClient = useQueryClient();
   const sites = useQuery({
-    ...networkSpeedSitesQueryOptions(),
+    ...networkSpeedSitesQueryOptions(), enabled: active,
   });
   const { running, results, setResults, run } = useNetworkTestSeries(active, sites.data, "speed", probeSpeedSite);
   const [editing, setEditing] = useState<SpeedTestSite | "new" | null>(null);
   const [deleting, setDeleting] = useState<SpeedTestSite | null>(null);
+  useWorkspaceTabLease("/system/network", !!editing || !!deleting);
 
   const updateSites = (value: SpeedTestSite[]) => {
     const unchanged = new Set(value.filter((site) => sites.data?.some((previous) => previous.id === site.id && previous.url === site.url)).map((site) => site.id));
@@ -698,10 +718,10 @@ function SpeedTestPanel({ active }: { active: boolean }) {
         <p>进入后自动并发全部站点 · 每站连续测试 8 次</p>
         <NetworkTestLegend />
       </div>
-      <NetworkTestCards sites={sites.data ?? []} results={results} running={running} run={run}
+      {active && <NetworkTestCards sites={sites.data ?? []} results={results} running={running} run={run}
         onEdit={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setEditing(site); }}
         onRemove={(id) => { const site = sites.data?.find((value) => value.id === id); if (site) setDeleting(site); }}
-      />
+      />}
 
       {sites.data?.length === 0 && <div className="empty-panel network-empty"><Globe2 size={22} aria-hidden="true" /><strong>暂无测速站点</strong><span>点击右上角加号添加站点。</span></div>}
 
@@ -742,6 +762,10 @@ function SpeedSiteDialog({
   const [url, setUrl] = useState(site?.url ?? "");
   const [iconUrl, setIconUrl] = useState(site?.iconUrl ?? "");
   const [saving, setSaving] = useState(false);
+  useWorkspaceLease("/system/network", saving, "pending");
+  useWorkspaceTabDraft("/system/network",
+    name !== (site?.name ?? "") || url !== (site?.url ?? "") || iconUrl !== (site?.iconUrl ?? ""),
+    "站点配置有未保存的修改。", () => { if (!saving) onOpenChange(false); });
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent) => {
@@ -768,7 +792,7 @@ function SpeedSiteDialog({
   };
 
   return (
-    <Dialog.Root open onOpenChange={onOpenChange}>
+    <Dialog.Root open onOpenChange={open => { if (!saving) onOpenChange(open); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content network-site-dialog workspace-dialog">
@@ -802,6 +826,7 @@ function DeleteSpeedSiteDialog({
   onDeleted: (sites: SpeedTestSite[]) => void;
 }) {
   const [deleting, setDeleting] = useState(false);
+  useWorkspaceLease("/system/network", deleting, "pending");
   const [error, setError] = useState<string | null>(null);
   const remove = async () => {
     if (!site) return;
@@ -818,7 +843,7 @@ function DeleteSpeedSiteDialog({
     }
   };
   return (
-    <AlertDialog.Root open={Boolean(site)} onOpenChange={onOpenChange}>
+    <AlertDialog.Root open={Boolean(site)} onOpenChange={open => { if (!deleting) onOpenChange(open); }}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
         <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
@@ -850,6 +875,10 @@ function LatencySiteDialog({
   const [url, setUrl] = useState(site?.url ?? "");
   const [iconUrl, setIconUrl] = useState(site?.iconUrl ?? "");
   const [saving, setSaving] = useState(false);
+  useWorkspaceLease("/system/network", saving, "pending");
+  useWorkspaceTabDraft("/system/network",
+    name !== (site?.name ?? "") || url !== (site?.url ?? "") || iconUrl !== (site?.iconUrl ?? ""),
+    "站点配置有未保存的修改。", () => { if (!saving) onOpenChange(false); });
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent) => {
@@ -876,7 +905,7 @@ function LatencySiteDialog({
   };
 
   return (
-    <Dialog.Root open onOpenChange={onOpenChange}>
+    <Dialog.Root open onOpenChange={open => { if (!saving) onOpenChange(open); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content network-site-dialog workspace-dialog" aria-describedby={undefined}>
@@ -907,6 +936,7 @@ function DeleteLatencySiteDialog({
   onDeleted: (sites: NetworkLatencySite[]) => void;
 }) {
   const [deleting, setDeleting] = useState(false);
+  useWorkspaceLease("/system/network", deleting, "pending");
   const [error, setError] = useState<string | null>(null);
   const remove = async () => {
     if (!site) return;
@@ -922,7 +952,7 @@ function DeleteLatencySiteDialog({
     }
   };
   return (
-    <AlertDialog.Root open={Boolean(site)} onOpenChange={onOpenChange}>
+    <AlertDialog.Root open={Boolean(site)} onOpenChange={open => { if (!deleting) onOpenChange(open); }}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="dialog-overlay" />
         <AlertDialog.Content className="dialog-content dialog-content--small workspace-dialog">
@@ -940,7 +970,10 @@ function DeleteLatencySiteDialog({
 }
 
 function WifiPanel() {
+  const visible = useWorkspaceVisible();
   const wifi = useQuery({
+    enabled: visible,
+    gcTime: 0,
     queryKey: wifiKey,
     queryFn: () => networkCommandData(commands.listSavedWifiProfiles()),
     staleTime: 0,
@@ -956,6 +989,7 @@ function WifiPanel() {
     profile.name.toLocaleLowerCase().includes(keyword) || profile.adapterName.toLocaleLowerCase().includes(keyword));
   const virtual = useVirtualizer({
     count: profiles.length,
+    enabled: visible,
     getScrollElement: () => list.current,
     getItemKey: index => profiles[index]!.profileId,
     estimateSize: () => 64,
@@ -967,7 +1001,8 @@ function WifiPanel() {
     lock.current = true;
     setCopying(profileId);
     try {
-      await networkCommandData(commands.copySavedWifiPassword({ profileId }));
+      await runWorkspaceOperation("/system/network", () =>
+        networkCommandData(commands.copySavedWifiPassword({ profileId })));
       toast.success("Wi-Fi 密码已复制");
     } catch (error) {
       toast.error("无法复制 Wi-Fi 密码", { description: networkErrorMessage(error) });

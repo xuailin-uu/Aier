@@ -20,6 +20,20 @@ export type ProcessItem = {
   group: boolean;
 };
 
+// Application keys can be reused by a new process at the same path. Details
+// belong to the exact original identities, even if members changed order.
+export function processSelection(item: ProcessItem) {
+  return { id: item.id, fingerprints: item.members.map(identity).sort() };
+}
+
+export function matchProcessSelection(items: readonly ProcessItem[], selected: ReturnType<typeof processSelection> | null) {
+  if (!selected) return null;
+  const item = items.find(candidate => candidate.id === selected.id);
+  if (!item || item.members.length !== selected.fingerprints.length) return null;
+  const { fingerprints } = processSelection(item);
+  return fingerprints.every((fingerprint, index) => fingerprint === selected.fingerprints[index]) ? item : null;
+}
+
 const names = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 function identity(row: PortProcessRow) {

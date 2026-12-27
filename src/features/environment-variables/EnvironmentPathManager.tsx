@@ -1,5 +1,5 @@
 import { SearchField } from "../../components/ui/SearchField";
-import { useWorkspaceLease } from "../../lib/workspace-resources";
+import { usePageValue, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { systemWorkspacePath } from "../../lib/workspace-navigation";
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { DragEndEvent } from "@dnd-kit/core";
@@ -17,6 +17,7 @@ import { directDirectoryValue, type EnvironmentScopeFilter } from "./model";
 import { pathDraftDirty, pathSourceKey, reconcilePathDrafts, reorderPathEntries, type PathDraft, type PathEntry } from "./path-draft";
 
 type Props = {
+  active: boolean;
   snapshot: EnvironmentVariableSnapshot;
   busy: boolean;
   onPendingChange: (pending: boolean) => void;
@@ -26,11 +27,11 @@ type Props = {
   onBack: () => void;
 };
 
-export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSaved, onOpenDirectory, onStatusChange, onBack }: Props) {
+export function EnvironmentPathManager({ active, snapshot, busy, onPendingChange, onSaved, onOpenDirectory, onStatusChange, onBack }: Props) {
   const client = useQueryClient();
   const [drafts, setDrafts] = useState(() => reconcilePathDrafts(snapshot, []));
-  const [scope, setScope] = useState<EnvironmentScopeFilter>("all");
-  const [search, setSearch] = useState("");
+  const [scope, setScope] = usePageValue<EnvironmentScopeFilter>("/system/environment", "pathScope", "all");
+  const [search, setSearch] = usePageValue("/system/environment", "pathSearch", "");
   const query = useDeferredValue(search).trim().toLocaleLowerCase();
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +39,8 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
   const scroll = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const dirty = drafts.some(pathDraftDirty);
-  useWorkspaceLease("/system/environment", dirty || pending.current !== null);
+  useWorkspaceTabLease("/system/environment", dirty || editing !== null);
+  useWorkspaceLease("/system/environment", pending.current !== null, "pending");
   const completed = useRef(false);
   useEffect(() => { setDrafts(current => reconcilePathDrafts(snapshot, current)); }, [snapshot]);
   useProtectWorkspace(systemWorkspacePath, () => !completed.current && (dirty || pending.current) ? {
@@ -52,8 +54,11 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
   }), [drafts, scope, query, editing]);
   const total = drafts.filter(draft => scope === "all" || draft.source.scope === scope).reduce((count, draft) => count + draft.entries.length, 0);
   useEffect(() => { onStatusChange(`显示 ${rows.length} / ${total} 个目录${dirty ? " · 有未保存修改" : ""}`); }, [rows.length, total, dirty, onStatusChange]);
+  // Preserve the focused input (including its Escape rollback value) until
+  // blur. Otherwise only drafts and the save pipeline need to stay mounted.
+  const render = active || editing !== null;
   const virtualized = rows.length > 100;
-  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 48, getItemKey: index => rows[index]!.entry.id, overscan: 6, enabled: virtualized,
+  const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 48, getItemKey: index => rows[index]!.entry.id, overscan: 6, enabled: render && virtualized,
     rangeExtractor: range => { const indices = defaultRangeExtractor(range); const index = rows.findIndex(row => row.entry.id === editing); return index < 0 || indices.includes(index) ? indices : [...indices, index].sort((a, b) => a - b); },
   });
   const items = virtualized ? virtual.getVirtualItems() : rows.map(({ entry }, index) => ({ index, key: entry.id, start: index * 48, end: (index + 1) * 48 }));
@@ -94,6 +99,7 @@ export function EnvironmentPathManager({ snapshot, busy, onPendingChange, onSave
     }).catch((caught: unknown) => { setError(environmentErrorMessage(caught)); toast.error("保存 PATH 失败", { description: environmentErrorMessage(caught) }); })
       .finally(() => { pending.current = null; onPendingChange(false); });
   };
+  if (!render) return null;
   const available = drafts.filter(draft => draft.source.state === "available" && draft.source.editable && draft.original?.editable !== false && draft.entries.length < 512 && (scope === "all" || scope === draft.source.scope));
   return <>
     <div className="environment-variables-toolbar"><div className="environment-toolbar-filter-row">

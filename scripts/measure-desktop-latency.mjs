@@ -225,7 +225,8 @@ try {
  console.log(JSON.stringify({stage:'cleanup',appPid:child.pid,exited,exitCode,closedNormally:results.closedNormally,closeRequestExitCode:results.closeRequestExitCode}));
  child.stdout.destroy(); child.stderr.destroy();
  results.startupSnapshots = (Buffer.concat(out).toString().match(/stage="port_process_startup_snapshot"/g)??[]).length;
+ results.expectedStartupSnapshots = Number(results.measurements.some(item => item.path === '/system/ports'));
  writeFileSync(join(root,'native.log'),Buffer.concat(out));writeFileSync(join(root,'results.json'),JSON.stringify(results,null,2));
 }
 
-if (!results.accepted || !results.closedNormally || results.closeRequestExitCode !== 0 || results.startupSnapshots !== 1 || results.externalCleanupExitCode !== 0) process.exitCode = 1;
+if (!results.accepted || !results.closedNormally || results.closeRequestExitCode !== 0 || results.startupSnapshots !== results.expectedStartupSnapshots || results.externalCleanupExitCode !== 0) process.exitCode = 1;
