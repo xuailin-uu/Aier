@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use super::projects::browser::AiProjectSearchHit;
 use super::projects::{self, NewProject, ProjectRun};
+use super::chat_replay::{AiReasoningSnapshot, StreamDisplay};
 pub use super::projects::{
     AiFileSource, AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest, AiReplyPreview,
     SaveAiFileSourceRequest,
@@ -46,6 +47,13 @@ use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 #[path = "chat_subagents.rs"]
 mod subagents;
 pub use subagents::{AiSubagentOperation, AiSubagentReply};
+
+#[path = "chat_queue.rs"]
+mod queue;
+pub(crate) use queue::QueueServices;
+
+#[path = "chat_view.rs"]
+pub mod view;
 
 #[path = "team_host.rs"]
 mod team_host;
@@ -316,8 +324,8 @@ impl AiChatAttachmentKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiChatAttachment {
     pub id: String,
     pub message_id: Option<String>,
@@ -337,8 +345,8 @@ pub struct AiChatAttachmentPreview {
     pub data_base64: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiChatUsage {
     /// Estimated input tokens by origin, before the current response. Older receipts lack this snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -522,6 +530,9 @@ pub enum AiChatStreamPayload {
     ReasoningDelta {
         delta: String,
     },
+    ReasoningSnapshot {
+        thought: AiReasoningSnapshot,
+    },
     TextDelta {
         delta: String,
         snapshot: bool,
@@ -566,6 +577,7 @@ pub enum AiChatStreamPayload {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiChatStreamEvent {
+    pub replay: bool,
     pub sequence: u32,
     pub task_id: String,
     pub conversation_id: String,
@@ -800,7 +812,7 @@ impl AiImageGenerationQuality {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Type, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AiImageGenerationFormat {
     #[default]
@@ -946,6 +958,14 @@ pub struct SubscribeAiChatTaskRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DetachAiChatTaskRequest {
+    pub conversation_id: String,
+    pub task_id: String,
+    pub channel_id: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelAiChatTaskRequest {
     pub conversation_id: String,
@@ -966,6 +986,9 @@ struct ProjectDirectoryGrant {
 }
 
 struct AiChatInner {
+    view: Mutex<Option<view::HeldView>>,
+    recent: Mutex<view::Recent>,
+    queue: queue::Queue,
     team: Option<tokio::sync::OnceCell<AiChatService>>,
     publications: team_host::Publications,
     scheduler: schedules::Scheduler,
@@ -999,27 +1022,27 @@ struct AiChatInner {
 #[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayChatTask {
-    task_id: String,
-    model: Option<TrayTaskModel>,
-    conversation_id: String,
-    title: String,
-    status: AiChatTaskStatus,
-    waiting_for_input: bool,
-    agent: bool,
-    compressing: bool,
-    approval: bool,
-    step: Option<String>,
-    subagent_ids: Vec<String>,
-    elapsed_seconds: u64,
+    pub(crate) task_id: String,
+    pub(crate) model: Option<TrayTaskModel>,
+    pub(crate) conversation_id: String,
+    pub(crate) title: String,
+    pub(crate) status: AiChatTaskStatus,
+    pub(crate) waiting_for_input: bool,
+    pub(crate) agent: bool,
+    pub(crate) compressing: bool,
+    pub(crate) approval: bool,
+    pub(crate) step: Option<String>,
+    pub(crate) subagent_ids: Vec<String>,
+    pub(crate) elapsed_seconds: u64,
 }
 
 #[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-struct TrayTaskModel {
-    model_id: String,
-    display_name: String,
-    icon: Option<super::domain::AiIcon>,
-    provider_icon: Option<super::domain::AiIcon>,
+pub(crate) struct TrayTaskModel {
+    pub(crate) model_id: String,
+    pub(crate) display_name: String,
+    pub(crate) icon: Option<super::domain::AiIcon>,
+    pub(crate) provider_icon: Option<super::domain::AiIcon>,
 }
 
 impl From<&super::domain::AiModel> for TrayTaskModel {
@@ -1035,6 +1058,7 @@ impl From<&super::domain::AiModel> for TrayTaskModel {
 
 enum GenerationRoute {
     Desktop(Channel<AiChatStreamEvent>),
+    Queued(Option<McpPluginService>),
     #[cfg(test)]
     Legacy(Channel<AiChatStreamEvent>),
     Scheduled(super::domain::GenerationDefaults),
@@ -1057,6 +1081,8 @@ pub(crate) struct ActiveChatTask {
     pub(super) agent_settings: Arc<super::agent_settings::AiAgentSettings>,
     reconnect_attempt: Arc<Mutex<u8>>,
     sequence: Arc<AtomicU32>,
+    subscription: Arc<AtomicU32>,
+    display: Arc<Mutex<StreamDisplay>>,
     pending_usage: Arc<Mutex<Option<AiChatUsage>>>,
     todos: Arc<Mutex<Vec<super::agent::AgentTodo>>>,
     pub(super) resume: bool,
@@ -1075,6 +1101,7 @@ pub(crate) struct ActiveChatTask {
     reply_surfaces: Arc<Mutex<Vec<super::agent_reply_ui::AgentReplySurface>>>,
     extra_body_selections: Arc<Vec<ExtraBodySelection>>,
     mcp_plugin_ids: Arc<Vec<String>>,
+    mcp_run: Option<McpPluginService>,
     command_permission: AgentCommandPermission,
     web_search_query: Option<String>,
     web_search_options: Option<WebSearchOptions>,
@@ -1154,6 +1181,8 @@ impl ActiveChatTask {
             resume: false,
             recovered: None,
             sequence: Default::default(),
+            subscription: Default::default(),
+            display: Default::default(),
             pending_usage: Default::default(),
             todos: Default::default(),
             abort_handle: Default::default(),
@@ -1167,6 +1196,7 @@ impl ActiveChatTask {
             reply_surfaces: Default::default(),
             extra_body_selections: Default::default(),
             mcp_plugin_ids: Default::default(),
+            mcp_run: None,
             command_permission: Default::default(),
             web_search_query: None,
             web_search_options: None,
@@ -1253,6 +1283,8 @@ impl AiChatService {
             terminal_connections: None,
             mcp_catalog: None,
             inner: Arc::new(AiChatInner {
+                view: Default::default(),
+                queue: Default::default(),
                 team: Some(Default::default()),
                 publications: Default::default(),
                 scheduler: schedules::Scheduler::new(app_data, persistence.data_protector()),
@@ -1284,6 +1316,7 @@ impl AiChatService {
                 active: Mutex::new(HashMap::new()),
                 starting: Mutex::new(HashMap::new()),
                 finished: Mutex::new(HashMap::new()),
+                recent: Default::default(),
                 attachment_lock: tokio::sync::Mutex::new(()),
                 blocking_slots,
             }),
@@ -1484,6 +1517,7 @@ impl AiChatService {
             }
         }
         self.inner.background_tasks.wait().await;
+        self.release_held_view().await;
         self.inner.previews.stop(None, None).await;
         self.inner.trace_exporter.shutdown().await;
     }
@@ -2842,6 +2876,7 @@ impl AiChatService {
             tracing::warn!(code=%error.code, "memory source withdrawal deferred");
         }
         self.inner.memory_worker.wake();
+        self.inner.recent.lock().remove(id);
         for key in keys {
             if let Ok(path) = self.attachment_path(&key) {
                 let _ = tokio::fs::remove_file(path).await;
@@ -3574,8 +3609,10 @@ impl AiChatService {
     }
 
     pub async fn read_attachment_preview(&self, id: &str) -> AppResult<AiChatAttachmentPreview> {
-        let row = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE id=? AND state='attached' AND (kind='image' OR EXISTS(SELECT 1 FROM ai_chat_messages m WHERE m.id=ai_chat_attachments.message_id AND m.role='assistant'))")
+        let held = self.inner.view.lock().as_ref().is_some_and(|view| view.holds(id));
+        let row = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE id=? AND ((state='attached' AND (kind='image' OR EXISTS(SELECT 1 FROM ai_chat_messages m WHERE m.id=ai_chat_attachments.message_id AND m.role='assistant'))) OR (state='staged' AND kind='image' AND ?))")
             .bind(id)
+            .bind(held)
             .fetch_optional(self.pool()?)
             .await
             .app_error("ai.attachment_read_failed", "无法读取附件")?
@@ -3678,7 +3715,9 @@ impl AiChatService {
         request: StartAiChatGenerationRequest,
         route: GenerationRoute,
     ) -> AppResult<AiChatTask> {
+        let queued_scope = if let GenerationRoute::Queued(scope) = &route { scope.clone() } else { None };
         let (channel, unified, scheduled, team_run) = match route {
+            GenerationRoute::Queued(_) => (None, true, None, None),
             GenerationRoute::Desktop(channel) => (Some(channel), true, None, None),
             #[cfg(test)]
             GenerationRoute::Legacy(channel) => (Some(channel), false, None, None),
@@ -3687,6 +3726,12 @@ impl AiChatService {
         };
         let regeneration = request.regenerate_assistant_message_id.is_some();
         crate::modules::mcp_plugins::validate_agent_plugin_ids(&request.mcp_plugin_ids)?;
+        // Pin the already selected page grants before awaiting model preparation.
+        let mcp_run = if self.is_team_host() || request.mcp_plugin_ids.is_empty() {
+            None
+        } else {
+            queued_scope.or_else(|| self.inner.mcp_plugins.as_ref().map(|service| service.for_chat_run(&request.mcp_plugin_ids)))
+        };
         if request.generation_kind == AiChatGenerationKind::Translation {
             return Err(AppErrorDto::new(
                 "ai.translation_invalid_request",
@@ -4140,6 +4185,7 @@ impl AiChatService {
             command_permission,
             trace,
             extra_body_selections: Arc::new(request.extra_body_selections.clone()),
+            mcp_run: if read_only_command { None } else { mcp_run },
             mcp_plugin_ids: if read_only_command {
                 Arc::default()
             } else {
@@ -4194,7 +4240,8 @@ impl AiChatService {
                 .insert(active.task.conversation_id.clone())
         {
             let service = self.clone();
-            let input = active.clone();
+            let mut input = active.clone();
+            input.mcp_run = None;
             let client = ai.clone();
             let title_model = model.clone();
             let mut first_output = active.first_output.subscribe();
@@ -4231,6 +4278,18 @@ impl AiChatService {
         })));
     }
 
+    pub fn detach(&self, request: DetachAiChatTaskRequest) -> AppResult<()> {
+        let current = self.inner.active.lock().get(&request.conversation_id).cloned();
+        if let Some(active) = current.filter(|item| item.task.task_id == request.task_id) {
+            let _events = active.event_lock.lock();
+            let mut consumer = active.channel.lock();
+            if consumer.as_ref().is_some_and(|channel| channel.id() == request.channel_id) {
+                *consumer = None;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn subscribe(
         &self,
         request: SubscribeAiChatTaskRequest,
@@ -4243,6 +4302,8 @@ impl AiChatService {
             .get(&request.conversation_id)
             .cloned()
             .ok_or_else(|| AppErrorDto::new("ai.chat_task_not_found", "该会话没有运行中的任务"))?;
+        // The image query below may finish after a newer attachment.
+        let generation = active.subscription.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         let mut task = active.task.clone();
         let image_progress = if active.generation_kind == AiChatGenerationKind::ImageGeneration {
             match self.message(&active.task.assistant_message_id).await {
@@ -4259,21 +4320,24 @@ impl AiChatService {
             None
         };
         let _event_guard = active.event_lock.lock();
+        if active.subscription.load(Ordering::Acquire) != generation {
+            return Err(AppErrorDto::new("ai.chat_subscription_replaced", "会话已有新的订阅"));
+        }
         task.status = *active.status.borrow();
         if task.status.is_terminal() {
             return Err(AppErrorDto::new("ai.chat_task_not_found", "本轮任务已结束"));
         }
         *active.channel.lock() = Some(channel);
-        send_active_unlocked(&active, AiChatStreamPayload::Started { task: task.clone() });
+        send_replay_unlocked(&active, AiChatStreamPayload::Started { task: task.clone() });
         let attachments = active.model_images.lock().clone();
         if !attachments.is_empty() {
-            send_active_unlocked(
+            send_replay_unlocked(
                 &active,
                 AiChatStreamPayload::ModelImagesSaved { attachments },
             );
         }
         if let Some((message, completed)) = image_progress {
-            send_active_unlocked(
+            send_replay_unlocked(
                 &active,
                 AiChatStreamPayload::ImageProgress {
                     message,
@@ -4287,7 +4351,7 @@ impl AiChatService {
             .delivered_bytes
             .store(snapshot.len(), Ordering::Release);
         if active.agent_mode || !snapshot.is_empty() {
-            send_active_unlocked(
+            send_replay_unlocked(
                 &active,
                 AiChatStreamPayload::TextDelta {
                     delta: snapshot,
@@ -4295,11 +4359,11 @@ impl AiChatService {
                 },
             );
         }
-        send_active_unlocked(&active, question_panel(&active));
+        send_replay_unlocked(&active, question_panel(&active));
         if active.agent_mode {
             let attempt = *active.reconnect_attempt.lock();
-            send_active_unlocked(&active, AiChatStreamPayload::Reconnecting { attempt });
-            send_active_unlocked(
+            send_replay_unlocked(&active, AiChatStreamPayload::Reconnecting { attempt });
+            send_replay_unlocked(
                 &active,
                 AiChatStreamPayload::TodoSnapshot {
                     todos: active.todos.lock().clone(),
@@ -4307,7 +4371,7 @@ impl AiChatService {
             );
         }
         if active.agent_mode || !active.tool_calls.lock().is_empty() {
-            send_active_unlocked(
+            send_replay_unlocked(
                 &active,
                 AiChatStreamPayload::ToolCalls {
                     calls: active.tool_calls.lock().clone(),
@@ -4316,8 +4380,17 @@ impl AiChatService {
         }
         let reply_surfaces = active.reply_surfaces.lock().clone();
         if !reply_surfaces.is_empty() {
-            send_active_unlocked(&active, AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces });
+            send_replay_unlocked(&active, AiChatStreamPayload::ReplySurfaceSnapshot { reply_surfaces });
         }
+        let display = active.display.lock();
+        if let Some(usage) = &display.usage {
+            send_replay_unlocked(&active, AiChatStreamPayload::Usage { usage: usage.clone() });
+        }
+        if let Some(search) = &display.search {
+            send_replay_unlocked(&active, AiChatStreamPayload::WebSearchUpdate { search: search.clone() });
+        }
+        send_replay_unlocked(&active, AiChatStreamPayload::SshPreparation { active: display.ssh_active });
+        send_replay_unlocked(&active, AiChatStreamPayload::ReasoningSnapshot { thought: display.thought.clone() });
         Ok(task)
     }
 
@@ -5252,8 +5325,8 @@ impl AiChatService {
             self.inner
                 .tasks
                 .set_state(&active.task.task_id, TaskState::Failed);
-            self.finish_task(active, AiChatTaskStatus::Failed);
             let failure = saved.err().unwrap_or(error);
+            self.finish_with_receipt(active, AiChatTaskStatus::Failed, Some(&failure));
             send_active(
                 active,
                 AiChatStreamPayload::Failed {
@@ -5264,16 +5337,15 @@ impl AiChatService {
             );
             return;
         }
-        let payload = AiChatStreamPayload::Failed {
-            code: error.code,
-            message: error.message,
-            retryable: error.retryable,
-        };
         self.inner
             .tasks
             .set_state(&active.task.task_id, TaskState::Failed);
-        self.finish_task(active, AiChatTaskStatus::Failed);
-        send_active(active, payload);
+        self.finish_with_receipt(active, AiChatTaskStatus::Failed, Some(&error));
+        send_active(active, AiChatStreamPayload::Failed {
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable,
+        });
         let service = self.clone();
         let message_id = active.task.assistant_message_id.clone();
         tauri::async_runtime::spawn(async move {
@@ -5298,6 +5370,12 @@ impl AiChatService {
     }
 
     fn finish_task(&self, active: &ActiveChatTask, status: AiChatTaskStatus) {
+        self.finish_with_receipt(active, status, None);
+    }
+
+    fn finish_with_receipt(
+        &self, active: &ActiveChatTask, status: AiChatTaskStatus, error: Option<&AppErrorDto>,
+    ) {
         if !*active.first_output.borrow() {
             active.first_output.send_replace(true);
         }
@@ -5330,6 +5408,7 @@ impl AiChatService {
         drop(finished);
 
         let _event_guard = active.event_lock.lock();
+        self.inner.recent.lock().remember(active, status, error);
         let mut running = self.inner.active.lock();
         if running
             .get(&active.task.conversation_id)
@@ -5340,6 +5419,7 @@ impl AiChatService {
         drop(running);
         self.inner.tasks.remove(&active.task.task_id);
         active.status.send_replace(status);
+        self.inner.queue.wake.notify_waiters();
         if active.scheduled.is_some() {
             self.inner.scheduler.wake();
         }
@@ -5389,7 +5469,7 @@ impl AiChatService {
             registration: self
                 .inner
                 .tasks
-                .register_id(id, conversation_id.to_string(), "ai-chat"),
+                .register_hosted_id(id, conversation_id.to_string(), "ai-chat"),
             finished: CancellationToken::new(),
         };
         tracing::info!(
@@ -5856,7 +5936,7 @@ impl AiChatService {
                             })
                             .collect::<Vec<_>>(),
                         selections: active.extra_body_selections.as_slice(),
-                        mcp_plugins: self.inner.mcp_plugins.clone(),
+                        mcp_plugins: active.mcp_run.clone().or_else(|| self.inner.mcp_plugins.clone()),
                         mcp_catalog: self.mcp_catalog.clone(),
                         mcp_plugin_ids: active.mcp_plugin_ids.as_slice(),
                         cancellation: &active.cancellation,
@@ -7342,6 +7422,9 @@ impl AiChatService {
             let id: String = row
                 .try_get("id")
                 .app_error("ai.chat_invalid_data", "附件记录无效")?;
+            if self.inner.view.lock().as_ref().is_some_and(|view| view.holds(&id)) {
+                continue;
+            }
             let key: String = row
                 .try_get("storage_key")
                 .app_error("ai.chat_invalid_data", "附件记录无效")?;
@@ -8400,8 +8483,28 @@ fn report_reconnecting(active: &ActiveChatTask, attempt: u8) -> AppResult<()> {
     Ok(())
 }
 
-fn send_active_unlocked(active: &ActiveChatTask, mut payload: AiChatStreamPayload) {
-    if let Some(team) = &active.team_run
+fn send_active_unlocked(active: &ActiveChatTask, payload: AiChatStreamPayload) {
+    {
+        let mut display = active.display.lock();
+        match &payload {
+            AiChatStreamPayload::ReasoningDelta { delta } => display.reason(delta),
+            AiChatStreamPayload::TextDelta { delta, snapshot } => display.text(delta, *snapshot),
+            AiChatStreamPayload::ToolCalls { calls } => display.tools(calls.len()),
+            AiChatStreamPayload::SshPreparation { active } => display.ssh_active = *active,
+            AiChatStreamPayload::Usage { usage } => display.usage = Some(usage.clone()),
+            AiChatStreamPayload::WebSearchUpdate { search } => display.search = Some(search.clone()),
+            _ => {}
+        }
+    }
+    deliver_active_unlocked(active, payload, false);
+}
+
+fn send_replay_unlocked(active: &ActiveChatTask, payload: AiChatStreamPayload) {
+    deliver_active_unlocked(active, payload, true);
+}
+
+fn deliver_active_unlocked(active: &ActiveChatTask, mut payload: AiChatStreamPayload, replay: bool) {
+    if !replay && let Some(team) = &active.team_run
         && matches!(payload, AiChatStreamPayload::ToolCalls { .. }
             | AiChatStreamPayload::QuestionPanel { .. } | AiChatStreamPayload::TodoSnapshot { .. })
     {
@@ -8422,7 +8525,7 @@ fn send_active_unlocked(active: &ActiveChatTask, mut payload: AiChatStreamPayloa
             );
         }
     }
-    if !*active.first_output.borrow()
+    if !replay && !*active.first_output.borrow()
         && matches!(
             payload,
             AiChatStreamPayload::TextDelta { .. }
@@ -8436,6 +8539,7 @@ fn send_active_unlocked(active: &ActiveChatTask, mut payload: AiChatStreamPayloa
         active.first_output.send_replace(true);
     }
     let event = AiChatStreamEvent {
+        replay,
         sequence: active.sequence.fetch_add(1, Ordering::Relaxed) + 1,
         task_id: active.task.task_id.clone(),
         conversation_id: active.task.conversation_id.clone(),
@@ -11410,6 +11514,8 @@ mod tests {
             agent_settings: Default::default(),
             reconnect_attempt: Default::default(),
             sequence: Default::default(),
+            subscription: Default::default(),
+            display: Default::default(),
             pending_usage: Default::default(),
             todos: Default::default(),
             resume: false,
@@ -11432,6 +11538,7 @@ mod tests {
             reply_surfaces: Default::default(),
             extra_body_selections: Arc::new(Vec::new()),
             mcp_plugin_ids: Arc::new(Vec::new()),
+            mcp_run: None,
             command_permission: Default::default(),
             web_search_query: None,
             web_search_options: None,

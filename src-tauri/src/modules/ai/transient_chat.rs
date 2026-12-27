@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -11,6 +11,7 @@ use tauri::ipc::Channel;
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
+use super::chat_replay::{AiReasoningSnapshot, StreamDisplay};
 use crate::contracts::EmptyResponse;
 use crate::error::{AppErrorDto, AppResult};
 use crate::modules::ai::chat::{
@@ -67,9 +68,25 @@ pub struct CancelAiTransientChatRequest {
     pub session_id: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiTransientChatIdentity {
+    pub session_id: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DetachAiTransientChatRequest {
+    pub session_id: String,
+    pub task_id: String,
+    pub channel_id: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTransientChatTask {
+    pub replayable: bool,
     pub task_id: String,
     pub session_id: String,
     pub status: AiChatTaskStatus,
@@ -87,6 +104,9 @@ pub enum AiTransientChatStreamPayload {
     },
     ReasoningDelta {
         delta: String,
+    },
+    ReasoningSnapshot {
+        thought: AiReasoningSnapshot,
     },
     TextDelta {
         delta: String,
@@ -115,6 +135,7 @@ pub enum AiTransientChatStreamPayload {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTransientChatStreamEvent {
+    pub sequence: u32,
     pub task_id: String,
     pub session_id: String,
     pub payload: AiTransientChatStreamPayload,
@@ -128,6 +149,9 @@ pub struct AiTransientChatService {
 struct AiTransientChatInner {
     tasks: TaskRegistry,
     active: Mutex<HashMap<String, ActiveTransientChatTask>>,
+    // Reserve a slot before detaching. Completed but unobserved responses use the
+    // same slots, never the database or the quota for active model requests.
+    replay: Mutex<HashMap<String, ActiveTransientChatTask>>,
     blocking_slots: Arc<Semaphore>,
 }
 
@@ -142,6 +166,9 @@ struct ActiveTransientChatTask {
     text_updates: Arc<Notify>,
     delivered_bytes: Arc<AtomicUsize>,
     event_lock: Arc<Mutex<()>>,
+    sequence: Arc<AtomicU32>,
+    display: Arc<Mutex<StreamDisplay>>,
+    terminal: Arc<Mutex<Option<AiTransientChatStreamPayload>>>,
 }
 
 impl AiTransientChatService {
@@ -150,12 +177,14 @@ impl AiTransientChatService {
             inner: Arc::new(AiTransientChatInner {
                 tasks,
                 active: Mutex::new(HashMap::new()),
+                replay: Mutex::new(HashMap::new()),
                 blocking_slots,
             }),
         }
     }
 
     pub fn shutdown(&self) {
+        self.inner.replay.lock().clear();
         for active in self.inner.active.lock().values() {
             active.cancellation.cancel();
         }
@@ -200,14 +229,25 @@ impl AiTransientChatService {
                     "同时运行的临时聊天已达到上限",
                 ));
             }
-            let registration = self
-                .inner
-                .tasks
-                .register(session_id.clone(), "ai-transient-chat");
+            let mut replay = self.inner.replay.lock();
+            replay.remove(&session_id);
+            let replayable = replay.len() < MAX_ACTIVE_TRANSIENT_CHATS;
+            let registration = if replayable {
+                self.inner
+                    .tasks
+                    .register_hosted(session_id.clone(), "ai-transient-chat")
+            } else {
+                // Capacity is an admission check for handoff only. Keep the live UI
+                // and its channel protected without refusing an otherwise valid send.
+                self.inner
+                    .tasks
+                    .register(session_id.clone(), "ai-transient-chat")
+            };
             self.inner
                 .tasks
                 .set_state(&registration.id, TaskState::Running);
             let task = AiTransientChatTask {
+                replayable,
                 task_id: registration.id.clone(),
                 session_id: session_id.clone(),
                 status: AiChatTaskStatus::Running,
@@ -225,8 +265,14 @@ impl AiTransientChatService {
                     text_updates: Arc::new(Notify::new()),
                     delivered_bytes: Arc::new(AtomicUsize::new(0)),
                     event_lock: Arc::new(Mutex::new(())),
+                    sequence: Default::default(),
+                    display: Default::default(),
+                    terminal: Default::default(),
                 },
             );
+            if replayable && let Some(item) = active.get(&session_id) {
+                replay.insert(session_id.clone(), item.clone());
+            }
             registration
         };
         let active = self
@@ -258,19 +304,122 @@ impl AiTransientChatService {
         let worker = tauri::async_runtime::spawn(async move {
             service.run_generation(ai, worker_active, request).await;
         });
-        *active.abort_handle.lock() = Some(worker);
+        let mut handle = active.abort_handle.lock();
+        if !active.status.borrow().is_terminal() {
+            *handle = Some(worker);
+        }
         Ok(task)
     }
 
+    fn retained(&self, session_id: &str, task_id: &str) -> Option<ActiveTransientChatTask> {
+        self.inner
+            .replay
+            .lock()
+            .get(session_id)
+            .filter(|item| item.task.task_id == task_id)
+            .cloned()
+    }
+
+    pub fn subscribe(
+        &self,
+        request: AiTransientChatIdentity,
+        channel: Channel<AiTransientChatStreamEvent>,
+    ) -> AppResult<AiTransientChatTask> {
+        let session = valid_session_id(&request.session_id)?;
+        let active = self.retained(&session, &request.task_id).ok_or_else(|| {
+            AppErrorDto::new("ai.transient_chat_missing", "本次运行中已无该临时会话")
+        })?;
+        let _events = active.event_lock.lock();
+        *active.channel.lock() = Some(channel);
+        let mut task = active.task.clone();
+        task.status = *active.status.borrow();
+        deliver(
+            &active,
+            AiTransientChatStreamPayload::Started { task: task.clone() },
+        );
+        let text = active.text.lock().clone();
+        active.delivered_bytes.store(text.len(), Ordering::Release);
+        deliver(
+            &active,
+            AiTransientChatStreamPayload::TextDelta {
+                delta: text,
+                snapshot: true,
+            },
+        );
+        let display = active.display.lock();
+        if let Some(usage) = &display.usage {
+            deliver(
+                &active,
+                AiTransientChatStreamPayload::Usage {
+                    usage: usage.clone(),
+                },
+            );
+        }
+        deliver(
+            &active,
+            AiTransientChatStreamPayload::ReasoningSnapshot {
+                thought: display.thought.clone(),
+            },
+        );
+        if let Some(terminal) = active.terminal.lock().clone() {
+            deliver(&active, terminal);
+            active.channel.lock().take();
+        }
+        Ok(task)
+    }
+
+    pub fn detach(&self, request: DetachAiTransientChatRequest) -> AppResult<()> {
+        let session = valid_session_id(&request.session_id)?;
+        if let Some(active) = self.retained(&session, &request.task_id) {
+            let _events = active.event_lock.lock();
+            let mut consumer = active.channel.lock();
+            if consumer
+                .as_ref()
+                .is_some_and(|channel| channel.id() == request.channel_id)
+            {
+                *consumer = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn close(&self, request: AiTransientChatIdentity) -> AppResult<()> {
+        let session = valid_session_id(&request.session_id)?;
+        let current = self.inner.active.lock().get(&session).cloned();
+        if let Some(active) = current.filter(|item| item.task.task_id == request.task_id) {
+            self.cancel_task(active).await?;
+        }
+        let mut replay = self.inner.replay.lock();
+        if replay
+            .get(&session)
+            .is_some_and(|item| item.task.task_id == request.task_id)
+        {
+            replay.remove(&session);
+        }
+        Ok(())
+    }
+
     pub async fn cancel_session(&self, session_id: &str) -> AppResult<EmptyResponse> {
-        let active = self.inner.active.lock().get(session_id).cloned();
-        let Some(active) = active else {
-            return Ok(EmptyResponse { ok: true });
-        };
-        let _ = active.status.send(AiChatTaskStatus::Cancelling);
+        let session = valid_session_id(session_id)?;
+        let active = self.inner.active.lock().get(&session).cloned();
+        if let Some(active) = active {
+            return self.cancel_task(active).await;
+        }
+        Ok(EmptyResponse { ok: true })
+    }
+
+    async fn cancel_task(&self, active: ActiveTransientChatTask) -> AppResult<EmptyResponse> {
+        let session_id = &active.task.session_id;
+        let mut receiver = active.status.subscribe();
+        {
+            let _events = active.event_lock.lock();
+            if active.status.borrow().is_terminal() {
+                return Ok(EmptyResponse { ok: true });
+            }
+            active.status.send_replace(AiChatTaskStatus::Cancelling);
+        }
         self.inner.tasks.cancel(&active.task.task_id);
         active.cancellation.cancel();
-        let mut receiver = active.status.subscribe();
         if tokio::time::timeout(TRANSIENT_CANCEL_GRACE, async {
             loop {
                 let status = *receiver.borrow_and_update();
@@ -287,12 +436,17 @@ impl AiTransientChatService {
                 session_id,
                 "transient AI chat ignored graceful cancellation; aborting worker"
             );
-            if let Some(worker) = active.abort_handle.lock().take() {
+            let worker = active.abort_handle.lock().take();
+            if let Some(worker) = worker {
                 worker.abort();
+                let _ = worker.await;
             }
             let content = active.text.lock().clone();
-            self.finish_task(&active, AiChatTaskStatus::Cancelled);
-            send_active(&active, AiTransientChatStreamPayload::Cancelled { content });
+            self.finish_task(
+                &active,
+                AiChatTaskStatus::Cancelled,
+                AiTransientChatStreamPayload::Cancelled { content },
+            );
         }
         Ok(EmptyResponse { ok: true })
     }
@@ -304,6 +458,7 @@ impl AiTransientChatService {
         request: StartAiTransientChatRequest,
     ) {
         let worker_stop = CancellationToken::new();
+        let _stop_on_abort = worker_stop.clone().drop_guard();
         let delivery_active = active.clone();
         let delivery_stop = worker_stop.clone();
         let mut delivery_worker = tauri::async_runtime::spawn(async move {
@@ -323,6 +478,7 @@ impl AiTransientChatService {
         };
         if should_abort_delivery {
             delivery_worker.abort();
+            let _ = delivery_worker.await;
         }
         match outcome {
             Ok((result, trimmed_turns)) => {
@@ -334,15 +490,15 @@ impl AiTransientChatService {
                     retained_context_tokens: None,
                     trimmed_turns,
                 };
-                self.finish_task(&active, AiChatTaskStatus::Completed);
                 send_active(
                     &active,
                     AiTransientChatStreamPayload::Usage {
                         usage: usage.clone(),
                     },
                 );
-                send_active(
+                self.finish_task(
                     &active,
+                    AiChatTaskStatus::Completed,
                     AiTransientChatStreamPayload::Completed {
                         content: result.text,
                         usage,
@@ -351,8 +507,11 @@ impl AiTransientChatService {
             }
             Err(error) if error.code == "ai.cancelled" => {
                 let content = active.text.lock().clone();
-                self.finish_task(&active, AiChatTaskStatus::Cancelled);
-                send_active(&active, AiTransientChatStreamPayload::Cancelled { content });
+                self.finish_task(
+                    &active,
+                    AiChatTaskStatus::Cancelled,
+                    AiTransientChatStreamPayload::Cancelled { content },
+                );
             }
             Err(error) => {
                 tracing::warn!(
@@ -364,9 +523,9 @@ impl AiTransientChatService {
                     retryable = error.retryable,
                     "transient AI chat generation failed"
                 );
-                self.finish_task(&active, AiChatTaskStatus::Failed);
-                send_active(
+                self.finish_task(
                     &active,
+                    AiChatTaskStatus::Failed,
                     AiTransientChatStreamPayload::Failed {
                         code: error.code,
                         message: error.message,
@@ -531,8 +690,17 @@ impl AiTransientChatService {
         })?
     }
 
-    fn finish_task(&self, active: &ActiveTransientChatTask, status: AiChatTaskStatus) {
-        active.abort_handle.lock().take();
+    fn finish_task(
+        &self,
+        active: &ActiveTransientChatTask,
+        status: AiChatTaskStatus,
+        payload: AiTransientChatStreamPayload,
+    ) {
+        let _events = active.event_lock.lock();
+        if active.status.borrow().is_terminal() {
+            return;
+        }
+        *active.terminal.lock() = Some(payload.clone());
         let task_state = match status {
             AiChatTaskStatus::Completed => TaskState::Completed,
             AiChatTaskStatus::Cancelled => TaskState::Cancelled,
@@ -552,7 +720,10 @@ impl AiTransientChatService {
         }
         drop(running);
         self.inner.tasks.remove(&active.task.task_id);
-        let _ = active.status.send(status);
+        active.status.send_replace(status);
+        active.abort_handle.lock().take();
+        deliver(active, payload);
+        active.channel.lock().take();
         tracing::info!(
             target: "ai::task",
             task_id = %active.task.task_id,
@@ -641,19 +812,40 @@ fn cancelled_error() -> AppErrorDto {
 
 fn send_active(active: &ActiveTransientChatTask, payload: AiTransientChatStreamPayload) {
     let _event_guard = active.event_lock.lock();
+    if active.status.borrow().is_terminal() {
+        return;
+    }
+    match &payload {
+        AiTransientChatStreamPayload::ReasoningDelta { delta } => {
+            active.display.lock().reason(delta)
+        }
+        AiTransientChatStreamPayload::Usage { usage } => {
+            active.display.lock().usage = Some(usage.clone())
+        }
+        _ => {}
+    }
+    deliver(active, payload);
+}
+
+// Caller owns event_lock through the snapshot and subsequent sequence allocation.
+fn deliver(active: &ActiveTransientChatTask, payload: AiTransientChatStreamPayload) {
+    let mut channel = active.channel.lock();
+    let Some(consumer) = channel.as_ref() else {
+        return;
+    };
     let event = AiTransientChatStreamEvent {
+        sequence: active
+            .sequence
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1),
         task_id: active.task.task_id.clone(),
         session_id: active.task.session_id.clone(),
         payload,
     };
     let started = Instant::now();
-    let disconnected = active
-        .channel
-        .lock()
-        .as_ref()
-        .is_none_or(|channel| channel.send(event).is_err());
+    let disconnected = consumer.send(event).is_err();
     if disconnected {
-        active.cancellation.cancel();
+        *channel = None;
     }
     if started.elapsed() >= Duration::from_millis(16) {
         tracing::warn!(
@@ -686,7 +878,8 @@ async fn deliver_text_updates(active: ActiveTransientChatTask, stop: Cancellatio
 }
 
 fn send_unsent_text(active: &ActiveTransientChatTask) {
-    if active.cancellation.is_cancelled() {
+    let _events = active.event_lock.lock();
+    if active.cancellation.is_cancelled() || active.status.borrow().is_terminal() {
         return;
     }
     let text = active.text.lock();
@@ -702,7 +895,8 @@ fn send_unsent_text(active: &ActiveTransientChatTask) {
         .map_or_else(|| (text.clone(), true), |value| (value.to_string(), false));
     active.delivered_bytes.store(text.len(), Ordering::Release);
     drop(text);
-    send_active(
+    active.display.lock().text(&delta, snapshot);
+    deliver(
         active,
         AiTransientChatStreamPayload::TextDelta { delta, snapshot },
     );
@@ -718,6 +912,107 @@ mod tests {
             content: content.to_string(),
             attachments: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn transient_handoff_keeps_one_local_model_request_and_replays_the_terminal_once() {
+        use crate::modules::ai::chat::agent_tests::{fixture, mock_provider};
+        let (url, requests, provider) = mock_provider().await;
+        let (_dir, chat, ai, _first, second) = fixture(&url).await;
+        let service =
+            AiTransientChatService::new(TaskRegistry::default(), Arc::new(Semaphore::new(4)));
+        let session_id = format!("browser-{}", uuid::Uuid::new_v4());
+        let first = Channel::new(|_| Ok(()));
+        let original = first.id();
+        let task = service
+            .start(
+                ai,
+                StartAiTransientChatRequest {
+                    session_id: session_id.clone(),
+                    model_config_id: Some(second.id),
+                    messages: vec![message(AiChatRole::User, "plain benchmark fixture")],
+                    extra_body_selections: vec![],
+                },
+                first,
+            )
+            .unwrap();
+        let identity = || AiTransientChatIdentity {
+            session_id: session_id.clone(),
+            task_id: task.task_id.clone(),
+        };
+        let detach = || DetachAiTransientChatRequest {
+            task_id: task.task_id.clone(),
+            session_id: session_id.clone(),
+            channel_id: original,
+        };
+        service.detach(detach()).unwrap();
+        let retained = service.retained(&session_id, &task.task_id).unwrap();
+        assert!(!retained.cancellation.is_cancelled());
+        let mut state = retained.status.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            state.wait_for(|value| value.is_terminal()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(*state.borrow(), AiChatTaskStatus::Completed);
+        let events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured = events.clone();
+        let restored = service
+            .subscribe(
+                identity(),
+                Channel::new(move |body| {
+                    if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                        captured.lock().push(serde_json::from_str(&json).unwrap());
+                    }
+                    Ok(())
+                }),
+            )
+            .unwrap();
+        assert_eq!(restored.task_id, task.task_id);
+        service.detach(detach()).unwrap();
+        {
+            let events = events.lock();
+            assert_eq!(events.first().unwrap()["payload"]["type"], "started");
+            assert_eq!(events.last().unwrap()["payload"]["type"], "completed");
+            assert_eq!(
+                events.last().unwrap()["payload"]["content"],
+                "Reply from model-two"
+            );
+            assert!(
+                events
+                    .windows(2)
+                    .all(|pair| pair[0]["sequence"].as_u64().unwrap() + 1
+                        == pair[1]["sequence"].as_u64().unwrap())
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event["payload"]["type"] == "completed")
+                    .count(),
+                1
+            );
+        }
+        service
+            .close(AiTransientChatIdentity {
+                session_id: session_id.clone(),
+                task_id: uuid::Uuid::new_v4().to_string(),
+            })
+            .await
+            .unwrap();
+        assert!(service.retained(&session_id, &task.task_id).is_some());
+        service.close(identity()).await.unwrap();
+        service.close(identity()).await.unwrap();
+        assert!(service.retained(&session_id, &task.task_id).is_none());
+        assert_eq!(requests.lock().len(), 1);
+        assert_eq!(requests.lock()[0]["model"], "model-two");
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        chat.shutdown();
+        chat.wait_for_shutdown().await;
+        provider.abort();
+        let _ = provider.await;
     }
 
     #[test]

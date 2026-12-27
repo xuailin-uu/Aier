@@ -13,6 +13,7 @@ pub mod chat;
 mod call_log;
 mod chat_activity;
 mod chat_questions;
+mod chat_replay;
 mod context_files;
 pub mod domain;
 pub mod link_preview;
