@@ -964,7 +964,7 @@ fn execution_requests(requests: &[Value], probes: usize) -> Vec<Value> {
     turns.into_iter().cloned().collect()
 }
 
-pub(super) async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>)
+pub(in crate::modules::ai) async fn mock_provider() -> (String, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>)
 {
     gated_provider(None).await
 }
@@ -1557,7 +1557,15 @@ async fn observed_provider(
                 };
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"file-1","type":"function","function":{
                     "name":name,"arguments":args.to_string()}}]})
-            } else if tool && last_prompt.contains("每天早上9点定时查询日期") {
+            } else if !has_tool_result
+                && last_prompt.contains("每天早上9点定时查询日期")
+                && body["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|t| t["function"]["name"] == "create_scheduled_task")
+                })
+            {
+                // The current protocol offers scheduling independently of current_datetime.
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":"schedule-1","type":"function","function":{"name":"create_scheduled_task","arguments":json!({"prompt":"query date","rule":{"kind":"daily","time":"09:00"}}).to_string()}}]})
             } else if tool {
                 json!({"role":"assistant", "tool_calls":[{"index":0,"id":"date-1","type":"function","function":{"name":"current_datetime","arguments":"{\"timezone\":\"UTC\"}"}}]})

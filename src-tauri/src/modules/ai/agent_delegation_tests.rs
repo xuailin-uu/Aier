@@ -2,6 +2,8 @@ use super::*;
 
 const PARENT: &str = "CTX_PARENT_CAPTURE";
 const CHILD: &str = "CTX_CHILD_CAPTURE";
+const FORK_PARENT: &str = "CHECK_FORK_PARENT_V1";
+const FORK_READ: &str = "CHECK_FORK_READ_V1";
 const RECALL: &str = "CTX_RECALL";
 const REFERENCE: &str = "DELEGATED_REF=";
 const PREVIEW: &str = "CTX_CHILD_PREVIEW";
@@ -25,6 +27,36 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
         json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
             "function":{"name":name,"arguments":args.to_string()}}]})
     };
+    if current == FORK_READ {
+        return Some(if last["role"] == "user" {
+            tool(
+                "fork-read-file",
+                "read",
+                json!({"path":"/project/fork.txt"}),
+            )
+        } else if last["content"].to_string().contains("LOCAL_CHILD_EVIDENCE") {
+            answer("verified-branch".into())
+        } else {
+            answer("reader-failed".into())
+        });
+    }
+    if current == FORK_PARENT {
+        return Some(if last["role"] == "user" {
+            tool(
+                "fork-assignment",
+                "spawn_agent",
+                json!({
+                    "name":"核对分支证据","description":"读取已授权项目文件",
+                    "role":"context-reader","context":{"mode":"fork"},"prompt":FORK_READ
+                }),
+            )
+        } else {
+            answer("parent-observed".into())
+        });
+    }
+    if current.contains("verified-branch") && body.to_string().contains(FORK_PARENT) {
+        return Some(answer("parent-observed".into()));
+    }
     if body.get("tools").is_none() && current.contains("END_DATA_JSON") && current.contains(PARENT)
     {
         let (source, call) = reference(current)?;
@@ -89,7 +121,8 @@ pub(super) fn delta(body: &Value) -> Option<Value> {
 #[ignore = "requires bundled desktop runtime; isolated SQLite and loopback provider"]
 async fn delegated_receipt_survives_host_summary_and_memory_projection() {
     let (base, requests, server) = mock_provider().await;
-    let (root, chat, ai, model, _) = fixture(&base).await;
+    let (root, chat, mut ai, model, _) = fixture(&base).await;
+    Arc::get_mut(&mut ai).unwrap().test_legacy_tools = true;
     let project = root.path().join("context-reader-project");
     std::fs::create_dir(&project).unwrap();
     let hidden = uuid::Uuid::new_v4().to_string();
@@ -199,4 +232,91 @@ async fn delegated_receipt_survives_host_summary_and_memory_projection() {
     chat.wait_for_shutdown().await;
     server.abort();
     let _ = server.await;
+}
+
+#[tokio::test]
+#[ignore = "requires bundled desktop runtime; isolated SQLite and loopback provider"]
+async fn subagent_fork_uses_authorized_reader_and_persists_result() {
+    let (base, requests, server) = mock_provider().await;
+    let (root, chat, ai, model, _) = fixture(&base).await;
+    let project = root.path().join("fork-project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("fork.txt"), "LOCAL_CHILD_EVIDENCE").unwrap();
+    let scope = chat.bind_scope(project).await.unwrap();
+    let conv = chat
+        .create_conversation(CreateAiChatConversationRequest {
+            agent_mode: true,
+            title: Some("Branch leases".into()),
+            group_id: Some(scope.id),
+            model_config_id: Some(model.id),
+        })
+        .await
+        .unwrap();
+    let task = chat
+        .start_generation(
+            ai.clone(),
+            None,
+            request(&conv.id, FORK_PARENT),
+            Channel::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let msg = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(msg.status, AiChatMessageStatus::Completed, "{msg:?}");
+    let saved = chat.message(&task.assistant_message_id).await.unwrap();
+    let spawn = saved
+        .tool_calls
+        .iter()
+        .find(|c| c.name == "spawn_agent")
+        .unwrap();
+    assert_eq!(spawn.status, AgentToolStatus::Completed);
+    let read = saved
+        .tool_calls
+        .iter()
+        .find(|c| c.name == "read_file")
+        .unwrap();
+    assert_eq!(read.parent_call_id.as_deref(), Some(spawn.id.as_str()));
+    assert_eq!(read.status, AgentToolStatus::Completed, "{read:?}");
+    assert!(
+        read.output
+            .as_deref()
+            .unwrap()
+            .contains("LOCAL_CHILD_EVIDENCE")
+    );
+    let listing = crate::infrastructure::ai_agent_repository::subagent_ui(
+        chat.pool().unwrap(),
+        &conv.id,
+        "list",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let rows = listing["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["parentCallId"], spawn.id);
+    assert_eq!(rows[0]["name"], "核对分支证据");
+    assert_eq!(rows[0]["context"]["mode"], "fork");
+    assert_eq!(rows[0]["state"], "succeeded", "{listing}");
+    assert_eq!(rows[0]["result"], "verified-branch");
+    assert_eq!(rows[0]["delivered"], true);
+    chat.shutdown();
+    chat.wait_for_shutdown().await;
+    let captured = requests.lock();
+    let fork = captured
+        .iter()
+        .find(|r| {
+            r["messages"]
+                .as_array()
+                .is_some_and(|m| m.last().is_some_and(|last| last["content"] == FORK_READ))
+        })
+        .unwrap();
+    assert!(fork.to_string().contains(FORK_PARENT));
+    assert_eq!(fork["model"], captured[0]["model"]);
+    let parent = captured
+        .iter()
+        .find(|r| r.to_string().contains("verified-branch"))
+        .unwrap();
+    assert!(!parent.to_string().contains("LOCAL_CHILD_EVIDENCE"));
 }

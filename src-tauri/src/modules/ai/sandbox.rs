@@ -681,6 +681,33 @@ impl Sandbox {
         self.shell.environment = environment;
     }
 
+    // A branch starts at the parent's observed versions, but must never borrow
+    // its live shell or publish its unverified changes.
+    pub(super) fn fork(&self) -> Self {
+        let mut child = Self {
+            writable_drives: self.writable_drives,
+            loaded: self.loaded,
+            origin_files: self.origin_files.clone(),
+            origin_catalog: self.origin_catalog.clone(),
+            files: self.files.clone(),
+            baseline: self.baseline.clone(),
+            directories: self.directories.clone(),
+            catalog: self.catalog.clone(),
+            layout: self.layout.clone(),
+            partial: self.partial,
+            listing_truncated: self.listing_truncated,
+            command_timeouts: self.command_timeouts,
+            ..Self::default()
+        };
+        child.set_environment(self.shell.environment.clone());
+        child.set_originals(self.shell.originals.clone());
+        child
+    }
+
+    pub(super) fn has_candidates(&self) -> bool {
+        self.staging || !self.pending_merges.is_empty()
+    }
+
     pub(super) fn is_staging(&self) -> bool {
         self.staging
     }
@@ -2071,7 +2098,14 @@ impl Sandbox {
             frame["skill"] = json!(skill);
         }
         if is_execute {
-            self.shell.exchange_logged(frame, scope.store).await
+            tokio::select! {
+                biased;
+                _ = scope.cancellation.cancelled() => {
+                    self.shell.close().await?;
+                    Err(AppErrorDto::new("ai.cancelled", "命令已中断"))
+                }
+                reply = self.shell.exchange_logged(frame, scope.store) => reply,
+            }
         } else {
             self.shell.read_only(frame, scope.cancellation).await
         }

@@ -1797,6 +1797,9 @@ impl AiInvocationService {
             "savedImages": image_chat.1.saved_image_count(),
         });
         if !read_only_command && !security_review && !plan_mode {
+            if !team {
+                configuration["subagentProtocol"] = json!(1);
+            }
             configuration["commandAutoBackground"] = json!(true);
             if image_chat.1.agent_settings.render_ui_enabled {
                 configuration["renderUiEnabled"] = json!(true);
@@ -1923,6 +1926,9 @@ impl AiInvocationService {
         #[cfg(test)]
         if self.test_legacy_tools {
             configuration["toolProtocol"] = json!("legacy");
+            if let Some(fields) = configuration.as_object_mut() {
+                fields.remove("subagentProtocol");
+            }
         }
         // Never log configuration; credentials travel only over the inherited stdin pipe.
         let encoded =

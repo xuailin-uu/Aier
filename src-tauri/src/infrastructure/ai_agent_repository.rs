@@ -3,6 +3,7 @@ mod evidence;
 mod images;
 mod jobs;
 mod steering;
+mod subagents;
 use crate::error::{AppErrorDto, AppResult, ResultExt};
 use crate::modules::ai::{
     agent::AgentTodo,
@@ -15,6 +16,7 @@ pub(crate) use evidence::EvidenceTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqlitePool};
+pub(crate) use subagents::subagent_ui;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +64,10 @@ type Packed = (String, String);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum StorageRequest {
+    Subagent {
+        action: String,
+        data: Value,
+    },
     Background {
         action: String,
         active: Option<String>,
@@ -450,6 +456,9 @@ impl AgentJournal {
             todos: None,
         };
         match request {
+            StorageRequest::Subagent { action, data } => {
+                commit.reply = self.subagent(&action, data).await?;
+            }
             StorageRequest::Background { .. } => return Err(invalid()),
             StorageRequest::Steering { seen, finish } => {
                 commit.reply = self.steering_updates(seen, finish).await?;

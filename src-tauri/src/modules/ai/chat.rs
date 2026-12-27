@@ -43,6 +43,10 @@ use crate::modules::web_search::domain::{
 };
 use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 
+#[path = "chat_subagents.rs"]
+mod subagents;
+pub use subagents::{AiSubagentOperation, AiSubagentReply};
+
 #[path = "team_host.rs"]
 mod team_host;
 pub(crate) use team_host::{TeamRunInput, TeamUpdate};

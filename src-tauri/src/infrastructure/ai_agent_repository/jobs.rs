@@ -30,7 +30,8 @@ impl AgentJournal {
         let inserted=sqlx::query("INSERT INTO ai_agent_jobs(task_id,handle,parent_call,spec,state)
          SELECT task_id,?,?,?,'accepted' FROM ai_agent_runs r WHERE task_id=? AND thread_id=? AND attempts=?
          AND (? OR (SELECT count(*) FROM ai_agent_jobs j WHERE j.task_id=r.task_id
-             AND json_extract(j.spec,'$.kind')<>'hostCommand') < ?) ON CONFLICT DO NOTHING")
+             AND json_extract(j.spec,'$.kind')<>'hostCommand')
+             + (SELECT COUNT(*) FROM ai_subagent_branches b WHERE b.task_id=r.task_id) < ?) ON CONFLICT DO NOTHING")
          .bind(&key).bind(parent).bind(&encoded).bind(&self.task).bind(&self.thread).bind(generation).bind(spec["kind"] == "hostCommand").bind(limit)
          .execute(&mut *tx).await.map_err(|_|invalid())?;
         if inserted.rows_affected() == 1 {

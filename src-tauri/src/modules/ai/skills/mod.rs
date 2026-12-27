@@ -149,6 +149,7 @@ enum Request {
 #[derive(Default)]
 pub(super) struct Session {
     allowed_ids: Option<Arc<BTreeSet<String>>>,
+    branch: Option<String>,
     max_active: usize,
     registry: Registry,
     project: Option<PathBuf>,
@@ -159,6 +160,7 @@ pub(super) struct Session {
     jobs: BTreeMap<String, Job>,
 }
 
+#[derive(Clone)]
 struct ActiveSkill {
     call: String,
     record: Record,
@@ -353,6 +355,61 @@ fn split_directive(message: &str) -> Option<(&str, &str)> {
 }
 
 impl Session {
+    pub(super) async fn fork(&self, scope: &Scope<'_>, claim: &Value) -> AppResult<(Self, Value)> {
+        let branch = claim["id"].as_str().ok_or_else(invalid)?;
+        let read_revisions = |key: &str| -> Option<Value> {
+            let mut source: Value = serde_json::from_str(claim[key].as_str()?).ok()?;
+            source.as_object_mut()?.remove("skills")
+        };
+        let revisions = read_revisions("checkpoint")
+            .or_else(|| read_revisions("seed"))
+            .ok_or_else(invalid)?;
+        let revisions = revisions.as_array().ok_or_else(invalid)?;
+        // Inherit exactly the revisions captured at the boundary. A follow-up may
+        // depend on a skill activated only inside a previous branch execution.
+        let mut fork = Self {
+            branch: Some(hash(branch.as_bytes())),
+            allowed_ids: self.allowed_ids.clone(),
+            max_active: self.max_active,
+            registry: self.registry.clone(),
+            project: self.project.clone(),
+            home: self.home.clone(),
+            custom: self.custom.clone(),
+            active: BTreeMap::new(),
+            tools: self.tools.clone(),
+            jobs: BTreeMap::new(),
+        };
+        let mut reloaded = false;
+        for revision in revisions {
+            let (id, version, digest): (String, String, String) =
+                serde_json::from_str(revision.as_str().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+            let same = |skill: &ActiveSkill| {
+                skill.record.revision == version && skill.record.content_hash == digest
+            };
+            if let Some(active) = self.active.get(&id).filter(|skill| same(skill)) {
+                fork.active.insert(id, active.clone());
+            } else {
+                if !reloaded {
+                    fork.reload(scope).await?;
+                    reloaded = true;
+                }
+                let call = format!("fork:{id}:{version}:{digest}");
+                fork.activate(scope, &call, &id, "fork").await?;
+                if !fork.active.get(&id).is_some_and(same) {
+                    return Err(invalid());
+                }
+            }
+        }
+        if fork.active.len() != revisions.len()
+            || (fork.max_active != 0 && fork.active.len() > fork.max_active)
+        {
+            return Err(invalid());
+        }
+        let activations = snapshots(&fork.active);
+        Ok((fork, activations))
+    }
+
     pub async fn start(
         scope: &Scope<'_>,
         user_message: &str,
@@ -381,7 +438,7 @@ impl Session {
             while let Some((call, data)) = rows.try_next().await
                 .map_err(|_| failure("ai.chat_read_failed", "无法读取 Skill 激活记录"))? {
                 let (value, failed): (String, bool) = serde_json::from_str(&data).map_err(|_| invalid())?;
-                if !failed {
+                if !failed && !call.starts_with("skill-branch-") {
                     let snapshot = parse_snapshot(&value)?;
                     if session
                         .allowed_ids
@@ -522,7 +579,13 @@ impl Session {
                 "当前任务已达到配置的激活 Skill 数量上限",
             ));
         }
-        let id = format!("skill-activate-{}", hash(call.as_bytes()));
+        let id = match &self.branch {
+            Some(branch) => format!(
+                "skill-branch-{}",
+                hash(format!("{branch}/{call}").as_bytes())
+            ),
+            None => format!("skill-activate-{}", hash(call.as_bytes())),
+        };
         let args = json!({"skillId":key,"revision":snapshot.record.revision,"contentHash":snapshot.record.content_hash,"reason":reason});
         let snapshot = if let Some((data, false)) = scope
             .store
@@ -600,7 +663,7 @@ impl Session {
         on_event: &mut (impl FnMut(AgentEvent) -> AppResult<()> + Send),
     ) -> AppResult<Value> {
         let request: Request = serde_json::from_value(arguments).map_err(|_| invalid())?;
-        let reader = call.starts_with("context-reader:");
+        let reader = self.branch.is_none() && call.starts_with("context-reader:");
         if reader && !matches!(request, Request::Read { .. }) {
             return Err(invalid());
         }

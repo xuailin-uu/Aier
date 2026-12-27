@@ -897,7 +897,7 @@ fn parallel_read(name: &str) -> bool {
         )
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum SubagentRole {
     ContextReader,
@@ -911,9 +911,89 @@ enum SubagentRole {
 struct SubagentAssignment {
     subagent_type: SubagentRole,
     description: String,
+    name: Option<String>,
+    summary: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum BranchScope {
+    #[default]
+    Main,
+    Reader(SubagentRole),
+    Fork,
+}
+
+impl BranchScope {
+    fn inherits_tools(self) -> bool {
+        !matches!(self, Self::Reader(_))
+    }
+
+    fn allows_child(self, name: &str, search: (bool, bool)) -> bool {
+        match self {
+            Self::Main => false,
+            Self::Reader(role) => {
+                matches!(
+                    name,
+                    "ls" | "glob" | "grep" | "read_file" | "read_evidence" | "skills"
+                ) || (name == "search_web" && search.1 && role == SubagentRole::Researcher)
+            }
+            // A fork can use root capabilities, but can't publish into the parent,
+            // start an unrelated job or act as the coordinator.
+            Self::Fork => {
+                !matches!(name, "task" | "background_task" | "render_ui")
+                    && !coordination_tool(name)
+                    && (name != "search_web" || search.0)
+            }
+        }
+    }
+}
+
+fn coordination_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "spawn_agent"
+            | "followup_task"
+            | "send_message"
+            | "interrupt_agent"
+            | "list_agents"
+            | "wait_agent"
+    )
+}
+
+fn delegation_id(id: &str) -> bool {
+    id.strip_prefix("subagent:")
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+struct BranchRun {
+    run_id: String,
+    generation: u64,
+    cancel: CancellationToken,
+    scope: BranchScope,
+    resources: Option<Box<ForkResources>>,
+}
+
+struct ForkResources {
+    skills: Option<super::skills::Session>,
+    sandbox: super::sandbox::Sandbox,
+    #[cfg(windows)]
+    shell_route: ShellRoute,
+    repair_probes: super::agent_repair::Probes,
+}
+
+impl ForkResources {
+    async fn close(&mut self) -> AppResult<()> {
+        let jobs = match self.skills.as_mut() {
+            Some(session) => session.close().await,
+            None => Ok(()),
+        };
+        self.sandbox.close().await?;
+        jobs
+    }
 }
 
 struct ActiveCall {
+    scope: BranchScope,
     name: String,
     parent: Option<String>,
     subagent_role: Option<SubagentRole>,
@@ -993,45 +1073,82 @@ fn invalid_tool_order() -> AppErrorDto {
     AppErrorDto::new("ai.agent_protocol_error", "工具并发顺序无效")
 }
 
+fn child_error(error: AppErrorDto, scope: BranchScope, parent: &CancellationToken) -> AppErrorDto {
+    if scope != BranchScope::Main && error.code == "ai.cancelled" && !parent.is_cancelled() {
+        AppErrorDto::new("ai.agent_cancelled", "子智能体执行已中断")
+    } else {
+        error
+    }
+}
+
+async fn claim_scope(journal: Option<&AgentJournal>, parent: &str) -> AppResult<BranchScope> {
+    if !delegation_id(parent) {
+        return Err(invalid_tool_order());
+    }
+    let (role, fork) = journal
+        .ok_or_else(invalid_tool_order)?
+        .subagent_lease(parent)
+        .await?
+        .ok_or_else(invalid_tool_order)?;
+    let role = serde_json::from_value(serde_json::Value::String(role))
+        .map_err(|_| invalid_tool_order())?;
+    Ok(if fork {
+        BranchScope::Fork
+    } else {
+        BranchScope::Reader(role)
+    })
+}
+
 fn begin_tool(
     tools: &mut HashMap<String, ActiveCall>,
     call: &AgentToolCall,
     allow_delegation: bool,
-    (allow_main_search, allow_child_search): (bool, bool),
+    search: (bool, bool),
     limits: (u32, u32),
+    lease: Option<BranchScope>,
 ) -> AppResult<()> {
     let parent = call.parent_call_id.as_deref();
     let subagent = call.name == "task";
+    let control = coordination_tool(&call.name);
     let child_id = call.id.strip_prefix("context-reader:");
-    let task_id = call.id.strip_prefix("subagent:");
-    let valid = if subagent {
+    let scope = match parent {
+        Some(parent) => tools
+            .get(parent)
+            .and_then(|tool| tool.subagent_role)
+            .map(BranchScope::Reader)
+            .or(lease)
+            .ok_or_else(invalid_tool_order)?,
+        None => BranchScope::Main,
+    };
+    let valid = if subagent || control {
+        let creates = subagent || matches!(call.name.as_str(), "spawn_agent" | "followup_task");
         allow_delegation
             && parent.is_none()
-            && task_id
-                .is_some_and(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    } else if let Some(parent) = parent {
-        let role = tools.get(parent).and_then(|tool| tool.subagent_role);
-        let scoped = matches!(
-            call.name.as_str(),
-            "ls" | "glob" | "grep" | "read_file" | "read_evidence" | "skills"
-        );
+            && if creates {
+                limits.1 != 0 && delegation_id(&call.id)
+            } else {
+                !call.id.trim().is_empty()
+                    && child_id.is_none()
+                    && !call.id.starts_with("subagent:")
+            }
+    } else if parent.is_some() {
         child_id.is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
-            && role.is_some()
-            && (scoped
-                || (call.name == "search_web"
-                    && allow_child_search
-                    && role == Some(SubagentRole::Researcher)))
+            && scope.allows_child(&call.name, search)
     } else {
         child_id.is_none()
-            && task_id.is_none()
-            && (call.name != "search_web" || allow_main_search)
+            && !call.id.starts_with("subagent:")
+            && (call.name != "search_web" || search.0)
             && !tools.values().any(|tool| tool.subagent_role.is_some())
     };
+    // A coordinator may be waiting on a branch whose next read still needs a slot.
+    // Real I/O stays subject to the existing shared limits.
     let mut peers = tools.values().filter(|tool| {
-        if subagent {
+        if control {
+            coordination_tool(&tool.name)
+        } else if subagent {
             tool.parent.is_none()
         } else {
-            tool.subagent_role.is_none()
+            tool.subagent_role.is_none() && !coordination_tool(&tool.name)
         }
     });
     let auxiliary = |name: &str| matches!(name, "read_evidence" | "search_web");
@@ -1052,7 +1169,14 @@ fn begin_tool(
     let subagent_role = if subagent {
         let assignment: SubagentAssignment =
             serde_json::from_str(&call.arguments).map_err(|_| invalid_tool_order())?;
-        if assignment.description.trim().is_empty() || assignment.description.len() > 6000 {
+        if assignment.description.trim().is_empty()
+            || assignment.description.len() > 6000
+            || assignment.name.is_some() != assignment.summary.is_some()
+            || assignment.name.is_some_and(|name| name.trim().is_empty())
+            || assignment
+                .summary
+                .is_some_and(|summary| summary.trim().is_empty())
+        {
             return Err(invalid_tool_order());
         }
         Some(assignment.subagent_type)
@@ -1073,6 +1197,7 @@ fn begin_tool(
     tools.insert(
         call.id.clone(),
         ActiveCall {
+            scope,
             name: call.name.clone(),
             parent: call.parent_call_id.clone(),
             subagent_role,
@@ -1085,15 +1210,17 @@ fn begin_tool(
 }
 
 fn finish_tool(tools: &mut HashMap<String, ActiveCall>, call: &mut AgentToolCall) -> AppResult<()> {
-    if (call.parent_call_id.is_some()
+    if (coordination_tool(&call.name)
+        || call.parent_call_id.is_some()
         || call.id.starts_with("context-reader:")
         || call.id.starts_with("subagent:"))
         && (!tools
             .get(&call.id)
             .is_some_and(|tool| tool.name == call.name && tool.parent == call.parent_call_id)
-            || tools
-                .values()
-                .any(|tool| tool.parent.as_deref() == Some(call.id.as_str())))
+            || (call.name == "task"
+                && tools
+                    .values()
+                    .any(|tool| tool.parent.as_deref() == Some(call.id.as_str()))))
     {
         return Err(invalid_tool_order());
     }
@@ -1304,7 +1431,8 @@ where
     sandbox.set_originals(originals);
     sandbox.set_environment(environment.clone());
     sandbox.set_command_timeouts(params);
-    let mut skill_session = None;
+    let mut skill_session: Option<super::skills::Session> = None;
+    let mut branch_runs = HashMap::<String, BranchRun>::new();
     #[cfg(all(test, windows))]
     if let (Some(project), Some(store)) = (&project, journal)
         && let Some(trial) = super::t08_faults::Trial::at(project.directory())
@@ -1332,6 +1460,7 @@ where
     // The frame reader may be waiting for a checkpoint transaction while a
     // background read owns the only connection. Poll them independently.
     let mut evidence_reads = tokio::task::JoinSet::new();
+    let mut branch_waits = tokio::task::JoinSet::new();
     let mut jobs = tokio::task::JoinSet::new();
     let mut running_jobs = HashMap::<String, CancellationToken>::new();
     let mut promoted = None::<PromotedCommand>;
@@ -1455,6 +1584,12 @@ where
                     for id in command.waiters {
                         send_storage_reply(&mut input, serde_json::json!({"id":id,"value":value})).await?;
                     }
+                    idle = tokio::time::Instant::now() + idle_window;
+                    continue;
+                }
+                Some(joined) = branch_waits.join_next(), if !branch_waits.is_empty() => {
+                    let reply = joined.map_err(|_| invalid_tool_order())?;
+                    send_storage_reply(&mut input, reply).await?;
                     idle = tokio::time::Instant::now() + idle_window;
                     continue;
                 }
@@ -1627,6 +1762,213 @@ where
                     let store = journal.ok_or_else(|| {
                         AppErrorDto::new("ai.agent_protocol_error", "本轮无检查点存储")
                     })?;
+                    if let StorageRequest::Subagent {
+                        ref action,
+                        ref data,
+                    } = request
+                    {
+                        if security_review || plan_mode || chat.0.is_team_host() {
+                            return Err(invalid_tool_order());
+                        }
+                        let control_name = match action.as_str() {
+                            "spawn" => Some("spawn_agent"),
+                            "followup" => Some("followup_task"),
+                            "send" => Some("send_message"),
+                            "interrupt" => Some("interrupt_agent"),
+                            _ => None,
+                        };
+                        if let Some(name) = control_name {
+                            let key = data["operationId"]
+                                .as_str()
+                                .ok_or_else(invalid_tool_order)?;
+                            let active = active_tools
+                                .get_mut(key)
+                                .filter(|c| c.name == name && c.parent.is_none() && c.requests == 0)
+                                .ok_or_else(invalid_tool_order)?;
+                            if matches!(action.as_str(), "spawn" | "followup")
+                                && data["parentCallId"] != key
+                            {
+                                return Err(invalid_tool_order());
+                            }
+                            active.requests += 1;
+                        }
+                        let disabled = params.max_subagents == 0
+                            && matches!(action.as_str(), "spawn" | "followup" | "claim");
+                        // One subscriber per executing branch and one for the coordinator.
+                        // Long-polling on the frame reader would starve the very settle
+                        // or interrupt request needed to wake it.
+                        let subscribe = action == "wait";
+                        let claim = if action == "claim" {
+                            let parent = data["parentCallId"]
+                                .as_str()
+                                .filter(|s| delegation_id(s))
+                                .ok_or_else(invalid_tool_order)?;
+                            if !branch_runs.contains_key(parent)
+                                && branch_runs.len() + running_jobs.len()
+                                    >= params.max_parallel_subagents as usize
+                            {
+                                send_storage_reply(
+                                    &mut input,
+                                    serde_json::json!({"id":id,"value":{"error":"busy"}}),
+                                )
+                                .await?;
+                                continue;
+                            }
+                            Some(parent.to_owned())
+                        } else {
+                            None
+                        };
+                        let settle = if action == "settle" {
+                            let run = data["runId"].as_str().ok_or_else(invalid_tool_order)?;
+                            // A branch cannot relinquish its scope while a tool still uses it.
+                            if active_tools.values().any(|call| {
+                                call.parent
+                                    .as_ref()
+                                    .and_then(|id| branch_runs.get(id))
+                                    .is_some_and(|branch| branch.run_id == run)
+                            }) {
+                                return Err(invalid_tool_order());
+                            }
+                            // An interrupt is not terminal until its own shell and Skill jobs
+                            // have exited. Check the lease before signalling a recycled run.
+                            if data["state"] == "interrupted"
+                                && let Some(branch) = branch_runs.values_mut().find(|branch| {
+                                    branch.run_id == run && data["generation"] == branch.generation
+                                })
+                            {
+                                branch.cancel.cancel();
+                                if let Some(resources) = &mut branch.resources {
+                                    managing.store(true, std::sync::atomic::Ordering::Release);
+                                    let closed = resources.close().await;
+                                    managing.store(false, std::sync::atomic::Ordering::Release);
+                                    closed?;
+                                    branch.resources = None;
+                                }
+                            }
+                            Some(run.to_owned())
+                        } else {
+                            None
+                        };
+                        let cancellation_targets = if subscribe {
+                            branch_runs
+                                .values()
+                                .map(|run| (run.run_id.clone(), run.cancel.clone()))
+                                .collect::<HashMap<_, _>>()
+                        } else {
+                            HashMap::new()
+                        };
+                        let store = store.clone();
+                        let exchange = async move {
+                            let value = if disabled {
+                                serde_json::json!({"error":"ai.agent_tool_not_allowed"})
+                            } else {
+                                match store.storage(request).await {
+                                    Ok(commit) => commit.reply,
+                                    Err(error) => serde_json::json!({"error":error.code}),
+                                }
+                            };
+                            if let Some(items) = value["items"].as_array() {
+                                for item in items {
+                                    if item["state"] == "cancelling"
+                                        && let Some(token) = item["runId"]
+                                            .as_str()
+                                            .and_then(|run| cancellation_targets.get(run))
+                                    {
+                                        token.cancel();
+                                    }
+                                }
+                            }
+                            serde_json::json!({"id":id,"value":value})
+                        };
+                        if subscribe {
+                            if branch_waits.len() > params.max_parallel_subagents as usize {
+                                send_storage_reply(&mut input, serde_json::json!({"id":id,"value":{"error":"ai.agent_tool_busy"}})).await?;
+                            } else {
+                                branch_waits.spawn(exchange);
+                            }
+                        } else {
+                            let mut reply = exchange.await;
+                            let value = &mut reply["value"];
+                            if let Some(parent) = claim
+                                && value["state"] == "running"
+                            {
+                                let run_id =
+                                    value["runId"].as_str().ok_or_else(invalid_tool_order)?;
+                                let generation = value["generation"]
+                                    .as_u64()
+                                    .ok_or_else(invalid_tool_order)?;
+                                let role = serde_json::from_value(value["role"].clone())
+                                    .map_err(|_| invalid_tool_order())?;
+                                let scope = if value["context"]["mode"] == "fork" {
+                                    BranchScope::Fork
+                                } else {
+                                    BranchScope::Reader(role)
+                                };
+                                let entry =
+                                    branch_runs.entry(parent).or_insert_with(|| BranchRun {
+                                        run_id: run_id.to_owned(),
+                                        generation,
+                                        scope,
+                                        cancel: cancellation.child_token(),
+                                        resources: (scope == BranchScope::Fork).then(|| {
+                                            Box::new(ForkResources {
+                                                skills: None,
+                                                sandbox: sandbox.fork(),
+                                                #[cfg(windows)]
+                                                shell_route: ShellRoute::default(),
+                                                repair_probes: super::agent_repair::Probes::default(
+                                                ),
+                                            })
+                                        }),
+                                    });
+                                if entry.run_id != run_id
+                                    || entry.scope != scope
+                                    || entry.generation != generation
+                                {
+                                    return Err(invalid_tool_order());
+                                }
+                                if let Some(resources) = &mut entry.resources
+                                    && let Some(session) = skill_session.as_ref()
+                                    && resources.skills.is_none()
+                                {
+                                    let scope = super::sandbox::Scope {
+                                        project: project.as_ref(),
+                                        store: journal.ok_or_else(invalid_tool_order)?,
+                                        slots: blocking_slots.clone(),
+                                        cancellation: &entry.cancel,
+                                    };
+                                    match session.fork(&scope, value).await {
+                                        Ok((fork, activations)) => {
+                                            resources.skills = Some(fork);
+                                            value["branchActivations"] = activations;
+                                        }
+                                        Err(_) => {
+                                            value["branchSkillError"] =
+                                                serde_json::json!("ai.agent_skill_start_failed");
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(run) = settle
+                                && matches!(
+                                    value["state"].as_str(),
+                                    Some("succeeded" | "failed" | "interrupted")
+                                )
+                                && let Some(parent) = branch_runs
+                                    .iter()
+                                    .find(|(_, f)| f.run_id == run)
+                                    .map(|(id, _)| id.clone())
+                                && let Some(mut branch) = branch_runs.remove(&parent)
+                            {
+                                branch.cancel.cancel();
+                                if let Some(ref mut fork) = branch.resources {
+                                    fork.close().await?;
+                                }
+                            }
+                            send_storage_reply(&mut input, reply).await?;
+                        }
+                        continue;
+                    }
                     if let StorageRequest::PublishSurface { call, surface } = request {
                         use super::agent_reply_ui::{AgentReplySurface, BasicSurface};
                         use sha2::{Digest, Sha256};
@@ -1723,7 +2065,8 @@ where
                         }
                         if action == "execute" {
                             if running_jobs.contains_key(&key)
-                                || running_jobs.len() >= params.max_parallel_subagents as usize
+                                || running_jobs.len() + branch_runs.len()
+                                    >= params.max_parallel_subagents as usize
                             {
                                 return Err(invalid_tool_order());
                             }
@@ -2068,6 +2411,7 @@ where
                     let tool_name = tool_name.filter(|name| {
                         summary
                             || name == "task"
+                            || coordination_tool(name) && !security_review && !plan_mode
                             || name == "background_task"
                                 && params.max_subagents > 0
                                 && !plan_mode
@@ -2123,6 +2467,11 @@ where
                             "提问不属于当前工具调用",
                         ));
                     }
+                    let question_cancel = active_tools
+                        .get(&call_id)
+                        .and_then(|call| call.parent.as_ref())
+                        .and_then(|parent| branch_runs.get(parent))
+                        .map_or(cancellation, |run| &run.cancel);
                     use sha2::{Digest, Sha256};
                     let operation = format!("clarification-{:x}", Sha256::digest(call_id.as_bytes()));
                     let (output, is_error) = if params.max_question_batches != 0
@@ -2173,18 +2522,31 @@ where
                                     }
                                     let answers = tokio::select! {
                                         biased;
-                                        _ = cancellation.cancelled() => None,
+                                        _ = question_cancel.cancelled() => None,
                                         answers = session.result() => Some(answers),
                                     };
                                     on_event(AgentEvent::QuestionPanel(None))?;
-                                    let answers = answers.ok_or_else(|| AppErrorDto::new("ai.cancelled", "AI 请求已取消"))?.to_string();
+                                    let response = match answers {
+                                        Some(answers) => (answers.to_string(), false),
+                                        None if !cancellation.is_cancelled() => {
+                                            ("ai.agent_cancelled".to_owned(), true)
+                                        }
+                                        None => {
+                                            return Err(AppErrorDto::new(
+                                                "ai.cancelled",
+                                                "AI 请求已取消",
+                                            ));
+                                        }
+                                    };
                                     if let Some(store) = journal {
-                                        store.finish_operation(&operation, &answers, false).await?;
+                                        store
+                                            .finish_operation(&operation, &response.0, response.1)
+                                            .await?;
                                     }
                                     if parked && let Some(service) = ai {
                                         network_slot = Some(service.acquire_agent_slot(cancellation, params.slot_timeout_s).await?);
                                     }
-                                    (answers, false)
+                                    response
                                 }
                             }
                             Err(error) => (
@@ -2210,21 +2572,6 @@ where
                     name,
                     mut arguments,
                 } => {
-                    if name == "lookup_mcp" {
-                        let result = active_tools.get(&call_id)
-                            .filter(|call| call.name == "lookup_mcp" && call.parent.is_none())
-                            .and_then(|_| arguments.as_object().filter(|args| args.len() == 1))
-                            .and_then(|args| args.get("tool"))
-                            .and_then(serde_json::Value::as_str);
-                        let result = match (result, mcp_session) {
-                            (Some(alias), Some(session)) => session.tool_schema(alias).await,
-                            _ => Err(AppErrorDto::new(
-                                "mcp_plugin.tool_not_allowed", "本轮未授权读取该 MCP 工具定义",
-                            )),
-                        };
-                        send_sandbox_reply(&mut input, id, result).await?;
-                        continue;
-                    }
                     if name == "skills" && call_id == "@skills" {
                         let launch = skill_launch
                             .as_ref()
@@ -2318,6 +2665,30 @@ where
                             "文件沙盒请求不属于正在执行的工具",
                         ));
                     };
+                    let branch = active
+                        .parent
+                        .as_ref()
+                        .and_then(|parent| branch_runs.get_mut(parent));
+                    let (mut fork, branch_cancel) = if let Some(branch) = branch {
+                        let parent = active.parent.as_ref().ok_or_else(invalid_tool_order)?;
+                        if branch.cancel.is_cancelled()
+                            || claim_scope(journal, parent).await.ok() != Some(active.scope)
+                        {
+                            send_sandbox_reply(
+                                &mut input,
+                                id,
+                                Err(AppErrorDto::new(
+                                    "ai.agent_cancelled",
+                                    "子智能体已停止或授权已失效",
+                                )),
+                            )
+                            .await?;
+                            continue;
+                        }
+                        (branch.resources.as_deref_mut(), branch.cancel.clone())
+                    } else {
+                        (None, cancellation.clone())
+                    };
                     if active.requests >= 128 {
                         send_sandbox_reply(
                             &mut input,
@@ -2331,8 +2702,27 @@ where
                         continue;
                     }
                     active.requests += 1;
+                    if name == "lookup_mcp" {
+                        let result = active
+                            .scope
+                            .inherits_tools()
+                            .then_some(())
+                            .and_then(|_| arguments.as_object().filter(|args| args.len() == 1))
+                            .and_then(|args| args.get("tool"))
+                            .and_then(serde_json::Value::as_str);
+                        let result = match (result, mcp_session) {
+                            (Some(alias), Some(session)) => session.tool_schema(alias).await,
+                            _ => Err(AppErrorDto::new(
+                                "mcp_plugin.tool_not_allowed",
+                                "本轮未授权读取该 MCP 工具定义",
+                            )),
+                        };
+                        send_sandbox_reply(&mut input, id, result).await?;
+                        continue;
+                    }
                     if name == "extract_archive" {
-                        if security_review || active.parent.is_some() || active.requests != 1 {
+                        if security_review || !active.scope.inherits_tools() || active.requests != 1
+                        {
                             return Err(invalid_tool_order());
                         }
                         let result = chat.0.extract_archive(chat.1, arguments).await;
@@ -2340,7 +2730,10 @@ where
                         continue;
                     }
                     if name == "read_thread_reference" {
-                        let result = if security_review || active.parent.is_some() || active.requests != 1 {
+                        let result = if security_review
+                            || !active.scope.inherits_tools()
+                            || active.requests != 1
+                        {
                             Err(invalid_tool_order())
                         } else {
                             chat.0.read_thread_reference(chat.1, arguments).await
@@ -2364,8 +2757,10 @@ where
                         continue;
                     }
                     if name == "web_preview" {
-                        let result = if security_review || active.parent.is_some()
-                            || active.requests != 1 || journal.is_none()
+                        let result = if security_review
+                            || !active.scope.inherits_tools()
+                            || active.requests != 1
+                            || journal.is_none()
                         {
                             Err(invalid_tool_order())
                         } else {
@@ -2387,7 +2782,7 @@ where
                     if name == "create_scheduled_task" {
                         let result = if security_review
                             || plan_mode
-                            || active.parent.is_some()
+                            || !active.scope.inherits_tools()
                             || active.requests != 1
                         {
                             Err(AppErrorDto::new(
@@ -2408,7 +2803,7 @@ where
                         continue;
                     }
                     if name == "search_web" {
-                        let main = active.parent.is_none();
+                        let main = active.scope.inherits_tools();
                         let search = if active.name != "search_web" || active.requests != 1
                             || security_review || plan_mode
                         {
@@ -2528,23 +2923,39 @@ where
                         continue;
                     }
                     if name == "ssh_bash" {
-                        let result = if security_review || plan_mode || active.parent.is_some() || active.requests != 1 {
+                        let result = if security_review
+                            || plan_mode
+                            || !active.scope.inherits_tools()
+                            || active.requests != 1
+                        {
                             Err(invalid_tool_order())
                         } else if let (Some(binding), Some(store)) = (&remote_project, journal) {
                             let _publication = chat.0.team_effect(chat.1, false).await?;
                             managing.store(true, std::sync::atomic::Ordering::Release);
                             let result = Box::pin(super::ssh_project::dispatch(
-                                chat.0.terminal_connections()?, binding, store, &call_id,
-                                arguments, command_permission, params.project_command_timeout_s,
-                                cancellation, &mut on_event,
-                            )).await;
+                                chat.0.terminal_connections()?,
+                                binding,
+                                store,
+                                &call_id,
+                                arguments,
+                                command_permission,
+                                params.project_command_timeout_s,
+                                &branch_cancel,
+                                &mut on_event,
+                            ))
+                            .await;
                             managing.store(false, std::sync::atomic::Ordering::Release);
                             idle = tokio::time::Instant::now() + idle_window;
                             result
                         } else {
                             Err(AppErrorDto::new("ai.agent_tool_not_allowed", "本轮没有授权的远程项目"))
                         };
-                        send_sandbox_reply(&mut input, id, result).await?;
+                        send_sandbox_reply(
+                            &mut input,
+                            id,
+                            result.map_err(|error| child_error(error, active.scope, cancellation)),
+                        )
+                        .await?;
                         continue;
                     }
                     let scope = super::sandbox::Scope {
@@ -2555,8 +2966,24 @@ where
                         slots: blocking_slots.clone(),
                         cancellation,
                     };
+                    if fork.is_some() && sandbox.has_candidates() {
+                        send_sandbox_reply(
+                            &mut input,
+                            id,
+                            Err(AppErrorDto::new(
+                                "ai.task_writeback_conflict",
+                                "父任务有未确认的候选修改，请先完成验证或处理冲突",
+                            )),
+                        )
+                        .await?;
+                        continue;
+                    }
                     if name == "read_batch" {
-                        if active.parent.is_some()
+                        let sandbox = fork
+                            .as_deref_mut()
+                            .map(|f| &mut f.sandbox)
+                            .unwrap_or(&mut sandbox);
+                        if !active.scope.inherits_tools()
                             || security_review
                             || plan_mode
                             || active.requests != 1
@@ -2564,8 +2991,13 @@ where
                             return Err(invalid_tool_order());
                         }
                         let view = sandbox.read_view(&scope, None).await;
+                        let access = active.scope;
                         reads.push(
                             async move {
+                                let scope = super::sandbox::Scope {
+                                    cancellation: &branch_cancel,
+                                    ..scope
+                                };
                                 let result = match view {
                                     Ok(view) => {
                                         view.batch(
@@ -2577,13 +3009,21 @@ where
                                     }
                                     Err(error) => Err(error),
                                 };
-                                (id, result)
+                                (
+                                    id,
+                                    result
+                                        .map_err(|error| child_error(error, access, cancellation)),
+                                )
                             }
                             .boxed(),
                         );
                         continue;
                     }
                     if parallel_read(&name) {
+                        let sandbox = fork
+                            .as_deref_mut()
+                            .map(|f| &mut f.sandbox)
+                            .unwrap_or(&mut sandbox);
                         if reads.len() >= params.max_parallel_reads as usize {
                             return Err(AppErrorDto::new(
                                 "ai.agent_protocol_error",
@@ -2602,8 +3042,13 @@ where
                             });
                             sandbox.read_view(&scope, path).await
                         };
+                        let access = active.scope;
                         reads.push(
                             async move {
+                                let scope = super::sandbox::Scope {
+                                    cancellation: &branch_cancel,
+                                    ..scope
+                                };
                                 let result = match view {
                                     Err(error) => Err(error),
                                     Ok(_) if security_review => {
@@ -2613,7 +3058,11 @@ where
                                         Box::pin(view.call(&scope, &name, &call_id, arguments)).await
                                     }
                                 };
-                                (id, result)
+                                (
+                                    id,
+                                    result
+                                        .map_err(|error| child_error(error, access, cancellation)),
+                                )
                             }
                             .boxed(),
                         );
@@ -2749,6 +3198,26 @@ where
                         }))).await?;
                         continue;
                     }
+                    #[cfg(windows)]
+                    let mut shell_route = &mut shell_route;
+                    let scope = super::sandbox::Scope {
+                        cancellation: &branch_cancel,
+                        ..scope
+                    };
+                    let (sandbox, skill_session, repair_probes) = match fork {
+                        Some(branch) => {
+                            #[cfg(windows)]
+                            {
+                                shell_route = &mut branch.shell_route;
+                            }
+                            (
+                                &mut branch.sandbox,
+                                &mut branch.skills,
+                                &mut branch.repair_probes,
+                            )
+                        }
+                        None => (&mut sandbox, &mut skill_session, &mut repair_probes),
+                    };
                     let result = async {
                         if name == "skills" {
                             let launch = skill_launch
@@ -2774,7 +3243,7 @@ where
                             let result = Box::pin(session.dispatch(
                                 &scope,
                                 launch,
-                                &mut sandbox,
+                                sandbox,
                                 &call_id,
                                 std::mem::take(&mut arguments),
                                 &mut on_event,
@@ -2833,7 +3302,7 @@ where
                                 &mut on_event,
                             ))
                             .await;
-                            shell_route = if arguments["runtime"] == "git-bash" && match &result {
+                            *shell_route = if arguments["runtime"] == "git-bash" && match &result {
                                 Ok(value) => matches!(value["exitCode"].as_i64(), Some(126 | 127)),
                                 Err(error) => error.code == "ai.windows_shell_unavailable",
                             } {
@@ -2892,6 +3361,8 @@ where
                     {
                         active.changes = serde_json::from_value(summary.clone()).ok();
                     }
+                    let result =
+                        result.map_err(|error| child_error(error, active.scope, cancellation));
                     send_sandbox_reply(&mut input, id, result).await?;
                 }
                 AgentEvent::McpRequest {
@@ -2901,10 +3372,28 @@ where
                     arguments,
                 } => {
                     let management = name == "manage_mcp";
-                    let child = active_tools
-                        .get(&call_id)
-                        .is_some_and(|call| call.parent.is_some());
-                    let allowed = if child || call_id.starts_with("context-reader:") {
+                    let source = active_tools.get(&call_id);
+                    let operation_cancel = source
+                        .and_then(|call| call.parent.as_ref())
+                        .and_then(|parent| branch_runs.get(parent))
+                        .map_or(cancellation, |run| &run.cancel);
+                    let scoped = if call_id.starts_with("context-reader:") {
+                        if let Some(call) = source
+                            && let Some(parent) = &call.parent
+                        {
+                            call.scope == BranchScope::Fork
+                                && (call.name == name || call.name == "selected_mcp")
+                                && matches!(
+                                    claim_scope(journal, parent).await,
+                                    Ok(BranchScope::Fork)
+                                )
+                        } else {
+                            false
+                        }
+                    } else {
+                        source.is_none_or(|call| call.parent.is_none())
+                    };
+                    let allowed = if !scoped {
                         false
                     } else if management {
                         mcp_manager.is_some()
@@ -2974,7 +3463,7 @@ where
                                     {
                                         if !super::agent_questions::approve_operation(
                                             command_permission,
-                                            cancellation,
+                                            operation_cancel,
                                             &mut on_event,
                                             || QuestionSession::mcp_connection(&name),
                                         )
@@ -2993,7 +3482,7 @@ where
                                             command_permission,
                                             title,
                                             details,
-                                            cancellation,
+                                            operation_cancel,
                                             &mut on_event,
                                         )
                                         .await?
@@ -3004,7 +3493,7 @@ where
                                         ));
                                     }
                                     let _publication = chat.0.team_effect(chat.1, true).await?;
-                                    manager.call(arguments, cancellation).await
+                                    manager.call(arguments, operation_cancel).await
                                 }
                                 .await;
                                 managing.store(false, std::sync::atomic::Ordering::Release);
@@ -3030,7 +3519,7 @@ where
                                             command_permission,
                                             title,
                                             details,
-                                            cancellation,
+                                            operation_cancel,
                                             &mut on_event,
                                         )
                                         .await?
@@ -3135,6 +3624,11 @@ where
                         call.mcp_tool =
                             mcp_session.and_then(|session| mcp_tool_name(call, session));
                         if call.status == AgentToolStatus::Running {
+                            let lease = call
+                                .parent_call_id
+                                .as_ref()
+                                .and_then(|parent| branch_runs.get(parent))
+                                .map(|branch| branch.scope);
                             begin_tool(
                                 &mut active_tools,
                                 call,
@@ -3144,6 +3638,7 @@ where
                                     params.max_parallel_reads,
                                     params.max_parallel_subagents.min(params.max_subagents),
                                 ),
+                                lease,
                             )?;
                         } else {
                             finish_tool(&mut active_tools, call)?;
@@ -3173,7 +3668,9 @@ where
                     input_tokens,
                     output_tokens,
                 } => {
-                    if promoted.is_some() || !running_jobs.is_empty()
+                    if promoted.is_some()
+                        || !running_jobs.is_empty()
+                        || !branch_runs.is_empty()
                         || generation.is_some()
                             && !journal
                                 .ok_or_else(invalid_tool_order)?
@@ -3193,10 +3690,11 @@ where
                             "Agent 未返回文本",
                         ));
                     }
-                    if active_tools
-                        .values()
-                        .any(|tool| tool.subagent_role.is_some())
-                    {
+                    if active_tools.values().any(|tool| {
+                        tool.subagent_role.is_some()
+                            || tool.parent.is_some()
+                            || coordination_tool(&tool.name)
+                    }) {
                         return Err(invalid_tool_order());
                     }
                     // Chat's context indicator measures the most recent request. Billing uses the per-step journal.
@@ -3269,8 +3767,16 @@ where
         let (owner, _) = command.join.await.map_err(|_| invalid_tool_order())?;
         sandbox = owner;
     }
+    branch_waits.shutdown().await;
     jobs.shutdown().await;
     evidence_reads.shutdown().await;
+    let mut branch_cleanup = Ok(());
+    for branch in branch_runs.into_values() {
+        branch.cancel.cancel();
+        if let Some(mut resource) = branch.resources {
+            branch_cleanup = branch_cleanup.and(resource.close().await);
+        }
+    }
     let skill_cleanup = match skill_session.as_mut() {
         Some(session) => session.close().await,
         None => Ok(()),
@@ -3285,6 +3791,7 @@ where
     shell_cleanup?;
     mcp_cleanup?;
     skill_cleanup?;
+    branch_cleanup?;
     result
 }
 
@@ -3503,7 +4010,7 @@ pub(super) fn runtime_error(code: &str) -> AppErrorDto {
 
 #[cfg(test)]
 mod runtime_path_tests {
-    use super::{AgentEvent, AgentToolCall, AgentToolStatus, HashMap, begin_tool, finish_tool};
+    use super::{AgentEvent, AgentToolCall, AgentToolStatus, HashMap, finish_tool};
 
     #[test]
     fn windows_receipt_gate_enforces_bash_order() {
@@ -3607,7 +4114,85 @@ mod runtime_path_tests {
     }
 
     #[test]
+    fn subagent_scope_distinguishes_forks_from_readers_and_control_frames() {
+        use super::{BranchScope, SubagentRole, begin_tool};
+        let mut tools = HashMap::new();
+        let mut spawn = AgentToolCall::activity("spawn_agent", AgentToolStatus::Running);
+        spawn.id = format!("subagent:{}", "a".repeat(64));
+        let mut effect = AgentToolCall::activity("write_file", AgentToolStatus::Running);
+        effect.id = format!("context-reader:{}", uuid::Uuid::new_v4());
+        effect.parent_call_id = Some(spawn.id.clone());
+        let mut wait = AgentToolCall::activity("wait_agent", AgentToolStatus::Running);
+        let check = |tools: &mut HashMap<_, _>, call: &AgentToolCall, scope| {
+            begin_tool(tools, call, true, (true, false), (1, 1), scope)
+        };
+        assert!(begin_tool(&mut tools, &spawn, false, (true, false), (1, 1), None).is_err());
+        check(&mut tools, &spawn, None).unwrap();
+        assert!(check(&mut tools, &effect, None).is_err());
+        let reader = Some(BranchScope::Reader(SubagentRole::Verifier));
+        assert!(check(&mut tools, &effect, reader).is_err());
+        let fork = Some(BranchScope::Fork);
+        check(&mut tools, &effect, fork).unwrap();
+        finish_tool(&mut tools, &mut spawn).unwrap();
+        check(&mut tools, &wait, None).unwrap();
+        finish_tool(&mut tools, &mut effect).unwrap();
+        effect.name = "lookup_mcp".into();
+        assert!(check(&mut tools, &effect, reader).is_err());
+        check(&mut tools, &effect, fork).unwrap();
+        finish_tool(&mut tools, &mut effect).unwrap();
+        effect.name = "interrupt_agent".into();
+        assert!(check(&mut tools, &effect, fork).is_err());
+        finish_tool(&mut tools, &mut wait).unwrap();
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn subagent_zero_limit_allows_existing_run_controls() {
+        let mut tools = HashMap::new();
+        for name in [
+            "list_agents",
+            "interrupt_agent",
+            "wait_agent",
+            "send_message",
+        ] {
+            let mut call = AgentToolCall::activity(name, AgentToolStatus::Running);
+            super::begin_tool(&mut tools, &call, true, (false, false), (1, 0), None).unwrap();
+            finish_tool(&mut tools, &mut call).unwrap();
+        }
+        for name in ["spawn_agent", "followup_task"] {
+            let mut call = AgentToolCall::activity(name, AgentToolStatus::Running);
+            call.id = format!("subagent:{}", "0".repeat(64));
+            assert!(
+                super::begin_tool(&mut tools, &call, true, (false, false), (1, 0), None).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn subagent_legacy_assignment_keeps_name_separate_from_detailed_prompt() {
+        let mut tools = HashMap::new();
+        let mut task = AgentToolCall::activity("task", AgentToolStatus::Running);
+        task.id = format!("subagent:{}", "b".repeat(64));
+        let mut data = serde_json::json!({
+            "subagent_type":"researcher", "description":"Read /project/log.txt and report evidence.",
+            "name":"核对退出日志", "summary":"检查退出证据"
+        });
+        task.arguments = data.to_string();
+        super::begin_tool(&mut tools, &task, true, (false, true), (2, 2), None).unwrap();
+        finish_tool(&mut tools, &mut task).unwrap();
+        data["name"] = serde_json::json!(" ");
+        task.arguments = data.to_string();
+        assert!(super::begin_tool(&mut tools, &task, true, (false, true), (2, 2), None).is_err());
+    }
+
+    #[test]
     fn subagents_share_two_read_slots_and_cannot_publish_or_use_another_role() {
+        let begin_tool =
+            |tools: &mut HashMap<String, super::ActiveCall>,
+             call: &AgentToolCall,
+             allow,
+             search,
+             limits| { super::begin_tool(tools, call, allow, search, limits, None) };
         let mut tools = HashMap::new();
         let task = |seed: &str, role: &str| {
             let mut call = AgentToolCall::activity("task", AgentToolStatus::Running);

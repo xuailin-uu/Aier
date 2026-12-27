@@ -278,6 +278,23 @@ pub async fn delete_ai_chat_conversation(
 }
 #[tauri::command]
 #[specta::specta]
+pub async fn control_ai_subagent<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    conversation_id: String,
+    operation: AiSubagentOperation,
+) -> AppResult<AiSubagentReply> {
+    if window.label() != "main" {
+        return Err(crate::error::AppErrorDto::new(
+            "ai.project_forbidden",
+            "仅主窗口可管理子智能体",
+        ));
+    }
+    state.ai_chat.subagent_operation(&conversation_id, operation).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_ai_chat_messages(
     state: State<'_, AppState>,
     request: ListAiChatMessagesRequest,
