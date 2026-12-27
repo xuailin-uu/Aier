@@ -54,15 +54,22 @@ struct Subscriber {
     id: String,
     cancel: CancellationToken,
     ack: mpsc::Sender<u32>,
-    task: JoinHandle<()>,
-    task_id: String,
+    detach: CancellationToken,
+    task: JoinHandle<bool>,
+}
+#[derive(Default)]
+enum Subscription {
+    #[default]
+    Closed,
+    Attached(Subscriber),
+    Detached(String),
 }
 #[derive(Clone)]
 pub struct CaptureService {
     pub history: crate::infrastructure::capture_history_repository::CaptureHistoryRepository,
     inner: Arc<Inner>,
     running: Arc<AsyncMutex<Option<Running>>>,
-    subscriber: Arc<AsyncMutex<Option<Subscriber>>>,
+    subscriber: Arc<AsyncMutex<Subscription>>,
     certificate_lock: Arc<AsyncMutex<()>>,
     replay_gate: Arc<Semaphore>,
     certificate_path: PathBuf,
@@ -91,7 +98,7 @@ impl CaptureService {
                 follows: Mutex::new(Default::default()),
             }),
             running: Arc::new(AsyncMutex::new(None)),
-            subscriber: Arc::new(AsyncMutex::new(None)),
+            subscriber: Arc::default(),
             certificate_lock: Arc::new(AsyncMutex::new(())),
             replay_gate: Arc::new(Semaphore::new(1)),
             certificate_path: path.join("capture-ca.dpapi"),
@@ -156,12 +163,11 @@ impl CaptureService {
         if self.closed.load(Ordering::Acquire) {
             return Err(error("closing", "应用正在退出"));
         }
-        if slot.as_ref().is_some_and(|s| !s.task.is_finished()) {
+        if matches!(&*slot, Subscription::Attached(s) if !s.task.is_finished()) {
             return Err(error("already_subscribed", "捕获页面已经连接"));
         }
-        if let Some(old) = slot.take() {
+        if let Subscription::Attached(old) = std::mem::take(&mut *slot) {
             let _ = old.task.await;
-            self.tasks.remove(&old.task_id);
         }
         let registration = self.tasks.register("api-capture", "capture-channel");
         self.tasks.set_state(&registration.id, TaskState::Running);
@@ -172,7 +178,9 @@ impl CaptureService {
         let cancelled = cancel.clone();
         let (ack, mut received) = mpsc::channel::<u32>(1);
         let service = self.clone();
-        let task = tokio::spawn(async move {
+        let detach = CancellationToken::new();
+        let handoff = detach.clone();
+        let notices = async move {
             let mut sequence = 0u32;
             loop {
                 sequence = sequence.wrapping_add(1);
@@ -207,52 +215,89 @@ impl CaptureService {
                     _ = tokio::time::sleep(Duration::from_millis(250)) => {},
                 }
             }
-            // Consumer disconnect is a lifecycle event: release the listening socket
-            // and every connection, instead of leaving an invisible proxy running.
-            if let Err(e) = service.stop().await {
-                tracing::error!(code = %e.code, "Capture proxy cleanup failed");
+        };
+        let task = tokio::spawn(async move {
+            // An actual delivery failure, expired ACK or cancellation wins a race
+            // with a requested handoff. Only the latter may leave the listener alive.
+            let detached = tokio::select! {
+                biased;
+                () = notices => false,
+                () = handoff.cancelled() => !registration.cancellation.is_cancelled()
+                    && !service.closed.load(Ordering::Acquire),
+            };
+            if !detached {
+                registration.cancellation.cancel();
+                if let Err(e) = service.stop().await {
+                    tracing::error!(code = %e.code, "Capture proxy cleanup failed");
+                }
             }
+            service.tasks.remove(&registration.id);
+            detached
         });
-        *slot = Some(Subscriber {
-            id: id.clone(),
-            cancel,
-            ack,
-            task,
-            task_id: registration.id,
+        *slot = Subscription::Attached(Subscriber {
+            id: id.clone(), cancel, ack, task, detach,
         });
         Ok(id)
     }
     pub async fn acknowledge(&self, id: &str, sequence: u32) -> AppResult<()> {
         let subscriber = self.subscriber.lock().await;
-        let s = subscriber
-            .as_ref()
-            .filter(|s| s.id == id)
-            .ok_or_else(|| error("channel_closed", "捕获连接已关闭"))?;
+        let s = match &*subscriber {
+            Subscription::Attached(s) if s.id == id => s,
+            _ => return Err(error("channel_closed", "捕获连接已关闭")),
+        };
         s.ack
             .try_send(sequence)
             .map_err(|_| error("invalid_ack", "捕获确认序号无效"))
     }
+    pub async fn detach(&self, id: &str) -> AppResult<()> {
+        let mut slot = self.subscriber.lock().await;
+        match &*slot {
+            Subscription::Detached(current) if current == id => return Ok(()),
+            Subscription::Attached(s) if s.id == id && !s.task.is_finished() => {},
+            _ => return Err(error("channel_closed", "捕获连接已关闭")),
+        }
+        drop(self.running.lock().await);
+        let Subscription::Attached(s) = std::mem::take(&mut *slot) else {
+            return Err(error("channel_closed", "捕获连接已关闭"));
+        };
+        s.detach.cancel();
+        let detached = s.task.await.unwrap_or(false);
+        if !detached {
+            return Err(error("channel_closed", "捕获连接已关闭"));
+        }
+        *slot = Subscription::Detached(id.to_owned());
+        Ok(())
+    }
+
+    pub async fn close_detached(&self) -> AppResult<()> {
+        let mut slot = self.subscriber.lock().await;
+        if matches!(*slot, Subscription::Detached(_)) {
+            if self.running.lock().await.is_some() {
+                self.stop().await?;
+            }
+            *slot = Subscription::Closed;
+        }
+        Ok(())
+    }
+
     pub async fn disconnect(&self, id: &str) {
         let mut slot = self.subscriber.lock().await;
-        if slot.as_ref().is_some_and(|s| s.id == id)
-            && let Some(s) = slot.take()
+        if matches!(&*slot, Subscription::Attached(s) if s.id == id)
+            && let Subscription::Attached(s) = std::mem::take(&mut *slot)
         {
             s.cancel.cancel();
             let _ = s.task.await;
-            self.tasks.remove(&s.task_id);
         }
     }
     pub async fn start(&self, request: CaptureListenRequest) -> AppResult<CaptureStatus> {
         let address = proxy::listen_address(&request)?;
-        let consumer = {
-            let slot = self.subscriber.lock().await;
-            let subscriber = slot
-                .as_ref()
-                .filter(|s| !s.task.is_finished() && !s.cancel.is_cancelled())
-                .ok_or_else(|| error("channel_closed", "请先连接捕获页面"))?;
-            subscriber.cancel.clone()
+        let subscription = self.subscriber.lock().await;
+        let consumer = match &*subscription {
+            Subscription::Attached(s) if !s.task.is_finished() && !s.cancel.is_cancelled() => s.cancel.clone(),
+            _ => return Err(error("channel_closed", "请先连接捕获页面")),
         };
         let mut running = self.running.lock().await;
+        drop(subscription);
         if self.certificate_busy.load(Ordering::Acquire) {
             return Err(error("certificate_busy", "请等待证书操作完成"));
         }
@@ -328,7 +373,7 @@ impl CaptureService {
         } else {
             None
         };
-        let task = self.tasks.register("api-capture", "capture-listener");
+        let task = self.tasks.register_hosted("api-capture", "capture-listener");
         self.tasks.set_state(&task.id, TaskState::Running);
         let cancel = task.cancellation.clone();
         let inner = self.inner.clone();
@@ -437,13 +482,10 @@ impl CaptureService {
         let mut slot = self.running.lock().await;
         if let Some(run) = slot.take() {
             run.cancel.cancel();
-            let result = run
-                .task
-                .await
-                .map_err(|_| error("worker_failed", "捕获停止失败"))?;
+            let result = run.task.await;
             self.tasks.set_state(&run.task_id, TaskState::Cancelled);
             self.tasks.remove(&run.task_id);
-            result
+            result.map_err(|_| error("worker_failed", "捕获停止失败"))?
         } else if !self.closed.load(Ordering::Acquire) {
             let path = self.proxy_path.clone();
             let result = self.blocking(move || system_proxy::recover(&path)).await;
@@ -533,10 +575,9 @@ impl CaptureService {
             tracing::error!(code = %e.code, "Capture proxy shutdown failed");
         }
         let mut slot = self.subscriber.lock().await;
-        if let Some(s) = slot.take() {
+        if let Subscription::Attached(s) = std::mem::take(&mut *slot) {
             s.cancel.cancel();
             let _ = s.task.await;
-            self.tasks.remove(&s.task_id);
         }
         self.history.wait().await;
     }

@@ -185,8 +185,21 @@ impl HttpState {
     }
 }
 
+struct Observer {
+    id: String,
+    channel: Channel<CollectionHttpNotice>,
+}
+
+struct Rebind {
+    observer: Option<Observer>,
+    ack: tokio::sync::oneshot::Sender<()>,
+}
+
 struct Subscriber {
     id: String,
+    observation: String,
+    attached: bool,
+    rebind: mpsc::Sender<Rebind>,
     cancel: CancellationToken,
     acknowledgements: mpsc::Sender<u32>,
     task: JoinHandle<()>,
@@ -287,7 +300,7 @@ impl CollectionHttpService {
         let registration = self
             .inner
             .tasks
-            .register(id.clone(), "collection-http-channel");
+            .register_hosted(id.clone(), "collection-http-channel");
         self.inner
             .tasks
             .set_state(&registration.id, TaskState::Running);
@@ -297,27 +310,40 @@ impl CollectionHttpService {
         let owner = id.clone();
         let cancelled = cancel.clone();
         let task_id = registration.id.clone();
-        let task=self.inner.jobs.spawn(async move {
-            let mut sequence=0u32;
+        let (rebind, mut changes) = mpsc::channel::<Rebind>(1);
+        let task = self.inner.jobs.spawn(async move {
+            let mut observer = Some(Observer {
+                id: owner.clone(),
+                channel,
+            });
             loop {
-                if cancelled.is_cancelled()||service.inner.closed.is_cancelled(){break;}
-                let Some(next)=sequence.checked_add(1)else{break;};sequence=next;
-                let notice=CollectionHttpNotice{session_id:owner.clone(),sequence,executions:service.inner.state.lock().metadata(),websockets:service.inner.websockets.lock().metadata(&owner)};
-                if serde_json::to_vec(&notice).map_or(true,|bytes|bytes.len()>64*1024)||channel.send(notice).is_err(){break;}
-                let valid=tokio::select!{biased;_ = cancelled.cancelled()=>false,_ = service.inner.closed.cancelled()=>false,result=tokio::time::timeout(service.inner.ack_timeout,received.recv())=>matches!(result,Ok(Some(value))if value==sequence),};
-                if !valid{break;}
-                tokio::select!{biased;_ = cancelled.cancelled()=>break,_ = service.inner.closed.cancelled()=>break,_ = service.inner.changed.notified()=>{},_ = tokio::time::sleep(Duration::from_secs(3))=>{},}
-                tokio::select!{biased;_ = cancelled.cancelled()=>break,_ = service.inner.closed.cancelled()=>break,_ = tokio::time::sleep(Duration::from_millis(50))=>{},}
+                let change = tokio::select! {
+                    biased;
+                    _ = cancelled.cancelled() => break,
+                    _ = service.inner.closed.cancelled() => break,
+                    value = changes.recv() => value,
+                    _ = service.forward_notices(&owner, observer.as_ref(), &mut received) => break,
+                };
+                let Some(change) = change else { break };
+                observer = change.observer;
+                let _ = received.try_recv();
+                if change.ack.send(()).is_err() {
+                    break;
+                }
             }
-            service.inner.tasks.set_state(&task_id,TaskState::Cancelling);
+            service
+                .inner
+                .tasks
+                .set_state(&task_id, TaskState::Cancelling);
             service.cancel_owner(&owner);
-            // No successful disconnect is reported before every owned worker, including
-            // its bounded blocking jobs, has reached its terminal release barrier.
             service.wait_owner(&owner).await;
             service.inner.tasks.remove(&task_id);
         });
         *slot = Some(Subscriber {
             id: id.clone(),
+            observation: id.clone(),
+            attached: true,
+            rebind,
             cancel,
             acknowledgements,
             task,
@@ -325,12 +351,95 @@ impl CollectionHttpService {
         });
         Ok(id)
     }
+    async fn forward_notices(
+        &self,
+        owner: &str,
+        observer: Option<&Observer>,
+        received: &mut mpsc::Receiver<u32>,
+    ) {
+        let Some(observer) = observer else {
+            return std::future::pending().await;
+        };
+        let mut sequence = 0u32;
+        while let Some(next) = sequence.checked_add(1) {
+            sequence = next;
+            let executions = self.inner.state.lock().metadata();
+            let websockets = self.inner.websockets.lock().metadata(owner);
+            let notice = CollectionHttpNotice {
+                session_id: observer.id.clone(),
+                sequence,
+                executions,
+                websockets,
+            };
+            if serde_json::to_vec(&notice).map_or(true, |bytes| bytes.len() > 64 * 1024)
+                || observer.channel.send(notice).is_err()
+            {
+                return;
+            }
+            if !matches!(tokio::time::timeout(self.inner.ack_timeout, received.recv()).await,
+                Ok(Some(value)) if value == sequence)
+            {
+                return;
+            }
+            tokio::select! {
+                _ = self.inner.changed.notified() => {},
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {},
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    pub async fn change_observer(
+        &self,
+        owner: &str,
+        previous: &str,
+        next: Option<(String, Channel<CollectionHttpNotice>)>,
+    ) -> AppResult<()> {
+        validate_id(owner)?;
+        validate_id(previous)?;
+        let mut slot = self.inner.subscriber.lock().await;
+        let closed = || error("channel_closed", "请求进度订阅已经更换或关闭");
+        let subscriber = slot
+            .as_mut()
+            .filter(|value| {
+                value.id == owner && value.observation == previous && !value.task.is_finished()
+            })
+            .ok_or_else(closed)?;
+        if let Some((token, _)) = &next {
+            validate_id(token)?;
+            if subscriber.attached || token == owner || token == previous {
+                return Err(closed());
+            }
+        } else if !subscriber.attached {
+            return Ok(());
+        }
+        let observation = next.as_ref().map(|(id, _)| id.clone());
+        let (ack, receipt) = tokio::sync::oneshot::channel();
+        subscriber
+            .rebind
+            .send(Rebind {
+                observer: next.map(|(id, channel)| Observer { id, channel }),
+                ack,
+            })
+            .await
+            .map_err(|_| closed())?;
+        // ACK only once the old channel (and its ACK deadline) is gone.
+        receipt.await.map_err(|_| closed())?;
+        subscriber.attached = observation.is_some();
+        if let Some(id) = observation {
+            subscriber.observation = id;
+        }
+        Ok(())
+    }
+
     pub async fn acknowledge(&self, owner: &str, sequence: u32) -> AppResult<()> {
         validate_id(owner)?;
         let slot = self.inner.subscriber.lock().await;
         let subscriber = slot
             .as_ref()
-            .filter(|value| value.id == owner && !value.task.is_finished())
+            .filter(|value| {
+                value.attached && value.observation == owner && !value.task.is_finished()
+            })
             .ok_or_else(|| error("channel_closed", "请求通道已关闭"))?;
         subscriber
             .acknowledgements
@@ -388,9 +497,9 @@ impl CollectionHttpService {
     pub async fn disconnect(&self, owner: &str) -> AppResult<()> {
         validate_id(owner)?;
         let mut slot = self.inner.subscriber.lock().await;
-        if let Some(subscriber) = slot.as_mut().filter(|value| value.id == owner) {
+        if let Some(subscriber) = slot.as_mut().filter(|value| value.observation == owner) {
             subscriber.cancel.cancel();
-            self.cancel_owner(owner);
+            self.cancel_owner(&subscriber.id);
             if tokio::time::timeout(CLOSE_TIMEOUT, &mut subscriber.task)
                 .await
                 .is_err()
@@ -543,7 +652,7 @@ impl CollectionHttpService {
         let registration = self
             .inner
             .tasks
-            .register(request.node_id.clone(), "collection-http-request");
+            .register_hosted(request.node_id.clone(), "collection-http-request");
         self.inner
             .tasks
             .set_state(&registration.id, TaskState::Running);

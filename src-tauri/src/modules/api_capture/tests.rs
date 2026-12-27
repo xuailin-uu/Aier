@@ -376,6 +376,90 @@ async fn trust_changes_require_confirmation() {
     assert!(matches!(result, Err(e) if e.code == "capture.confirmation_required"));
     assert!(!directory.path().join("capture-ca.dpapi").exists());
 }
+async fn owned_capture() -> (tempfile::TempDir, CaptureService, SocketAddr, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let service = CaptureService::new(
+        directory.path(), TaskRegistry::default(), Arc::new(Semaphore::new(4)),
+    );
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = probe.local_addr().unwrap();
+    drop(probe);
+    let id = service.subscribe(Channel::new(|_| Ok(()))).await.unwrap();
+    service.start(CaptureListenRequest {
+        ip: "127.0.0.1".into(),
+        port: address.port(),
+        system_proxy: false,
+    }).await.unwrap();
+    (directory, service, address, id)
+}
+
+#[tokio::test]
+async fn active_capture_handoff_joins_the_consumer_but_keeps_one_listener_across_the_ack_deadline() {
+    let (_profile, service, address, id) = owned_capture().await;
+    assert!(service.detach("stale").await.is_err());
+    assert!(!service.tasks.detach_if_idle(|| {}));
+    service.pause(true).unwrap();
+    service.detach(&id).await.unwrap();
+    service.detach(&id).await.unwrap();
+    assert!(service.tasks.detach_if_idle(|| {}));
+    assert!(service.tasks.has_update_blockers());
+    assert_eq!(service.tasks.active_counts().get("capture-listener"), Some(&1));
+    assert!(!service.tasks.active_counts().contains_key("capture-channel"));
+    service.disconnect(&id).await;
+    tokio::time::sleep(Duration::from_millis(10_250)).await;
+    assert!(service.status().paused && service.status().running);
+    assert!(TcpListener::bind(address).await.is_err());
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let output = observed.clone();
+    let next = service.subscribe(Channel::new(move |notice| {
+        if let tauri::ipc::InvokeResponseBody::Json(raw) = notice {
+            output.lock().push(serde_json::from_str::<serde_json::Value>(&raw).unwrap());
+        }
+        Ok(())
+    })).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while observed.lock().is_empty() { tokio::task::yield_now().await; }
+    }).await.unwrap();
+    let notice = observed.lock()[0].clone();
+    assert_eq!(notice["sessionId"], next);
+    assert_eq!(notice["status"]["revision"], service.status().revision);
+    assert_eq!(notice["status"]["paused"], true);
+    assert!(service.acknowledge(&id, 1).await.is_err());
+    assert!(service.detach(&id).await.is_err());
+    service.disconnect(&id).await;
+    service.close_detached().await.unwrap();
+    assert!(service.status().running);
+    service.acknowledge(&next, 1).await.unwrap();
+    service.detach(&next).await.unwrap();
+    service.close_detached().await.unwrap();
+    service.close_detached().await.unwrap();
+    assert!(TcpListener::bind(address).await.is_ok());
+    assert!(!service.status().running);
+    assert!(!service.tasks.has_update_blockers());
+    assert!(service.tasks.active_counts().is_empty());
+}
+
+#[tokio::test]
+async fn missing_ack_still_stops_capture_and_releases_the_socket() {
+    let (_profile, service, address, id) = owned_capture().await;
+    tokio::time::timeout(Duration::from_secs(15), service.tasks.wait_for_window_idle())
+        .await.expect("unacknowledged consumer must terminate");
+    assert!(!service.status().running);
+    assert!(service.detach(&id).await.is_err());
+    assert!(service.tasks.active_counts().is_empty());
+    assert!(TcpListener::bind(address).await.is_ok());
+}
+
+#[tokio::test]
+async fn shutdown_joins_a_listener_that_no_longer_has_a_page() {
+    let (_profile, service, address, id) = owned_capture().await;
+    service.detach(&id).await.unwrap();
+    service.shutdown();
+    service.wait_for_shutdown().await;
+    assert!(service.tasks.active_counts().is_empty());
+    assert!(TcpListener::bind(address).await.is_ok());
+}
+
 #[tokio::test]
 async fn disconnect_waits_for_port_release_and_start_is_exclusive() {
     let directory = tempfile::tempdir().unwrap();

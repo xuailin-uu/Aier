@@ -858,6 +858,61 @@ async fn websocket_file_capability_persistence_scope_size_and_identity_are_enfor
 }
 
 #[tokio::test]
+async fn observer_handoff_keeps_one_http_request_and_one_ordered_socket() {
+    let fixture = Fixture::new(Duration::from_secs(45), true).await;
+    let mut origin = Server::new().await;
+    let mut echo = Echo::new(Mode::Echo).await;
+    let request = fixture.request(&format!("{}/stall", origin.url)).await;
+    let socket = fixture.ws_request(&echo.url).await;
+    let service = &fixture.service;
+    service.start(request.clone()).await.unwrap();
+    origin.next().await;
+    service.start_websocket(socket.clone()).await.unwrap();
+    echo.header().await;
+    fixture.ws_wait(&socket.session_id, |meta| meta.state == CollectionWsState::Connected).await;
+    let owner = &fixture.owner;
+    service.change_observer(owner, owner, None).await.unwrap();
+    assert!(service.acknowledge(owner, 1).await.is_err());
+    let token = uuid::Uuid::new_v4().to_string();
+    assert!(service.change_observer(&token, owner, None).await.is_err());
+    fixture.ws_send(&socket.session_id, CollectionWsFormat::Text, "first").await;
+    assert_eq!(echo.next().await.bytes, 5);
+    tokio::time::sleep(service.inner.ack_timeout + Duration::from_millis(100)).await;
+    fixture.ws_wait(&socket.session_id, |meta| meta.received_messages == 1).await;
+    assert_eq!(service.inner.state.lock().active.len(), 1);
+
+    let (tx, mut rx) = mpsc::channel(1);
+    let next = Channel::new(move |body| {
+        if let tauri::ipc::InvokeResponseBody::Json(text) = body {
+            let _ = tx.try_send(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+        }
+        Ok(())
+    });
+    service.change_observer(owner, owner, Some((token.clone(), next))).await.unwrap();
+    let snapshot = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(snapshot["sessionId"], token);
+    assert_eq!(snapshot["executions"][0]["executionId"], request.execution_id);
+    assert_eq!(snapshot["websockets"][0]["sessionId"], socket.session_id);
+    service.acknowledge(&token, 1).await.unwrap();
+    assert!(service.change_observer(owner, owner, None).await.is_err());
+    service.disconnect(owner).await.unwrap();
+    fixture.ws_send(&socket.session_id, CollectionWsFormat::Text, "second").await;
+    assert_eq!(echo.next().await.bytes, 6);
+    fixture.ws_wait(&socket.session_id, |meta| meta.received_messages == 2).await;
+    let page = fixture.ws_page(&socket.session_id);
+    assert_eq!(page.items.len(), 4);
+    assert!(page.items.windows(2).all(|pair| pair[0].sequence > pair[1].sequence));
+    assert!(origin.requests.try_recv().is_err());
+    assert!(echo.headers.try_recv().is_err());
+    assert!(echo.wire.try_recv().is_err());
+    service.disconnect(&token).await.unwrap();
+    assert!(service.inner.state.lock().active.is_empty());
+    fixture.close().await;
+    echo.close().await;
+    origin.close().await;
+}
+
+#[tokio::test]
 async fn websocket_lost_acknowledgements_cancel_and_join_active_transport() {
     let fixture = Fixture::new(Duration::from_secs(30), false).await;
     let server = Echo::new(Mode::Echo).await;

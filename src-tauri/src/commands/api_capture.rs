@@ -58,6 +58,29 @@ pub async fn acknowledge_api_capture(
 }
 #[tauri::command]
 #[specta::specta]
+pub async fn detach_api_capture<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> AppResult<()> {
+    super::app_lifecycle::require_main(&window)?;
+    state.api_capture.detach(&session_id).await
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn close_detached_api_capture<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<()> {
+    super::app_lifecycle::require_main(&window)?;
+    if !state.window_close_guard.owns(&id) {
+        return Err(crate::error::AppErrorDto::new("app.stale_close_guard", "退出保护已变化，请重试"));
+    }
+    state.api_capture.close_detached().await
+}
+#[tauri::command]
+#[specta::specta]
 pub async fn disconnect_api_capture(
     state: State<'_, AppState>,
     session_id: String,

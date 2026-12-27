@@ -250,7 +250,7 @@ impl CollectionHttpService {
         let registration = self
             .inner
             .tasks
-            .register(&request.node_id, "collection-websocket");
+            .register_hosted(&request.node_id, "collection-websocket");
         self.inner
             .tasks
             .set_state(&registration.id, TaskState::Running);

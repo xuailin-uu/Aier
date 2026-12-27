@@ -115,6 +115,28 @@ pub async fn subscribe_api_collection_requests(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn detach_collection_observer(
+    state: State<'_, AppState>,
+    owner_id: String,
+    observer_id: String,
+) -> AppResult<()> {
+    state.collection_http.change_observer(&owner_id, &observer_id, None).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_collection_observer(
+    state: State<'_, AppState>,
+    owner_id: String,
+    previous_id: String,
+    observer_id: String,
+    channel: tauri::ipc::Channel<CollectionHttpNotice>,
+) -> AppResult<()> {
+    state.collection_http.change_observer(&owner_id, &previous_id, Some((observer_id, channel))).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn acknowledge_api_collection_requests(
     state: State<'_, AppState>,
     owner_id: String,

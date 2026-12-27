@@ -2,6 +2,220 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 #[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CapturePage {
+    Debug,
+    Favorites,
+    Collections,
+    Settings,
+    History,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureHistoryKind {
+    Debug,
+    Api,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureViewFilters {
+    pub search: String,
+    pub transport: String,
+    pub protocol: String,
+    pub content: String,
+    pub status: String,
+    pub methods: Vec<String>,
+    pub statuses: Vec<String>,
+    pub servers: Vec<String>,
+    pub applications: Vec<String>,
+    pub resources: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionViewPosition {
+    pub owner_id: String,
+    pub observer_id: String,
+    pub selected: String,
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub expanded: Vec<String>,
+    #[serde(default)]
+    pub sections: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub revisions: std::collections::BTreeMap<String, u32>,
+    pub search: String,
+    pub socket: Option<CollectionSocketPosition>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CollectionSocketPosition {
+    pub session_id: String,
+    pub before: Option<u32>,
+    pub selected: u32,
+    pub mode: String,
+    pub offset: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum CaptureHistoryPositionTab {
+    Debug {
+        id: String,
+        name: String,
+    },
+    Api {
+        id: String,
+        collection_id: String,
+        name: String,
+        method: crate::modules::api_collections::protocol::CollectionHttpMethod,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryRecordPosition {
+    pub id: String,
+    pub selected: Option<u32>,
+    pub search: String,
+    pub offset: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureHistoryPosition {
+    pub tabs: Vec<CaptureHistoryPositionTab>,
+    pub selected: String,
+    pub collapsed: Vec<String>,
+    pub offset: f64,
+    pub record: Option<HistoryRecordPosition>,
+}
+
+impl CaptureHistoryPosition {
+    fn valid(&self) -> bool {
+        // Same limit as the existing history tab strip. No records, request
+        // bodies, credentials or target URLs are copied into the handoff.
+        if self.tabs.len() > 32 || !self.offset.is_finite() || self.offset < 0.0 {
+            return false;
+        }
+        let valid_id = |id: &str| uuid::Uuid::parse_str(id).is_ok();
+        let mut keys = std::collections::HashSet::new();
+        for tab in &self.tabs {
+            let key = match tab {
+                CaptureHistoryPositionTab::Debug { id, .. } if valid_id(id) => {
+                    format!("debug:{id}")
+                }
+                CaptureHistoryPositionTab::Api {
+                    id, collection_id, ..
+                } if valid_id(id) && valid_id(collection_id) => format!("api:{id}"),
+                _ => return false,
+            };
+            if !keys.insert(key) {
+                return false;
+            }
+        }
+        (if keys.is_empty() {
+            self.selected.is_empty()
+        } else {
+            keys.contains(&self.selected)
+        }) && self.record.as_ref().is_none_or(|record| {
+            keys.contains(&format!("debug:{}", record.id))
+                && record.offset.is_finite()
+                && record.offset >= 0.0
+        })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaptureViewHandoff {
+    #[serde(default)]
+    pub history: Option<CaptureHistoryPosition>,
+    #[serde(default)]
+    pub previous: Option<CapturePage>,
+    pub collections: Option<CollectionViewPosition>,
+    pub page: CapturePage,
+    pub history_kind: CaptureHistoryKind,
+    pub ip: String,
+    pub port: String,
+    pub system_proxy: bool,
+    pub search_open: bool,
+    pub debug_filters: CaptureViewFilters,
+    pub favorite_filters: CaptureViewFilters,
+    pub selected: Option<u32>,
+    pub checked: Vec<u32>,
+    pub widths: std::collections::BTreeMap<String, u16>,
+    pub offset: f64,
+}
+
+impl CaptureViewHandoff {
+    pub(crate) fn valid(&self) -> bool {
+        let valid_id = |id: &str| uuid::Uuid::parse_str(id).is_ok();
+        matches!(
+            self.previous,
+            None | Some(CapturePage::Debug | CapturePage::Collections | CapturePage::Favorites)
+        ) && self
+            .history
+            .as_ref()
+            .is_none_or(CaptureHistoryPosition::valid)
+            && self.collections.as_ref().is_none_or(|view| {
+                valid_id(&view.owner_id)
+                    && valid_id(&view.observer_id)
+                    && view.nodes.len() <= 32
+                    && view.nodes.iter().all(|node| valid_id(node))
+                    && view.expanded.len() <= 32
+                    && view.expanded.iter().all(|id| valid_id(id))
+                    && view.sections.iter().all(|(id, name)| {
+                        view.nodes.contains(id)
+                            && matches!(
+                                name.as_str(),
+                                "message"
+                                    | "parameters"
+                                    | "headers"
+                                    | "script"
+                                    | "authorization"
+                                    | "body"
+                                    | "settings"
+                            )
+                    })
+                    && view.revisions.keys().all(|id| view.nodes.contains(id))
+                    && (view.selected.is_empty() || view.nodes.contains(&view.selected))
+                    && view.socket.as_ref().is_none_or(|socket| {
+                        valid_id(&socket.session_id)
+                            && socket.offset.is_finite()
+                            && socket.offset >= 0.0
+                            && matches!(socket.mode.as_str(), "text" | "hex" | "base64")
+                    })
+            })
+            && self.offset.is_finite()
+            && self.offset >= 0.0
+            && (self.ip.is_empty() || self.ip.parse::<std::net::Ipv4Addr>().is_ok())
+            && self.widths.iter().all(|(key, width)| {
+                matches!(
+                    key.as_str(),
+                    "id" | "methods"
+                        | "url"
+                        | "statuses"
+                        | "servers"
+                        | "applications"
+                        | "duration"
+                        | "size"
+                ) && (48..=1200).contains(width)
+            })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaptureListenRequest {
     pub ip: String,
@@ -138,5 +352,41 @@ mod color_tests {
             assert_eq!(serde_json::to_value(color).unwrap(), value);
         }
         assert!(serde_json::from_str::<CaptureHighlight>("\"invalid\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::CaptureHistoryPosition;
+    use serde_json::json;
+
+    #[test]
+    fn history_handoff_requires_matching_records_and_carries_no_request() {
+        let log = uuid::Uuid::new_v4().to_string();
+        let group = uuid::Uuid::new_v4().to_string();
+        let tab = json!({"kind":"debug","id":log,"name":"调试"});
+        let mut value = json!({
+            "tabs":[tab, {"kind":"api","id":log,"collectionId":group,"method":"GET","name":"示例"}],
+            "collapsed":[], "offset":0, "selected":format!("api:{log}"),
+            "record":{"id":log,"selected":1,"search":"filter","offset":5.5}
+        });
+        let valid = |value: &serde_json::Value| {
+            serde_json::from_value::<CaptureHistoryPosition>(value.clone()).is_ok_and(|x| x.valid())
+        };
+        assert!(valid(&value));
+        let mut other = value.clone();
+        other["tabs"][1]["url"] = json!("unused");
+        assert!(!valid(&other));
+        other = value.clone();
+        other["record"]["id"] = json!(group);
+        assert!(!valid(&other));
+        other = value.clone();
+        other["selected"] = json!(format!("debug:{group}"));
+        assert!(!valid(&other));
+        other = value.clone();
+        other["tabs"][1] = tab;
+        assert!(!valid(&other));
+        value["record"]["offset"] = json!(-1);
+        assert!(!valid(&value));
     }
 }
