@@ -265,7 +265,7 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
     old: Option<&Grant>,
     host: &str,
     open: impl FnOnce(String) -> F,
-    device: &tauri::ipc::Channel<String>,
+    device: &(impl Fn(String) -> AppResult<()> + Sync),
     cancel: &CancellationToken,
 ) -> AppResult<Grant> {
     let registration = match old {
@@ -291,7 +291,7 @@ pub(super) async fn authorize<F: std::future::Future<Output = AppResult<()>>>(
             client,
             id,
             open,
-            |code| device.send(code).map_err(|_| cancelled()),
+            device,
             XAI_AUTH,
             service.token_endpoint()?,
         )

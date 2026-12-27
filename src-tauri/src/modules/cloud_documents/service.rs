@@ -146,15 +146,23 @@ impl CloudDocumentService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| cloud_error("busy", "文件操作繁忙，请稍后重试").retryable())?;
-        let registration = self
-            .tasks
-            .register("cloud-documents", "cloud-document-file-operation");
+        let hosted = crate::modules::settings_operations::active_cancellation();
+        let registration = if hosted.is_some() {
+            self.tasks
+                .register_hosted("cloud-documents", "cloud-document-file-operation")
+        } else {
+            self.tasks
+                .register("cloud-documents", "cloud-document-file-operation")
+        };
         self.tasks.set_state(&registration.id, TaskState::Running);
         let completion = TaskCompletion {
             tasks: self.tasks.clone(),
             id: registration.id,
         };
         let cancellation = registration.cancellation;
+        if hosted.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            cancellation.cancel();
+        }
         let shutdown = self.shutdown.clone();
         let app_data = self.app_data.clone();
         // The tracker, not the IPC consumer, owns the operation. Dropping an IPC
@@ -220,6 +228,15 @@ impl CloudDocumentService {
             // terminal result rather than detaching it after a timeout.
             let joined = tokio::select! {
                 result = &mut worker => result,
+                () = async {
+                    match hosted {
+                        Some(parent) => parent.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    cancel_on_shutdown.cancel();
+                    worker.await
+                }
                 () = shutdown.cancelled() => {
                     cancel_on_shutdown.cancel();
                     worker.await
@@ -317,6 +334,21 @@ impl CloudDocumentService {
         .await
     }
 
+    /// Reattaching a destroyed window is not a new user visit. Check the
+    /// active library and read in the same scoped operation, without updating
+    /// the recent activity ledger or opening an editor in another library.
+    pub async fn resolve_view(&self, library_id: String, id: String) -> AppResult<CloudDocument> {
+        self.run(None, move |files| {
+            if files.library.id != library_id {
+                return Err(cloud_error(
+                    "library_changed",
+                    "文档库已切换，请重新选择文档",
+                ));
+            }
+            files.read(&id)
+        })
+        .await
+    }
     pub async fn read(&self, id: String) -> AppResult<CloudDocument> {
         self.run(None, move |files| files.read(&id)).await
     }
@@ -340,6 +372,24 @@ impl CloudDocumentService {
 
     pub async fn batch(&self, request: CloudBatchRequest) -> AppResult<CloudBatchReport> {
         self.run(None, move |files| files.batch(request)).await
+    }
+
+    pub(crate) async fn batch_in_library(
+        &self,
+        library_id: String,
+        request: CloudBatchRequest,
+    ) -> AppResult<CloudBatchReport> {
+        validate_id(&library_id)?;
+        self.run(None, move |files| {
+            if files.library.id != library_id {
+                return Err(cloud_error(
+                    "library_changed",
+                    "文档库已切换，请重新选择文档",
+                ));
+            }
+            files.batch(request)
+        })
+        .await
     }
 
     pub async fn import_file(
@@ -375,16 +425,53 @@ impl CloudDocumentService {
         request: UploadCloudDocumentsRequest,
         progress: impl Fn(CloudUploadProgress) -> AppResult<()> + Send + 'static,
     ) -> AppResult<Option<CloudUploadReport>> {
+        self.upload_in_library(None, request, progress).await
+    }
+
+    pub(crate) async fn upload_in_library(
+        &self,
+        library_id: Option<String>,
+        request: UploadCloudDocumentsRequest,
+        progress: impl Fn(CloudUploadProgress) -> AppResult<()> + Send + 'static,
+    ) -> AppResult<Option<CloudUploadReport>> {
+        if let Some(library_id) = &library_id {
+            validate_id(library_id)?;
+        }
         if let Some(parent) = &request.parent_id {
             validate_id(parent)?;
         }
-        let Some(paths) = self.pick_upload_paths(request.directory).await? else {
+        // The native picker still owns a live desktop interaction. Protect
+        // the window until its callback resolves. The subsequent upload uses
+        // process-owned paths and a receipt that survives a WebView restart.
+        let paths = {
+            let registration = self
+                .tasks
+                .register("cloud-documents", "cloud-document-picker");
+            self.tasks.set_state(&registration.id, TaskState::Running);
+            let _owner = TaskCompletion {
+                tasks: self.tasks.clone(),
+                id: registration.id,
+            };
+            self.pick_upload_paths(request.directory).await?
+        };
+        let Some(paths) = paths else {
             return Ok(None);
         };
+        if crate::modules::settings_operations::active_cancellation()
+            .is_some_and(|token| token.is_cancelled())
+        {
+            return Err(cloud_error("cancelled", "上传已取消"));
+        }
         if paths.is_empty() || paths.len() > 1_000 {
             return Err(cloud_error("upload_limit", "每次最多选择 1,000 个文件"));
         }
         self.run_with_upload_budget(None, true, move |files| {
+            if library_id.is_some_and(|id| id != files.library.id) {
+                return Err(cloud_error(
+                    "library_changed",
+                    "文档库已切换，请重新选择文档",
+                ));
+            }
             crate::infrastructure::cloud_document_upload::upload_paths(
                 files, paths, request, progress,
             )

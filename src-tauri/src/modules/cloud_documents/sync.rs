@@ -123,6 +123,7 @@ impl CloudDocumentService {
     }
     async fn sync_job<T, F, Fut>(
         &self,
+        automatic: bool,
         notify: impl FnOnce(&T) -> bool + Send + 'static,
         action: F,
     ) -> AppResult<T>
@@ -139,9 +140,14 @@ impl CloudDocumentService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| cloud_error("sync_busy", "同步或连接测试正在进行"))?;
-        let registration = self
-            .tasks
-            .register("cloud-documents", "cloud-document-sync");
+        let scoped = crate::modules::settings_operations::active_cancellation();
+        let registration = if automatic || scoped.is_some() {
+            self.tasks
+                .register_hosted("cloud-documents", "cloud-document-sync")
+        } else {
+            self.tasks
+                .register("cloud-documents", "cloud-document-sync")
+        };
         self.tasks.set_state(&registration.id, TaskState::Running);
         let completion = Completion {
             tasks: self.tasks.clone(),
@@ -151,7 +157,7 @@ impl CloudDocumentService {
             .spawn(async move {
                 let _permit = permit;
                 let _completion = completion;
-                let result = action(registration.cancellation).await;
+                let result = action(scoped.unwrap_or(registration.cancellation)).await;
                 if result.as_ref().is_ok_and(notify) {
                     _completion.tasks.set_completion_target(
                         &_completion.id,
@@ -189,7 +195,7 @@ impl CloudDocumentService {
     ) -> AppResult<CloudSyncSettings> {
         let service = self.clone();
         let saved = self
-            .sync_job(|_| false, move |_| async move {
+            .sync_job(false, |_| false, move |_| async move {
                 let root = service.app_data.clone();
                 let protector = service.protector.clone();
                 service
@@ -230,7 +236,7 @@ impl CloudDocumentService {
         request: SaveCloudSyncSettingsRequest,
     ) -> AppResult<()> {
         let service = self.clone();
-        self.sync_job(|_| false, move |cancel| async move {
+        self.sync_job(false, |_| false, move |cancel| async move {
             let (settings, password) = service.sync_credentials(Some(request)).await?;
             let mut dav = Dav::new(settings, password, cancel, service.shutdown.clone())?
                 .paced(service.clone());
@@ -265,6 +271,7 @@ impl CloudDocumentService {
         let service = self.clone();
         let report = self
             .sync_job(
+                !manual,
                 move |report: &CloudSyncReport| {
                     manual || report.uploaded > 0 || report.downloaded > 0 || report.conflicts > 0
                 },

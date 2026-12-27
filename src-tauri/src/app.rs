@@ -86,6 +86,8 @@ pub struct AppState {
     pub cloud_documents: crate::modules::cloud_documents::service::CloudDocumentService,
     pub port_processes: PortProcessService,
     pub link_previews: crate::modules::ai::link_preview::LinkPreviews,
+    pub view_handoffs: crate::modules::view_handoffs::ViewHandoffs,
+    pub settings_operations: crate::modules::settings_operations::SettingsOperations,
     pub tasks: TaskRegistry,
     pub(crate) notifications: Arc<crate::infrastructure::task_notification_settings::NotificationSettingsFile>,
     pub blocking_slots: Arc<Semaphore>,
@@ -261,6 +263,8 @@ impl AppState {
             port_processes,
             link_previews: Default::default(),
             notifications: crate::infrastructure::task_notification_settings::NotificationSettingsFile::open(app_data),
+            view_handoffs: Default::default(),
+            settings_operations: Default::default(),
             tasks,
             blocking_slots,
             knowledge_documents,
@@ -293,6 +297,7 @@ impl AppState {
         self.tasks.clear_completion_sink();
         #[cfg(feature = "desktop")]
         self.release_checks.cancel();
+        self.settings_operations.shutdown();
         self.link_previews.shutdown();
         self.collection_http.shutdown();
         self.collection_python.shutdown();
@@ -332,7 +337,10 @@ impl AppState {
                 self.collection_http.wait_for_shutdown().await;
                 self.collection_python.wait_for_shutdown().await;
                 self.api_collections.wait_for_shutdown().await;
-                self.api_capture.wait_for_shutdown().await;
+                tokio::join!(
+                    self.api_capture.wait_for_shutdown(),
+                    self.settings_operations.wait_for_idle(),
+                );
                 self.blocking_slots.close();
                 self.mcp_market.wait_for_shutdown().await;
                 self.mcp_plugins.wait_for_shutdown().await;

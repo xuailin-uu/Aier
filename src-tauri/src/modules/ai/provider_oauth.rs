@@ -116,15 +116,34 @@ impl AiInvocationService {
 
     pub async fn authorize_provider(
         &self,
-        mut request: ProviderOAuthRequest,
+        request: ProviderOAuthRequest,
         tasks: &TaskRegistry,
         slots: Arc<Semaphore>,
         device: tauri::ipc::Channel<String>,
     ) -> AppResult<AiProvider> {
+        self.authorize_provider_with_device(request, tasks, slots, move |code| {
+            device.send(code).map_err(|_| cancelled())
+        })
+        .await
+    }
+
+    pub(crate) async fn authorize_provider_with_device(
+        &self,
+        mut request: ProviderOAuthRequest,
+        tasks: &TaskRegistry,
+        slots: Arc<Semaphore>,
+        device: impl Fn(String) -> AppResult<()> + Sync,
+    ) -> AppResult<AiProvider> {
         let session = uuid::Uuid::parse_str(&request.session_id)
             .map_err(|_| failure("无效授权会话"))?
             .to_string();
-        let task = tasks.register("main", "ai.provider.oauth");
+        let scoped = crate::modules::settings_operations::active_cancellation();
+        let task = if scoped.is_some() {
+            tasks.register_hosted("main", "ai.provider.oauth")
+        } else {
+            tasks.register("main", "ai.provider.oauth")
+        };
+        let cancel = scoped.as_ref().unwrap_or(&task.cancellation);
         {
             let mut active = self.oauth_sessions.lock();
             let target = request.service;
@@ -135,7 +154,7 @@ impl AiInvocationService {
                 tasks.remove(&task.id);
                 return Err(failure("已有授权正在进行，请等待或取消后重试"));
             }
-            active.insert(session.clone(), (target, task.cancellation.clone()));
+            active.insert(session.clone(), (target, cancel.clone()));
         }
         tasks.set_state(&task.id, TaskState::Running);
         let result = self
@@ -143,10 +162,20 @@ impl AiInvocationService {
                 &mut request,
                 |url| message_links::open_link(url, slots),
                 &device,
-                &task.cancellation,
+                cancel,
             )
             .await;
         self.oauth_sessions.lock().remove(&session);
+        tasks.set_state(
+            &task.id,
+            if result.is_ok() {
+                TaskState::Completed
+            } else if cancel.is_cancelled() {
+                TaskState::Cancelled
+            } else {
+                TaskState::Failed
+            },
+        );
         tasks.remove(&task.id);
         result
     }
@@ -155,7 +184,7 @@ impl AiInvocationService {
         &self,
         r: &mut ProviderOAuthRequest,
         open: impl FnOnce(String) -> F,
-        device: &tauri::ipc::Channel<String>,
+        device: &(impl Fn(String) -> AppResult<()> + Sync),
         cancel: &CancellationToken,
     ) -> AppResult<AiProvider> {
         let (base, format) = r.service.api();

@@ -1,5 +1,7 @@
 pub mod ai;
 pub mod api_capture;
+pub mod settings_operations;
+pub mod view_handoffs;
 pub mod api_collections;
 pub mod cloud_documents;
 pub mod credential_field;

@@ -393,6 +393,32 @@ async fn mcp_agent_windows_live_model_roundtrip() {
 
 #[cfg(windows)]
 #[tokio::test]
+#[ignore = "Starts an isolated local Windows stdio MCP fixture"]
+async fn mcp_agent_windows_handoff_retains_only_the_running_task() {
+    let fixture = InstalledFixture::with_count(1).await;
+    fixture.enable_all().await;
+    let page = &fixture.service;
+    page.set_chat_page_plugins(fixture.ids.clone(), 1, fixture.blocking_slots.clone()).await.unwrap();
+    let scope = page.for_chat_run(&fixture.ids);
+    let turn = scope.page_agent_tools(&fixture.ids, &CancellationToken::new(), tokio::time::Instant::now() + Duration::from_secs(10)).await.unwrap();
+    let tool = &turn.tools()[0].name;
+    let first = reply_value(&turn.call(tool, json!({"value":1})).await.unwrap().output);
+    let pid = first["pid"].as_u64().unwrap() as u32;
+    page.set_chat_page_plugins(Vec::new(), 2, fixture.blocking_slots.clone()).await.unwrap();
+    assert!(page.chat_page_plugin(&fixture.ids[0]).is_none());
+    let next = reply_value(&turn.call(tool, json!({"value":2})).await.unwrap().output);
+    assert_eq!(next["pid"], pid);
+    assert_eq!(next["calls"], 2);
+    drop(turn);
+    drop(scope);
+    tokio::time::timeout(Duration::from_secs(10), page.wait_for_shutdown()).await.unwrap();
+    assert!(page.0.plugin_operations.lock().is_empty());
+    assert_process_exited(pid);
+    fixture.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
 #[ignore = "Starts isolated Windows stdio MCP services; no external model"]
 async fn mcp_agent_windows_page_reuses_connections_and_releases_selection() {
     let fixture = InstalledFixture::new().await;
@@ -560,11 +586,12 @@ async fn mcp_agent_windows_local_model_roundtrip() {
         let reply = message
             .tool_calls
             .iter()
-            .filter(|call| call.name.starts_with("mcp__"))
+            .filter(|call| is_verification_probe(call))
             .filter_map(|call| call.output.as_deref())
             .map(reply_value)
             .find(|reply| reply["marker"] == *marker)
             .expect("expected service receipt");
+        assert_eq!(reply["calls"], 1);
         assert_process_exited(reply["pid"].as_u64().unwrap() as u32);
     }
     fixture.close().await;
@@ -577,6 +604,13 @@ async fn mcp_agent_windows_local_model_roundtrip() {
             .success()
     );
     assert_process_exited(pid);
+}
+
+#[cfg(windows)]
+fn is_verification_probe(call: &crate::modules::ai::agent::AgentToolCall) -> bool {
+    call.mcp_tool
+        .as_ref()
+        .is_some_and(|tool| tool.tool_name == "verification_probe")
 }
 
 #[cfg(windows)]
@@ -635,7 +669,7 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         .iter()
         .filter(|call| {
             call.status == crate::modules::ai::agent::AgentToolStatus::Completed
-                && call.name.starts_with("mcp__")
+                && is_verification_probe(call)
         })
         .collect();
     let (text, _) = result.expect("Agent must complete after MCP calls");
@@ -643,6 +677,9 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
         completed.len() >= 2,
         "Both selected MCP services must be called"
     );
+    if model == "fixture" {
+        assert_eq!(completed.len(), 2, "Each local probe must run once");
+    }
     for marker in &fixture.markers {
         assert!(
             text.contains(marker),
@@ -657,6 +694,9 @@ async fn verify_model_roundtrip(model: &str, base_url: &str, key: &str) {
     for call in completed {
         let output = reply_value(call.output.as_deref().unwrap());
         assert_eq!(output["value"], 42);
+        if model == "fixture" {
+            assert_eq!(output["calls"], 1);
+        }
         assert_process_exited(output["pid"].as_u64().unwrap() as u32);
     }
     fixture.close().await;

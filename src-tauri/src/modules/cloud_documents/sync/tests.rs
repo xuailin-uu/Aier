@@ -1916,6 +1916,49 @@ async fn cloud_sync_live_nutstore_two_devices() {
 }
 
 #[tokio::test]
+async fn cloud_resume_is_library_scoped_and_does_not_record_a_visit() {
+    let dir = tempfile::tempdir().expect("fixture");
+    let service = service(dir.path());
+    let library = service.library().await.expect("library");
+    let doc = create(&service, "resume.md", CloudDocumentKind::Markdown, None).await;
+    let request = CloudListRequest {
+        all_documents: true,
+        kind: None,
+        parent_id: None,
+        search: String::new(),
+        deleted: false,
+        offset: 0,
+        pinned_only: false,
+        expanded_ids: None,
+        reveal_id: None,
+        folders_only: false,
+    };
+    let before = service.list(request.clone()).await.expect("before");
+    assert!(
+        service
+            .resolve_view(uuid::Uuid::new_v4().to_string(), doc.meta.id.clone())
+            .await
+            .is_err()
+    );
+    let resumed = service
+        .resolve_view(library.id, doc.meta.id.clone())
+        .await
+        .expect("resume");
+    assert_eq!(resumed.meta.revision, doc.meta.revision);
+    let after = service.list(request).await.expect("after");
+    assert_eq!(
+        before
+            .activity
+            .get(&doc.meta.id)
+            .and_then(|row| row.last_accessed_at.as_ref()),
+        after
+            .activity
+            .get(&doc.meta.id)
+            .and_then(|row| row.last_accessed_at.as_ref())
+    );
+}
+
+#[tokio::test]
 async fn cloud_home_activity_filters_and_progress_are_real_and_persistent() {
     let dir = tempfile::tempdir().expect("fixture");
     let service = service(dir.path());

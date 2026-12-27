@@ -31,7 +31,7 @@ use crate::modules::ai::domain::{
 };
 
 const MAX_CONCURRENT_AI_REQUESTS: usize = 4;
-const MAX_CONCURRENT_MODEL_TESTS: usize = 2;
+pub(crate) const MAX_CONCURRENT_MODEL_TESTS: usize = 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -836,7 +836,15 @@ impl AiInvocationService {
     }
 
     pub async fn test_model(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
-        tokio::time::timeout(MODEL_TEST_TIMEOUT, self.test_model_inner(request))
+        self.test_model_at_version(request, None).await
+    }
+
+    pub(crate) async fn test_model_at_version(
+        &self,
+        request: AiModelIdRequest,
+        expected: Option<(&str, &str)>,
+    ) -> AppResult<AiProviderTestResult> {
+        tokio::time::timeout(MODEL_TEST_TIMEOUT, self.test_model_inner(request, expected))
             .await
             .map_err(|_| {
                 tracing::warn!(
@@ -849,7 +857,11 @@ impl AiInvocationService {
             })?
     }
 
-    async fn test_model_inner(&self, request: AiModelIdRequest) -> AppResult<AiProviderTestResult> {
+    async fn test_model_inner(
+        &self,
+        request: AiModelIdRequest,
+        expected: Option<(&str, &str)>,
+    ) -> AppResult<AiProviderTestResult> {
         let started = Instant::now();
         let model = self.repository.get_model(&request.model_id).await?;
         if model.category == AiModelCategory::Image {
@@ -862,6 +874,14 @@ impl AiInvocationService {
             .repository
             .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
             .await?;
+        if expected.is_some_and(|(model_version, provider_version)| {
+            model.updated_at != model_version || credentials.provider.updated_at != provider_version
+        }) {
+            return Err(AppErrorDto::new(
+                "settings.model_changed",
+                "模型或供应商配置已更改，请重新测试",
+            ));
+        }
         let format = credentials.provider.api_format;
         if model.category == AiModelCategory::Embedding {
             return self.test_embedding_model(started, model, credentials).await;

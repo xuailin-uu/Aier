@@ -426,6 +426,11 @@ impl ParserEngineService {
         })?;
         let mut results = Vec::with_capacity(samples.len());
         for sample in samples {
+            if crate::modules::settings_operations::active_cancellation()
+                .is_some_and(|token| token.is_cancelled())
+            {
+                return Err(install_cancelled());
+            }
             results.push(
                 self.run_markitdown_sample(&config, &sample, &markdown_directory)
                     .await,
@@ -1798,6 +1803,11 @@ async fn run_process(
     timeout: Duration,
     cancellation: Option<&CancellationToken>,
 ) -> AppResult<ProcessOutcome> {
+    let scoped = crate::modules::settings_operations::active_cancellation();
+    let cancellation = cancellation.or(scoped.as_ref());
+    if cancellation.is_some_and(CancellationToken::is_cancelled) {
+        return Err(install_cancelled());
+    }
     let mut command = Command::new(executable);
     command
         .args(args)

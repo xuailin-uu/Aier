@@ -34,7 +34,7 @@ use crate::modules::terminal::TerminalService;
 use crate::modules::windows_path::{is_unc_path, normalize_wsl_unc_path};
 
 const MAX_DIRECTORY_ENTRIES: usize = 50_000;
-const MAX_ENTRY_HANDLES: usize = 65_536;
+pub(crate) const MAX_ENTRY_HANDLES: usize = 65_536;
 const MAX_DIRECTORY_SIZE_ENTRIES: usize = 100_000;
 const DIRECTORY_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -1217,6 +1217,32 @@ impl FileBrowserService {
             return Err(AppErrorDto::new("file.conflict", "目标名称已存在"));
         }
         Ok(target)
+    }
+
+    // View state never grants a scope. Resolve only handles already owned by the
+    // file manager, never a terminal or an untrusted display path.
+    pub(crate) fn check_manager_location(&self, location: &DirectoryLocation) -> AppResult<()> {
+        let (handle, scope) = self.resolve(&location.directory_ref)?;
+        if !scope.session_id.starts_with("file-manager:")
+            || scope.cancellation.is_cancelled()
+            || handle.path.to_string_lossy() != location.display_path
+        {
+            return Err(AppErrorDto::new("file.entry_ref_invalid", "目录引用已失效，请重新选择"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recheck_manager_entry(&self, id: &str) -> AppResult<DirectoryEntry> {
+        let (handle, scope) = self.resolve(id)?;
+        if !scope.session_id.starts_with("file-manager:") || scope.cancellation.is_cancelled() {
+            return Err(AppErrorDto::new("file.entry_ref_invalid", "文件引用已失效，请重新选择"));
+        }
+        let (path, meta) = validate_in_scope_with_metadata(&scope, &handle.path, false)?;
+        let entry = self.describe_with_metadata(&handle.scope_id, path, meta)?;
+        if entry.entry_ref != id {
+            return Err(AppErrorDto::new("file.entry_ref_invalid", "文件引用已变更，请重新选择"));
+        }
+        Ok(entry)
     }
 
     fn resolve(&self, entry_ref: &str) -> AppResult<(EntryHandle, DirectoryScopeState)> {

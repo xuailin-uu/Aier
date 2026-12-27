@@ -111,7 +111,7 @@ impl SaveCloudSyncSettingsRequest {
     }
 }
 
-#[derive(Default, Serialize, Type)]
+#[derive(Clone, Default, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudSyncReport {
     pub uploaded: u32,

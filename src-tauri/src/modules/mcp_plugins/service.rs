@@ -51,7 +51,7 @@ const MAX_PATH_GRANTS: usize = 64;
 #[derive(Clone)]
 pub struct McpPluginService(
     Arc<Inner>,
-    Option<Arc<HashMap<String, Arc<agent::PagePlugin>>>>,
+    Option<Arc<agent::ScopedPlugins>>,
 );
 
 struct Inner {
@@ -1054,6 +1054,17 @@ impl McpPluginService {
         F: FnOnce(CancellationToken) -> Fut,
         Fut: Future<Output = AppResult<T>>,
     {
+        // A page may have detached while an Agent still owns the live transport.
+        // A settings test cannot replace that connection in the middle of a run.
+        // Explicit revocation retains its existing behavior.
+        if !matches!(task_type, "mcp_plugin.disable" | "mcp_plugin.uninstall")
+            && plugin_id.as_deref().is_some_and(|id| self.0.chat_page.lock().in_use(id))
+        {
+            return Err(AppErrorDto::new(
+                "mcp_plugin.operation_busy",
+                "当前任务正在使用该 MCP 服务，请在任务结束后重试",
+            ).retryable());
+        }
         // A settings action may need a fresh handshake or changed credentials. Give it
         // exclusive access to this service, then restore the page connection if still selected.
         let Some((id, slot)) = plugin_id
@@ -1115,9 +1126,13 @@ impl McpPluginService {
         if self.0.stopped.is_cancelled() {
             return Err(stopped());
         }
-        let cancellation = management::TURN_CANCELLATION
-            .try_with(CancellationToken::child_token)
-            .unwrap_or_else(|_| self.0.stopped.child_token());
+        let scoped = crate::modules::settings_operations::active_cancellation();
+        let hosted = scoped.is_some();
+        let cancellation = scoped.unwrap_or_else(|| {
+            management::TURN_CANCELLATION
+                .try_with(CancellationToken::child_token)
+                .unwrap_or_else(|_| self.0.stopped.child_token())
+        });
         {
             let mut operations = self.0.operations.lock();
             if operations.contains_key(owner_id) {
@@ -1128,7 +1143,11 @@ impl McpPluginService {
             }
             operations.insert(owner_id.to_owned(), cancellation.clone());
         }
-        let task = self.0.tasks.register(owner_id, task_type);
+        let task = if hosted {
+            self.0.tasks.register_hosted(owner_id, task_type)
+        } else {
+            self.0.tasks.register(owner_id, task_type)
+        };
         let permit = tokio::select! {
             biased;
             _ = self.0.stopped.cancelled() => None,

@@ -36,7 +36,7 @@ pub(crate) fn validate(request: &ChangeRecycleBinRequest) -> AppResult<()> {
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     if let Some(token) = id.strip_prefix("win:") {
         return token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit());
     }

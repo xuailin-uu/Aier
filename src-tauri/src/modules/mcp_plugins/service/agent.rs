@@ -280,8 +280,79 @@ type ConnectionGate = tokio::sync::Mutex<Option<ConnectedMcpSession>>;
 pub(super) struct ChatPage {
     revision: u64,
     plugins: HashMap<String, Arc<PagePlugin>>,
+    runs: HashMap<String, (Arc<PagePlugin>, usize)>,
     // Rapid close/reopen must pass the same release barrier for a service.
     gates: HashMap<String, std::sync::Weak<ConnectionGate>>,
+}
+
+// Cloning the service shares this lease. Only the last reference to one run
+// releases its grants. The underlying transport never holds its own lease.
+pub(super) struct ScopedPlugins {
+    selected: HashMap<String, Arc<PagePlugin>>,
+    owner: std::sync::Weak<Inner>,
+    team: bool,
+}
+
+impl Drop for ScopedPlugins {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.upgrade() {
+            let mut page = owner.chat_page.lock();
+            for id in self.selected.keys() {
+                page.release_run(id);
+            }
+        }
+    }
+}
+
+impl ChatPage {
+    pub(super) fn in_use(&self, id: &str) -> bool {
+        self.runs.contains_key(id)
+    }
+
+    fn release_run(&mut self, id: &str) {
+        let Some((_, count)) = self.runs.get_mut(id) else { return; };
+        *count -= 1;
+        if *count == 0 && let Some((slot, _)) = self.runs.remove(id) && !self.plugins.contains_key(id) {
+            slot.lifetime.cancel();
+        }
+    }
+
+    fn new_slot(&mut self, id: &str, stopped: &CancellationToken, blocking_slots: &Arc<Semaphore>) -> Arc<PagePlugin> {
+        if let Some((slot, _)) = self.runs.get(id) {
+            return slot.clone();
+        }
+        let connection = self.gates.get(id)
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_default();
+        self.gates.insert(id.to_owned(), Arc::downgrade(&connection));
+        Arc::new(PagePlugin {
+            lifetime: stopped.child_token(),
+            blocking_slots: blocking_slots.clone(),
+            connection,
+        })
+    }
+
+    fn acquire_run(
+        &mut self,
+        ids: &[String],
+        stopped: &CancellationToken,
+        independent: Option<&Arc<Semaphore>>,
+    ) -> HashMap<String, Arc<PagePlugin>> {
+        self.gates.retain(|_, gate| gate.strong_count() > 0);
+        let mut selected = HashMap::with_capacity(ids.len());
+        for id in ids {
+            if selected.contains_key(id) { continue; }
+            // An ordinary turn may only pin services actually selected by its page.
+            // The team and recovered journal supply their own prevalidated grant.
+            let slot = self.plugins.get(id).cloned()
+                .or_else(|| independent.map(|slots| self.new_slot(id, stopped, slots)));
+            if let Some(slot) = slot {
+                self.runs.entry(id.clone()).or_insert_with(|| (slot.clone(), 0)).1 += 1;
+                selected.insert(id.clone(), slot);
+            }
+        }
+        selected
+    }
 }
 
 pub(super) struct PagePlugin {
@@ -351,29 +422,24 @@ impl McpPluginService {
         Ok(enabled)
     }
 
-    // Keep the team's grants private while sharing the connection barrier and
-    // resource budget with the ordinary chat page. A run owns its own slots.
+    pub(crate) fn for_chat_run(&self, ids: &[String]) -> Self {
+        self.scope_run(ids, None, false)
+    }
+
     pub(crate) fn for_team_run(&self, ids: &[String], blocking_slots: Arc<Semaphore>) -> Self {
-        let mut page = self.0.chat_page.lock();
-        page.gates.retain(|_, gate| gate.strong_count() > 0);
-        let mut selected = HashMap::with_capacity(ids.len());
-        for id in ids {
-            let connection = page.gates.get(id)
-                .and_then(std::sync::Weak::upgrade)
-                .unwrap_or_default();
-            page.gates.insert(id.clone(), Arc::downgrade(&connection));
-            selected.insert(id.clone(), Arc::new(PagePlugin {
-                lifetime: self.0.stopped.child_token(),
-                blocking_slots: blocking_slots.clone(),
-                connection,
-            }));
-        }
-        Self(self.0.clone(), Some(Arc::new(selected)))
+        self.scope_run(ids, Some(&blocking_slots), true)
+    }
+
+    fn scope_run(&self, ids: &[String], independent: Option<&Arc<Semaphore>>, team: bool) -> Self {
+        let selected = self.0.chat_page.lock().acquire_run(ids, &self.0.stopped, independent);
+        Self(self.0.clone(), Some(Arc::new(ScopedPlugins {
+            selected, owner: Arc::downgrade(&self.0), team,
+        })))
     }
 
     pub(super) fn chat_page_plugin(&self, id: &str) -> Option<Arc<PagePlugin>> {
         if let Some(selected) = &self.1 {
-            return selected.get(id).cloned();
+            return selected.selected.get(id).cloned();
         }
         self.0.chat_page.lock().plugins.get(id).cloned()
     }
@@ -398,22 +464,12 @@ impl McpPluginService {
             let mut previous = std::mem::take(&mut page.plugins);
             let mut selected = Vec::with_capacity(ids.len());
             for id in ids {
-                let slot = previous.remove(&id).unwrap_or_else(|| {
-                    let connection = page
-                        .gates
-                        .get(&id)
-                        .and_then(std::sync::Weak::upgrade)
-                        .unwrap_or_default();
-                    page.gates.insert(id.clone(), Arc::downgrade(&connection));
-                    Arc::new(PagePlugin {
-                        lifetime: self.0.stopped.child_token(),
-                        blocking_slots: blocking_slots.clone(),
-                        connection,
-                    })
-                });
+                let slot = previous.remove(&id)
+                    .unwrap_or_else(|| page.new_slot(&id, &self.0.stopped, &blocking_slots));
                 page.plugins.insert(id.clone(), slot.clone());
                 selected.push((id, slot));
             }
+            previous.retain(|id, _| !page.runs.contains_key(id));
             for slot in previous.values() {
                 slot.lifetime.cancel();
             }
@@ -698,7 +754,7 @@ impl McpPluginService {
         if ids.is_empty() {
             return Ok(turn);
         }
-        if self.1.is_some() || ids.len() > MAX_AGENT_CONNECTIONS {
+        if self.1.as_ref().is_some_and(|scope| scope.team) || ids.len() > MAX_AGENT_CONNECTIONS {
             turn.page_service = Some(self.clone());
             for id in ids {
                 let result = self.append_deferred_page_tools(id, cancellation, &mut turn).await;
@@ -801,8 +857,8 @@ impl McpPluginService {
             return Ok(());
         }
         let mut selected: Vec<_> = self.0.chat_page.lock().plugins.values().cloned().collect();
-        if let Some(team) = &self.1 {
-            selected.extend(team.values().cloned());
+        if let Some(scope) = &self.1 {
+            selected.extend(scope.selected.values().cloned());
         }
         for slot in selected {
             if let Ok(mut gate) = slot.connection.try_lock()
@@ -962,7 +1018,7 @@ impl McpPluginService {
         let owner = format!("agent-mcp-{}", uuid::Uuid::new_v4());
         let cancellation = self.0.stopped.child_token();
         let finished = CancellationToken::new();
-        let task = self.0.tasks.register(&owner, "mcp_plugin.agent");
+        let task = self.0.tasks.register_hosted(&owner, "mcp_plugin.agent");
         self.0.tasks.set_state(&task.id, TaskState::Running);
         self.0
             .operations
@@ -976,7 +1032,9 @@ impl McpPluginService {
             },
         );
         Ok(AgentOperation {
-            service: self.clone(),
+            // Keep the transport independent of per-run grants. A scoped clone
+            // here would keep itself alive through the connection's worker.
+            service: Self(self.0.clone(), None),
             id: id.to_owned(),
             owner,
             cancellation,
@@ -1090,4 +1148,34 @@ fn tool_alias(display_name: &str, id: &str, tool: &str) -> String {
         slug(tool, 29),
         &tool_hash[..4]
     )
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn scope_survives_page_release_without_leaking_grants_or_cancelling_a_peer() {
+        let mut page = ChatPage::default();
+        let stop = CancellationToken::new();
+        let slots = Arc::new(Semaphore::new(1));
+        let slot = page.new_slot("first", &stop, &slots);
+        page.plugins.insert("first".into(), slot.clone());
+        let chat = page.acquire_run(&["first".into(), "other".into()], &stop, None);
+        let team = page.acquire_run(&["first".into()], &stop, Some(&slots));
+        assert_eq!(chat.len(), 1);
+        assert!(Arc::ptr_eq(&chat["first"], &team["first"]));
+        page.plugins.clear();
+        assert!(page.in_use("first"));
+        assert!(!page.in_use("other"));
+        assert!(page.acquire_run(&["first".into()], &stop, None).is_empty());
+        page.release_run("first");
+        assert!(!slot.lifetime.is_cancelled());
+        let returned = page.new_slot("first", &stop, &slots);
+        assert!(Arc::ptr_eq(&slot, &returned));
+        page.release_run("first");
+        assert!(slot.lifetime.is_cancelled());
+        assert!(!page.in_use("first"));
+        assert!(page.runs.is_empty());
+    }
 }
