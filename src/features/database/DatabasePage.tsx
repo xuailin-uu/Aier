@@ -12,9 +12,9 @@ import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useWorkspaceProtection } from "../../components/shell/WorkspaceProtection";
-import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
+import { readPageMetadata, usePageMetadata, useWorkspaceActivity, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { ConfirmDialog, ResizableHandle, ResizablePanel, ResizablePanelGroup } from "../../components/ui";
-import { commands, type DatabaseConnectionState, type DatabaseConnectionView } from "../../lib/ipc/bindings";
+import { commands, type DatabaseConnectionState, type DatabaseConnectionView, type DatabaseViewHandoff } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
 import { ConnectionDialog } from "./ConnectionDialog";
 import { ObjectDefinitionDialog } from "./ObjectDefinitionDialog";
@@ -36,8 +36,10 @@ export function DatabasePage() {
   const protection = useWorkspaceProtection();
   const location = useLocation();
   const active = location.pathname === "/database";
-  const inSplit = useWorkspaceTabsStore((state) => state.split?.path === "/database");
-  const visible = !location.pathname.startsWith("/settings") && (active || inSplit);
+  const visible = useWorkspaceActivity();
+  const [position] = useState(() => readPageMetadata<DatabaseViewHandoff | null>("/database", "position", null));
+  const [tree, setTree] = useState(position?.tree ?? null);
+  const [file, setFile] = useState(position?.file ?? null);
   const query = useQuery({ queryKey: ["database-connections"], queryFn: () => databaseData(commands.listDatabaseConnections()), refetchInterval: visible ? 2000 : false, enabled: visible, retry: false });
   useEffect(() => {
     if (!isTauri()) return;
@@ -51,8 +53,9 @@ export function DatabasePage() {
   }, [client]);
   useDatabaseNotice(query.error ? databaseError(query.error) : "");
   const [overviewActive, setOverviewActive] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedDatabase, setSelectedDatabase] = useState<{ connectionId: string; database: string } | null>(null);
+  const [selectedId, setSelectedId] = useState(position?.connectionId ?? null);
+  const [selectedDatabase, setSelectedDatabase] = useState<{ connectionId: string; database: string } | null>(() =>
+    position?.connectionId && position.database !== null ? { connectionId: position.connectionId, database: position.database } : null);
   const selected = query.data?.find((connection) => connection.id === selectedId) ?? null;
   const [dialog, setDialog] = useState<{ connection: DatabaseConnectionView | null } | null>(null);
   const [closingConnection, setClosingConnection] = useState<DatabaseConnectionView | null>(null);
@@ -61,7 +64,11 @@ export function DatabasePage() {
   const [databaseOperation, setDatabaseOperation] = useState<{ connectionId: string; action: "create" | "alter" | "drop"; database: string | undefined } | null>(null);
   const [tableOperation, setTableOperation] = useState<{ connectionId: string; engine: DatabaseConnectionView["config"]["engine"]; action: TableAction; database: string; table: string | null; copyData: boolean; schema: string | null } | null>(null);
   const [createMongoDatabase, setCreateMongoDatabase] = useState<string | null>(null);
-  const [fileOperation, setFileOperation] = useState<DatabaseFileOperation | null>(null);
+  const [fileOperation, setFileOperation] = useState<DatabaseFileOperation | null>(() => {
+    if (!file) return null;
+    const { connectionId, database, table, schema } = file;
+    return file.export ? { kind: "export", connectionId, database, table, schema } : { kind: "import", connectionId, database };
+  });
   const [objectDialog, setObjectDialog] = useState<{ target: ObjectTarget; preview: boolean } | null>(null);
   const [dropObject, setDropObject] = useState<ObjectTarget | null>(null);
   const [mongoObject, setMongoObject] = useState<ObjectTarget | null>(null);
@@ -108,6 +115,22 @@ export function DatabasePage() {
     await workspace.current.executeStatement(target.connectionId, target.database, sql);
   }
   const nativeWorkspace = selected?.state === "connected" && (selected.config.engine === "redis" && selectedDatabase?.connectionId === selected.id || selected.config.engine === "mongoDb" && (mongoObject?.connectionId === selected.id && mongoObject.database === selectedDatabase?.database || createMongoDatabase === selected.id));
+  useWorkspaceLease("/database", pending, "pending");
+  useWorkspaceTabLease("/database", !!(dialog || closingConnection || deleting || databaseOperation || tableOperation ||
+    createMongoDatabase || objectDialog || dropObject), "dirty");
+  useWorkspaceTabLease("/database", nativeWorkspace);
+  usePageMetadata<DatabaseViewHandoff>("/database", "position", {
+    connectionId: selectedId,
+    database: selectedDatabase?.connectionId === selectedId ? selectedDatabase.database : null,
+    tree, file,
+  });
+  useEffect(() => {
+    if (selectedId && query.isSuccess && !query.isPlaceholderData && !selected) {
+      setSelectedId(null);
+      setSelectedDatabase(null);
+      setMongoObject(null);
+    }
+  }, [selectedId, selected, query.isSuccess, query.isPlaceholderData]);
   const connectionsOverview = <ConnectionOverview connections={query.data ?? []} selectedId={selectedId} pending={pending}
     onRefresh={() => { void refresh(); }} onSelect={(connection) => { setSelectedId(connection.id); setSelectedDatabase(null); }} onCreate={() => setDialog({ connection: null })}
     onConnect={(connection) => { setSelectedId(connection.id); void run(() => databaseData(commands.connectDatabase(connection.id))); }}
@@ -118,7 +141,7 @@ export function DatabasePage() {
     <ResizablePanel id="database-navigation" defaultSize="18rem" minSize="14rem" maxSize="45%" groupResizeBehavior="preserve-pixel-size" className="database-page__sidebar-panel">
     <aside className="database-page__sidebar" aria-label="连接与对象">
       {query.isPending && <span className="loading-state database-loading-overlay" role="status" aria-label="正在读取连接"><LoaderCircle className="is-spinning" size={18} /></span>}
-      <ObjectBrowser overviewActive={overviewActive && !nativeWorkspace} onOverview={() => { setSelectedDatabase(null); setCreateMongoDatabase(null); setMongoObject(null); workspace.current?.showOverview(); }} onObject={manageObject} revision={objectRevision} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} pending={pending}
+      <ObjectBrowser initial={position?.tree} onPosition={setTree} overviewActive={overviewActive && !nativeWorkspace} onOverview={() => { setSelectedDatabase(null); setCreateMongoDatabase(null); setMongoObject(null); workspace.current?.showOverview(); }} onObject={manageObject} revision={objectRevision} connections={query.data ?? []} selectedConnectionId={selectedId} active={visible} pending={pending}
         onSelectConnection={(connectionId, database) => { setSelectedId(connectionId); setSelectedDatabase(database ? { connectionId, database } : null); }}
         onCreateConnection={() => setDialog({ connection: null })}
         onConnect={async (connectionId) => { await databaseData(commands.connectDatabase(connectionId)); await refresh(); }}
@@ -164,7 +187,7 @@ export function DatabasePage() {
     {dialog && <ConnectionDialog connection={dialog.connection} onClose={() => setDialog(null)} onSaved={() => { void refresh(); void client.invalidateQueries({ queryKey: ["connection-databases"] }); }} />}
     {databaseOperation && <DatabaseOperationDialog connectionId={databaseOperation.connectionId} action={databaseOperation.action} database={databaseOperation.database} onClose={() => setDatabaseOperation(null)} onComplete={(action, database) => { setDatabaseOperation(null); setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", databaseOperation.connectionId] }); if (action === "drop") toast.success(`已删除数据库“${database}”`); }} />}
     {tableOperation && <TableDesignDialog connectionId={tableOperation.connectionId} engine={tableOperation.engine} schema={tableOperation.schema} action={tableOperation.action} database={tableOperation.database} table={tableOperation.table} copyData={tableOperation.copyData} onClose={() => setTableOperation(null)} onComplete={() => { setTableOperation(null); setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", tableOperation.connectionId] }); }} />}
-    {fileOperation && <DatabaseFileTaskDialog key={`${fileOperation.kind}:${fileOperation.connectionId}:${fileOperation.database}:${fileOperation.kind === "export" ? `${fileOperation.schema ?? ""}:${fileOperation.table ?? ""}` : ""}`} operation={fileOperation} onClose={() => setFileOperation(null)} onFinished={(frame) => { if (fileOperation.kind === "import" && (frame.outcome === "completed" || frame.statementsCompleted > 0)) { setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", fileOperation.connectionId] }); } }} />}
+    {fileOperation && <DatabaseFileTaskDialog key={`${fileOperation.kind}:${fileOperation.connectionId}:${fileOperation.database}:${fileOperation.kind === "export" ? `${fileOperation.schema ?? ""}:${fileOperation.table ?? ""}` : ""}`} operation={fileOperation} position={file} onPosition={setFile} onClose={() => { setFileOperation(null); setFile(null); }} onFinished={(frame) => { if (fileOperation.kind === "import" && (frame.outcome === "completed" || frame.statementsCompleted > 0)) { setObjectRevision((revision) => revision + 1); void client.invalidateQueries({ queryKey: ["connection-databases", fileOperation.connectionId] }); } }} />}
     <ConfirmDialog open={closingConnection !== null} title="关闭连接" description={`将关闭“${closingConnection?.config.name ?? ""}”及其所有查询会话，并停止正在执行的任务。未提交的事务数据随连接结束回滚；已提交操作、DDL 和非事务表操作无法撤销。`} confirmLabel="关闭连接" confirmVariant="primary" pending={pending} onOpenChange={(open) => { if (!open) setClosingConnection(null); }} onConfirm={async () => { if (!closingConnection) return; const id = closingConnection.id; await protection.request(["/database"], () => run(async () => { await databaseData(commands.closeDatabaseConnection(id)); client.removeQueries({queryKey:["connection-databases",id]}); setClosingConnection(null); })); }} />
     <ConfirmDialog open={deleting !== null} title="删除连接" description={`将删除“${deleting?.config.name ?? ""}”的本地配置与已保存凭据，并关闭活动连接；未提交的事务数据会回滚，已提交操作、DDL 和非事务表操作无法撤销。数据库服务器上的数据会保留。`} pending={pending} onOpenChange={(open) => { if (!open) setDeleting(null); }} onConfirm={async () => { if (!deleting) return; await protection.request(["/database"], () => run(async () => { await databaseData(commands.deleteDatabaseConnection(deleting.id)); client.removeQueries({ queryKey: ["connection-databases", deleting.id] }); setDeleting(null); setSelectedId(null); })); }} />
     {active && rightSlot && queryStatus.right && createPortal(<span>{queryStatus.right}</span>, rightSlot)}

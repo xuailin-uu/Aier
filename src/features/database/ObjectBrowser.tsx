@@ -1,14 +1,14 @@
 import { SearchField } from "../../components/ui/SearchField";
 import { databaseEngines } from "./database-engines";
 import { filterConnectionDatabases } from "./database-filter";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import ConfigProvider from "antd/es/config-provider";
 import Tree from "antd/es/tree";
 import { Cable, Braces, Eye, PanelsTopLeft, ListTree, ChevronRight, Columns3, Copy, Database, Download, FileUp, Folder, FolderOpen, Link2, Palette, Pencil, Play, Plug, Plus, RefreshCw, Star, Table2, TerminalSquare, Trash2, Unplug } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuTrigger } from "../../components/ui";
-import { commands, type DatabaseConnectionView, type DatabaseObjectKind, type DatabaseObjectPage } from "../../lib/ipc/bindings";
+import { commands, type DatabaseConnectionView, type DatabaseObjectKind, type DatabaseObjectPage, type DatabaseTreePosition } from "../../lib/ipc/bindings";
 import { databasePreferenceKey, useDatabasePreferences } from "../../stores/database-preferences";
 import { databaseData, databaseError } from "./api";
 import type { TableDesignCategory } from "./TableDesignDialog";
@@ -32,6 +32,8 @@ type Node = {
   details: string[];
 };
 type Props = {
+  initial?: DatabaseTreePosition | null | undefined;
+  onPosition?: (position: DatabaseTreePosition) => void;
   revision: number;
   connections: DatabaseConnectionView[];
   selectedConnectionId: string | null;
@@ -85,14 +87,18 @@ export function ObjectBrowser(props: Props) {
   const pages = cachedPages ?? {};
   const pagesRef = useRef(pages);
   const connectionsRef = useRef(connections); connectionsRef.current = connections;
-  const [search, setSearch] = useState("");
-  const [favoritesExpanded, setFavoritesExpanded] = useState(false);
-  const [expanded, setExpanded] = useState<string[]>(() =>
+  const [search, setSearch] = useState(props.initial?.search ?? "");
+  const [favoritesExpanded, setFavoritesExpanded] = useState(props.initial?.favoritesExpanded ?? false);
+  const [expanded, setExpanded] = useState<string[]>(() => props.initial?.expanded ?? (
     selectedConnectionId && connections.some((entry) => entry.id === selectedConnectionId && entry.state === "connected")
-      ? [connectionKey(selectedConnectionId)] : [],
+      ? [connectionKey(selectedConnectionId)] : []),
   );
   const [loaded, setLoaded] = useState<string[]>([]);
-  const [selectedKey, setSelectedKey] = useState(selectedConnectionId ? connectionKey(selectedConnectionId) : "");
+  const [selectedKey, setSelectedKey] = useState(props.initial?.selected ?? (selectedConnectionId ? connectionKey(selectedConnectionId) : ""));
+  const { onPosition } = props;
+  useLayoutEffect(() => {
+    onPosition?.({ expanded, favoritesExpanded, search, selected: selectedKey });
+  }, [expanded, favoritesExpanded, search, selectedKey, onPosition]);
   const viewport = useRef<HTMLDivElement>(null);
   const favoritesViewport = useRef<HTMLDivElement>(null);
   const [heights, setHeights] = useState({ connections: 1, favorites: 1 });
@@ -101,17 +107,21 @@ export function ObjectBrowser(props: Props) {
   const connectionGenerations = useRef(new Map<string, number>());
   const [loadingKeys, setLoadingKeys] = useState<string[]>([]);
   const requests = useRef(new Map<string, Promise<void>>());
-  // Disabled observers subscribe to cached lists. Only expanding a connection requests its databases.
+  // Restore expanded lists only on established connections. Opening one still requires a user action.
   const databaseQueries = useQueries({ queries: connections.map((connection) => ({
     queryKey: ["connection-databases", connection.id],
     queryFn: () => databaseData(commands.listConnectionDatabases(connection.id)),
-    enabled: false,
+    enabled: active && connection.state === "connected" && expanded.includes(connectionKey(connection.id)),
     staleTime: 60_000,
     gcTime: 60_000,
     retry: false,
   })) });
   useEffect(() => {
     alive.current = true;
+    return () => { alive.current = false; generation.current += 1; client.removeQueries({ queryKey: cacheKey }); };
+  }, [cacheKey, client]);
+  useEffect(() => {
+    if (!active) return;
     const measure = () => setHeights((current) => {
       const connections = viewport.current?.clientHeight || current.connections;
       const favorites = favoritesViewport.current?.clientHeight || current.favorites;
@@ -120,8 +130,8 @@ export function ObjectBrowser(props: Props) {
     const observer = new ResizeObserver(measure);
     for (const element of [viewport.current, favoritesViewport.current]) if (element) observer.observe(element);
     measure();
-    return () => { alive.current = false; generation.current += 1; observer.disconnect(); client.removeQueries({ queryKey: cacheKey }); };
-  }, [cacheKey, client]);
+    return () => observer.disconnect();
+  }, [active]);
   useEffect(() => {
     setSelectedKey((current) => selectedConnectionId ? belongsTo(current, selectedConnectionId) ? current : connectionKey(selectedConnectionId) : "");
   }, [selectedConnectionId]);

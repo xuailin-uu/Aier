@@ -1,7 +1,7 @@
 import { MoreTabs, useTabOverflow } from "../../components/ui/TabOverflow";
 import { useEditorPanes } from "../../components/editors/EditorPanes";
-import { useWorkspaceLease } from "../../lib/workspace-resources";
-import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
+import { runWorkspaceOperation, useWorkspaceTabLease } from "../../lib/workspace-resources";
+import { forwardRef, lazy, Suspense, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import { Tabs } from "radix-ui";
@@ -24,7 +24,7 @@ import { formatSql } from "./format-sql";
 import { DatabaseCommandLine } from "./DatabaseCommandLine";
 
 const SqlEditor = lazy(() => import("../../components/editors/TextCodeEditor").then((module) => ({ default: module.TextCodeEditor })));
-type Tab = { history?: { undo: boolean; redo: boolean }; searchOpen?: boolean; id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number; view?: boolean; objectStatement?: boolean };
+type Tab = { unsent?: boolean; history?: { undo: boolean; redo: boolean }; searchOpen?: boolean; id: string; title: string; connectionId: string; database: string | null; schema: string | null; sql: string; table: string | null; offset: number; pageSize: number; view?: boolean; objectStatement?: boolean };
 type CommandLineTab = { id: string; title: string; connectionId: string; database: string | null; commandLine: true };
 type DesignTab = { id: string; title: string; connectionId: string; database: string; schema: string | null; table: string; category: TableDesignCategory; engine: DatabaseConnectionView["config"]["engine"] };
 type Handle = { sessionId: string | null; taskId: string | null; generation: number; stopping: boolean; cancelRequested: boolean; opened: Promise<DatabaseSessionView> | null; submitted: Promise<string> | null; streamRejected: boolean; finish: () => void };
@@ -48,7 +48,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   const [formatting, setFormatting] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [designTabs, setDesignTabs] = useState<DesignTab[]>([]);
-  useWorkspaceLease("/database", tabs.length > 0 || designTabs.length > 0 || commandLineTabs.length > 0);
+  useWorkspaceTabLease("/database", tabs.length > 0 || designTabs.length > 0 || commandLineTabs.length > 0);
   const designTabsRef = useRef(designTabs); designTabsRef.current = designTabs;
   const designStates = useRef(new Map<string, TableDesignState>());
   const tabsRef = useRef(tabs); tabsRef.current = tabs;
@@ -95,14 +95,21 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   const pending = currentHandle !== undefined && (data?.busy === true || currentHandle.stopping);
   const databases = useQuery({ queryKey: ["connection-databases", tab?.connectionId], queryFn: () => databaseData(commands.listConnectionDatabases(tab?.connectionId ?? "")), enabled: active && connection?.state === "connected", staleTime: 60_000, gcTime: 60_000, retry: false });
 
-  const repaint = () => { if (mounted.current) setVersion((value) => value + 1); };
+  const painting = useRef(active);
+  useLayoutEffect(() => {
+    painting.current = active;
+    if (active) setVersion(value => value + 1);
+  }, [active]);
+  // Streams still update the bounded results cache and ACK immediately while offscreen.
+  const repaint = () => { if (mounted.current && painting.current) setVersion((value) => value + 1); };
   useProtectWorkspace("/database", () => {
     const transactionOpen = tabsRef.current.some((item) => client.getQueryData<DatabaseTransactionStatus>(statusKey(item.id))?.state === "active");
     const busy = [...results.current.entries.values()].some((item) => item.busy);
     const designDirty = [...designStates.current.values()].filter((state) => state.dirty).length;
     const designBusy = [...designStates.current.values()].some((state) => state.busy);
-    if (!designDirty && !designBusy && !drafts.current.count() && !cellEditing.current && !transactionOpen && !busy) return null;
-    return { preserveOnNavigate: true, description: `数据库有 ${drafts.current.count()} 行数据、${designDirty} 个表设计未保存修改${cellEditing.current ? "及未应用的单元格编辑" : ""}。关闭数据库页面或连接会结束会话并回滚未提交事务，已提交操作不能撤销。`, discard: async () => {
+    const unsent = tabsRef.current.filter(item => item.unsent).length;
+    if (!unsent && !designDirty && !designBusy && !drafts.current.count() && !cellEditing.current && !transactionOpen && !busy) return null;
+    return { preserveOnNavigate: true, description: `数据库有 ${unsent} 条未执行 SQL、${drafts.current.count()} 行数据、${designDirty} 个表设计未保存修改${cellEditing.current ? "及未应用的单元格编辑" : ""}。关闭数据库页面或连接会结束会话并回滚未提交事务，已提交操作不能撤销。`, discard: async () => {
       if ([...designStates.current.values()].some((state) => state.busy)) throw new Error("表设计操作正在进行，请等待完成后再关闭。");
       designStates.current.clear(); designTabsRef.current = []; setDesignTabs([]);
       for (const handle of handles.current.values()) {
@@ -110,6 +117,8 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
         await releaseQuerySession(handle, releaseSession);
         handle.finish();
       }
+      for (const item of tabsRef.current) client.removeQueries({ queryKey: statusKey(item.id) });
+      if (unsent) commitTabs(tabsRef.current.map(item => item.unsent ? { ...item, unsent: false } : item));
       handles.current.clear(); drafts.current.clear(); cellEditing.current = false; results.current.clear(); repaint();
     } };
   });
@@ -168,7 +177,13 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
     mounted.current = true;
     return () => {
       mounted.current = false; lifecycle.current += 1;
-      for (const handle of handles.current.values()) if (handle.sessionId) void releaseSession(handle.sessionId).catch((error: unknown) => toast.error(databaseError(error)));
+      for (const handle of handles.current.values()) {
+        handle.cancelRequested = true;
+        if (handle.sessionId) {
+          const id = handle.sessionId;
+          void runWorkspaceOperation("", () => releaseSession(id)).catch((error: unknown) => toast.error(databaseError(error)));
+        }
+      }
       for (const item of tabsRef.current) client.removeQueries({ queryKey: statusKey(item.id) });
       for (const handle of handles.current.values()) handle.finish();
       handles.current.clear(); drafts.current.clear(); results.current.clear();
@@ -269,6 +284,10 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
         } else {
           handle.taskId = null; handle.stopping = false; handle.finish();
           client.setQueryData(statusKey(id), frame.payload.transaction);
+          if (!action && !operation && frame.payload.outcome === "completed" &&
+              tabsRef.current.some(tab => tab.id === id && tab.unsent && tab.sql === sql)) {
+            patchTab(id, { unsent: false });
+          }
           if (frame.payload.outcome === "cancelled") { const entry = results.current.entries.get(id); if (entry) entry.message = "查询已停止，会话已释放。"; }
           if (frame.payload.sessionClosed) { handle.sessionId = null; handle.opened = null; }
           if (frame.payload.error?.code === "database.implicit_commit_confirmation") setConfirmation({title: "确认执行 DDL", description: `连接 ${connection?.config.name ?? item.connectionId}，数据库 ${item.database ?? "未选择"}。DDL 可能隐式提交当前事务；已提交操作、DDL 和非事务表写入无法回滚。是否执行${selectedSql === undefined ? "当前" : "所选"} SQL？`, label: "确认执行", action: () => run(id, undefined, true, item.sql, undefined, selectedSql)});
@@ -365,7 +384,7 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
       return;
     }
     const state = client.getQueryData<DatabaseTransactionStatus>(statusKey(id));
-    if (drafts.current.isDirty(id) || state?.state === "active" || results.current.entries.get(id)?.busy) {
+    if (tabsRef.current.some(item => item.id === id && item.unsent) || drafts.current.isDirty(id) || state?.state === "active" || results.current.entries.get(id)?.busy) {
       setConfirmation({ title: "关闭查询会话", description: "将放弃此 Tab 未保存的编辑，停止执行并关闭连接。未提交的事务数据将随连接结束回滚。已经提交的操作、DDL 和非事务表写入无法撤销。", label: "关闭并回滚", destructive: true, action: () => close(id) });
     } else void close(id);
   }
@@ -453,11 +472,11 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
                 onSearchOpenChange={searchOpen => patchTab(id, { searchOpen })} appearance="document" showHistoryInMenu={false}
                 onHistoryChange={(undo, redo) => patchTab(id, { history: { undo, redo } })}
                 maxLength={1024 * 1024} historyDepth={8} onLimitExceeded={() => toast.warning("内容过长，请缩小 SQL。")}
-                onChange={sql => patchTab(id, { sql })} onSave={() => undefined} onExecute={() => { void run(id); }}
+                onChange={sql => patchTab(id, { sql, unsent: !!sql.trim() })} onSave={() => undefined} onExecute={() => { void run(id); }}
                 onExecuteSelection={sql => { void run(id, undefined, false, undefined, undefined, sql); }}
                 onMetricsChange={metrics => { if (focused) setMetrics(metrics); }} />
             </Suspense>;
-          })}</ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><QueryResultsView key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}
+          })}</ResizablePanel><ResizableHandle /><ResizablePanel className="database-query-pane" style={{ overflow: "hidden" }} defaultSize="50%" minSize="100px"><QueryResultsView visible={active} key={`${tab.id}:${data?.generation ?? 0}`} result={data} /></ResizablePanel></ResizablePanelGroup>}
       </Tabs.Content>}
       {commandLineTabs.map((item) => {
         const target = connections.find((value) => value.id === item.connectionId);

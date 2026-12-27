@@ -1,5 +1,6 @@
 import { useDatabaseNotice } from "./use-database-notice";
 import { useCallback, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
+import { useWorkspaceActivity } from "../../lib/workspace-resources";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { LoaderCircle, Plus, RefreshCw, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -97,8 +98,10 @@ export function RedisWorkbench({ connectionId, databases, initialDatabase, onSta
   const [scanning, setScanning] = useState(false);
   const [executing, setExecuting] = useState(false);
   const scanRevision = useRef(0);
+  const visible = useWorkspaceActivity();
   const keyScroll = useRef<HTMLDivElement>(null);
-  const visibleKeys = useVirtualizer({ count: keys.length, getScrollElement: () => keyScroll.current, estimateSize: () => 32, overscan: 6 });
+  const scrollOffset = useRef(0);
+  const visibleKeys = useVirtualizer({ enabled: visible, initialOffset: () => scrollOffset.current, count: keys.length, getScrollElement: () => keyScroll.current, estimateSize: () => 32, overscan: 6 });
 
   useEffect(() => {
     if (!databases.length) return;
@@ -138,16 +141,26 @@ export function RedisWorkbench({ connectionId, databases, initialDatabase, onSta
     }
   }, [connectionId, database, keys.length, onStatus, pattern]);
 
-  const scanOnOpen = useEffectEvent(() => { void scan(null, true); });
+  const awaitingScan = useRef(false);
+  const scanOnOpen = useEffectEvent(() => {
+    if (!awaitingScan.current) return;
+    awaitingScan.current = false;
+    void scan(null, true);
+  });
   useEffect(() => {
     scanRevision.current += 1;
     setKeys([]);
     setSelected(null);
     setNextCursor(null);
     setResult(null);
-    const timer = setTimeout(() => scanOnOpen(), 0);
-    return () => { clearTimeout(timer); scanRevision.current += 1; };
+    awaitingScan.current = true;
+    return () => { scanRevision.current += 1; };
   }, [connectionId, database]);
+  useEffect(() => {
+    if (!visible || !awaitingScan.current) return;
+    const timer = setTimeout(() => scanOnOpen(), 0);
+    return () => clearTimeout(timer);
+  }, [connectionId, database, visible]);
 
   useEffect(() => {
     if (selected) {
@@ -252,7 +265,7 @@ export function RedisWorkbench({ connectionId, databases, initialDatabase, onSta
           <div className="redis-workbench__key-actions"><span>{keys.length} 个键{keys.length >= 2000 ? " · 已达本地显示上限" : ""}</span><button className="icon-button" disabled={scanning} aria-label="刷新键列表" onClick={() => { void scan(null, true); }}><RefreshCw size={14} /></button><button className="button button--secondary" onClick={() => { setSelected(null); setCreating(true); setForm(initialForm); setResult(null); }}><Plus size={14} />新建 String</button></div>
         </div>
 
-        <div className="redis-workbench__key-list" ref={keyScroll} role="list" aria-label="Redis 键">
+        <div className="redis-workbench__key-list" ref={keyScroll} onScroll={event => { if (visible) scrollOffset.current = event.currentTarget.scrollTop; }} role="list" aria-label="Redis 键">
           <div style={{ height: visibleKeys.getTotalSize(), position: "relative" }}>{visibleKeys.getVirtualItems().map((item) => {
             const key = keys[item.index];
             return key ? <button key={item.key} type="button" role="listitem" data-index={item.index} ref={visibleKeys.measureElement} className="redis-workbench__key" aria-pressed={selected?.keyBase64 === key.keyBase64} style={{ position: "absolute", transform: `translateY(${item.start}px)` }} onClick={() => { setCreating(false); setSelected(key); }}><span>{key.displayName}</span><small>{key.keyType} · {key.ttlMillis < 0 ? "无过期" : `${key.ttlMillis} ms`}</small></button> : null;

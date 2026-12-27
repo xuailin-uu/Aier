@@ -48,6 +48,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
   const promoting = useRef(false);
   const mounted = useRef(true);
   const scroll = useRef<HTMLDivElement>(null);
+  const scrollOffset = useRef(0);
   const revealAppendedRow = useRef(false);
   const dirty = drafts.isDirty(id);
   const uncertain = drafts.isUncertain(id);
@@ -63,11 +64,11 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
     return startTableRefresh(Number(refreshSeconds), refreshAutomatically, (error) => { setRefreshSeconds("0"); toast.error(error instanceof Error ? error.message : "自动刷新失败"); });
   }, [active, refreshSeconds, id]);
   type DisplayRow = { key: string; added: TableRowDraft | undefined; row: DatabaseValue[] | undefined; identity: TableRowIdentity | string | null };
-  const rows: DisplayRow[] = (set?.rows ?? []).map((row, index) => {
+  const rows: DisplayRow[] = (active ? set?.rows ?? [] : []).map((row, index) => {
     const identity = definition ? tableRowIdentity(definition, row) : null;
     return { key: identity?.id ?? `server:${offset + index}`, row, identity, added: undefined };
   });
-  for (const added of drafts.inserted(id)) {
+  for (const added of active ? drafts.inserted(id) : []) {
     const anchor = added.placement ? rows.findIndex((row) => row.key === added.placement?.anchorId) : -1;
     const position = anchor < 0 ? rows.length : anchor + (added.placement?.side === "below" ? 1 : 0);
     rows.splice(position, 0, { key: added.id, added, row: undefined, identity: added.id });
@@ -96,7 +97,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
     revealAppendedRow.current = false;
     scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [rowCount]);
-  const virtual = useVirtualizer({ count: rowCount, getItemKey: (index) => displayedRows[index]?.key ?? index, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 6 });
+  const virtual = useVirtualizer({ enabled: active, initialOffset: () => scrollOffset.current, count: rowCount, getItemKey: (index) => displayedRows[index]?.key ?? index, getScrollElement: () => scroll.current, estimateSize: () => 32, overscan: 6 });
   const items = virtual.getVirtualItems();
   const top = items[0]?.start ?? 0;
   const bottom = items.length ? virtual.getTotalSize() - (items.at(-1)?.end ?? 0) : 0;
@@ -107,6 +108,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
   useEffect(() => { setHidden(new Set()); setColumnWidths({}); }, [definition?.schemaHash]);
   useEffect(() => { if (scroll.current) scroll.current.scrollTop = 0; setSelectedRow(null); }, [offset, pageSize]);
   useEffect(() => {
+    if (!active) return;
     // Native horizontal resizing keeps header and data columns in the same Table.
     const observer = new ResizeObserver((entries) => {
       setColumnWidths((previous) => {
@@ -125,7 +127,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
     });
     for (const header of columnHeaders.current.values()) observer.observe(header);
     return () => observer.disconnect();
-  }, [columnKey]);
+  }, [columnKey, active]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current += 1; onEditing(false); }; }, []);
   function change(action: () => void) {
     try { action(); onChange(); } catch (error) { toast.warning(error instanceof Error ? error.message : "无法修改此行。"); }
@@ -234,7 +236,7 @@ export function TableDataView({ active, onAutoRefresh, onCommit, onRollback, id,
       {onRollback && <button type="button" className="button button--secondary" disabled={disabled} onClick={onRollback}>回滚</button>}
       <Select value={refreshSeconds} onValueChange={setRefreshSeconds}><SelectTrigger size="sm" aria-label="自动刷新间隔"><SelectValue /></SelectTrigger><SelectContent className="database-select-menu"><SelectItem value="0">自动刷新：关闭</SelectItem>{[5, 10, 30, 60].map((seconds) => <SelectItem key={seconds} value={String(seconds)}>每 {seconds} 秒刷新</SelectItem>)}</SelectContent></Select>
     </div>
-    <div ref={scroll} className="database-results__scroll" data-empty={rowCount === 0 || undefined}><Table stickyHeader style={{ width: columns.length ? tableWidth : "100%", tableLayout: "fixed" }}><colgroup><col style={{ width: 40 }} />{columns.map((column) => <col key={column.name} style={{ width: width(column.name) }} />)}</colgroup><TableHeader><TableRow><TableHead className="database-table-data__check"><input type="checkbox" aria-label="选择当前筛选全部数据行" checked={allChecked} disabled={disabled || !rowCount} ref={(element) => { if (element) element.indeterminate = checked.length > 0 && !allChecked; }} onChange={(event) => setCheckedRows((current) => { const next = new Set(current); for (const row of displayedRows) { if (event.target.checked) next.add(row.key); else next.delete(row.key); } return next; })} /></TableHead>{columns.map((column) => <TableHead className="database-table-data__column" key={column.name}><div className="database-table-data__column-size" data-column={column.name} ref={(element) => { if (element) columnHeaders.current.set(column.name, element); else columnHeaders.current.delete(column.name); }} style={{ width: width(column.name) }} tabIndex={0} aria-label={`${column.name} 列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={(event) => {
+    <div ref={scroll} onScroll={event => { if (active) scrollOffset.current = event.currentTarget.scrollTop; }} className="database-results__scroll" data-empty={rowCount === 0 || undefined}><Table stickyHeader style={{ width: columns.length ? tableWidth : "100%", tableLayout: "fixed" }}><colgroup><col style={{ width: 40 }} />{columns.map((column) => <col key={column.name} style={{ width: width(column.name) }} />)}</colgroup><TableHeader><TableRow><TableHead className="database-table-data__check"><input type="checkbox" aria-label="选择当前筛选全部数据行" checked={allChecked} disabled={disabled || !rowCount} ref={(element) => { if (element) element.indeterminate = checked.length > 0 && !allChecked; }} onChange={(event) => setCheckedRows((current) => { const next = new Set(current); for (const row of displayedRows) { if (event.target.checked) next.add(row.key); else next.delete(row.key); } return next; })} /></TableHead>{columns.map((column) => <TableHead className="database-table-data__column" key={column.name}><div className="database-table-data__column-size" data-column={column.name} ref={(element) => { if (element) columnHeaders.current.set(column.name, element); else columnHeaders.current.delete(column.name); }} style={{ width: width(column.name) }} tabIndex={0} aria-label={`${column.name} 列宽`} title="拖动右下角或使用左右方向键调整列宽" onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       event.preventDefault(); const delta = (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 40 : 10);
       setColumnWidths((previous) => ({ ...previous, [column.name]: Math.max(80, Math.min(1200, (previous[column.name] ?? 200) + delta)) }));

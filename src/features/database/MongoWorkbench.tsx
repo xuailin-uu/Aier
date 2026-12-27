@@ -2,7 +2,8 @@ import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { PageControls } from "../../components/ui/PageControls";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { useDatabaseNotice } from "./use-database-notice";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useWorkspaceActivity } from "../../lib/workspace-resources";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { LoaderCircle, Filter, Download, Pencil, Eye, FilePlus2, ListPlus, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog } from "radix-ui";
@@ -52,6 +53,7 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
   const [viewNames, setViewNames] = useState<string[]>([]);
   const [showFilter, setShowFilter] = useState(false);
   const [selectedRow, setSelectedRow] = useState<number | null>(null);
+  const visible = useWorkspaceActivity();
   const readonly = readOnly && collection === initialCollection || viewNames.includes(collection);
   const [newDatabaseName, setNewDatabaseName] = useState("");
   const [newDatabaseCollection, setNewDatabaseCollection] = useState("documents");
@@ -141,33 +143,41 @@ export function MongoWorkbench({ initialCollection, readOnly, onObjectsChanged, 
     setPage(null);
     setIndexes([]);
     setEditor(null);
-    if (database) {
-      const key = `${connectionId}\u0000${database}`;
-      if (collectionsLoadKey.current !== key) {
-        collectionsLoadKey.current = key;
-        void refreshCollections();
-      }
-    }
-    else onStatus("MongoDB · 未选择数据库", "");
+    if (!database) onStatus("MongoDB · 未选择数据库", "");
+    collectionsLoadKey.current = "";
   }, [connectionId, database]);
-
+  const queryPending = useRef(false);
   useEffect(() => {
     requestRevision.current += 1;
     setPage(null);
     setEditor(null);
-    if (collection) {
+    queryPending.current = !!collection;
+  }, [connectionId, database, collection]);
+
+  const loadIfNeeded = useEffectEvent(() => {
+    if (!database || !visible) return;
+    const key = JSON.stringify([connectionId, database]);
+    if (collectionsLoadKey.current !== key) {
+      collectionsLoadKey.current = key;
+      void refreshCollections();
+    }
+    if (collection && queryPending.current) {
+      queryPending.current = false;
       void loadPage(0);
       void refreshIndexes();
     }
-  }, [connectionId, database, collection]);
+  });
+  useEffect(() => {
+    if (visible) loadIfNeeded();
+  }, [connectionId, database, collection, visible]);
 
   useEffect(() => { if (initialCollection) setCollection(initialCollection); }, [initialCollection]);
   useEffect(() => () => { requestRevision.current += 1; collectionRevision.current += 1; }, []);
   useEffect(() => { setSelectedRow(null); }, [page]);
-  const documents = useMemo(() => (page?.documentsJson ?? []).map((json) => {
+  const documents = useMemo(() => (visible ? page?.documentsJson ?? [] : []).map((json) => {
     const value: unknown = JSON.parse(json);
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  }), [page]);
+  }), [page, visible]);
   const fields = useMemo(() => [...new Set(documents.flatMap(Object.keys))].slice(0, 256), [documents]);
   const selectedDocument = selectedRow === null ? null : page?.documentsJson[selectedRow] ?? null;
   const selectedDocumentId = selectedDocument ? documentId(selectedDocument) : null;

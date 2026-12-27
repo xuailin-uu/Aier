@@ -3,12 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "../../components/ui";
 import { useDatabaseNotice } from "./use-database-notice";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useWorkspaceActivity, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
+import { observeFileTask } from "./file-progress";
 import { Channel } from "@tauri-apps/api/core";
 import { Dialog } from "radix-ui";
 import { Download, FileUp } from "lucide-react";
 
-import { commands, type DatabaseFileTaskFrame } from "../../lib/ipc/bindings";
+import { commands, type DatabaseFilePosition, type DatabaseFileTaskFrame } from "../../lib/ipc/bindings";
 import { databaseData, databaseError } from "./api";
 
 export type DatabaseFileOperation =
@@ -17,11 +19,13 @@ export type DatabaseFileOperation =
 
 type Props = {
   operation: DatabaseFileOperation;
+  position: DatabaseFilePosition | null;
+  onPosition: (file: DatabaseFilePosition) => void;
   onClose: () => void;
   onFinished: (frame: DatabaseFileTaskFrame) => void;
 };
 
-type Phase = "idle" | "starting" | "running" | "cancelling" | "finished";
+type Phase = "idle" | "starting" | "running" | "cancelling" | "finished" | "disconnected";
 
 function formatBytes(value: number) {
   if (value < 1024) return `${value} B`;
@@ -30,76 +34,113 @@ function formatBytes(value: number) {
   return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
-export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props) {
+export function DatabaseFileTaskDialog({ operation, position, onPosition, onClose, onFinished }: Props) {
+  const visible = useWorkspaceActivity();
   const [database, setDatabase] = useState(operation.database ?? "");
-  const availableDatabases = useQuery({ queryKey: ["connection-databases", operation.connectionId], queryFn: () => databaseData(commands.listConnectionDatabases(operation.connectionId)), enabled: !operation.database, staleTime: 60_000, retry: false });
+  const availableDatabases = useQuery({ queryKey: ["connection-databases", operation.connectionId], queryFn: () => databaseData(commands.listConnectionDatabases(operation.connectionId)), enabled: visible && !operation.database, staleTime: 60_000, retry: false });
   useDatabaseNotice(availableDatabases.error ? databaseError(availableDatabases.error) : "");
-  const [phase, setPhase] = useState<Phase>("idle");
+  const [phase, setPhase] = useState<Phase>(position ? "running" : "idle");
   const [frame, setFrame] = useState<DatabaseFileTaskFrame | null>(null);
   const [error, setError] = useState("");
   useDatabaseNotice(error);
-  const [includeStructure, setIncludeStructure] = useState(true);
-  const [includeData, setIncludeData] = useState(true);
-  const phaseRef = useRef<Phase>("idle");
-  const taskId = useRef<string | null>(null);
-  const terminal = useRef(false);
+  const [includeStructure, setIncludeStructure] = useState(position?.structure ?? true);
+  const [includeData, setIncludeData] = useState(position?.data ?? true);
+  const phaseRef = useRef(phase);
+  const initial = useRef<Channel<DatabaseFileTaskFrame> | null>(null);
+  const current = useRef(position);
   const lastSequence = useRef(-1);
   const mounted = useRef(false);
+  const [retry, setRetry] = useState(0);
+  const id = position?.taskId;
+  const observing = visible || phase === "cancelling";
+  useWorkspaceTabLease("/database", !id || phase === "disconnected");
+  useWorkspaceLease("/database", phase === "starting" || phase === "cancelling", "pending");
 
   function updatePhase(next: Phase) {
     phaseRef.current = next;
     setPhase(next);
   }
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      const id = taskId.current;
-      if (id && !terminal.current) {
-        void databaseData(commands.cancelDatabaseFileTask(id)).catch(() => undefined);
+  function receive(next: DatabaseFileTaskFrame) {
+    const task = current.current;
+    if (!mounted.current || !task || task.taskId !== next.taskId || next.sequence <= lastSequence.current) return;
+    lastSequence.current = next.sequence;
+    setFrame(next);
+    if (next.terminal) {
+      updatePhase("finished");
+      if (!task.notified) {
+        current.current = { ...task, notified: true };
+        onPosition(current.current);
+        onFinished(next);
       }
-    };
+    } else if (phaseRef.current !== "cancelling") {
+      updatePhase("running");
+    }
+  }
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
+  const deliver = useEffectEvent(receive);
+  const failed = useEffectEvent((message: string, code: string | null) => {
+    if (!mounted.current || phaseRef.current === "finished") return;
+    setError(message);
+    // An unavailable progress feed is not a terminal receipt. Keep the
+    // retry/cancel controls until the host confirms the task no longer exists.
+    if (code === "database.not_found") {
+      updatePhase("finished");
+      if (current.current) {
+        current.current = { ...current.current, notified: true };
+        onPosition(current.current);
+      }
+    } else {
+      updatePhase("disconnected");
+    }
+  });
+  useEffect(() => {
+    if (!id) return;
+    const channel = initial.current;
+    initial.current = null;
+    if (!observing && !channel) return;
+    const unsubscribe = observeFileTask(id, channel, deliver, failed);
+    if (!observing) unsubscribe();
+    else return unsubscribe;
+  }, [id, observing, retry]);
 
   async function start() {
     if (!database || phaseRef.current !== "idle" || (operation.kind === "export" && !includeStructure && !includeData)) return;
     setError("");
     setFrame(null);
-    taskId.current = null;
-    terminal.current = false;
-    lastSequence.current = -1;
     updatePhase("starting");
     const channel = new Channel<DatabaseFileTaskFrame>();
-    channel.onmessage = (next) => {
-      if (!mounted.current || next.sequence <= lastSequence.current) return;
-      if (taskId.current && next.taskId !== taskId.current) return;
-      lastSequence.current = next.sequence;
-      taskId.current ??= next.taskId;
-      setFrame(next);
-      if (next.terminal) {
-        terminal.current = true;
-        updatePhase("finished");
-        onFinished(next);
-      } else if (phaseRef.current !== "cancelling") {
-        updatePhase("running");
-      }
+    let early: DatabaseFileTaskFrame | undefined;
+    channel.onmessage = next => {
+      if (current.current) receive(next);
+      else if (!early || early.sequence < next.sequence) early = next;
     };
-
     try {
-      const id = operation.kind === "import"
+      const taskId = operation.kind === "import"
         ? await databaseData(commands.startDatabaseScript({ connectionId: operation.connectionId, database }, channel))
         : await databaseData(commands.startDatabaseExport({ connectionId: operation.connectionId, database, schema: operation.schema, table: operation.table, includeStructure, includeData }, channel));
       if (!mounted.current) {
-        if (id) void databaseData(commands.cancelDatabaseFileTask(id)).catch(() => undefined);
+        if (taskId) await databaseData(commands.cancelDatabaseFileTask(taskId));
         return;
       }
-      if (id === null) {
+      if (taskId === null) {
         onClose();
         return;
       }
-      taskId.current = id;
-      if (!terminal.current) updatePhase("running");
+      initial.current = channel;
+      current.current = {
+        taskId, connectionId: operation.connectionId, database, export: operation.kind === "export",
+        schema: operation.kind === "export" ? operation.schema : null,
+        table: operation.kind === "export" ? operation.table : null,
+        structure: includeStructure, data: includeData, notified: false,
+      };
+      onPosition(current.current);
+      updatePhase("running");
+      if (early) receive(early);
     } catch (cause) {
       if (mounted.current) {
         setError(databaseError(cause));
@@ -109,16 +150,17 @@ export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props
   }
 
   async function cancel() {
-    const id = taskId.current;
-    if (!id || phaseRef.current !== "running") return;
+    if (!id || !["running", "disconnected"].includes(phaseRef.current)) return;
     setError("");
+    const previous = phaseRef.current;
     updatePhase("cancelling");
     try {
       await databaseData(commands.cancelDatabaseFileTask(id));
+      if (mounted.current && phaseRef.current === "cancelling") setRetry(value => value + 1);
     } catch (cause) {
-      if (mounted.current && !terminal.current) {
+      if (mounted.current && phaseRef.current !== "finished") {
         setError(databaseError(cause));
-        updatePhase("running");
+        updatePhase(previous);
       }
     }
   }
@@ -128,7 +170,7 @@ export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props
     : operation.table
       ? `导出数据表 ${operation.table}`
       : `导出数据库 ${database || "尚未选择数据库"}`;
-  const isActive = phase === "starting" || phase === "running" || phase === "cancelling";
+  const isActive = phase !== "idle" && phase !== "finished";
   useDatabaseNotice(frame?.error ? databaseError(frame.error) : "");
   useDatabaseNotice(frame?.partial && frame.terminal ? "之前已完成的语句可能已提交；这些更改无法通过取消撤销。" : "", "warning");
   const progressLabel = frame?.phase === "validating"
@@ -151,7 +193,7 @@ export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props
         ? "操作失败。"
         : "";
 
-  return <Dialog.Root open onOpenChange={(open) => { if (!open && !isActive) onClose(); }}>
+  return <Dialog.Root open={visible} onOpenChange={(open) => { if (!open && !isActive) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay" />
       <Dialog.Content className="dialog-content database-scroll-surface database-file-task-dialog" aria-describedby="database-file-task-description">
@@ -192,7 +234,11 @@ export function DatabaseFileTaskDialog({ operation, onClose, onFinished }: Props
             {operation.kind === "import" ? <><FileUp size={14} />选择 SQL 文件</> : <><Download size={14} />选择保存位置</>}
           </button>}
           {phase === "starting" && <button className="button button--secondary" disabled>正在打开文件对话框…</button>}
-          {phase === "running" && <button className="button button--secondary" onClick={() => { void cancel(); }}>取消操作</button>}
+          {phase === "disconnected" && <button className="button button--secondary" onClick={() => {
+            setError("");
+            setRetry(value => value + 1);
+          }}>重新读取进度</button>}
+          {(phase === "running" || phase === "disconnected") && <button className="button button--secondary" onClick={() => { void cancel(); }}>取消操作</button>}
           {phase === "cancelling" && <button className="button button--secondary" disabled>正在停止…</button>}
         </div>
       </Dialog.Content>
