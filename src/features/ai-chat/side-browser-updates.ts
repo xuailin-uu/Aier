@@ -7,9 +7,12 @@ type Update = {
   failed?: (error: unknown) => void;
 };
 
-// Keep only address metadata for open tabs and at most one pending browser update.
+// A future show may be superseded while WebView2 creates the current controller.
+// Keep its release separate so a skipped tab never leaves the current HWND visible.
 const locations = new Map<string, SideBrowserLocation | null>();
 let pending: Update | null = null;
+let release: Update | null = null;
+let nativeTab: string | null = null;
 let updating = false;
 
 export function registerSideBrowserTab(tabId: string) {
@@ -18,22 +21,35 @@ export function registerSideBrowserTab(tabId: string) {
 }
 
 export function updateSideBrowser(next: Update) {
-  pending = next;
+  if (next.action.kind === "show") {
+    pending = next;
+    if (release?.tabId === next.tabId) release = null;
+  } else {
+    if (pending?.tabId === next.tabId) pending = null;
+    if (release?.tabId !== nativeTab || (nativeTab === next.tabId && release?.action.kind !== "close")) {
+      release = next;
+    }
+  }
   if (updating) return;
   updating = true;
   void applyUpdates();
 }
 
 async function applyUpdates() {
-  while (pending) {
-    const { tabId, action, failed } = pending;
+  while (pending || release) {
+    const update = pending ?? release;
+    if (!update) break;
+    const { tabId, action, failed } = update;
     pending = null;
+    release = null;
+    if (action.kind === "show") nativeTab = tabId;
     const saved = locations.get(tabId);
     const request = action.kind === "show" && saved?.requestedUrl === action.url && saved.revision === action.revision
       ? { ...action, resumeUrl: saved.url }
       : action;
     try {
       const released = await commandData(commands.updateAiSideBrowser(tabId, request));
+      if (action.kind === "close" && nativeTab === tabId) nativeTab = null;
       if (action.kind === "show" && locations.has(tabId)) locations.set(tabId, null);
       if (released && locations.has(released.tabId)) locations.set(released.tabId, released);
     } catch (error) {

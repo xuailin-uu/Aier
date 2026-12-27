@@ -19,6 +19,7 @@ export function useTeam(enabled: boolean) {
   const query = useQuery({
     queryKey: key,
     enabled: false,
+    gcTime: 0,
     queryFn: () => commandData(commands.getAiTeam()),
     retry: false,
     structuralSharing: (old, next) => latest(old as TeamState | undefined, next as TeamState),

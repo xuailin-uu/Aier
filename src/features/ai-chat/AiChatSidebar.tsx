@@ -1,3 +1,5 @@
+import { useWorkspaceVisible } from "../../lib/workspace-resources";
+import { useChatOwner } from "./chat-view";
 import {
   closestCenter,
   pointerWithin,
@@ -309,6 +311,8 @@ export function AiChatSidebar({
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
   const [listVisible, setListVisible] = useState(false);
+  useChatOwner(!!groupDialog || !!renameTarget || !!deleteTarget || dialogBusy || !!draggedId || dropBusy || !!search);
+  const visible = useWorkspaceVisible();
   const debouncedSearch = useDebouncedValue(search.trim(), 180);
   const collapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setCollapsed = useAiChatSidebarStore((state) => state.setCollapsed);
@@ -335,7 +339,7 @@ export function AiChatSidebar({
   const removeGroupMetadata = useAiChatSidebarStore((state) => state.removeGroup);
   const backendSearch = useQuery({
     queryKey: ["ai", "chat", "search", debouncedSearch],
-    enabled: debouncedSearch.length >= 2,
+    enabled: visible && debouncedSearch.length >= 2,
     queryFn: () =>
       commandData(commands.searchAiChatConversations({ query: debouncedSearch, limit: 200 })),
     staleTime: 0,

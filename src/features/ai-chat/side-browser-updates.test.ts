@@ -30,8 +30,17 @@ describe("侧边浏览器实例切换", () => {
     resolveFirst(empty);
     await vi.waitFor(() => expect(invoke.mock.calls).toEqual([
       [firstTab, show()],
-      [secondTab, { kind: "close" }],
+      [firstTab, { kind: "close" }],
     ]));
+  });
+
+  it("旧标签延迟关闭不能挤掉下一标签的显示请求", async () => {
+    const invoke = vi.spyOn(commands, "updateAiSideBrowser").mockResolvedValue(empty);
+    updateSideBrowser({ tabId: firstTab, action: show() });
+    updateSideBrowser({ tabId: secondTab, action: show() });
+    updateSideBrowser({ tabId: firstTab, action: { kind: "close" } });
+    await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith(secondTab, show()));
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it("切回仍打开的标签时，在下一次创建前恢复页内导航后的地址", async () => {

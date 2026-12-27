@@ -55,14 +55,19 @@ export function useSideBrowser(tabId: string, active: boolean, url: string, revi
   const needsView = desktop && active && Boolean(url);
 
   useLayoutEffect(() => {
-    if (desktop) return registerSideBrowserTab(tabId);
+    if (!desktop) return;
+    const unregister = registerSideBrowserTab(tabId);
+    return () => {
+      unregister();
+      updateSideBrowser({ tabId, action: { kind: "close" } });
+    };
   }, [desktop, tabId]);
 
-  // Deactivation runs before the next tab's layout effects. Only the active tab
-  // can request a native view; overlays merely hide the current view.
+  // A pane change hides the controller without navigating away from a form.
+  // Removing the tab above or switching to a different native browser releases it.
   useLayoutEffect(() => {
     if (!needsView) return;
-    return () => { updateSideBrowser({ tabId, action: { kind: "close" } }); };
+    return () => { updateSideBrowser({ tabId, action: { kind: "hide" } }); };
   }, [needsView, tabId]);
 
   useLayoutEffect(() => {

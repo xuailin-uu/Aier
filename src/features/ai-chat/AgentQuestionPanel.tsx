@@ -1,3 +1,5 @@
+import { useChatOwner } from "./chat-view";
+import { useWorkspaceVisible } from "../../lib/workspace-resources";
 import AntImage from "antd/es/image";
 import { ChevronLeft, ChevronRight, CircleHelp, Pencil, X } from "lucide-react";
 import { Collapsible } from "radix-ui";
@@ -16,13 +18,16 @@ export function AgentQuestionPanel({ batch, onAnswer }: Props) {
   const [page, setPage] = useState(() => Math.max(0, batch.answers.findIndex(answer => answer === null)));
   const [drafts, setDrafts] = useState<Record<number, AgentQuestionAnswer>>({});
   const [sending, setSending] = useState(false);
+  const visible = useWorkspaceVisible();
+  useChatOwner(sending || Object.keys(drafts).length > 0);
   const inFlight = useRef(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (batch.expiresAtMs === 0) return;
+    if (!visible || batch.expiresAtMs === 0) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [batch.expiresAtMs]);
+  }, [batch.expiresAtMs, visible]);
   const question = batch.questions[page];
   const details = batch.commandDetails;
   const authorizationImage = batch.authorizationImage;

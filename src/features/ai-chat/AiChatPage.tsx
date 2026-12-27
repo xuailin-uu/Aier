@@ -1,7 +1,8 @@
 import { storedFile } from "./chat-drop-files";
 import { detectThreadReferences } from "./thread-references";
 import { ListX } from "lucide-react";
-import { useWorkspaceLease } from "../../lib/workspace-resources";
+import { readPageMetadata, usePageMetadata, usePageValue, runWorkspaceOperation } from "../../lib/workspace-resources";
+import { chatBlocked, SideSessions, useChatFileSelection, useChatOwner, useChatView } from "./chat-view";
 import { composerDropHandlers, type DroppedFiles, fileDrag } from "../../lib/chat-drag";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { Channel } from "@tauri-apps/api/core";
@@ -42,6 +43,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLocation } from "react-router-dom";
+import { claimTrayNewChat, settleTrayRoute } from "../../lib/tray-navigation";
 import { notificationConversationParam } from "../../lib/task-completion-navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
@@ -74,7 +76,7 @@ import {
   type AttachmentData,
 } from "../../components/ai-elements";
 import { AgentMessageQueuePanel } from "./AgentMessageQueuePanel";
-import { agentMessageQueue, canSteerQueuedMessage } from "./agent-message-queue";
+import { agentMessageQueue, canSteerQueuedMessage, checkRestoredQueue } from "./agent-message-queue";
 import { ProjectEntry } from "./project-entry";
 import { AiSchedules, useSchedules } from "./AiSchedules";
 import { AiChatSidebar, type TeamView } from "./AiChatSidebar";
@@ -87,7 +89,7 @@ import { AgentQuestionPanel } from "./AgentQuestionPanel";
 import { AgentTodoProgress } from "./AgentTodoProgress";
 import { isVisibleAgentTool } from "./agent-execution-model";
 import { ChatMessageToolbar, renderMessageFailure } from "./ChatMessageToolbar";
-import { appendReasoning, reasoningBoundary, type ReasoningStream } from "./reasoning-stream";
+import { appendReasoning, reasoningBoundary, restoreReasoning, type ReasoningStream } from "./reasoning-stream";
 import { AgentExecution, isGptModel, ReasoningText } from "./AgentThinking";
 import { AgentFileChanges } from "./AgentDiffPopover";
 import { ChatArtifactsButton } from "./ChatArtifactsButton";
@@ -205,6 +207,7 @@ import {
   type AiChatStreamEvent,
   type AiChatTask,
   type StartAiChatGenerationRequest,
+  type AiChatView,
   type AgentQuestionBatch,
   type PromptEntry,
   type TranslationProviderKind,
@@ -214,7 +217,7 @@ type LiveChatTask = AiChatTask & { preparingSsh?: boolean };
 
 type DraftAttachment = {
   localId: string;
-  file: File;
+  file: Pick<File, "name" | "type" | "size">;
   previewUrl: string | null;
   remote: AiChatAttachment | null;
   uploading: boolean;
@@ -491,17 +494,21 @@ function AiChatDivider({ label, disabled }: { label: string; disabled?: boolean 
 
 const TeamSpace = lazy(() => import("./team/TeamSpace"));
 
-function AiChatWorkspace({ sidebar, children }: {
+function AiChatWorkspace({ sidebar, children, saving }: {
+  saving: boolean;
   sidebar: ReactNode;
   children: ReactNode;
 }) {
   const layoutId = useId();
+  const [composing, setComposing] = useState(false);
+  useChatOwner(composing);
   const collapsed = useAiChatSidebarStore((state) => state.collapsed);
   const sidebarMinSize = collapsed ? "2.75rem" : "14rem";
   const minWidth = `calc(${sidebarMinSize} + ${chatPaneMinSize} + 1px)`;
 
   return (
-    <div className="ai-chat-workspace">
+    <div className="ai-chat-workspace" inert={saving} onCompositionStartCapture={() => setComposing(true)}
+      onCompositionEndCapture={() => setComposing(false)}>
       <ResizablePanelGroup orientation="horizontal" style={{ minWidth }}>
         <ResizablePanel
           id={`${layoutId}-${collapsed ? "rail" : "list"}`}
@@ -520,9 +527,33 @@ function AiChatWorkspace({ sidebar, children }: {
 }
 
 export function AiChatPage() {
+  const residency = useChatView();
+  if (residency.initial === undefined) {
+    if (!residency.visible) return null;
+    return residency.error
+      ? <div className="empty-panel" role="alert">{residency.error}
+          <button type="button" className="button" onClick={residency.retry}>重新读取</button>
+        </div>
+      : <div className="loading-state" role="status">正在读取会话…</div>;
+  }
+  return <>
+    {residency.error && residency.visible &&
+      <div className="empty-panel" role="alert">{residency.error}
+        <button type="button" className="button" onClick={residency.retry}>重试交接</button>
+      </div>}
+    <AiChatContent residency={residency} initial={residency.initial} />
+  </>;
+}
+
+function AiChatContent({ initial, residency }: {
+  initial: AiChatView | null;
+  residency: ReturnType<typeof useChatView>;
+}) {
+  const { visible, saving } = residency;
+  const [sideSessions] = useState(() => new SideSessions(initial));
   const statusTarget = useStatusBarTargets("/ai/chat")?.left ?? null;
   const queryClient = useQueryClient();
-  const { pathname, search, key: locationKey } = useLocation();
+  const { pathname, search, key: locationKey, state: routeState } = useLocation();
   const [projectEntry] = useState(() => new ProjectEntry());
   const projectIntent = useRef(0);
   const [groups, setGroups] = useState<AiChatGroup[]>([]);
@@ -532,19 +563,19 @@ export function AiChatPage() {
   const [conversationHasMore, setConversationHasMore] = useState(false);
   const [loadingConversations, setLoadingConversations] = useState(true);
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [teamDrafts] = useState(() => new Map<string, TeamDraft>());
-  const [teamView, setTeamView] = useState<TeamView>("projects");
+  const [selectedId, setSelectedId] = usePageValue<string | null>("/ai/chat", "conversationId", initial?.conversationId ?? null);
+  const [teamDrafts] = useState(() => new Map<string, TeamDraft>(Object.entries(initial?.teamDrafts ?? {})));
+  const [teamView, setTeamView] = usePageValue<TeamView>("/ai/chat", "teamView", "projects");
   const [teamMount, setTeamMount] = useState<HTMLDivElement | null>(null);
-  const [workspaceView, setWorkspaceView] = useState<"conversation" | "creations" | "schedules">(
-    "conversation",
+  const [workspaceView, setWorkspaceView] = usePageValue<"conversation" | "creations" | "schedules">(
+    "/ai/chat", "workspaceView", "conversation",
   );
-  const [input, setInput] = useState("");
-  const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(null);
-  const [translationMode, setTranslationMode] = useState(false);
+  const [input, setInput] = useState(initial?.input ?? "");
+  const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(initial?.command ?? null);
+  const [translationMode, setTranslationMode] = useState(initial?.translationMode ?? false);
   const [translationProvider, setTranslationProvider] =
-    useState<TranslationProviderKind | null>(null);
-  const [translationTargetLanguage, setTranslationTargetLanguage] = useState("");
+    useState<TranslationProviderKind | null>(initial?.translationProvider ?? null);
+  const [translationTargetLanguage, setTranslationTargetLanguage] = useState(initial?.translationTargetLanguage ?? "");
   const [translating, setTranslating] = useState(false);
   const [regeneratingTranslationMessageId, setRegeneratingTranslationMessageId] =
     useState<string | null>(null);
@@ -555,10 +586,12 @@ export function AiChatPage() {
   const setCommandPermission = useAgentPreferences((state) => state.setCommandPermission);
   const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
-  useChatMcpPage();
   const selectedMcpPluginIds = useAgentPreferences((state) => state.mcpPluginIds);
   const setSelectedMcpPluginIds = useAgentPreferences((state) => state.setMcpPluginIds);
-  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [attachments, setAttachments] = useState<DraftAttachment[]>(() => initial?.attachments.map(remote => ({
+    file: { name: remote.fileName, type: remote.mediaType, size: remote.byteSize },
+    remote, localId: remote.id, previewUrl: null, uploading: false,
+  })) ?? []);
   const [questionPanels, setQuestionPanels] = useState<Record<string, { taskId: string; batch: AgentQuestionBatch }>>({});
   const [activeTasks, setActiveTasks] = useState<Record<string, LiveChatTask>>({});
   const [reconnections, setReconnections] = useState<Record<string, number>>({});
@@ -613,15 +646,16 @@ export function AiChatPage() {
     setActiveTabId: setActiveCompanionTabId,
     tabs: companionTabs,
     updateTab: updateCompanionTab,
-  } = useAiChatCompanionTabs();
+  } = useAiChatCompanionTabs(sideSessions);
   const previewBrowser = useRef({ pathname, openCompanionTab });
   useLayoutEffect(() => {
     previewBrowser.current = { pathname, openCompanionTab };
   }, [pathname, openCompanionTab]);
-  const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">("closed");
+  const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">(initial?.companionView ?? "closed");
   const companionOpen = companionView !== "closed";
   const [stoppedStarts] = useState(() => new Map<string, StoppedStart>());
-  useWorkspaceLease("/ai/chat", !!input || attachments.length > 0 || companionOpen || replyDraft.dirty || projectDraft.dirty || queuedMessages.length > 0 || stoppedStarts.size > 0 || startingIds.size > 0 || Object.keys(activeTasks).length > 0);
+  const drawingChat = visible && workspaceView === "conversation";
+  useChatMcpPage(visible || queuedMessages.length > 0 || startingIds.size > 0);
   const companionSplit = companionView === "split";
   const companionExpanded = companionView === "expanded";
   const chatViewportRef = useRef<HTMLElement>(null);
@@ -641,12 +675,13 @@ export function AiChatPage() {
       focusSidebarToggle.current = false;
     }
   }, [companionOpen]);
-  const [imageModelId, setImageModelId] = useState<string | null>(null);
-  const [imageOptionsByModel, setImageOptionsByModel] = useState<Record<string, typeof defaultImageGenerationOptions>>({});
-  const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>({});
+  const [imageModelId, setImageModelId] = useState<string | null>(initial?.imageModelId ?? null);
+  const [imageOptionsByModel, setImageOptionsByModel] = useState<Record<string, typeof defaultImageGenerationOptions>>(initial?.imageOptions ?? {});
+  const [extraBodySelectionsByScope, setExtraBodySelectionsByScope] = useState<Record<string, ExtraBodySelectionState>>(initial?.extraBody ?? {});
   const [conversationStage, setConversationStage] = useState<HTMLDivElement | null>(null);
   const conversationScrollContextRef = useRef<ConversationScrollContext>(null);
   const primaryFileInputRef = useRef<HTMLInputElement>(null);
+  const selectFiles = useChatFileSelection();
   const composerTextareaRefs = useRef<Partial<Record<ComposerSurface, HTMLTextAreaElement | null>>>({});
   const primaryComposerRef = useRef<HTMLFormElement>(null);
   const sideComposerRef = useRef<HTMLFormElement>(null);
@@ -659,13 +694,16 @@ export function AiChatPage() {
   const [streamSequence] = useState(() => new ChatStreamSequence());
   const [subscriptionRevision, setSubscriptionRevision] = useState(0);
   const stoppedTaskIdsRef = useRef<Set<string>>(new Set());
+  const shownFailures = useRef(new Set<string>());
+  const didRestoreReceipts = useRef(false);
+  const directChannels = useRef(new Map<string, { conversationId: string; channel: Channel<AiChatStreamEvent> }>());
   const regeneratingMessageIdsRef = useRef<Set<string>>(new Set());
   const activeTasksRef = useRef<Record<string, LiveChatTask>>({});
   const conversationPageLoadingRef = useRef(false);
   const pendingTextUpdatesRef = useRef<Map<string, PendingTextUpdate>>(new Map());
   const recentConversationIdsRef = useRef<string[]>([]);
   const streamRenderFrameRef = useRef<number | null>(null);
-  const selectedIdRef = useRef<string | null>(null);
+  const selectedIdRef = useRef<string | null>(selectedId);
   const mountedRef = useRef(true);
   const creatingSessionRef = useRef<{ groupId: string | null; finished: Promise<void> } | null>(null);
   const discardedDraftsRef = useRef<Set<string>>(new Set());
@@ -677,10 +715,12 @@ export function AiChatPage() {
 
   const modelsQuery = useQuery({
     queryKey: ["ai", "models"],
+    enabled: visible,
     queryFn: () => commandData(commands.listAiModels()),
   });
   const translationSettingsQuery = useQuery({
     queryKey: translationSettingsQueryKey,
+    enabled: visible,
     queryFn: () => commandData(commands.getTranslationSettings()),
     staleTime: 30_000,
   });
@@ -697,26 +737,26 @@ export function AiChatPage() {
   const selected = sessions.find((session) => session.id === selectedId) ?? null;
   const selectedGroup = groups.find(group => group.id === selected?.groupId);
   const remoteProject = !!selectedGroup?.remoteProjectDirectory;
-  const activeProject = pathname === "/ai/chat" && workspaceView === "conversation"
+  const activeProject = workspaceView === "conversation"
     ? selectedGroup?.id
     : undefined;
   useEffect(() => {
-    if (pathname !== "/ai/chat" || workspaceView !== "conversation") return;
+    if (!drawingChat) return;
     void commands.prepareAiChatMemory(selectedId ?? null).catch(() => undefined);
-  }, [pathname, workspaceView, selectedId, activeProject, selectedGroup?.projectDirectory]);
+  }, [drawingChat, selectedId, activeProject, selectedGroup?.projectDirectory]);
   useEffect(() => {
-    if (activeProject) {
+    if (drawingChat && activeProject) {
       void projectEntry.enter(activeProject, selectedIdRef.current).catch(() => undefined);
     } else {
       projectEntry.leave();
     }
-  }, [activeProject, projectEntry]);
+  }, [drawingChat, activeProject, projectEntry]);
   useEffect(() => {
-    if (pathname !== "/ai/chat" || workspaceView !== "conversation") {
+    if (!drawingChat) {
       projectIntent.current++;
       projectEntry.leave();
     }
-  }, [pathname, workspaceView, projectEntry]);
+  }, [drawingChat, projectEntry]);
   useEffect(() => () => {
     projectIntent.current++;
     projectEntry.leave();
@@ -724,7 +764,7 @@ export function AiChatPage() {
 
   const messagesQuery = useInfiniteQuery({
     queryKey: messageQueryKey(selectedId ?? "none"),
-    enabled: Boolean(selectedId),
+    enabled: drawingChat && Boolean(selectedId),
     initialPageParam: null as number | null,
     queryFn: async ({ pageParam }): Promise<AiChatMessagePage> =>
       commandData(
@@ -738,6 +778,7 @@ export function AiChatPage() {
       firstPage.hasMore ? firstPage.nextBeforeSequence ?? undefined : undefined,
     getNextPageParam: () => undefined,
     staleTime: 5 * 60 * 1_000,
+    refetchOnMount: "always",
     gcTime: messageCacheTimeMs,
   });
   const selectedMessages = useMemo(
@@ -749,6 +790,31 @@ export function AiChatPage() {
     [messagesQuery.data],
   );
   useEffect(() => { chatModelsRef.current = chatModels; }, [chatModels]);
+  useEffect(() => {
+    if (!visible || !initial?.recent?.length || !modelsQuery.isSuccess || didRestoreReceipts.current) return;
+    didRestoreReceipts.current = true;
+    const restored: typeof thoughts = {};
+    for (const receipt of initial.recent) {
+      const { taskId, conversationId, assistantMessageId, modelConfigId, thought, failure } = receipt;
+      // Regeneration can use the same message ID. Only the most recent turn
+      // for it is relevant, and an active stream always wins over history.
+      delete restored[assistantMessageId];
+      if (failure && !shownFailures.current.has(taskId)) {
+        shownFailures.current.add(taskId);
+        if (failure.generationKind === "chat") showAiTextGenerationFailureToast(failure);
+        else toast.error(failure.message);
+      }
+      if (!thought || activeTasksRef.current[conversationId]?.assistantMessageId === assistantMessageId) continue;
+      const model = chatModels.find(candidate => candidate.id === modelConfigId)
+        ?? chatModels.find(candidate => candidate.isDefault) ?? chatModels[0];
+      const stream = restoreReasoning(thought, isGptModel(model?.modelId));
+      if (stream && !stream.draft) restored[assistantMessageId] = { ...stream, conversationId, taskId };
+    }
+    if (Object.values(restored).some(stream => stream.incomplete)) {
+      toast.warning("重接缓存容量不足，部分历史思考过程不完整");
+    }
+    setThoughts(current => ({ ...restored, ...current }));
+  }, [visible, initial, chatModels, modelsQuery.isSuccess]);
   const model =
     chatModels.find((candidate) => candidate.id === selected?.modelConfigId) ??
     chatModels.find((candidate) => candidate.isDefault) ??
@@ -789,7 +855,7 @@ export function AiChatPage() {
   const pickerScope = isImageCommand ? imageSelectionScope : extraBodySelectionScope;
   const providers = useQuery({ queryKey: ["ai", "providers"], queryFn: () => commandData(commands.listAiProviders()) });
   const format = providers.data?.find(provider => provider.id === model?.providerId)?.apiFormat;
-  const usageFor = (files: File[]) => attachmentUsage(files.map(inputFile), isImageCommand, format, model?.config.capabilities.supportsVision);
+  const usageFor = (files: DraftAttachment["file"][]) => attachmentUsage(files.map(inputFile), isImageCommand, format, model?.config.capabilities.supportsVision);
   const attachmentStatus = usageFor(attachments.map(item => item.file));
   const [preparing, setPreparing] = useState(false);
   const isUploading = preparing || attachments.some((item) => item.uploading);
@@ -820,7 +886,7 @@ export function AiChatPage() {
   const searchSettings = useQuery({
     queryKey: ["ai", "web-search-settings"],
     queryFn: () => commandData(commands.getWebSearchSettings()),
-    enabled: searchMode,
+    enabled: visible && searchMode,
   });
   const [engine, setEngine] = useState("default");
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
@@ -836,7 +902,7 @@ export function AiChatPage() {
   const skillMenuOpen = skillQuery !== null && !commandMenuDismissed && canUseCommands;
   const installedSkills = useQuery({
     queryKey: ["ai-chat", "installed-skills", selected?.id, selectedGroup?.projectDirectory, selected?.additionalDirectory],
-    enabled: skillMenuOpen,
+    enabled: visible && skillMenuOpen,
     queryFn: () => selected ? commandData(commands.listAiInstalledSkills(selected.id)) : Promise.resolve([]),
     gcTime: 60_000,
     retry: false,
@@ -955,17 +1021,33 @@ export function AiChatPage() {
       regeneratingMessageIdsRef.current.clear();
       for (const id of stoppedStarts.keys()) discardStoppedStart(stoppedStarts, id);
       if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+      // Removing a draft is an explicit user action. A view handoff only
+      // releases the WebView blobs. Rust owns the existing staged attachments.
       for (const attachment of attachmentsRef.current) {
-        discardedDraftsRef.current.add(attachment.localId);
         if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
-        if (attachment.remote) {
-          void commandData(
-            commands.removeAiChatAttachment({ attachmentId: attachment.remote.id }),
-          ).catch(() => undefined);
-        }
       }
     };
   }, [stoppedStarts]);
+
+  useEffect(() => {
+    if (!visible || !initial?.attachments.length) return;
+    let disposed = false;
+    // Reload previews one at a time without reuploading or creating new grants.
+    void (async () => {
+      for (const attachment of initial.attachments) {
+        if (disposed) return;
+        const present = () => attachmentsRef.current.some(item => item.remote?.id === attachment.id && !item.previewUrl);
+        if (attachment.kind !== "image" || !present()) continue;
+        try {
+          const file = await storedFile(attachment.id);
+          if (disposed || !present()) continue;
+          const previewUrl = URL.createObjectURL(file);
+          setAttachments(items => items.map(item => item.remote?.id === attachment.id ? { ...item, previewUrl } : item));
+        } catch (reason) { if (!disposed) toast.warning(errorMessage(reason)); }
+      }
+    })();
+    return () => { disposed = true; };
+  }, [initial, visible]);
 
   const replaceConversation = useCallback((updated: AiChatConversation) => {
     setSessions((current) =>
@@ -993,7 +1075,7 @@ export function AiChatPage() {
     void queryClient.invalidateQueries({ queryKey: messageQueryKey(id) });
     if (id === selectedIdRef.current) setSubscriptionRevision(revision => revision + 1);
   }, [queryClient, refreshConversations]);
-  const schedules = useSchedules(onScheduleChanged);
+  const schedules = useSchedules(onScheduleChanged, visible);
 
   const loadMoreConversations = useCallback(async () => {
     if (
@@ -1049,6 +1131,7 @@ export function AiChatPage() {
 
   const rememberFinishedTask = useCallback((taskId: string) => {
     streamSequence.finish(taskId);
+    directChannels.current.delete(taskId);
     const finished = stoppedTaskIdsRef.current;
     finished.add(taskId);
     if (finished.size > 64) {
@@ -1282,6 +1365,23 @@ export function AiChatPage() {
         ? { ...applyPendingText(message, pendingText), replySurfaces: payload.replySurfaces } : message);
       return;
     }
+    if (payload.type === "reasoningSnapshot") {
+      const task = activeTasksRef.current[conversationId];
+      if (!task || task.taskId !== event.taskId) return;
+      const id = task.assistantMessageId;
+      const selectedModel = chatModelsRef.current.find(candidate => candidate.id === task.modelConfigId)
+        ?? chatModelsRef.current.find(candidate => candidate.isDefault) ?? chatModelsRef.current[0];
+      const draft = isGptModel(selectedModel?.modelId);
+      if (payload.thought.incomplete) toast.warning("本轮思考过程超过重接缓存容量，保留的过程不完整");
+      setThoughts(current => {
+        const value = restoreReasoning(payload.thought, draft, current[id]?.taskId === event.taskId ? current[id] : undefined);
+        const next = { ...current };
+        if (value) next[id] = { ...value, conversationId, taskId: event.taskId };
+        else delete next[id];
+        return next;
+      });
+      return;
+    }
     if (payload.type === "reasoningDelta") {
       const task = activeTasksRef.current[conversationId];
       if (!task || task.taskId !== event.taskId) return;
@@ -1321,7 +1421,7 @@ export function AiChatPage() {
       const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
       const previous = cached?.pages.flatMap(page => page.items).find(item => item.id === task.assistantMessageId);
       const completed = new Set(previous?.toolCalls.filter(call => call.status === "completed").map(call => call.id));
-      const newCompletions = payload.calls.filter(call => call.status === "completed" && !completed.has(call.id));
+      const newCompletions = event.replay ? [] : payload.calls.filter(call => call.status === "completed" && !completed.has(call.id));
       // Commit preceding text and its tool boundary in the same render, including on resubscription.
       const pendingText = pendingTextUpdatesRef.current.get(conversationId);
       pendingTextUpdatesRef.current.delete(conversationId);
@@ -1454,6 +1554,11 @@ export function AiChatPage() {
       flushPendingTextUpdates();
       pendingStopConversationIdsRef.current.delete(conversationId);
       if (!failedTask.agentExecution && payload.code !== "ai.cancelled") {
+        shownFailures.current.add(event.taskId);
+        if (shownFailures.current.size > 64) {
+          const oldest = shownFailures.current.values().next().value;
+          if (oldest) shownFailures.current.delete(oldest);
+        }
         if (failedTask.generationKind === "chat") showAiTextGenerationFailureToast(payload);
         else toast.error(payload.message);
       }
@@ -1498,18 +1603,28 @@ export function AiChatPage() {
         commands.listAiChatConversations({
           cursor: null,
           includeConversationId:
-            useAiChatSidebarStore.getState().lastActiveConversationId,
+            selectedIdRef.current ?? useAiChatSidebarStore.getState().lastActiveConversationId,
           limit: conversationPageSize,
         }),
       ),
     ])
-      .then(([nextGroups, conversationPage]) => {
+      .then(async ([nextGroups, conversationPage]) => {
         if (cancelled) return;
         const nextSessions = conversationPage.included
           ? [...conversationPage.items, conversationPage.included]
           : conversationPage.items;
         for (const task of conversationPage.activeTasks ?? []) {
           if (!stoppedTaskIdsRef.current.has(task.taskId)) activeTasksRef.current[task.conversationId] ??= task;
+        }
+        // During initial loading no new handoff or local dispatch can race
+        // this check. Consult the host again only for a vanished predecessor.
+        if (initial?.queue?.length) {
+          const held = await checkRestoredQueue(initial.queue, activeTasksRef.current, async () => {
+            if (!residency.owner) return [];
+            return (await commandData(commands.readAiChatView(residency.owner)))?.recent ?? [];
+          });
+          if (cancelled) return;
+          held.forEach(id => agentMessageQueue.hold(id));
         }
         setActiveTasks({ ...activeTasksRef.current });
         setGroups(nextGroups);
@@ -1531,7 +1646,10 @@ export function AiChatPage() {
         setLastActiveConversationId(restored);
       })
       .catch((error) => {
-        if (!cancelled) toast.error(errorMessage(error));
+        if (!cancelled) {
+          for (const row of initial?.queue ?? []) agentMessageQueue.hold(row.conversationId);
+          toast.error(errorMessage(error));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingConversations(false);
@@ -1541,34 +1659,73 @@ export function AiChatPage() {
     };
   }, [setLastActiveConversationId]);
 
-  const subscriptionIds = [...new Set([
+  // Bind subscriptions to the turn as well as the conversation. A direct
+  // start may replace the channel without changing the selected conversation.
+  const subscriptionIds = visible || queuedMessages.length > 0 ? [...new Set([
     ...Object.keys(activeTasks),
-    ...(selectedId && messagesQuery.isSuccess ? [selectedId] : []),
-  ])].sort().join(",");
+    ...(visible && selectedId && messagesQuery.isSuccess ? [selectedId] : []),
+  ])].sort().map(id => `${id}:${activeTasks[id]?.taskId ?? ""}`).join(",") : "";
+  const replayReady = !!activeTask && messagesQuery.isSuccess && !messagesQuery.isFetching && modelsQuery.isSuccess;
+  const consuming = visible || queuedMessages.length > 0;
+  const consumingRef = useRef(consuming);
+  const releaseDirect = useCallback((taskId: string, conversationId: string, channel: Channel<AiChatStreamEvent>) => {
+    channel.onmessage = () => undefined;
+    void commandData(commands.detachAiChatTask({ conversationId, taskId, channelId: channel.id })).catch(() => undefined);
+  }, []);
+  useLayoutEffect(() => {
+    consumingRef.current = consuming;
+    return () => {
+      consumingRef.current = false;
+      for (const [taskId, { conversationId, channel }] of directChannels.current) {
+        releaseDirect(taskId, conversationId, channel);
+      }
+      directChannels.current.clear();
+    };
+  }, [consuming, releaseDirect]);
   useEffect(() => {
     if (!subscriptionIds) return;
     let disposed = false;
-    const channels = subscriptionIds.split(",").map(conversationId => {
+    const channels = subscriptionIds.split(",").map(key => {
+      const conversationId = key.slice(0, key.indexOf(":"));
       const channel = new Channel<AiChatStreamEvent>();
       channel.onmessage = event => { if (!disposed) handleStreamEvent(event); };
       const previous = activeTasksRef.current[conversationId]?.taskId;
-      void commandData(commands.subscribeAiChatTask({ conversationId }, channel)).catch(() => {
+      const subscription = commandData(commands.subscribeAiChatTask({ conversationId }, channel));
+      void subscription.then(task => directChannels.current.delete(task.taskId)).catch(async reason => {
+        if (reason instanceof AppCommandError && reason.detail.code === "ai.chat_subscription_replaced") return;
         if (disposed || activeTasksRef.current[conversationId]?.taskId !== previous
           || (!previous && pendingRef.current[conversationId])) return;
         if (previous) {
+          // A final event may have raced the subscription request. Inspect
+          // only the exact assistant row, never assume that absence is success.
+          if (agentMessageQueue.snapshot().some(item => item.conversationId === conversationId && item.status === "waiting")) {
+            const expected = activeTasksRef.current[conversationId]?.assistantMessageId;
+            const page = await commandData(commands.listAiChatMessages({
+              conversationId, beforeSequence: null, limit: messagePageSize,
+            })).catch(() => undefined);
+            if (disposed || activeTasksRef.current[conversationId]?.taskId !== previous) return;
+            if (!page?.items.some(message => message.id === expected && message.status === "completed")) {
+              agentMessageQueue.hold(conversationId);
+            }
+          }
           rememberFinishedTask(previous);
           void queryClient.invalidateQueries({ queryKey: generatedImageHistoryQueryKey });
         }
         releaseActiveTask(conversationId);
         void queryClient.invalidateQueries({ queryKey: messageQueryKey(conversationId) });
       });
-      return channel;
+      return () => {
+        channel.onmessage = () => undefined;
+        void subscription.then(task => commandData(commands.detachAiChatTask({
+          conversationId, taskId: task.taskId, channelId: channel.id,
+        }))).catch(() => undefined);
+      };
     });
     return () => {
       disposed = true;
-      channels.forEach(channel => { channel.onmessage = () => undefined; });
+      channels.forEach(detach => detach());
     };
-  }, [subscriptionIds, subscriptionRevision, handleStreamEvent, queryClient, releaseActiveTask, rememberFinishedTask]);
+  }, [subscriptionIds, subscriptionRevision, replayReady, handleStreamEvent, queryClient, releaseActiveTask, rememberFinishedTask]);
 
   const clearDraftAttachments = useCallback((removeRemote: boolean) => {
     const current = attachmentsRef.current;
@@ -1669,10 +1826,10 @@ export function AiChatPage() {
   });
   useEffect(() => {
     if (pathname !== "/ai/chat" || loadingConversations || search !== "?trayNew=1") return;
-    if (openedTrayRequest.current === locationKey) return;
+    if (openedTrayRequest.current === locationKey || !claimTrayNewChat(routeState)) return;
     openedTrayRequest.current = locationKey;
-    void openTrayChat();
-  }, [pathname, search, locationKey, loadingConversations]);
+    void openTrayChat().finally(() => settleTrayRoute(locationKey));
+  }, [pathname, search, locationKey, routeState, loadingConversations]);
 
   const revealNotificationConversation = useEffectEvent((conversation: AiChatConversation) => {
     selectSession(conversation);
@@ -1690,7 +1847,8 @@ export function AiChatPage() {
         if (conversation) revealNotificationConversation(conversation);
         else toast.info("该会话已删除或无法读取。");
       })
-      .catch(error => { if (!disposed) toast.error(errorMessage(error)); });
+      .catch(error => { if (!disposed) toast.error(errorMessage(error)); })
+      .finally(() => { if (!disposed) settleTrayRoute(locationKey); });
     return () => { disposed = true; };
   }, [pathname, search, locationKey, loadingConversations]);
 
@@ -1753,7 +1911,7 @@ export function AiChatPage() {
     }
   };
   const restoreProjectOnLoad = useEffectEvent((project: AiChatGroup, preferred: string | null) => {
-    if (pathname !== "/ai/chat" || workspaceView !== "conversation") return false;
+    if (!drawingChat || initial) return false;
     void openProject(project, preferred);
     return true;
   });
@@ -2156,7 +2314,7 @@ export function AiChatPage() {
   };
 
   const composerPreferences = useComposerPreferences(selectedMessages,
-    pathname === "/ai/chat" && workspaceView === "conversation" && !!model && !!selected
+    drawingChat && !companionExpanded && !!model && !!selected
     && !input && !isGenerating && !translating && !translationMode && !activeCommand
     && !attachments.length && !commandMenuOpen && !skillMenuOpen && !promptPickerOpen && !mcpPickerOpen,
     setInput, model?.id, selected?.id ?? null);
@@ -2286,6 +2444,7 @@ export function AiChatPage() {
     pendingRef.current[conversationId] = pending;
     markStarting(conversationId, true);
     let task: AiChatTask | null;
+    let directChannel = channel;
     try {
       pending.start = commandData(commands.startAiChatGeneration(request, channel));
       task = await pending.start;
@@ -2295,6 +2454,7 @@ export function AiChatPage() {
       if (agentExecution && isAgentStartInterruption(code)) {
         // A missing IPC response does not tell us whether the host started the turn.
         const subscription = new Channel<AiChatStreamEvent>();
+        directChannel = subscription;
         subscription.onmessage = channel.onmessage;
         task = await commandData(commands.subscribeAiChatTask({ conversationId }, subscription)).catch(() => null);
         if (pending.stopping || pending.started || pendingRef.current[conversationId] !== pending) return;
@@ -2306,6 +2466,10 @@ export function AiChatPage() {
         markStarting(conversationId, false);
         throw error;
       }
+    }
+    if (!consumingRef.current || !mountedRef.current) releaseDirect(task.taskId, conversationId, directChannel);
+    else if (!stoppedTaskIdsRef.current.has(task.taskId)) {
+      directChannels.current.set(task.taskId, { conversationId, channel: directChannel });
     }
     if (pendingRef.current[conversationId] === pending && !stoppedTaskIdsRef.current.has(task.taskId)
       && !activeTasksRef.current[conversationId]) {
@@ -2700,7 +2864,14 @@ export function AiChatPage() {
     const channel = new Channel<AiChatStreamEvent>();
     channel.onmessage = handleStreamEvent;
     const live = await commandData(commands.subscribeAiChatTask({ conversationId }, channel)).catch(() => null);
-    if (live || !current()) return;
+    if (live) {
+      if (current()) setSubscriptionRevision(value => value + 1);
+      else void commandData(commands.detachAiChatTask({
+        conversationId, taskId: live.taskId, channelId: channel.id,
+      })).catch(() => undefined);
+      return;
+    }
+    if (!current()) return;
     const page = await latestMessages(conversationId).catch(() => null);
     const reply = page?.items.find(message => message.id === assistantMessageId);
     if (!current() || !page || !reply || reply.status === "streaming") return;
@@ -2781,9 +2952,49 @@ export function AiChatPage() {
     || (activeTask?.contextCompression
       && !storedMessages.some(message => message.id === activeTask.assistantMessageId)),
   );
+  const scroll = useMemo(() => {
+    if (!selectedId) return null;
+    const previous = readPageMetadata<{ conversationId: string; top: number; bottom: boolean } | null>(
+      "/ai/chat", "scroll", null,
+    );
+    return previous?.conversationId === selectedId ? previous : { conversationId: selectedId, top: 0, bottom: true };
+  }, [selectedId]);
+  usePageMetadata("/ai/chat", "scroll", scroll);
   const conversationViewport = conversationStage?.querySelector<HTMLElement>(
     ".ai-element-conversation__viewport",
   ) ?? null;
+  useLayoutEffect(() => {
+    if (!drawingChat || !scroll || !conversationViewport) return;
+    const node = conversationViewport;
+    let restoring = !scroll.bottom;
+    const stop = () => { restoring = false; observer.disconnect(); };
+    const capture = () => {
+      if (restoring || node.clientHeight === 0) return;
+      scroll.top = Math.max(0, node.scrollTop);
+      scroll.bottom = node.scrollHeight - node.clientHeight - node.scrollTop <= 4;
+    };
+    const restore = () => {
+      if (!restoring) return;
+      conversationScrollContextRef.current?.stopScroll();
+      node.scrollTop = scroll.top;
+      if (node.scrollTop >= scroll.top) stop();
+    };
+    const observer = new ResizeObserver(restore);
+    if (restoring && node.firstElementChild) observer.observe(node.firstElementChild);
+    restore();
+    node.addEventListener("scroll", capture, { passive: true });
+    node.addEventListener("pointerdown", stop);
+    node.addEventListener("wheel", stop, { passive: true });
+    node.addEventListener("keydown", stop);
+    return () => {
+      capture();
+      stop();
+      node.removeEventListener("scroll", capture);
+      node.removeEventListener("pointerdown", stop);
+      node.removeEventListener("wheel", stop);
+      node.removeEventListener("keydown", stop);
+    };
+  }, [drawingChat, scroll, conversationViewport]);
   const loadEarlierMessages = useCallback(async () => {
     if (
       !conversationViewport ||
@@ -2827,6 +3038,35 @@ export function AiChatPage() {
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [conversationViewport, loadEarlierMessages, messagesQuery.hasPreviousPage]);
+
+  const sentView = useRef(false);
+  const canTransfer = !residency.blocked && !loadingConversations && !saving
+    && !isUploading && !creatingSession && !translating && !regeneratingTranslationMessageId
+    && !selectingChatModel && !replyDraft.dirty && !projectDraft.dirty
+    && !stoppedStarts.size && !startingIds.size && !queuedMessages.some(item => item.dragging || item.status === "sending")
+    && !companionTabs.some(tab => tab.kind !== "new" && tab.kind !== "chat")
+    && engine === "default" && limitDraft === null;
+  const prepareView = useEffectEvent(() => {
+    if (!residency.owner || sentView.current || chatBlocked()) return;
+    const tabs = sideSessions.snapshot(companionTabs);
+    if (!tabs || attachments.some(item => !item.remote)) return;
+    const queue = agentMessageQueue.transfer(activeTasksRef.current);
+    if (!queue) return;
+    sentView.current = true;
+    void residency.transfer({
+      version: 1, conversationId: selectedId, command: activeCommandId, input,
+      attachments: attachments.flatMap(item => item.remote ? [item.remote] : []),
+      translationMode, translationProvider, translationTargetLanguage,
+      imageModelId, imageOptions: imageOptionsByModel, extraBody: extraBodySelectionsByScope,
+      teamDrafts: Object.fromEntries(teamDrafts), companionView, activeTabId: activeCompanionTabId,
+      tabs, queue, ...sideSessions.positions, recent: [],
+      acknowledgedFailures: [...shownFailures.current].slice(-64),
+    });
+  });
+  useEffect(() => {
+    if (visible) sentView.current = false;
+    else if (canTransfer) prepareView();
+  }, [visible, canTransfer, residency.owner]);
 
   const renderComposer = (surface: ComposerSurface) => {
     const surfaceCommandMenuOpen =
@@ -2999,7 +3239,7 @@ export function AiChatPage() {
             <button
               type="button"
               className="icon-button"
-              onClick={() => surfaceFileInputRef.current?.click()}
+              onClick={() => selectFiles(surfaceFileInputRef.current)}
               disabled={
                 activeCommand?.allowsAttachments === false ||
                 reviewScope !== null ||
@@ -3377,7 +3617,7 @@ export function AiChatPage() {
   );
 
   return (
-    <AiChatWorkspace sidebar={sidebar}>
+    <AiChatWorkspace sidebar={sidebar} saving={saving}>
       {activeTask?.agentExecution && statusTarget && createPortal(
         <span className="ai-chat-agent-status" role="status" aria-live="polite">
           {activeTask.status === "paused" ? "Agent 已暂停" : activeTask.status === "pausing" ? "Agent 正在暂停，等待当前步骤结束" : activeTask.status === "cancelling" ? "Agent 正在取消" : "Agent 正在运行"}
@@ -3386,7 +3626,7 @@ export function AiChatPage() {
       <main className="ai-chat-main" ref={chatViewportRef}>
         {teamView !== "projects" && (
           <Suspense fallback={<div className="team-loading" role="status">正在加载智能体团队…</div>}>
-            <TeamSpace drafts={teamDrafts} view={teamView} onView={setTeamView} mount={teamMount} models={chatModels} projects={groups}
+            <TeamSpace positions={sideSessions.positions} drafts={teamDrafts} view={teamView} onView={setTeamView} mount={teamMount} models={chatModels} projects={groups}
               messages={workspaceView === "conversation" ? storedMessages : []} />
           </Suspense>
         )}
@@ -3402,18 +3642,20 @@ export function AiChatPage() {
               } catch (error) { toast.error(errorMessage(error)); }
             }} />
         ) : workspaceView === "creations" ? (
-          <GeneratedImageHistory
+          visible && <GeneratedImageHistory positions={sideSessions.positions}
             onClose={showConversationWorkspace}
             onOpenConversation={(conversation) => {
               showConversationWorkspace();
               selectSession(conversation);
             }}
           />
-        ) : (
+        ) : null}
         <ResizablePanelGroup
+          hidden={workspaceView !== "conversation"}
           className="ai-chat-main__panels"
           data-view={companionView}
-          style={{ minWidth: companionSplit ? `calc(${chatPaneMinSize} * 2 + 1px)` : undefined }}
+          style={{ minWidth: companionSplit ? `calc(${chatPaneMinSize} * 2 + 1px)` : undefined,
+            ...(workspaceView === "conversation" ? {} : { display: "none" }) }}
           orientation="horizontal"
         >
           <ResizablePanel defaultSize="62%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={companionExpanded} disabled={!companionSplit}>
@@ -3423,7 +3665,7 @@ export function AiChatPage() {
                   <h1>{selected?.title ?? "选择或新建会话"}</h1>
                 </div>
                 <div className="ai-chat-main__header-actions">
-                  {pathname === "/ai/chat" && workspaceView === "conversation" && (
+                  {drawingChat && !companionExpanded && (
                     <ChatArtifactsButton key={selected?.id} conversationId={selected?.id}
                       pageSize={messagePageSize} messages={storedMessages}
                       latestPage={messagesQuery.data?.pages.at(-1) ?? (messagesQuery.isError ? null : undefined)}
@@ -3439,7 +3681,7 @@ export function AiChatPage() {
                   {!companionOpen && sidebarToggle}
                 </div>
               </header>
-        <div className="ai-chat-stage" ref={setConversationStage}>
+        {drawingChat && !companionExpanded && <div className="ai-chat-stage" ref={setConversationStage}>
           <aside className="ai-chat-navigation-rail ai-chat-navigation-rail--messages">
             <UserMessageLineNav
               messages={selectedMessages}
@@ -3457,7 +3699,7 @@ export function AiChatPage() {
             className="ai-chat-conversation"
             data-reply-preview-boundary
             contextRef={conversationScrollContextRef}
-            initial="instant"
+            initial={scroll?.bottom === false ? false : "instant"}
             resize="smooth"
             aria-live="polite"
           >
@@ -3705,7 +3947,7 @@ export function AiChatPage() {
               scrollRoot={conversationViewport}
             />
           </aside>
-        </div>
+        </div>}
               {renderComposer("primary")}
             </section>
           </ResizablePanel>
@@ -3715,7 +3957,8 @@ export function AiChatPage() {
               <ResizablePanel defaultSize="38%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={!companionOpen} disabled={!companionSplit}>
                 <AiChatCompanionPanel
                   {...replyContextActions}
-                  visible={companionOpen && pathname === "/ai/chat"}
+                  visible={drawingChat && companionOpen}
+                  sideSessions={sideSessions}
                   wakeSubagent={(conversationId, id, runId) => {
                     if (!selected || selected.id !== conversationId || !selected.agentMode || selectedIdRef.current !== conversationId) {
                       throw new Error("请回到原智能体会话继续执行已排队任务。");
@@ -3754,7 +3997,10 @@ export function AiChatPage() {
                       && other.browser.history.includes(preview))) {
                       void commandData(commands.closeAiWebPreview(preview)).catch(() => {});
                     }
-                    closeCompanionTab(tabId);
+                    if (tab?.kind === "chat") {
+                      void runWorkspaceOperation("/ai/chat", () => sideSessions.close(tabId))
+                        .then(() => closeCompanionTab(tabId), reason => toast.error(errorMessage(reason)));
+                    } else closeCompanionTab(tabId);
                   }}
                   onUpdateTab={updateCompanionTab}
                 />
@@ -3762,7 +4008,6 @@ export function AiChatPage() {
             </>
           )}
         </ResizablePanelGroup>
-        )}
       </main>
     </AiChatWorkspace>
   );

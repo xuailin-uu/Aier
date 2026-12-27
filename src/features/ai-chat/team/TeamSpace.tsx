@@ -1,8 +1,10 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useChatOwner, type CompanionLocations } from "../chat-view";
+import { usePageValue, useWorkspaceVisible } from "../../../lib/workspace-resources";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { ClipboardList, LoaderCircle, Plus, Settings, UsersRound, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { AiChatGroup, AiChatMessage, AiModel } from "../../../lib/ipc/bindings";
+import type { AiChatGroup, AiChatMessage, AiModel, AiTeamViewPosition } from "../../../lib/ipc/bindings";
 import { errorMessage } from "../../local-terminal/ipc";
 import type { TeamView } from "../AiChatSidebar";
 import { TeamComposer, type TeamDraft } from "./TeamComposer";
@@ -12,6 +14,7 @@ import { useTeam, type TeamRoom, type TeamTurn } from "./team-api";
 import "./team.css";
 
 type Workspace = {
+  positions: CompanionLocations;
   models: AiModel[];
   projects: AiChatGroup[];
   mount: HTMLDivElement | null;
@@ -21,26 +24,45 @@ type Workspace = {
   drafts: Map<string, TeamDraft>;
 };
 
-function RoomHistory({ turns, act, pending, onOpen, onReply }: Pick<TeamControls, "act" | "pending"> & {
-  onReply: (turn: TeamTurn) => void; turns: TeamTurn[]; onOpen: (turnId: string, jobId?: string) => void;
+function RoomHistory({ turns, act, pending, onOpen, onReply, position }: Pick<TeamControls, "act" | "pending"> & {
+  position: AiTeamViewPosition; onReply: (turn: TeamTurn) => void; turns: TeamTurn[]; onOpen: (turnId: string, jobId?: string) => void;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
+  const follow = useRef(position.bottom);
+  const restore = useRef(!position.bottom);
+  // A question may contain an unsent answer. Keep that row and its owner
+  // mounted when a hidden viewport first reports a height of zero.
+  const pinned = useMemo(() => turns.flatMap((turn, index) =>
+    turn.jobs.some(job => job.question) ? [index] : []), [turns]);
   const list = useVirtualizer({
+    rangeExtractor: range => pinned.length
+      ? [...new Set([...defaultRangeExtractor(range), ...pinned])].sort((a, b) => a - b)
+      : defaultRangeExtractor(range),
     count: turns.length, getScrollElement: () => scroll.current, estimateSize: () => 220,
-    getItemKey: index => turns[index]!.id, overscan: 3,
+    getItemKey: index => turns[index]!.id, overscan: 3, initialOffset: position.top ?? 0,
   });
   const height = list.getTotalSize();
+  // TanStack skips rangeExtractor for an empty viewport. Retaining the same
+  // keyed rows in this case keeps partial answers outside disposable layout.
+  const items = list.getVirtualItems();
+  const rows = items.length ? items : pinned.map(index => ({ index, key: turns[index]!.id, start: 0 }));
   useLayoutEffect(() => {
-    if (follow.current && scroll.current) scroll.current.scrollTop = height;
-  }, [height]);
+    if (!scroll.current) return;
+    if (follow.current) scroll.current.scrollTop = height;
+    else if (restore.current && height > 0) {
+      scroll.current.scrollTop = position.top ?? 0;
+      restore.current = false;
+    }
+  }, [height, position]);
   return <div role="log" className="team-scroll" ref={scroll} onScroll={event => {
     const node = event.currentTarget;
-    follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
+    if (!node.clientHeight || restore.current) return;
+    position.top = Math.max(0, node.scrollTop);
+    position.bottom = follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
   }}>
     {!turns.length && <p className="team-empty">发送消息让主控分工，也可指定成员或邀请全员讨论。</p>}
     <div className="team-history" style={{ height }}>
-      {list.getVirtualItems().map(item => <div key={item.key} data-index={item.index} ref={list.measureElement}
+      {rows.map(item => <div key={item.key} data-index={item.index} ref={list.measureElement}
         style={{ transform: `translateY(${item.start}px)` }}>
         <TeamReceipt onReply={onReply} turn={turns[item.index]!} act={act} pending={pending} onOpen={onOpen} />
       </div>)}
@@ -48,13 +70,30 @@ function RoomHistory({ turns, act, pending, onOpen, onReply }: Pick<TeamControls
   </div>;
 }
 
-function RoomWindow({ room, projects, data, act, pending, messages, drafts, onEdit, onClose }: TeamControls &
-  Pick<Workspace, "messages" | "drafts" | "projects"> & { room: TeamRoom; onEdit: () => void; onClose: () => void }) {
-  const [reply, setReply] = useState<TeamTurn>();
-  const [panel, setPanel] = useState<{ turnId: string; jobId: string | undefined } | null>(null);
+function RoomWindow({ room, projects, data, act, pending, messages, drafts, positions, onEdit, onClose }: TeamControls &
+  Pick<Workspace, "messages" | "drafts" | "projects" | "positions"> & { room: TeamRoom; onEdit: () => void; onClose: () => void }) {
+  const [position] = useState<AiTeamViewPosition>(() => positions.teamPosition?.roomId === room.id
+    ? positions.teamPosition : { roomId: room.id, revision: data.revision, top: 0, bottom: true,
+      replyId: null, turnId: null, jobId: null });
+  const [replyId, setReplyId] = useState(position.replyId);
+  const visible = useWorkspaceVisible();
+  const [panel, setPanel] = useState<{ turnId: string; jobId: string | undefined } | null>(() =>
+    position.turnId ? { turnId: position.turnId, jobId: position.jobId ?? undefined } : null);
+  useLayoutEffect(() => {
+    position.turnId = panel?.turnId ?? null;
+    position.jobId = panel?.jobId ?? null;
+    position.replyId = replyId;
+    position.revision = Math.max(position.revision, data.revision);
+    positions.teamPosition = position;
+  }, [panel, replyId, data.revision, position, positions]);
+  const setReply = (turn?: TeamTurn) => setReplyId(turn?.id ?? null);
   const open = (turnId: string, jobId?: string) => setPanel({ turnId, jobId });
   const members = data.members.filter(m => room.memberIds.includes(m.id));
-  const turns = data.turns.filter(t => t.roomId === room.id);
+  const turns = useMemo(() => data.turns.filter(t => t.roomId === room.id), [data.turns, room.id]);
+  const reply = turns.find(turn => turn.id === replyId);
+  // An unanswered typed response remains with its original form. The room
+  // feed stops when hidden and refreshes from the authoritative revision.
+  const keepQuestion = turns.some(turn => turn.jobs.some(job => job.question));
   const last = turns.at(-1);
   const current = turns.find(t => t.id === panel?.turnId);
   return <div className="team-windows">
@@ -73,21 +112,24 @@ function RoomWindow({ room, projects, data, act, pending, messages, drafts, onEd
           <span>全员讨论仅参考群内资料，不读取远程目录</span>}
         {members.length} 位成员
       </div>
-      <RoomHistory onReply={setReply} turns={turns} act={act} pending={pending} onOpen={open} />
+      {(visible || keepQuestion) && <RoomHistory position={position} onReply={setReply} turns={turns} act={act} pending={pending} onOpen={open} />}
       <TeamComposer key={reply?.id ?? room.id} reply={reply} onReplyDone={() => setReply(undefined)} roomId={room.id} drafts={drafts} members={members} messages={messages} act={act} pending={pending} />
     </section>
-    {current && <TeamTasks turn={current} turns={turns} jobId={panel?.jobId} onOpen={open} onClose={() => setPanel(null)} />}
+    {visible && current && <TeamTasks turn={current} turns={turns} jobId={panel?.jobId} onOpen={open} onClose={() => setPanel(null)} />}
   </div>;
 }
 
-export default function TeamSpace({ view, onView, mount, models, projects, messages, drafts }: Workspace) {
-  const { data, act, error, pending } = useTeam(true);
-  const [roomId, setRoomId] = useState<string | null>(null);
+export default function TeamSpace({ view, onView, mount, models, projects, messages, drafts, positions }: Workspace) {
+  const visible = useWorkspaceVisible();
+  const { data, act, error, pending } = useTeam(visible);
+  const [roomId, setRoomId] = usePageValue<string | null>("/ai/chat", "roomId", positions.teamPosition?.roomId ?? null);
   const [editor, setEditor] = useState<TeamRoom | "new" | null>(null);
+  useChatOwner(pending || !!editor);
   if (!data) return <div className="loading-state team-loading" role="status">{error ? errorMessage(error) : "正在读取群组…"}</div>;
   const controls = { data, act, pending };
   const selected = data.rooms.find(r => r.id === roomId);
   const openRoom = (id: string) => {
+    if (positions.teamPosition?.roomId !== id) positions.teamPosition = null;
     setRoomId(id);
     onView("rooms");
   };
@@ -128,8 +170,8 @@ export default function TeamSpace({ view, onView, mount, models, projects, messa
     </>, mount)}
     <div className="team-stage">
       {view === "members" && <TeamDirectory {...controls} models={models} onClose={() => onView("rooms")} />}
-      {view === "rooms" && selected && <RoomWindow projects={projects} key={selected.id} room={selected} {...controls} drafts={drafts}
-        messages={messages} onClose={() => setRoomId(null)} onEdit={() => setEditor(selected)} />}
+      {view === "rooms" && selected && <RoomWindow positions={positions} projects={projects} key={selected.id} room={selected} {...controls} drafts={drafts}
+        messages={messages} onClose={() => { positions.teamPosition = null; setRoomId(null); }} onEdit={() => setEditor(selected)} />}
     </div>
     {editor && <RoomEditor {...controls} models={models} projects={projects} onDeleted={id => drafts.delete(id)}
       initial={editor === "new" ? null : editor} onClose={() => setEditor(null)} onSaved={openRoom} />}

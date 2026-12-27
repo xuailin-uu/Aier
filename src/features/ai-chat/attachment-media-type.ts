@@ -42,7 +42,7 @@ export function attachmentMediaKind(fileName: string, reportedMediaType: string)
 
 const mb = 1024 * 1024;
 export type InputFile = { fileName: string; mediaType: string; byteSize: number };
-export const inputFile = (file: File): InputFile => ({
+export const inputFile = (file: Pick<File, "name" | "type" | "size">): InputFile => ({
   fileName: file.name, mediaType: inferAttachmentMediaType(file.name, file.type), byteSize: file.size,
 });
 

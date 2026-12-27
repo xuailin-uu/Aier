@@ -1,3 +1,4 @@
+import { useChatFileSelection, useChatOwner } from "../chat-view";
 import { AtSign, MessageSquareShare, Paperclip, SendHorizontal, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -28,7 +29,9 @@ export function TeamComposer({ roomId, members, messages, drafts, act, pending, 
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? emptyDraft());
   const [mentionOpen, setMentionOpen] = useState(false);
   const [reading, setReading] = useState(false);
+  useChatOwner(reading || pending);
   const uploads = useRef<HTMLInputElement>(null);
+  const selectFiles = useChatFileSelection();
   const input = useRef<HTMLTextAreaElement>(null);
   const sending = useRef(false);
   const change = (next: Partial<TeamDraft>) => {
@@ -98,7 +101,7 @@ export function TeamComposer({ roomId, members, messages, drafts, act, pending, 
           finally { setReading(false); }
         }} />
       <button className="icon-button" type="button" title="添加文本资料" aria-label="添加文本资料"
-        disabled={reading} onClick={() => uploads.current?.click()}><Paperclip size={16} /></button>
+        disabled={reading} onClick={() => selectFiles(uploads.current)}><Paperclip size={16} /></button>
       {!reply && <DropdownMenu open={mentionOpen} onOpenChange={setMentionOpen}>
         <DropdownMenuTrigger asChild><button type="button" className="icon-button" title="指定成员" aria-label="指定成员"><AtSign size={16} /></button></DropdownMenuTrigger>
         <DropdownMenuContent align="start" onCloseAutoFocus={e => { e.preventDefault(); input.current?.focus(); }}>

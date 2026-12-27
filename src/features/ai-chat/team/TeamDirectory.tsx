@@ -1,3 +1,4 @@
+import { useChatOwner } from "../chat-view";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState, type ReactNode } from "react";
@@ -30,6 +31,7 @@ function Editor({ title, onClose, onSave, valid, pending, children, onDelete }: 
   children: ReactNode; onDelete?: () => Promise<void>;
 }) {
   const [confirm, setConfirm] = useState(false);
+  useChatOwner(true);
   return <Dialog.Root open onOpenChange={open => { if (!open && !pending) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="dialog-overlay" />

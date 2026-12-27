@@ -56,7 +56,7 @@ export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, s
   }).join(",");
   const statuses = useSyncExternalStore(slot.subscribe, status, status).split(",");
   const expanded = useMemo(() => new Set(folders.map(folder => folder.key)), [folders]);
-  const locations = [root, ...folders];
+  const locations = active ? [root, ...folders] : [];
   const queries = useQueries({
     queries: locations.map(({ parts, key }) => ({
       queryKey: ["ai", "project-files", projectId, directory, key],
@@ -65,9 +65,10 @@ export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, s
     })),
   });
   useEffect(() => {
+    if (!active) return;
     const timer = setTimeout(() => setTerm(search.trim()), 250);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [active, search]);
   const searching = !!search.trim();
   const pattern = useMemo(() => term ? new RegExp("(" + term.replace(/[.*+?^{}$()|[\]\\]/g, "\\$&") + ")", "iu") : null, [term]);
   const highlight = (text: string) => searching && pattern
@@ -75,7 +76,7 @@ export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, s
     : text;
   const queryKey = useMemo(() => ["ai", "project-search", projectId, directory, mode, term], [projectId, directory, mode, term]);
   const results = useQuery({
-    queryKey, enabled: active && searching && term === search.trim(), gcTime: 0, retry: false, staleTime: Infinity,
+    queryKey: active ? queryKey : ["ai", "project-search", "inactive"], enabled: active && searching && term === search.trim(), gcTime: 0, retry: false, staleTime: Infinity,
     queryFn: ({ signal }) => searchProject(projectId, term, mode === "content", signal,
       partial => client.setQueryData(queryKey, partial)),
   });
@@ -97,12 +98,12 @@ export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, s
       if (kind === "directory" && expanded.has(row.key)) append(row);
     }
   }
-  if (!searching) append(root);
-  else if (term === search.trim()) {
+  if (active && !searching) append(root);
+  else if (active && term === search.trim()) {
     for (const match of results.data?.matches ?? []) rows.push({ ...match, kind: "file" });
   }
   const virtual = useVirtualizer({
-    count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => searching ? 48 : 28,
+    enabled: active, count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => searching ? 48 : 28,
     getItemKey: index => rows[index]!.key,
   });
   const toggle = (key: string) => {
@@ -155,6 +156,7 @@ export function ProjectFilesTab({ projectId, directory, active, onExpandPanel, s
     setCursor(next);
     virtual.scrollToIndex(next, { align: "auto" });
   };
+  if (!active) return null;
   const loading = searching && (results.isFetching || term !== search.trim());
   return <ResizablePanelGroup className="ai-project-panel" orientation="horizontal">
     <ResizablePanel defaultSize={treeWidth} minSize="12%" id="project-tree">

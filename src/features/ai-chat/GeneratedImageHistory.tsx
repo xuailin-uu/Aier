@@ -1,3 +1,4 @@
+import type { CompanionLocations } from "./chat-view";
 import { SearchField } from "../../components/ui/SearchField";
 import { useSaveGeneratedImage } from "./save-generated-image";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -443,7 +444,7 @@ function useCreationRows(count: number) {
   const first = visible[0]?.index ?? 0;
   const end = (visible.at(-1)?.index ?? -1) + 1;
   return {
-    body, setGrid, start: first * columns, end: end * columns,
+    body, setGrid, columns, stride, start: first * columns, end: end * columns,
     style: {
       paddingTop: first * stride,
       paddingBottom: Math.max(0, Math.ceil(count / columns) - end) * stride,
@@ -454,17 +455,21 @@ function useCreationRows(count: number) {
 export function GeneratedImageHistory({
   onClose,
   onOpenConversation,
+  positions,
 }: {
+  positions?: CompanionLocations;
   onClose: () => void;
   onOpenConversation: (conversation: AiChatConversation) => void;
 }) {
   const saveImage = useSaveGeneratedImage();
-  const [text, setText] = useState("");
-  const [search, setSearch] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
-  const [format, setFormat] = useState<FormatFilter>("all");
-  const [quality, setQuality] = useState<QualityFilter>("all");
+  const [initial] = useState(() => positions?.creations);
+  const [text, setText] = useState(initial?.text ?? "");
+  const [search, setSearch] = useState(initial?.text.trim() ?? "");
+  const [dateFrom, setDateFrom] = useState(initial?.dateFrom ?? "");
+  const [dateTo, setDateTo] = useState(initial?.dateTo ?? "");
+  const [format, setFormat] = useState<FormatFilter>(initial?.format ?? "all");
+  const [quality, setQuality] = useState<QualityFilter>(initial?.quality ?? "all");
+  const restoring = useRef(initial?.anchorId ? initial : null);
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(text.trim()), 250);
     return () => window.clearTimeout(timer);
@@ -491,12 +496,49 @@ export function GeneratedImageHistory({
     }
     return [...byId.values()];
   }, [query.data]);
-  const { body, setGrid, start, end, style } = useCreationRows(images.length);
+  const { body, setGrid, columns, stride, start, end, style } = useCreationRows(images.length);
   const more = useRef<HTMLDivElement>(null);
   const { fetchNextPage, hasNextPage, isFetching, isError } = query;
   useLayoutEffect(() => {
-    body.current?.scrollTo(0, 0);
-  }, [body, search, dateFrom, dateTo, format, quality]);
+    if (search !== initial?.text.trim() || dateFrom !== initial.dateFrom || dateTo !== initial.dateTo
+      || format !== (initial.format ?? "all") || quality !== (initial.quality ?? "all")) {
+      restoring.current = null;
+      body.current?.scrollTo(0, 0);
+    }
+  }, [body, initial, search, dateFrom, dateTo, format, quality]);
+  useLayoutEffect(() => {
+    if (!positions) return;
+    const node = body.current;
+    if (!node) return;
+    const capture = () => {
+      if (restoring.current) return;
+      const row = stride > 0 ? Math.floor(node.scrollTop / stride) : 0;
+      positions.creations = { text, dateFrom, dateTo, format: format === "all" ? null : format,
+        quality: quality === "all" ? null : quality, anchorId: images[row * columns]?.attachment.id ?? null,
+        top: Math.max(0, node.scrollTop - row * stride) };
+    };
+    const cancel = () => { restoring.current = null; capture(); };
+    capture();
+    node.addEventListener("scroll", capture, { passive: true });
+    node.addEventListener("pointerdown", cancel, { passive: true });
+    node.addEventListener("wheel", cancel, { passive: true });
+    return () => {
+      node.removeEventListener("scroll", capture);
+      node.removeEventListener("pointerdown", cancel);
+      node.removeEventListener("wheel", cancel);
+    };
+  }, [positions, body, text, dateFrom, dateTo, format, quality, columns, stride, images]);
+  useLayoutEffect(() => {
+    const target = restoring.current;
+    if (!target || !body.current || !stride || isFetching || isError) return;
+    const index = images.findIndex(image => image.attachment.id === target.anchorId);
+    if (index < 0 && hasNextPage) {
+      void fetchNextPage({ cancelRefetch: false });
+      return;
+    }
+    restoring.current = null;
+    if (index >= 0) body.current.scrollTop = Math.floor(index / columns) * stride + (target.top ?? 0);
+  }, [body, stride, columns, images, isFetching, isError, hasNextPage, fetchNextPage]);
   useEffect(() => {
     if (!more.current || !end || !hasNextPage || isFetching || isError) return;
     return observeElementNearViewport(more.current, () => {

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { AgentMessageQueue } from "./agent-message-queue";
+import { describe, expect, it, vi } from "vitest";
+import { AgentMessageQueue, checkRestoredQueue } from "./agent-message-queue";
 
 const message = (content: string, conversationId = "a", immediate = false) => ({
   conversationId, content, immediate, modelConfigId: null, mcpPluginIds: [], extraBodySelections: [],
@@ -88,5 +88,78 @@ describe("Agent message queue", () => {
     const replacement = queue.snapshot()[0]!;
     queue.update(replacement.id, { content: "x".repeat(128 * 64 * 1024 + 1) });
     expect(queue.snapshot()[0]?.content).toBe(long);
+  });
+});
+
+describe("消息队列交接", () => {
+  it("两次读取间前序任务结束时，只有同一会话和任务的已完成回执可继续", async () => {
+    const pending = { conversationId: "a", predecessor: "old", status: "waiting" } as const;
+    const receipt = { conversationId: "a", taskId: "old", status: "completed" } as const;
+    const read = vi.fn(async () => [receipt]);
+    expect(await checkRestoredQueue([pending], { a: { taskId: "old" } }, read)).toEqual(new Set());
+    expect(await checkRestoredQueue([{ ...pending, status: "held" }], {}, read)).toEqual(new Set());
+    expect(read).not.toHaveBeenCalled();
+    expect(await checkRestoredQueue([pending], {}, read)).toEqual(new Set());
+    expect(read).toHaveBeenCalledTimes(1);
+    for (const other of [{ conversationId: "b" }, { taskId: "another" },
+      { status: "failed" as const }, { status: "cancelled" as const }]) {
+      expect(await checkRestoredQueue([pending], {}, async () => [{ ...receipt, ...other }])).toEqual(new Set(["a"]));
+    }
+    expect(await checkRestoredQueue([pending], {}, async () => { throw new Error("transport"); })).toEqual(new Set(["a"]));
+  });
+
+  it("先冻结派发，按原意图恢复模型、参数、未保存编辑和暂停状态", () => {
+    const queue = new AgentMessageQueue();
+    queue.add({
+      ...message("first"), modelConfigId: "model-a", commandPermission: "fullAccess",
+      mcpPluginIds: ["allowed"], extraBodySelections: [{ controlId: "temperature", selectedItemIds: ["zero"] }],
+    });
+    queue.add({ ...message("second"), command: { kind: "translation", provider: "baidu", targetLanguage: "zh" } });
+    const [first, second] = queue.snapshot();
+    queue.update(first!.id, { draft: "修改中" });
+    const sent = queue.transfer({ a: { taskId: "running" } });
+    expect(sent).toMatchObject([
+      { id: first!.id, draft: "修改中", predecessor: "running", commandPermission: "fullAccess", modelConfigId: "model-a",
+        mcpPluginIds: ["allowed"], extraBodySelections: [{ controlId: "temperature", selectedItemIds: ["zero"] }] },
+      { id: second!.id, command: { kind: "translation", provider: "baidu", targetLanguage: "zh" } },
+    ]);
+    expect(queue.transfer({})).toBeNull();
+    expect(() => queue.add(message("late"))).toThrow("正在交接");
+    expect(queue.claim("a")).toBeUndefined();
+    queue.remove(first!.id);
+    expect(queue.snapshot()).toHaveLength(2);
+    queue.reclaim([{ ...sent![1]!, status: "uncertain" }]);
+    expect(queue.claim("a")).toBeUndefined();
+    expect(queue.snapshot()).toMatchObject([{ id: second!.id, status: "held" }]);
+    queue.update(second!.id, { status: "waiting" });
+    expect(queue.claim("a")?.id).toBe(second!.id);
+    expect(queue.claim("a")).toBeUndefined();
+    expect(queue.transfer({})).toBeNull();
+  });
+
+  it("拖动和发送中继续保护，交接失败解冻后只派发一次", () => {
+    const queue = new AgentMessageQueue();
+    queue.add(message("hello"));
+    const id = queue.snapshot()[0]!.id;
+    queue.update(id, { dragging: true });
+    expect(queue.transfer({})).toBeNull();
+    queue.update(id, { dragging: false });
+    expect(queue.transfer({})?.[0]?.id).toBe(id);
+    queue.thaw();
+    expect(queue.claim("a")?.id).toBe(id);
+    expect(queue.claim("a")).toBeUndefined();
+    expect(queue.transfer({})).toBeNull();
+  });
+
+  it("生图与联网搜索配置通过宿主 DTO 往返后保持原样", () => {
+    const queue = new AgentMessageQueue();
+    const command = { kind: "generation", options: {
+      generationKind: "imageGeneration", webSearchEnabled: false, contextCompression: false, webSearchOptions: null,
+      imageGenerationOptions: { quality: "high", count: 2, outputFormat: "png", imageSize: null, aspectRatio: "16:9" },
+    } } as const;
+    queue.add({ ...message("画图"), modelConfigId: "image-model", command });
+    const snapshot = queue.transfer({});
+    queue.reclaim(snapshot!);
+    expect(queue.claim("a")).toMatchObject({ command, modelConfigId: "image-model" });
   });
 });

@@ -8,7 +8,10 @@ import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { ImageScanningStatus } from "./AgentActivityIcon";
 import { ReplyContextMenu, type ReplyContextActions } from "./ReplyContextMenu";
 import { UserMessageContent } from "./UserMessageContent";
-import { appendReasoning, reasoningBoundary, type ReasoningStream } from "./reasoning-stream";
+import { appendReasoning, reasoningBoundary, restoreReasoning, snapshotReasoning, type ReasoningStream } from "./reasoning-stream";
+import { decodedFile } from "./chat-drop-files";
+import { useChatFileSelection, useChatOwner, type SideSessions } from "./chat-view";
+import { ChatStreamSequence } from "./chat-stream-sequence";
 import { isGptModel, ReasoningText } from "./AgentThinking";
 import { appendReplySelection } from "./message-context-actions";
 import type { ChatDraftRequest } from "./companion-panel-model";
@@ -28,6 +31,8 @@ import {
   type FormEvent,
   type KeyboardEvent,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +57,8 @@ import {
   type AiModel,
   type AiTransientChatMessage,
   type AiTransientChatStreamEvent,
+  type AiTransientChatTask,
+  type AiSideAttachment,
 } from "../../lib/ipc/bindings";
 import { AgentModelSelector } from "../ai-settings/chat";
 import { commandData, errorMessage } from "../local-terminal/ipc";
@@ -152,17 +159,20 @@ function AttachmentCard({
 export function AiTransientSideChat({
   models,
   sessionId,
+  sideSessions,
   active,
   draftRequest,
   ...replyContextActions
 }: ReplyContextActions & {
   models: AiModel[];
   sessionId: string;
+  sideSessions: SideSessions;
   active: boolean;
   draftRequest: ChatDraftRequest | undefined;
 }) {
+  const initial = sideSessions.session(sessionId);
   const [messages, setMessages] = useState<TransientMessage[]>([]);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(initial?.input ?? "");
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const appliedDraftRef = useRef<string | null>(null);
   useEffect(() => {
@@ -176,14 +186,22 @@ export function AiTransientSideChat({
     }
   }, [active, draftRequest, input]);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(initial?.selectedModelId ?? null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const [extraBodySelections, setExtraBodySelections] = useState<ExtraBodySelectionState>({});
-  const [sending, setSending] = useState(false);
+  const [extraBodySelections, setExtraBodySelections] = useState<ExtraBodySelectionState>(initial?.extraBodySelections ?? {});
+  const [sending, setSending] = useState(!!initial?.assistantMessageId);
+  const [replayable, setReplayable] = useState(!!initial?.assistantMessageId);
+  const [closing, setClosing] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [sequence] = useState(() => new ChatStreamSequence());
+  const channelRef = useRef<Channel<AiTransientChatStreamEvent> | null>(null);
+  const pendingStart = useRef<Promise<AiTransientChatTask> | null>(null);
+  const retainedId = useRef(initial?.taskId ?? null);
   const viewportRef = useRef<HTMLDivElement>(null);
+  const warnedOfIncompleteHistory = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const activeTaskIdRef = useRef<string | null>(null);
-  const assistantMessageIdRef = useRef<string | null>(null);
+  const activeTaskIdRef = useRef(initial?.assistantMessageId ? initial.taskId : null);
+  const assistantMessageIdRef = useRef(initial?.assistantMessageId ?? null);
   const mountedRef = useRef(true);
   const previewUrlsRef = useRef(new Set<string>());
 
@@ -199,12 +217,14 @@ export function AiTransientSideChat({
     () => activeExtraBodyControls(model?.config.extraBodyParameters ?? [], extraBodySelections),
     [extraBodySelections, model?.config.extraBodyParameters],
   );
-  const providers = useQuery({ queryKey: ["ai", "providers"], queryFn: () => commandData(commands.listAiProviders()) });
+  const providers = useQuery({ queryKey: ["ai", "providers"], enabled: active, queryFn: () => commandData(commands.listAiProviders()) });
   const format = providers.data?.find(provider => provider.id === model?.providerId)?.apiFormat;
   const sessionFiles = [...messages.flatMap(message => message.attachments), ...attachments];
   const usage = attachmentUsage(sessionFiles, false, format, model?.config.capabilities.supportsVision);
   const [preparing, setPreparing] = useState(false);
   const isUploading = preparing || attachments.some((attachment) => attachment.uploading);
+  const selectFiles = useChatFileSelection();
+  useChatOwner(isUploading || closing || (sending && !replayable));
   const usageMessage = [...messages].reverse().find(
     (message) => message.role === "assistant" && chatUsageTokens(message.usage) !== null,
   );
@@ -214,15 +234,76 @@ export function AiTransientSideChat({
 
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (viewport) viewport.scrollTop = viewport.scrollHeight;
-  }, [latestMessageKey, sending]);
+    if (active && viewport) viewport.scrollTop = viewport.scrollHeight;
+  }, [active, latestMessageKey, sending]);
+
+  useLayoutEffect(() => {
+    if (!initial) return;
+    const restoreFile = (file: AiSideAttachment): LocalAttachment => {
+      if (!file.mediaType.startsWith("image/")) return { ...file, previewUrl: null };
+      const previewUrl = URL.createObjectURL(decodedFile(file.fileName, file.dataBase64, file.mediaType));
+      previewUrlsRef.current.add(previewUrl);
+      return { ...file, previewUrl };
+    };
+    setMessages(initial.messages.map(message => ({
+      ...message, attachments: message.attachments.map(restoreFile),
+      thought: message.thought ? restoreReasoning(message.thought, message.gpt) : undefined,
+    })));
+    setAttachments(initial.attachments.map(file => ({ ...restoreFile(file), uploading: false })));
+  }, [initial]);
+
+  useEffect(() => {
+    if (!active || !initial || warnedOfIncompleteHistory.current) return;
+    if (initial.messages.some(message => !message.gpt && message.id !== initial.assistantMessageId && message.thought?.incomplete)) {
+      warnedOfIncompleteHistory.current = true;
+      toast.warning("重接缓存容量不足，部分历史思考过程不完整");
+    }
+  }, [active, initial]);
+
+  useLayoutEffect(() => sideSessions.attach(sessionId, {
+    snapshot: () => {
+      if (isUploading || closing || (sending && (!replayable || !activeTaskIdRef.current))) return null;
+      const saveFile = ({ id, fileName, mediaType, byteSize, dataBase64 }: LocalAttachment) =>
+        ({ id, fileName, mediaType, byteSize, dataBase64 });
+      return {
+        input, selectedModelId, extraBodySelections,
+        taskId: retainedId.current, assistantMessageId: assistantMessageIdRef.current,
+        attachments: attachments.map(saveFile),
+        messages: messages.map(message => ({
+          ...message, attachments: message.attachments.map(saveFile),
+          gpt: !!message.gpt, thought: snapshotReasoning(message.thought),
+        })),
+      };
+    },
+    close: async () => {
+      setClosing(true);
+      try {
+        const starting = pendingStart.current;
+        const pending = starting && await starting.catch(() => null);
+        const taskId = pending?.taskId ?? retainedId.current;
+        if (taskId) await commandData(commands.closeAiTransientChat({ sessionId, taskId }));
+      } finally { if (mountedRef.current) setClosing(false); }
+    },
+  }));
+
+  const detach = () => {
+    const channel = channelRef.current;
+    if (!channel) return;
+    channelRef.current = null;
+    channel.onmessage = () => undefined;
+    const taskId = activeTaskIdRef.current;
+    if (taskId) {
+      void commandData(commands.detachAiTransientChat({ sessionId, taskId, channelId: channel.id }))
+        .catch(() => undefined);
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     const previewUrls = previewUrlsRef.current;
     return () => {
       mountedRef.current = false;
-      void commandData(commands.cancelAiTransientChat({ sessionId })).catch(() => undefined);
+      detach();
       for (const url of previewUrls) URL.revokeObjectURL(url);
       previewUrls.clear();
     };
@@ -241,12 +322,23 @@ export function AiTransientSideChat({
   const handleStreamEvent = (event: AiTransientChatStreamEvent) => {
     if (!mountedRef.current || event.sessionId !== sessionId) return;
     const { payload } = event;
+    if (activeTaskIdRef.current && event.taskId !== activeTaskIdRef.current) return;
+    const action = sequence.accept(event.taskId, event.sequence, payload.type === "started");
+    if (action === "resubscribe") {
+      detach();
+      setRevision(value => value + 1);
+    }
+    if (action !== "deliver") return;
     if (payload.type === "started") {
-      activeTaskIdRef.current = payload.task.taskId;
+      retainedId.current = activeTaskIdRef.current = payload.task.taskId;
+      setReplayable(payload.task.replayable);
       return;
     }
-    if (activeTaskIdRef.current && event.taskId !== activeTaskIdRef.current) return;
-    activeTaskIdRef.current = event.taskId;
+    if (payload.type === "reasoningSnapshot") {
+      if (payload.thought.incomplete) toast.warning("本轮思考过程超过重接缓存容量，保留的过程不完整");
+      updateAssistant(message => ({ ...message, thought: restoreReasoning(payload.thought, !!message.gpt, message.thought) }));
+      return;
+    }
     if (payload.type === "reasoningDelta") {
       updateAssistant(message => ({ ...message, thought: appendReasoning(message.thought, payload.delta, !!message.gpt) }));
       return;
@@ -267,6 +359,8 @@ export function AiTransientSideChat({
       updateAssistant((message) => ({ ...message, usage: payload.usage }));
       return;
     }
+    sequence.finish(event.taskId);
+    channelRef.current = null;
     if (payload.type === "completed") {
       updateAssistant((message) => ({
         ...message,
@@ -298,6 +392,29 @@ export function AiTransientSideChat({
       setSending(false);
     }
   };
+
+  const onEvent = useEffectEvent(handleStreamEvent);
+  useEffect(() => {
+    if (!sending || !replayable) return;
+    if (!active) {
+      detach();
+      return;
+    }
+    const taskId = activeTaskIdRef.current;
+    if (!taskId || channelRef.current) return;
+    const channel = new Channel<AiTransientChatStreamEvent>();
+    channelRef.current = channel;
+    channel.onmessage = event => { if (channelRef.current === channel) onEvent(event); };
+    void commandData(commands.subscribeAiTransientChat({ sessionId, taskId }, channel)).then(() => {
+      if (channelRef.current !== channel) {
+        void commandData(commands.detachAiTransientChat({ sessionId, taskId, channelId: channel.id })).catch(() => undefined);
+      }
+    }).catch(reason => {
+      if (channelRef.current !== channel) return;
+      channelRef.current = null;
+      toast.error(errorMessage(reason));
+    });
+  }, [active, sending, replayable, revision, sessionId]);
 
   const addFiles = async (source: DroppedFiles) => {
     if (sending || isUploading) return;
@@ -428,16 +545,22 @@ export function AiTransientSideChat({
     setInput("");
     setAttachments([]);
     setSending(true);
+    setReplayable(false);
     const channel = new Channel<AiTransientChatStreamEvent>();
-    channel.onmessage = handleStreamEvent;
+    channelRef.current = channel;
+    channel.onmessage = event => { if (channelRef.current === channel) handleStreamEvent(event); };
     try {
-      const task = await commandData(commands.startAiTransientChat({
+      pendingStart.current = commandData(commands.startAiTransientChat({
         sessionId,
         modelConfigId: model.id,
         messages: requestHistory,
         extraBodySelections: buildExtraBodySelections(controls, extraBodySelections),
       }, channel));
-      if (mountedRef.current) activeTaskIdRef.current = task.taskId;
+      const task = await pendingStart.current;
+      if (mountedRef.current && assistantMessageIdRef.current === assistantMessage.id) {
+        retainedId.current = activeTaskIdRef.current = task.taskId;
+        setReplayable(task.replayable);
+      }
     } catch (error) {
       if (!mountedRef.current) return;
       updateAssistant((message) => ({ ...message, status: "failed" }));
@@ -445,6 +568,8 @@ export function AiTransientSideChat({
       activeTaskIdRef.current = null;
       assistantMessageIdRef.current = null;
       setSending(false);
+    } finally {
+      pendingStart.current = null;
     }
   };
 
@@ -467,6 +592,7 @@ export function AiTransientSideChat({
     }
   };
 
+  if (!active) return null;
   return (
     <section className="ai-chat-side-chat" aria-label="临时侧边聊天" data-reply-menu-boundary>
       <div className="ai-chat-side-chat__messages" data-reply-preview-boundary ref={viewportRef} aria-live="polite">
@@ -587,7 +713,7 @@ export function AiTransientSideChat({
             <button
               type="button"
               className="icon-button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => selectFiles(fileInputRef.current)}
               disabled={sending || isUploading}
               aria-label={preparing ? "正在处理附件" : "添加附件"}
               aria-busy={preparing}

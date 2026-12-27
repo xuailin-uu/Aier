@@ -1,3 +1,4 @@
+import { useChatOwner } from "./chat-view";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -18,15 +19,15 @@ import "./schedules.css";
 
 const key = ["ai", "schedules"] as const;
 
-export function useSchedules(onConversationChange: (id: string) => void) {
+export function useSchedules(onConversationChange: (id: string) => void, enabled = true) {
   const client = useQueryClient();
   const schedules = useQuery({
-    queryKey: key,
+    queryKey: key, enabled,
     queryFn: () => commandData(commands.listAiSchedules()),
     retry: false,
   });
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!enabled || !isTauri()) return;
     let disposed = false;
     const listening = listen("ai-schedules-changed", () => {
       if (!disposed) void client.invalidateQueries({ queryKey: key });
@@ -38,9 +39,10 @@ export function useSchedules(onConversationChange: (id: string) => void) {
       disposed = true;
       void listening.then(unlisten => unlisten()).catch(() => undefined);
     };
-  }, [client]);
+  }, [client, enabled]);
   const [seen] = useState(() => new Map<string, string>());
   useEffect(() => {
+    if (!enabled) return;
     const ids = new Set<string>();
     for (const task of schedules.data?.tasks ?? []) {
       if (!task.conversationId) continue;
@@ -52,7 +54,7 @@ export function useSchedules(onConversationChange: (id: string) => void) {
       seen.set(task.id, status);
     }
     for (const id of seen.keys()) if (!ids.has(id)) seen.delete(id);
-  }, [schedules.data, seen, onConversationChange]);
+  }, [schedules.data, seen, onConversationChange, enabled]);
   return schedules;
 }
 
@@ -82,6 +84,7 @@ export function AiSchedules({ schedules, onOpen, onClose, ...defaults }: Schedul
     },
     onError: error => toast.error("未能更新定时任务", { description: errorMessage(error) }),
   });
+  useChatOwner(!!editing || !!deleting || isPending || !!query || pendingOnly);
   const tasks = (schedules.data?.tasks ?? []).filter(task => {
     if (pendingOnly && !task.running && !task.nextRun) return false;
     const model = defaults.models.find(m => m.id === task.input.modelConfigId);

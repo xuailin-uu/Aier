@@ -1,11 +1,17 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { WorkspaceProtectionProvider } from "../../../components/shell/WorkspaceProtection";
 
 import { PromptMetadataTable } from "../../prompts/metadata";
 
 function categoryPage(kind: "teamCategory" | "category" | "tag") {
   return renderToStaticMarkup(
-    <PromptMetadataTable kind={kind} items={[]} counts={new Map()} query="" busy={false} onCommit={async () => {}} />,
+    <MemoryRouter initialEntries={[kind === "teamCategory" ? "/ai/chat" : "/ai/prompt"]}>
+      <WorkspaceProtectionProvider>
+        <PromptMetadataTable kind={kind} items={[]} counts={new Map()} query="" busy={false} onCommit={async () => {}} />
+      </WorkspaceProtectionProvider>
+    </MemoryRouter>,
   );
 }
 

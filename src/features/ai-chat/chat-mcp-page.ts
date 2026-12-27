@@ -22,8 +22,9 @@ function syncPage(pluginIds: string[]) {
   });
 }
 
-export function useChatMcpPage() {
+export function useChatMcpPage(enabled = true) {
   useEffect(() => {
+    if (!enabled) return;
     syncPage(useAgentPreferences.getState().mcpPluginIds);
     const unsubscribe = useAgentPreferences.subscribe((current, previous) => {
       if (current.mcpPluginIds !== previous.mcpPluginIds) syncPage(current.mcpPluginIds);
@@ -32,5 +33,5 @@ export function useChatMcpPage() {
       unsubscribe();
       syncPage([]);
     };
-  }, []);
+  }, [enabled]);
 }

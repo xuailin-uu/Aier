@@ -54,6 +54,7 @@ import { AiTransientSideChat } from "./AiTransientSideChat";
 import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { SourceIcon, WebSourceList, type Citation } from "./WebSearchSources";
 import { useSideBrowser } from "./use-side-browser";
+import type { SideSessions } from "./chat-view";
 import "./project-companion.css";
 import { useFileDraft, type FileDraftSlot } from "./use-file-draft";
 import {
@@ -88,10 +89,12 @@ const tabOptions = [
 
 const newTabId = () => `browser-${crypto.randomUUID()}`;
 
-export function useAiChatCompanionTabs() {
+export function useAiChatCompanionTabs(sideSessions: SideSessions) {
   const replyDraft = useFileDraft();
   const projectDraft = useFileDraft();
   const [state, setState] = useState<CompanionTabs>(() => {
+    const restored = sideSessions.restore();
+    if (restored) return restored;
     const tab = emptyCompanionTab(newTabId());
     return { tabs: [tab], activeTabId: tab.id };
   });
@@ -154,6 +157,7 @@ export function useAiChatCompanionTabs() {
 }
 
 type AiChatCompanionPanelProps = ReplyContextActions & {
+  sideSessions: SideSessions;
   replyDraft: FileDraftSlot;
   projectDraft: FileDraftSlot;
   activeTabId: string;
@@ -174,6 +178,7 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
 };
 
 export function AiChatCompanionPanel({
+  sideSessions,
   replyDraft, projectDraft,
   activeTabId,
   messages,
@@ -338,7 +343,7 @@ export function AiChatCompanionPanel({
             ) : tab.kind === "browser" ? (
               <BrowserTab active={visible && tab.id === activeTabId} tab={tab} onChange={onUpdateTab} />
             ) : tab.kind === "chat" ? (
-              <AiTransientSideChat models={models} sessionId={tab.id}
+              <AiTransientSideChat models={models} sessionId={tab.id} sideSessions={sideSessions}
                 active={visible && tab.id === activeTabId}
                 draftRequest={tab.draftRequest}
                 fileConversationId={fileConversationId}
