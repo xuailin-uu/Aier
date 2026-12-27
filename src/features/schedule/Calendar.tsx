@@ -1,3 +1,4 @@
+import { useWorkspaceActivity } from '../../lib/workspace-resources';
 import { flushSync } from 'react-dom';
 import { Priority } from './Editor';
 import { RowMenu } from './Actions';
@@ -315,6 +316,7 @@ function Mini({
   now: number;
   onPick: (d: string) => void;
 }) {
+  const activeView = useWorkspaceActivity();
   const scroll = useRef<HTMLDivElement>(null);
   const [first, setFirst] = useState(() => monday(selected.slice(0, 7) + '-01'));
   const [cursor, setCursor] = useState(selected.slice(0, 7));
@@ -325,6 +327,7 @@ function Mini({
     if (el) el.scrollTop = el.clientHeight;
   };
   useLayoutEffect(() => {
+    if (!activeView) return;
     const el = scroll.current;
     if (!el) return;
     const syncHeight = () => {
@@ -333,7 +336,7 @@ function Mini({
     const observer = new ResizeObserver(syncHeight);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [activeView]);
   useLayoutEffect(() => {
     const el = scroll.current;
     const button = el?.querySelector<HTMLElement>('[aria-pressed="true"]');
@@ -452,6 +455,7 @@ function DayRail({ p, day }: { p: Screen; day: Day }) {
 }
 function Grid(p: Screen & { days: Day[] }) {
   const ref = useRef<HTMLDivElement>(null);
+  const activeView = useWorkspaceActivity();
   const active = useRef('');
   const [preview, setPreview] = useState<Occ>();
   const [dropDay, setDropDay] = useState('');
@@ -484,14 +488,16 @@ function Grid(p: Screen & { days: Day[] }) {
       setPreview(a);
   };
   useEffect(() => {
+    if (!activeView) { stop(); return; }
     window.addEventListener('dragend', stop);
     window.addEventListener('drop', stop);
     return () => {
       window.removeEventListener('dragend', stop);
       window.removeEventListener('drop', stop);
     };
-  }, []);
+  }, [activeView]);
   useEffect(() => {
+    if (!activeView) return;
     const pane = ref.current;
     if (!pane) return;
     const first = Math.min(
@@ -515,7 +521,7 @@ function Grid(p: Screen & { days: Day[] }) {
     });
     observer.observe(wrap);
     return () => observer.disconnect();
-  }, [p.view, p.anchor]);
+  }, [activeView, p.view, p.anchor]);
   return (
     <div
       className={'gridWrap ' + (day ? 'single' : 'weekly') + (p.railOpen ? ' railOpen' : '')}

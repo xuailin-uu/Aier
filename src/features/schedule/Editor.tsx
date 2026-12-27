@@ -1,8 +1,10 @@
 import { ColorChoices } from './Blossom';
-import { lazy, Suspense, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from 'radix-ui';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { useWorkspaceLease } from '../../lib/workspace-resources';
+import { useScheduleHandoff, useWorkspaceTabLease } from '../../lib/workspace-resources';
+import type { PlannerEditHandoff } from '../../lib/ipc/bindings';
+import { plannerDraft, plannerVersion, recoverChildren } from './handoff';
 import { useProtectWorkspace } from '../../components/shell/WorkspaceProtection';
 import { Switch } from '../../components/ui';
 import type { WangMarkdownEditorHandle } from '../quick-drafts/markdown';
@@ -55,6 +57,8 @@ export function Modal({
   children,
   small = false,
   dirty = false,
+  draft = null,
+  recovered = null,
   discard = close,
   notes = false,
 }: {
@@ -64,12 +68,15 @@ export function Modal({
   small?: boolean;
   notes?: boolean;
   dirty?: boolean;
+  draft?: PlannerEditHandoff | null;
+  recovered?: PlannerEditHandoff | null;
   discard?: () => void;
 }) {
-  useWorkspaceLease('/schedule', true);
+  useWorkspaceTabLease('/schedule', !draft || (dirty && !draft.unsaved));
   useProtectWorkspace('/schedule', () =>
-    dirty ? { description: title + '中有未保存的修改', discard } : null,
+    dirty ? { description: title + '中有未保存的修改', discard, preserveOnHibernate: draft, recovered } : null,
   );
+  useScheduleHandoff(draft, recovered);
   return (
     <Dialog.Root
       open
@@ -150,21 +157,35 @@ const MarkdownEditor = lazy(() =>
 type EditorProps = {
   db: Data;
   occ: Occ;
+  recovered: PlannerEditHandoff | null;
+  checkpoint: (draft: PlannerEditHandoff | null) => void;
   close: () => void;
   save: (items: Item[], focus: Item, message: string) => void;
   remove: (o: Occ) => void;
   open: (a: Item) => void;
   skip: (o: Occ) => void;
 };
-export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps) {
+export function Editor({ db, occ, close, save, remove, open, skip, recovered, checkpoint }: EditorProps) {
   const { item: orig } = occ,
     items = db.items,
     exists = items.some((t) => t.id === orig.id);
-  const [a, set] = useState(orig),
+  const [a, set] = useState(() => recovered ? { ...orig, title: recovered.title, body: recovered.body } : orig),
     [notes, showNotes] = useState(false),
     [error, err] = useState(''),
-    [child, name] = useState(''),
-    [kids, children] = useState<Item[]>([]);
+    [child, name] = useState(recovered?.child ?? ''),
+    [kids, children] = useState<Item[]>(() => recoverChildren(orig.group, recovered));
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    void plannerVersion(orig).then(
+      value => { if (current) setVersion(value); },
+      () => { if (current) setVersion(''); },
+    );
+    return () => { current = false; };
+  }, [orig]);
+  const checking = !!recovered && version === null;
+  const conflict = !!recovered && !checking && (!exists || version !== recovered.baseVersion ||
+    recovered.sourceId !== orig.id || recovered.occurrence !== occ.key);
   const patch = (p: Partial<Item>) => {
     set((old) => ({ ...old, ...p }));
     err('');
@@ -177,8 +198,17 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
   const moved = !reset && a.overrides?.[occ.key];
   const already = items.filter((t) => t.parent === a.id);
   const pending = kids.length > 0 || !!child.trim();
-  const dirty = JSON.stringify(a) !== JSON.stringify(orig) || pending;
+  const dirty = checking || conflict || JSON.stringify(a) !== JSON.stringify(orig) || pending || !!child;
   const [pendingAction, requestAction] = useState<() => void>();
+  const draft = useMemo(() =>
+    version && exists && !error && !notes && !pendingAction && !conflict
+      ? plannerDraft(occ, a, child, kids, version) : null,
+    [version, exists, error, notes, pendingAction, conflict, occ, a, child, kids],
+  );
+  useLayoutEffect(() => {
+    checkpoint(draft);
+    return () => checkpoint(null);
+  }, [checkpoint, draft]);
   const jump = (fn: () => void) => {
     if (dirty) requestAction(() => fn);
     else fn();
@@ -204,6 +234,7 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
   };
   const dateError = validation({ ...a, title: '日期' }, items);
   function submit(copy = false) {
+    if (checking || (conflict && exists && !copy)) return;
     const msg = validation(a, items);
     if (msg) return err(msg);
     if (depth >= 3 && pending) return err('最多三级，请移除新增子任务或更换主任务');
@@ -227,6 +258,8 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
       notes={notes}
       title={notes ? (a.title.trim() || title) + ' · Markdown 说明' : title}
       dirty={dirty || notes}
+      draft={draft}
+      recovered={recovered}
       discard={close}
       close={notes ? back : () => jump(close)}
     >
@@ -552,11 +585,14 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
                 </div>
               )}
             </div>
+            {conflict && <div role="alert">{exists
+              ? '原日程已更改。编辑缓冲已保留，请创建副本以保留两份内容。'
+              : '原日程已移除。编辑缓冲已保留，保存会新建独立待办。'}</div>}
             {error && (!r.freq || error !== dateError) && <div role="alert">{error}</div>}
             <footer className="dialog-actions">
               {exists && (
                 <>
-                  <button type="button" title="删除" className="red" onClick={() => jump(() => remove(occ))}>
+                  <button type="button" title="删除" className="red" disabled={checking || conflict} onClick={() => jump(() => remove(occ))}>
                     <Trash2 />
                   </button>
                   <button
@@ -564,6 +600,7 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
                     type="button"
                     title="创建副本"
                     aria-label="创建副本"
+                    disabled={checking}
                     onClick={() => submit(true)}
                   >
                     <Copy />
@@ -573,6 +610,7 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
                     <button
                       className="button button--secondary"
                       type="button"
+                      disabled={checking || conflict}
                       onClick={() => jump(() => skip(occ))}
                     >
                       跳过本次
@@ -584,7 +622,7 @@ export function Editor({ db, occ, close, save, remove, open, skip }: EditorProps
               <button className="button button--secondary" type="button" onClick={close}>
                 取消
               </button>
-              <button type="submit" className="button button--primary">
+              <button type="submit" className="button button--primary" disabled={checking || (conflict && exists)}>
                 保存
               </button>
             </footer>

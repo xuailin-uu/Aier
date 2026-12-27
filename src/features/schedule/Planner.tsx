@@ -45,7 +45,9 @@ import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import { showSaveSuccessToast as say, severeToastClassName } from '../../components/ui/Sonner';
 import { useStatusBarTargets } from '../../components/shell/use-status-bar-targets';
-import { usePageValue } from '../../lib/workspace-resources';
+import { readPageMetadata, usePageMetadata, usePageValue, useWorkspaceActivity, useWorkspaceTabLease } from '../../lib/workspace-resources';
+import type { PlannerEditHandoff, PlannerHandoff } from '../../lib/ipc/bindings';
+import { restorePlannerEditor } from './handoff';
 import {
   ResizablePanel,
   ResizablePanelGroup,
@@ -100,37 +102,47 @@ type Layer =
   | { kind: 'resetExamples' }
   | { kind: 'date' }
   | { kind: 'group'; group: Group }
-  | { kind: 'edit'; o: Occ }
+  | { kind: 'edit'; o: Occ; draft?: PlannerEditHandoff }
   | { kind: 'trash' }
   | { kind: 'remove'; o: Occ }
   | { kind: 'purge'; b?: Batch }
   | { kind: 'groupRemove'; group: Group };
 const short = (s: string) => (s ? s.slice(5).replace('-', '/') : '');
 export default function Planner() {
-  const source = useScheduleSource();
+  const selected = useScheduleSource();
+  const previous = readPageMetadata<PlannerHandoff | null>('/schedule', 'position', null);
+  const source = previous?.edit && (previous.source === 'personal' || previous.source === 'examples')
+    ? previous.source : selected;
   return <PlannerSource key={source} source={source} />;
 }
 
 function PlannerSource({ source }: { source: Source }) {
   const examples = source === 'examples';
+  const active = useWorkspaceActivity();
+  const [restored] = useState(() => {
+    const previous = readPageMetadata<PlannerHandoff | null>('/schedule', 'position', null);
+    return previous?.source === source ? previous : null;
+  });
   const [{ data: db, writable }, commit] = useState(() => readSchedule(source));
+  const [draft, setDraft] = useState<PlannerEditHandoff | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [now, clock] = useState(Date.now),
-    [view, switchView] = usePageValue('/schedule', 'view', '周'),
-    [anchor, date] = usePageValue('/schedule', 'anchor', today());
+    [view, switchView] = usePageValue('/schedule', 'view', restored?.view ?? '周'),
+    [anchor, date] = usePageValue('/schedule', 'anchor', restored?.anchor ?? today());
   const [quick, chooseColor] = useState<{ x: number; y: number; id: string; kind: 'item' | 'group' }>();
   const quickItem = quick?.kind === 'item' ? db.items.find((i) => i.id === quick.id) : undefined;
   const quickGroup = quick?.kind === 'group' ? db.groups.find((g) => g.id === quick.id) : undefined;
-  const [layer, dialog] = useState<Layer | null>(null),
-    [query, search] = useState(''),
-    [selected, select] = usePageValue('/schedule', 'filter', '');
+  const [layer, dialog] = useState<Layer | null>(() => restorePlannerEditor(restored, source, db, now)),
+    [query, search] = useState(restored?.query ?? ''),
+    [selected, select] = usePageValue('/schedule', 'filter', restored?.filter ?? '');
   const filter = db.groups.some((g) => g.id === selected) ? selected : '';
   const [fold, hide] = usePageValue<Record<string, boolean>>(
       '/schedule',
       'fold',
-      Object.fromEntries(db.groups.map((g, i) => [g.id, i !== 0])),
+      restored?.fold ?? Object.fromEntries(db.groups.map((g, i) => [g.id, i !== 0])),
     ),
-    [current, choose] = usePageValue('/schedule', 'status', 0),
-    [wideSidebar, setWideSidebar] = usePageValue('/schedule', 'sidebar', true);
+    [current, choose] = usePageValue('/schedule', 'status', restored?.status ?? 0),
+    [wideSidebar, setWideSidebar] = usePageValue('/schedule', 'sidebar', restored?.sidebar ?? true);
   const [compact, resize] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const sidebar = compact ? drawer : wideSidebar;
@@ -138,7 +150,7 @@ function PlannerSource({ source }: { source: Source }) {
   const [sidebarWidth, setSidebarWidth] = usePageValue<string | number>(
     '/schedule',
     'sidebar-width',
-    '18rem',
+    restored?.sidebarWidth ?? '18rem',
   );
   const toggleSide = compact ? setDrawer : setWideSidebar;
   // The drawer overlays the calendar. Keep the desktop panel mounted so resizing never resets its layout.
@@ -181,20 +193,24 @@ function PlannerSource({ source }: { source: Source }) {
       if (!writable) throw Error();
       storeSchedule(next, source);
       commit({ data: next, writable });
+      setSaveFailed(false);
       return true;
     } catch {
+      setSaveFailed(true);
       toast.error('日程未保存，请检查本地存储后重试', { className: severeToastClassName });
       return false;
     }
   }
   useEffect(() => {
+    if (!active) return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) resize(entry.contentRect.width <= 800);
     });
     observer.observe(root.current!);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
   useEffect(() => {
+    if (!active) return;
     const tick = () => clock(Date.now()),
       id = setInterval(tick, 30000);
 
@@ -211,6 +227,7 @@ function PlannerSource({ source }: { source: Source }) {
         toggleSide(true);
       }
     }
+    tick();
     window.addEventListener('focus', tick);
     window.addEventListener('keydown', keydown);
     return () => {
@@ -219,7 +236,7 @@ function PlannerSource({ source }: { source: Source }) {
       window.removeEventListener('focus', tick);
       window.removeEventListener('keydown', keydown);
     };
-  }, [status, toggleSide]);
+  }, [active, status, toggleSide]);
   const rows = useMemo(() => db.items.flatMap((t) => listRows(t, now, true)), [db, now]);
   const group = (id: string) => db.groups.find((g) => g.id === id)!;
   const update = (a: Item, msg = '') => {
@@ -239,7 +256,7 @@ function PlannerSource({ source }: { source: Source }) {
     const a = make(g, day, task);
     open(at === undefined ? a : reschedule(a, day, at));
   };
-  const close = () => dialog(null);
+  const close = () => { dialog(null); setSaveFailed(false); };
   const remove = (o: Occ) => dialog({ kind: 'remove', o });
   const groupEdit = (g?: Group) =>
     dialog({
@@ -509,7 +526,13 @@ function PlannerSource({ source }: { source: Source }) {
       </div>
     );
   };
-  const [railOpen, setRail] = useState(false);
+  const [railOpen, setRail] = useState(restored?.rail ?? false);
+  useWorkspaceTabLease('/schedule', !!layer && (layer.kind !== 'edit' || !draft || saveFailed || !writable));
+  usePageMetadata<PlannerHandoff>('/schedule', 'position', {
+    source, view, anchor, filter, fold, status: current, sidebar: wideSidebar,
+    sidebarWidth: typeof sidebarWidth === 'number' ? sidebarWidth : null, rail: railOpen, query,
+    edit: layer?.kind === 'edit' && !saveFailed && writable ? draft : null,
+  });
   const dayItems = items
     .flatMap((a) => between(a, anchor, anchor, now))
     .filter((o) => o.slot.all || o.last !== anchor || o.slot.to !== '00:00');
@@ -912,6 +935,8 @@ function PlannerSource({ source }: { source: Source }) {
           {layer?.kind === 'edit' && (
             <Editor
               key={layer.o.item.id}
+              recovered={layer.draft ?? null}
+              checkpoint={setDraft}
               {...{ db, occ: layer.o, close, save, remove, open }}
               skip={(o) => {
                 if (!update({ ...o.item, skip: [...new Set([...o.item.skip, o.key])] }, '已跳过本次')) return;
