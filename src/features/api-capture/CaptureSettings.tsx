@@ -1,6 +1,8 @@
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { lazy, Suspense, useState } from "react";
 
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { Clock, ShieldCheck, ShieldOff, RefreshCw } from "lucide-react";
@@ -12,9 +14,11 @@ const EnvironmentSettings = lazy(() => import("../api-collections").then(module 
 export function CaptureSettings({ active = true }: { active?: boolean }) {
   const [environmentsOpened, setEnvironmentsOpened] = useState(false);
   const client = useQueryClient();
-  const certificate = useQuery({ queryKey: ["capture-certificate"], queryFn: () => captureData(commands.getCaptureCertificate()), enabled: isTauri(), retry: false });
+  const certificate = useQuery({ queryKey: ["capture-certificate"], queryFn: () => captureData(commands.getCaptureCertificate()), enabled: active && isTauri(), retry: false });
   const [confirmation, setConfirmation] = useState<"install" | "remove" | null>(null);
   const [pending, setPending] = useState(false);
+  useWorkspaceLease("/api", pending, "pending");
+  useWorkspaceTabLease("/api", confirmation !== null);
   async function changeTrust() {
     if (!confirmation || pending) return;
     setPending(true);
@@ -48,17 +52,22 @@ function CaptureHistoryCacheSettings() {
   const [choice, setChoice] = useState<string | null>(null);
   const [custom, setCustom] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  useWorkspaceLease("/api", pending, "pending");
   const savedDays = settings.data?.retentionDays ?? 7;
   const value = choice ?? ([1, 7, 30].includes(savedDays) ? String(savedDays) : "custom");
   const text = custom ?? String(savedDays);
   const days = value === "custom" ? Number(text) : Number(value);
   const valid = (value !== "custom" || /^\d+$/.test(text)) && Number.isInteger(days) && days >= 1 && days <= 3650;
+  useWorkspaceTabDraft("/api", (choice !== null || custom !== null) && (!valid || days !== savedDays),
+    "历史缓存设置有未保存的更改。", () => { setChoice(null); setCustom(null); });
   async function save() {
     if (!valid || pending || !settings.data) return;
     setPending(true);
     try {
       const next = await captureData(commands.saveCaptureHistorySettings({ retentionDays: days }));
       client.setQueryData(["capture-history-settings"], next);
+      setChoice(null);
+      setCustom(null);
       await client.invalidateQueries({ queryKey: ["api-history", "debug"] });
       showSaveSuccessToast("缓存时间已保存");
     } catch (error) { toast.error(captureError(error)); } finally { setPending(false); }

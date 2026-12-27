@@ -1,4 +1,4 @@
-import type { CaptureHistoryEntry, CollectionRequestHistoryEntry } from "../../lib/ipc/bindings";
+import type { CaptureHistoryEntry, CaptureHistoryPosition, CaptureHistoryPositionTab, CollectionRequestHistoryEntry } from "../../lib/ipc/bindings";
 export function historyDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "未知日期";
@@ -16,13 +16,36 @@ export function historyRows(items: (CaptureHistoryEntry | CollectionRequestHisto
   return rows;
 }
 
-export type HistoryTab = { key: string; kind: "debug"; value: CaptureHistoryEntry } | { key: string; kind: "api"; value: CollectionRequestHistoryEntry };
+export type HistoryTab =
+  | { key: string; kind: "debug"; value: Pick<CaptureHistoryEntry, "id" | "name"> }
+  | { key: string; kind: "api"; value: {
+    collectionId: string;
+    entry: Pick<CollectionRequestHistoryEntry["entry"], "id" | "method" | "name">;
+    url?: string;
+  } };
 export type HistoryWorkspaceState = { tabs: HistoryTab[]; selected: string };
 export const historyTabLimit = 32;
 export const emptyHistoryWorkspace: HistoryWorkspaceState = { tabs: [], selected: "" };
 export function historyTab(value: CaptureHistoryEntry | CollectionRequestHistoryEntry): HistoryTab {
   return "entry" in value ? { kind: "api", key: `api:${value.entry.id}`, value } : { kind: "debug", key: `debug:${value.id}`, value };
 }
+export function historyPositionTab(tab: HistoryTab): CaptureHistoryPositionTab {
+  if (tab.kind === "debug") return { kind: "debug", id: tab.value.id, name: tab.value.name };
+  const { entry, collectionId } = tab.value;
+  return { kind: "api", id: entry.id, name: entry.name, method: entry.method, collectionId };
+}
+
+export function restoreHistory(position: CaptureHistoryPosition | null): HistoryWorkspaceState {
+  if (!position) return emptyHistoryWorkspace;
+  const tabs = position.tabs.map((tab): HistoryTab => tab.kind === "debug"
+    ? { key: "debug:" + tab.id, kind: tab.kind, value: { id: tab.id, name: tab.name } }
+    : { key: "api:" + tab.id, kind: tab.kind, value: {
+      collectionId: tab.collectionId,
+      entry: { id: tab.id, name: tab.name, method: tab.method },
+    } });
+  return { tabs, selected: position.selected };
+}
+
 export type HistoryWorkspaceAction = { type: "open"; tab: HistoryTab } | { type: "select"; key: string } | { type: "close"; keys: string[] } | { type: "rename"; id: string; name: string };
 export function historyWorkspaceReducer(state: HistoryWorkspaceState, action: HistoryWorkspaceAction): HistoryWorkspaceState {
   if (action.type === "open") {

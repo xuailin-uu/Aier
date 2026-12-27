@@ -1,3 +1,4 @@
+import { useWorkspaceLease, useWorkspaceTabLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -8,7 +9,7 @@ import { toast } from "sonner";
 import { SearchField } from "../../components/ui/SearchField";
 import { ConfirmDialog, ContextMenu, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, ElementButton, ResizableHandle, ResizablePanel, ResizablePanelGroup, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
 import { commands, type CollectionEnvironment, type CollectionEnvironmentAction, type CollectionKeyValue } from "../../lib/ipc/bindings";
-import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
+import { useProtectWorkspace, useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
 import { collectionData, collectionError } from "./api";
 import { environmentKey, GLOBAL_ENVIRONMENT, useCollectionEnvironments } from "./environment-api";
 import { CollectionKeyValueTable } from "./CollectionKeyValueTable";
@@ -31,15 +32,20 @@ export function CollectionEnvironmentSettings() {
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
   const [naming, setNaming] = useState<CollectionEnvironment | "new" | null>(null);
+  const [nameDirty, setNameDirty] = useState(false);
+  useWorkspaceTabDraft("/api", !!naming && nameDirty, "环境变量集合名称有未保存的修改。", () => setNaming(null));
   const [deleting, setDeleting] = useState<CollectionEnvironment | null>(null);
   const [switchTo, setSwitchTo] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const sets = query.data?.sets ?? [];
   const filtered = sets.filter(set => set.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
-  const virtual = useVirtualizer({ count: filtered.length, getScrollElement: () => scroll.current, estimateSize: () => 36, overscan: 6, getItemKey: index => filtered[index]?.id ?? index });
+  const visible = useWorkspaceVisible();
+  const virtual = useVirtualizer({ enabled: visible, count: filtered.length, getScrollElement: () => scroll.current, estimateSize: () => 36, overscan: 6, getItemKey: index => filtered[index]?.id ?? index });
   const current = sets.find(set => set.id === selected);
   const rows = draft?.id === selected ? draft.rows : current?.variables ?? [];
   const dirty = !!draft && JSON.stringify(draft.rows) !== JSON.stringify(sets.find(set => set.id === draft.id)?.variables);
+  useWorkspaceTabLease("/api", dirty || secretDirty || !!entry || !!naming || !!deleting || !!switchTo, "dirty");
+  useWorkspaceLease("/api", pending, "pending");
   const dirtyRef = useRef(dirty || secretDirty); dirtyRef.current = dirty || secretDirty;
   useProtectWorkspace("/api", () => dirtyRef.current ? { description: "环境变量集合有未保存修改", preserveOnNavigate: true, discard: async () => { await collectionData(commands.releaseApiCollectionSecrets([selected])); setDraft(null); setEntry(null); setSecretDirty(false); } } : null);
   async function mutate(action: CollectionEnvironmentAction, saved = false) {
@@ -76,7 +82,7 @@ export function CollectionEnvironmentSettings() {
     <ResizablePanel id="environment-editor" minSize="15rem"><section className="environment-detail" aria-label="环境变量编辑">{current && <><div className="environment-detail-tools"><strong>{current.name}</strong><span className="collection-spacer" />{dirty && <span>未保存</span>}<ElementButton type="primary" disabled={!dirty || busy} onClick={() => void mutate({ type: "save", id: selected, variables: rows }, true)}><Save size={16} />保存</ElementButton></div><fieldset disabled={busy}><CollectionKeyValueTable key={selected} kind="environment" disabled={busy} rows={rows} onChange={variables => setDraft(value => ({ id: selected, rows: variables, revision: value?.id === selected ? value.revision : query.data!.revision }))} onSecret={(purpose, title, onStored, row) => setEntry({ nodeId: selected, purpose, title, onStored, row })} /></fieldset></>}</section></ResizablePanel>
     </ResizablePanelGroup>
     <CollectionSecretDialog entry={entry} onClose={() => setEntry(null)} onDirty={setSecretDirty} />
-    <TextEntryDialog open={naming !== null} title={naming === "new" ? "新建环境变量集合" : "重命名环境变量集合"} label="名称" initialValue={naming && naming !== "new" ? naming.name : ""} maxLength={128} pending={pending} onOpenChange={open => { if (!open) setNaming(null); }} onConfirm={name => { if (naming) void mutate(naming === "new" ? { type: "create", id: crypto.randomUUID(), name } : { type: "rename", id: naming.id, name }, true); }} />
+    <TextEntryDialog open={naming !== null} onDirtyChange={setNameDirty} title={naming === "new" ? "新建环境变量集合" : "重命名环境变量集合"} label="名称" initialValue={naming && naming !== "new" ? naming.name : ""} maxLength={128} pending={pending} onOpenChange={open => { if (!open) setNaming(null); }} onConfirm={name => { if (naming) void mutate(naming === "new" ? { type: "create", id: crypto.randomUUID(), name } : { type: "rename", id: naming.id, name }, true); }} />
     <ConfirmDialog open={!!deleting} title="删除环境变量集合" description={`删除“${deleting?.name ?? ""}”及其中的变量？引用此集合的接口需要重新选择环境。`} pending={pending} onOpenChange={open => { if (!open) setDeleting(null); }} onConfirm={async () => { if (deleting) await mutate({ type: "delete", id: deleting.id }); }} />
     <ConfirmDialog open={switchTo !== null} title="放弃未保存的变量修改" description="切换集合将丢弃当前未保存修改。" confirmLabel="放弃并切换" onOpenChange={open => { if (!open) setSwitchTo(null); }} onConfirm={async () => { if (switchTo) { await collectionData(commands.releaseApiCollectionSecrets([selected])); setDraft(null); setSelected(switchTo); setSwitchTo(null); } }} />
   </div>;

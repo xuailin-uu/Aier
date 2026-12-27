@@ -15,7 +15,7 @@ import { collectionData, collectionError, collectionKeys, listCollectionPage } f
 import { collectionDropPlacement } from "./collection-drop";
 
 type Entry = TreeDataNode & { key: string; record?: CollectionNode; ancestors?: readonly string[]; path?: string; next?: () => void };
-type Props = { search: string; active: boolean; busy: boolean; selected: string | null; onOpen: (node: CollectionNode) => void; onCreate: (parentId: string, kind: CollectionNodeKind) => void; onAction: (node: CollectionNode, action: "rename" | "delete" | "copy" | "copyUrl") => void; onMove: (node: CollectionNode, target: CollectionNode, placement: CollectionPlacement) => void };
+type Props = { initialExpanded: string[]; onExpanded: (value: string[]) => void; search: string; active: boolean; busy: boolean; selected: string | null; onOpen: (node: CollectionNode) => void; onCreate: (parentId: string, kind: CollectionNodeKind) => void; onAction: (node: CollectionNode, action: "rename" | "delete" | "copy" | "copyUrl") => void; onMove: (node: CollectionNode, target: CollectionNode, placement: CollectionPlacement) => void };
 
 type CollectionDrop = { id: string; placement: CollectionPlacement };
 
@@ -53,8 +53,9 @@ function CollectionDragTitle({ node, FolderIcon, ancestors, disabled, placement,
   </ContextMenuTrigger>;
 }
 
-export function CollectionSidebar({ search, active, busy, selected, onOpen, onCreate, onAction, onMove }: Props) {
-  const [expanded, setExpanded] = useState<string[]>([]);
+export function CollectionSidebar({ initialExpanded, onExpanded, search, active, busy, selected, onOpen, onCreate, onAction, onMove }: Props) {
+  const [expanded, setExpanded] = useState(initialExpanded);
+  useEffect(() => onExpanded(expanded), [expanded, onExpanded]);
   const [offsets, setOffsets] = useState<Record<string, number>>({});
   const viewport = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(300);
@@ -75,7 +76,7 @@ export function CollectionSidebar({ search, active, busy, selected, onOpen, onCr
   useEffect(() => {
     if (!query && search.trim()) treeScroll.current = viewport.current?.querySelector(".ant-tree-list-holder")?.scrollTop ?? 0;
   }, [search, query]);
-  useEffect(() => { const timer = window.setTimeout(() => setQuery(search.trim()), 350); return () => window.clearTimeout(timer); }, [search]);
+  useEffect(() => { if (!active) return; const timer = window.setTimeout(() => setQuery(search.trim()), 350); return () => window.clearTimeout(timer); }, [search, active]);
   useEffect(() => {
     const holder = viewport.current?.querySelector(".ant-tree-list-holder");
     const restore = !query && hadSearch.current;
@@ -91,12 +92,12 @@ export function CollectionSidebar({ search, active, busy, selected, onOpen, onCr
   const matches = useInfiniteQuery({ queryKey: [...collectionKeys.all, "search", query], initialPageParam: null as string | null, queryFn: ({ pageParam }) => collectionData(commands.searchApiCollectionNodes({ query, cursor: pageParam })), getNextPageParam: page => page.nextCursor ?? undefined, maxPages: 10, enabled: active && !!query && isTauri(), gcTime: 0, retry: false });
   useEffect(() => {
     const element = viewport.current;
-    if (!element) return;
+    if (!active || !element) return;
     const observer = new ResizeObserver(() => setHeight(element.clientHeight));
     observer.observe(element);
     setHeight(element.clientHeight);
     return () => observer.disconnect();
-  }, []);
+  }, [active]);
   const pages = new Map(expanded.map((id, index) => [id, children[index]?.data]));
   const browseData = (() => {
     const build = (records: CollectionNode[], ancestors: readonly string[]): Entry[] => records.map(record => {

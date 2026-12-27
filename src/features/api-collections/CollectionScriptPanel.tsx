@@ -1,3 +1,4 @@
+import { useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { lazy, Suspense, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { FileInput, FileOutput, FileCode2, TerminalSquare, Trash2 } from "lucide-react";
@@ -32,6 +33,8 @@ export function CollectionScriptPanel({ definition, owner, onChange, onSave, can
       if (result?.exported) showSaveSuccessToast("脚本已导出");
     }, onError: error => toast.error(collectionError(error)),
   });
+  useWorkspaceLease("/api", files.isPending, "pending");
+  useWorkspaceTabLease("/api", !!replacement || environment);
   return <section aria-label="Python 脚本配置">
     <div className="collection-script-toolbar"><label className="collection-check"><input type="checkbox" aria-label="启用 Python 脚本" checked={script.enabled} onChange={event => onChange(script.code, event.target.checked)} />启用</label><span>Python</span><span className="collection-spacer" />
       <button type="button" className="icon-button" aria-label="Python 环境" title="检测 Python 和管理集合环境" disabled={!owner || files.isPending} onClick={() => setEnvironment(true)}><TerminalSquare size={16} /></button>

@@ -3,15 +3,16 @@ import { useStatusBarTargets } from "../../components/shell/use-status-bar-targe
 import { useCollectionEnvironments } from "./environment-api";
 import { CollectionEnvironmentScope, CollectionEnvironmentSelector } from "./CollectionEnvironmentSelector";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
 import { Folder, FolderOpen, FolderTree, Radio, RotateCcw, Save, Send, Square, X } from "lucide-react";
 import { toast } from "sonner";
 import { ConfirmDialog, PathBreadcrumb, PathBreadcrumbs, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, TextEntryDialog, showSaveSuccessToast } from "../../components/ui";
-import { useProtectWorkspace } from "../../components/shell/WorkspaceProtection";
-import { commands, type CaptureStatus, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind, type MutateCollectionNavigationRequest } from "../../lib/ipc/bindings";
+import { acquireWorkspaceLease, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
+import { useProtectWorkspace, useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { commands, type CaptureStatus, type CollectionViewPosition, type CollectionDeletionPreview, type CollectionHttpMethod, type CollectionNavigationAction, type CollectionNode, type CollectionNodeKind, type MutateCollectionNavigationRequest } from "../../lib/ipc/bindings";
 import { CollectionSidebar } from "./CollectionSidebar";
 import { CollectionConfigurationPanel } from "./CollectionConfigurationPanel";
 import { CollectionSecretDialog, type CollectionSecretEntry } from "./CollectionSecretDialog";
@@ -27,13 +28,21 @@ import "./collections.css";
 import "./environment.css";
 
 const methods: CollectionHttpMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE"];
-type Props = { active: boolean; sidebarSlot: HTMLElement | null; capture: CaptureStatus;
+function restoreCollectionSection(section: string | undefined) {
+  switch (section) {
+    case "message": case "parameters": case "headers": case "script":
+    case "authorization": case "body": case "settings": return section;
+    default: return undefined;
+  }
+}
+
+type Props = { restored: CollectionViewPosition | null; onPosition: (position: CollectionViewPosition) => void; active: boolean; sidebarSlot: HTMLElement | null; capture: CaptureStatus;
   search: string; newCollectionId: string | null; onNewCollectionClose: () => void; onBusyChange: (busy: boolean) => void;
 };
 
-export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, newCollectionId, onNewCollectionClose, onBusyChange }: Props) {
+export function ApiCollectionsWorkspace({ restored, onPosition, active, sidebarSlot, capture, search, newCollectionId, onNewCollectionClose, onBusyChange }: Props) {
   const queryClient = useQueryClient();
-  const http = useCollectionHttp();
+  const http = useCollectionHttp(restored);
   const environments = useCollectionEnvironments();
   const httpRef = useRef(http); httpRef.current = http;
   const [pendingRequest, setPendingRequest] = useState<string | null>(null);
@@ -49,14 +58,68 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
   const mutationInFlight = useRef(false);
   type PendingDeletion = { request: MutateCollectionNavigationRequest; node: CollectionNode };
   const [pendingDeletion, setPendingDeletion] = useState<PendingDeletion | null>(null);
-  const navigationBusy = busy || !!releasing || !!pendingDeletion;
+  const [snapshot] = useState(restored);
+  const [loadingTabs, setLoadingTabs] = useState(!!snapshot?.nodes.length);
+  const navigationBusy = busy || !!releasing || !!pendingDeletion || loadingTabs;
   useEffect(() => onBusyChange(navigationBusy), [navigationBusy, onBusyChange]);
   const pendingDeletionRef = useRef(pendingDeletion); pendingDeletionRef.current = pendingDeletion;
   const [closing, setClosing] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<CollectionNode | null>(null);
+  const [createDirty, setCreateDirty] = useState(false);
+  const [renameDirty, setRenameDirty] = useState(false);
+  useWorkspaceTabDraft("/api", !!creating && createDirty, "新建名称尚未保存。", closeCreation);
+  useWorkspaceTabDraft("/api", !!renaming && renameDirty, "名称有未保存的修改。", () => setRenaming(null));
   const [deleting, setDeleting] = useState<CollectionDeletionPreview | null>(null);
   const [secretEntry, setSecretEntry] = useState<CollectionSecretEntry | null>(null);
   const [secretDirty, setSecretDirty] = useState(false);
+  const [expanded, setExpanded] = useState(snapshot?.expanded ?? []);
+  const [message, setMessage] = useState(snapshot?.socket ?? null);
+  const { owner, observerId, observed, problem, activeCount } = http;
+  const setPosition = useEffectEvent((value: CollectionViewPosition) => onPosition(value));
+  useWorkspaceLease("/api", !!(loadingTabs || pendingRequest || releasing || busy), "pending");
+  useWorkspaceTabLease("/api", !!(creating || renaming || deleting || secretEntry || closing || !owner || !observed || problem));
+  useLayoutEffect(() => {
+    if (!owner || !observerId || !observed || loadingTabs) return;
+    setPosition({
+      ownerId: owner, observerId, active: activeCount > 0, search, selected, expanded, socket: message,
+      nodes: tabs.map(tab => tab.saved.node.id),
+      revisions: Object.fromEntries(tabs.map(tab => [tab.saved.node.id, tab.saved.node.revision])),
+      sections: Object.fromEntries(tabs.flatMap(tab => tab.section ? [[tab.saved.node.id, tab.section]] : [])),
+    });
+  }, [owner, observerId, observed, loadingTabs, activeCount, search, selected, expanded, message, tabs]);
+
+  useEffect(() => {
+    if (!snapshot?.nodes.length) return;
+    let cancelled = false;
+    void (async () => {
+      const restoredTabs: CollectionEditorTab[] = [];
+      for (const id of snapshot.nodes) {
+        if (cancelled) return;
+        try {
+          const saved = await collectionData(commands.getApiCollectionDefinition(id));
+          if (cancelled) return;
+          if (saved.node.id !== id) throw new Error("接口身份已变化，请重新选择。");
+          if (snapshot.revisions?.[id] !== undefined && saved.node.revision !== snapshot.revisions[id]) {
+            toast.info("接口配置已在其他位置更新，已读取最新版本。");
+          }
+          const section = restoreCollectionSection(snapshot.sections?.[id]);
+          const item = { saved, draft: saved, ...(section ? { section } : {}) };
+          if (!collectionDraftsFit([...restoredTabs, item])) {
+            toast.warning("当前接口已超出原有草稿预算，请关闭部分标签后重新打开。");
+            continue;
+          }
+          restoredTabs.push(item);
+        } catch (error) {
+          if (!cancelled) toast.error(collectionError(error));
+        }
+      }
+      if (cancelled) return;
+      setTabs(restoredTabs);
+      setSelected(restoredTabs.some(tab => tab.saved.node.id === snapshot.selected) ? snapshot.selected : restoredTabs[0]?.saved.node.id ?? "");
+      setLoadingTabs(false);
+    })();
+    return () => { cancelled = true; };
+  }, [snapshot]);
   const secretDirtyRef = useRef(false);
   secretDirtyRef.current = secretDirty;
   const alive = useRef(true);
@@ -66,7 +129,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
   const currentTabs = useRef(tabs);
   currentTabs.current = tabs;
   useEffect(() => () => { const ids = currentTabs.current.map(tab => tab.saved.node.id); if (ids.length) void commands.releaseApiCollectionSecrets(ids).catch(() => undefined); }, []);
-  useProtectWorkspace("/api", () => secretDirtyRef.current || currentTabs.current.some(isCollectionDirty) || httpRef.current.activeCount > 0 || pendingRequestRef.current || pendingDeletionRef.current ? {
+  useProtectWorkspace("/api", () => secretDirtyRef.current || currentTabs.current.some(isCollectionDirty) || pendingRequestRef.current || pendingDeletionRef.current ? {
     description: "接口集合有未保存内容、活动请求或待完成的清理", preserveOnNavigate: true,
     discard: async () => {
       await httpRef.current.disconnect();
@@ -79,10 +142,12 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
     },
   } : null);
   const openNode = useCallback(async (node: CollectionNode) => {
+    if (loadingTabs) return;
     if (currentTabs.current.some(tab => tab.saved.node.id === node.id)) { setSelected(node.id); return; }
     if (pendingOpen.current.has(node.id)) return;
     if (currentTabs.current.length + pendingOpen.current.size >= 32) { toast.warning("最多打开 32 个标签页，请先关闭部分标签。"); return; }
     pendingOpen.current.add(node.id);
+    const release = acquireWorkspaceLease("/api", "pending");
     try {
       const definition = await collectionData(commands.getApiCollectionDefinition(node.id));
       if (!alive.current) return;
@@ -90,8 +155,8 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
       setTabs(value => value.some(tab => tab.saved.node.id === node.id) ? value : [...value, { saved: definition, draft: definition }]);
       setSelected(node.id);
     } catch (error) { toast.error(collectionError(error)); }
-    finally { pendingOpen.current.delete(node.id); }
-  }, []);
+    finally { pendingOpen.current.delete(node.id); release(); }
+  }, [loadingTabs]);
   const closeTab = async (id: string): Promise<boolean> => {
     if (releaseInFlight.current.has(id)) return false;
     releaseInFlight.current.add(id); setReleasing(id);
@@ -210,7 +275,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
   const leftSlot = statusTargets?.left;
   const rightSlot = statusTargets?.right;
   return <CollectionEnvironmentScope catalog={environments.data} selected={tab?.draft.configuration.environmentId ?? null}><div className="api-collections" hidden={!active} onKeyDown={event => { if (active && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); void save(); } }}>
-    {sidebarSlot && createPortal(<CollectionSidebar active={active} search={search} busy={navigationBusy} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setNewChild({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
+    {sidebarSlot && createPortal(<CollectionSidebar initialExpanded={expanded} onExpanded={setExpanded} active={active} search={search} busy={navigationBusy} selected={selected || null} onOpen={node => void openNode(node)} onCreate={(parentId, kind) => setNewChild({ id: crypto.randomUUID(), parentId, kind })} onAction={(node, value) => void action(node, value)} onMove={(node, target, placement) => void mutate(node, { type: "move", targetId: target.id, placement })} />, sidebarSlot)}
     <Tabs.Root className="collection-tabs" value={selected} onValueChange={setSelected}>
       <div ref={strip} className="terminal-tabs collection-tab-list tab-strip" hidden={!tabs.length}>
       <Tabs.List className="terminal-tabs__list" aria-label="集合工作标签页">{visible.map(item => <div className={selected === item.saved.node.id ? "terminal-tab is-active" : "terminal-tab"} data-node-id={item.saved.node.id} key={item.saved.node.id}>
@@ -240,7 +305,7 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
           </>}
           request={configurationPanel}
           response={active && http.owner && <CollectionHttpResponse key={selected} owner={http.owner} execution={execution} />}
-        /> : tab.draft.node.kind==="websocket" ? <CollectionWebsocketEditor definition={tab.draft} owner={http.owner} session={socket} section={tab.section??"message"} onSection={section=>setTabs(value=>value.map(item=>item.saved.node.id===selected?{...item,section}:item))} onChange={draft=>update(()=>draft)} canChange={draft=>collectionDraftsFit(currentTabs.current.map(item=>item.saved.node.id===selected?{...item,draft}:item))} onSave={()=>void save()} onConnect={()=>http.startSocket(tab)} onDisconnect={()=>socket?http.stopSocket(socket.sessionId):Promise.resolve()} followReason={followReason} problem={http.problem} onReconnect={http.reconnect} releasing={!!releasing||busy} onSecret={(purpose,title,onStored,row)=>setSecretEntry({nodeId:selected,purpose,title,onStored,row})} /> : <>
+        /> : tab.draft.node.kind==="websocket" ? <CollectionWebsocketEditor visible={active} initial={message} onPosition={setMessage} definition={tab.draft} owner={http.owner} session={socket} section={tab.section??"message"} onSection={section=>setTabs(value=>value.map(item=>item.saved.node.id===selected?{...item,section}:item))} onChange={draft=>update(()=>draft)} canChange={draft=>collectionDraftsFit(currentTabs.current.map(item=>item.saved.node.id===selected?{...item,draft}:item))} onSave={()=>void save()} onConnect={()=>http.startSocket(tab)} onDisconnect={()=>socket?http.stopSocket(socket.sessionId):Promise.resolve()} followReason={followReason} problem={http.problem} onReconnect={http.reconnect} releasing={!!releasing||busy} onSecret={(purpose,title,onStored,row)=>setSecretEntry({nodeId:selected,purpose,title,onStored,row})} /> : <>
           <form className="collection-definition-form" onSubmit={event => { event.preventDefault(); void save(); }}>
             <label className="field-label">名称<CollectionVariableInput aria-label="名称" value={tab.draft.node.name} maxLength={128} onValueChange={name => update(value => ({ ...value, node: { ...value.node, name } }))} /></label>
           </form>
@@ -251,8 +316,8 @@ export function ApiCollectionsWorkspace({ active, sidebarSlot, capture, search, 
     {leftSlot && (http.activeCount > 0 || pendingDeletion) && createPortal(<span>{http.activeCount > 0 ? `正在执行 ${http.activeCount} 个请求` : ""}{pendingDeletion ? `${http.activeCount > 0 ? " · " : ""}删除操作待完成` : ""}</span>, leftSlot)}
     {rightSlot && createPortal(<><span>{socket ? `${collectionWsLabels[socket.state]} · 发送 ${socket.sentMessages} · 接收 ${socket.receivedMessages}` : execution ? `${collectionHttpLabels[execution.state]} · ${execution.durationMs} ms · ${collectionSize(execution.receivedBytes)}` : tab ? `${isCollectionDirty(tab) ? "未保存修改" : "已保存"} · ${tabs.length} 个标签` : ""}</span>{pendingDeletion && <button type="button" className="bottom-status-bar__toggle collection-cleanup-retry" title="重试删除与资源清理" aria-label="重试集合清理" disabled={busy || !!releasing} onClick={() => void mutate(pendingDeletion.node, pendingDeletion.request.action)}><RotateCcw size={14} /></button>}</>, rightSlot)}
     <CollectionSecretDialog entry={secretEntry} onClose={() => setSecretEntry(null)} onDirty={setSecretDirty} />
-    <TextEntryDialog open={creating !== null} title={`新建${creating?.kind === "collection" ? "集合" : creating?.kind === "folder" ? "文件夹" : creating?.kind === "websocket" ? "WebSocket" : "HTTP"}`} label="名称" confirmLabel="创建" maxLength={128} pending={busy} onOpenChange={open => { if (!open) closeCreation(); }} onConfirm={name => void create(name)} />
-    <TextEntryDialog open={renaming !== null} title="重命名" label="名称" initialValue={renaming?.name ?? ""} confirmLabel="保存" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => { if (renaming) void mutate(renaming, { type: "rename", name }); }} />
+    <TextEntryDialog open={creating !== null} onDirtyChange={setCreateDirty} title={`新建${creating?.kind === "collection" ? "集合" : creating?.kind === "folder" ? "文件夹" : creating?.kind === "websocket" ? "WebSocket" : "HTTP"}`} label="名称" confirmLabel="创建" maxLength={128} pending={busy} onOpenChange={open => { if (!open) closeCreation(); }} onConfirm={name => void create(name)} />
+    <TextEntryDialog open={renaming !== null} onDirtyChange={setRenameDirty} title="重命名" label="名称" initialValue={renaming?.name ?? ""} confirmLabel="保存" maxLength={128} pending={busy} onOpenChange={open => { if (!open) setRenaming(null); }} onConfirm={name => { if (renaming) void mutate(renaming, { type: "rename", name }); }} />
     <ConfirmDialog open={deleting !== null} title="删除目录与接口" description={deleting ? `将删除“${deleting.node.name}”及其后代，共 ${deleting.count} 个节点。${tabs.some(item => (item.saved.node.id === deleting.node.id || item.saved.ancestors.some(ancestor => ancestor.id === deleting.node.id)) && isCollectionDirty(item)) ? "受影响标签的未保存修改也将丢弃。" : ""}此操作无法撤销。` : ""} pending={busy} onOpenChange={open => { if (!open) setDeleting(null); }} onConfirm={async () => { if (deleting) await mutate(deleting.node, { type: "delete", expectedCount: deleting.count }); }} />
     <Dialog.Root open={closing !== null} onOpenChange={open => { if (!open && !busy && !releasing) setClosing(null); }}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content dialog-content--small collection-close-dialog"><Dialog.Title>关闭未保存标签</Dialog.Title><Dialog.Description>保存修改后关闭，或放弃此标签页的修改。</Dialog.Description><div className="dialog-actions"><button type="button" className="button button--secondary" disabled={busy || !!releasing} onClick={() => setClosing(null)}>取消</button><button type="button" className="button button--destructive" disabled={busy || !!releasing} onClick={() => void (async () => { if (closing && await closeTab(closing)) setClosing(null); })()}>放弃并关闭</button><button type="button" className="button button--primary" disabled={busy || !!releasing} onClick={() => void (async () => { const target = currentTabs.current.find(item => item.saved.node.id === closing); if (target && await save(target)) { if (await closeTab(target.saved.node.id)) setClosing(null); } })()}>保存并关闭</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
   </div></CollectionEnvironmentScope>;

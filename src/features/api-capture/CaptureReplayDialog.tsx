@@ -1,3 +1,4 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
 import { useState } from "react";
 import { Dialog } from "radix-ui";
 import type { CaptureReplayOptions } from "../../lib/ipc/bindings";
@@ -17,6 +18,8 @@ export function CaptureReplayDialog({ count, enabled, onClose, onConfirm, onRest
   onConfirm: (options: CaptureReplayOptions) => void;
 }) {
   const [draft, setDraft] = useState<ReplayDraft>({ times: "1", delayMs: "0", intervalMs: "0" });
+  useWorkspaceTabDraft("/api", draft.times !== "1" || draft.delayMs !== "0" || draft.intervalMs !== "0",
+    "重发选项已更改，关闭后将丢弃这些更改。", onClose);
   const [error, setError] = useState<{ field: keyof ReplayDraft; message: string } | null>(null);
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}><Dialog.Portal>
     <Dialog.Overlay className="dialog-overlay" />

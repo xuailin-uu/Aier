@@ -1,3 +1,4 @@
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import type { OpenCollectionSecret } from "./CollectionSecretDialog";
 import { CollectionVariableInput } from "./CollectionVariableEditor";
 import { lazy, Suspense, useState } from "react";
@@ -16,6 +17,7 @@ type Props = { definition: CollectionDefinition; owner?: string | undefined; onC
 
 export function CollectionHttpBody({ definition, owner, onChange, canChange, onSave, onSecret }: Props) {
   const [picking, setPicking] = useState(false);
+  useWorkspaceLease("/api", picking, "pending");
   const http = definition.http;
   if (!http) return null;
   const { body } = http;

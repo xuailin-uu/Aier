@@ -1,3 +1,4 @@
+import { useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { PageControls } from "../../components/ui/PageControls";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
@@ -32,6 +33,7 @@ function HistoryContent({ collectionId }: { collectionId: string }) {
 }
 export function CollectionHistoryDialog({ collectionId }: { collectionId: string }) {
   const [open, setOpen] = useState(false);
+  useWorkspaceTabLease("/api", open);
   return <Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Trigger asChild><button type="button" className="icon-button" title="集合请求历史" aria-label="集合请求历史"><Clock size={16} /></button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content collection-history-dialog"><div className="collection-history-tools"><Dialog.Title>集合请求历史</Dialog.Title><span className="collection-spacer" /><DialogCloseButton aria-label="关闭历史" /></div><Dialog.Description>按集合保存终态记录，凭据字段隐藏，正文按上限预览。</Dialog.Description>{open && <HistoryContent key={collectionId} collectionId={collectionId} />}</Dialog.Content></Dialog.Portal></Dialog.Root>;
 }
 

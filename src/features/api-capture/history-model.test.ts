@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CaptureHistoryEntry, CollectionRequestHistoryEntry } from "../../lib/ipc/bindings";
-import { emptyHistoryWorkspace, historyDate, historyRows, historyTab, historyTabLimit, historyWorkspaceReducer } from "./history-model";
+import { historyPositionTab, restoreHistory, emptyHistoryWorkspace, historyDate, historyRows, historyTab, historyTabLimit, historyWorkspaceReducer } from "./history-model";
 const today = new Date(2026, 2, 4, 12).toISOString();
 const old = new Date(2026, 1, 15, 12).toISOString();
 const debug = (id: string, startedAt = today): CaptureHistoryEntry => ({ id, startedAt, name: id, count: 3 });
@@ -63,4 +63,16 @@ describe("history workspace tabs", () => {
     const selected = historyWorkspaceReducer(state, { type: "open", tab: historyTab(debug("0")) });
     expect(selected.tabs).toHaveLength(historyTabLimit); expect(selected.selected).toBe("debug:0");
   });
+});
+
+it("rehydrates open history tabs by identity without carrying the target or request body", () => {
+  const request = api("one");
+  request.url = "http://127.0.0.1/?only-in-original";
+  const tabs = [historyTab(debug("one")), historyTab(request)].map(historyPositionTab);
+  const position = { tabs, selected: "api:one", collapsed: [], offset: 100, record: null };
+  const restored = restoreHistory(position);
+  expect(JSON.stringify(position)).not.toContain("only-in-original");
+  expect(restored.tabs.map(tab => tab.key)).toEqual(["debug:one", "api:one"]);
+  expect(restored.selected).toBe("api:one");
+  expect(restored.tabs.map(historyPositionTab)).toEqual(tabs);
 });

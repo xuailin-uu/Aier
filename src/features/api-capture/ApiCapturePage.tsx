@@ -1,10 +1,9 @@
 import { SearchField } from "../../components/ui/SearchField";
-import { useWorkspaceLease } from "../../lib/workspace-resources";
+import { readPageMetadata, usePageMetadata, useWorkspaceLease, useWorkspaceTabLease, useWorkspaceActivity } from "../../lib/workspace-resources";
 import { hasDragDistance } from "../../lib/drag-input";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { isTauri } from "@tauri-apps/api/core";
@@ -12,8 +11,7 @@ import { Collapsible, ToggleGroup } from "radix-ui";
 import { History, Activity, ChevronRight, Folder, FolderOpen, Plus, Globe, Pause, Play, RefreshCw, Search, Settings2, Square, Star, Trash2, ChevronDown, X, Copy, ExternalLink, RotateCw, Paintbrush, ListChecks } from "lucide-react";
 import { toast } from "sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSub, ContextMenuSubTrigger, ContextMenuSubContent, ContextMenuSeparator, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, Popover, PopoverTrigger, PopoverContent, ResizableHandle, ResizablePanel, ResizablePanelGroup, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui";
-import { commands, type CaptureStatus, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
-import { useWorkspaceTabsStore } from "../../stores/workspace-tabs-store";
+import { commands, type CaptureStatus, type CaptureViewHandoff, type CaptureMutationRequest, type CaptureReplayOptions } from "../../lib/ipc/bindings";
 const CaptureReplayDialog = lazy(() => import("./CaptureReplayDialog").then(module => ({ default: module.CaptureReplayDialog })));
 const CaptureInspector = lazy(() => import("./CaptureInspector").then(module => ({ default: module.CaptureInspector })));
 const CaptureSettings = lazy(() => import("./CaptureSettings").then(module => ({ default: module.CaptureSettings })));
@@ -43,36 +41,41 @@ type DragSelection = { pointerId: number; anchor: number; start: number; ids: nu
 const emptyStatus: CaptureStatus = { running: false, paused: false, systemProxy: false, error: null, address: "", count: 0, evicted: 0, revision: 0 };
 export function ApiCapturePage() {
   const client = useQueryClient();
-  const [settingsOpened, setSettingsOpened] = useState(false);
-  const [page, setPage] = useState<CaptureWorkspace | "settings" | "history">("debug");
-  const [navigationBranch, setNavigationBranch] = useState<"collections" | null>(null);
+  const visible = useWorkspaceActivity();
+  const [position] = useState(() => readPageMetadata<CaptureViewHandoff | null>("/api", "position", null));
+  const [settingsOpened, setSettingsOpened] = useState(position?.page === "settings");
+  const [page, setPage] = useState<CaptureWorkspace | "settings" | "history">(position?.page ?? "debug");
+  const [navigationBranch, setNavigationBranch] = useState<"collections" | null>(page === "collections" ? page : null);
   const historyNavigation = page === "history";
   const favorites = page === "favorites";
   const captureVisible = page === "debug" || favorites;
-  const previousWorkspace = useRef<CaptureWorkspace>("debug");
-  const [historyOpened, setHistoryOpened] = useState(false);
-  const [historyKind, setHistoryKind] = useState<"debug" | "api">("api");
+  const previous = position?.previous ?? page;
+  const previousWorkspace = useRef<CaptureWorkspace>(previous === "favorites" || previous === "collections" ? previous : "debug");
+  const [history, setHistory] = useState(position?.history ?? null);
+  const [historyOpened, setHistoryOpened] = useState(page === "history");
+  const [historyKind, setHistoryKind] = useState<"debug" | "api">(position?.historyKind ?? "api");
   const [historySidebar, setHistorySidebar] = useState<HTMLDivElement | null>(null);
-  const [collectionsOpened, setCollectionsOpened] = useState(false);
-  const [collectionSearch, setCollectionSearch] = useState("");
+  const [collections, setCollections] = useState(position?.collections ?? null);
+  const [collectionsOpened, setCollectionsOpened] = useState(page === "collections");
+  const [collectionSearch, setCollectionSearch] = useState(collections?.search ?? "");
   const [newCollectionId, setNewCollectionId] = useState<string | null>(null);
   const [collectionBusy, setCollectionBusy] = useState(false);
   const collectionsExpanded = navigationBranch === "collections";
   const [collectionSidebar, setCollectionSidebar] = useState<HTMLDivElement | null>(null);
-  const [ip, setIp] = useState("");
-  const [systemProxy, setSystemProxy] = useState(true);
-  const [port, setPort] = useState("9000");
-  const [searchOpen, setSearchOpen] = useState(false);
-  const debugFilters = useState<CaptureFilters>(initialFilters);
-  const favoriteFilters = useState<CaptureFilters>(initialFilters);
+  const [ip, setIp] = useState(position?.ip ?? "");
+  const [systemProxy, setSystemProxy] = useState(position?.systemProxy ?? true);
+  const [port, setPort] = useState(position?.port ?? "9000");
+  const [searchOpen, setSearchOpen] = useState(position?.searchOpen ?? false);
+  const debugFilters = useState<CaptureFilters>(position?.debugFilters ?? initialFilters);
+  const favoriteFilters = useState<CaptureFilters>(position?.favoriteFilters ?? initialFilters);
   const [filters, setFilters] = favorites ? favoriteFilters : debugFilters;
-  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [checked, setChecked] = useState(() => new Set(position?.checked ?? []));
   const [contextId, setContextId] = useState<number | null>(null);
   const anchor = useRef<number | null>(null);
   const drag = useRef<DragSelection | null>(null);
   const dismissDetailPointer = useRef<number | null>(null);
   const dragFrame = useRef<number | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number | null>(position?.selected ?? null);
   const [customReplayIds, setCustomReplayIds] = useState<number[] | null>(null);
   const openingReplay = useRef(false);
   const [replaying, setReplaying] = useState(false);
@@ -80,7 +83,7 @@ export function ApiCapturePage() {
   const [connected, setConnected] = useState(false);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   const [container, setContainer] = useState<HTMLElement | null>(null);
-  const [columnWidths, setColumnWidths] = useState<Partial<Record<ColumnKey, number>>>({});
+  const [columnWidths, setColumnWidths] = useState<Partial<Record<ColumnKey, number>>>(position?.widths ?? {});
   const columnHeaders = useRef(new Map<ColumnKey, HTMLDivElement>());
   const viewport = useRef<HTMLDivElement>(null);
   const [tableViewportWidth, setTableViewportWidth] = useState(0);
@@ -92,15 +95,16 @@ export function ApiCapturePage() {
   const columnWidth = (column: typeof columns[number]) => effectiveWidths[column.key];
   useEffect(() => {
     const scroll = viewport.current;
-    if (!scroll) return;
+    if (!scroll || !visible) return;
     const observer = new ResizeObserver(() => setTableViewportWidth(scroll.clientWidth));
     observer.observe(scroll);
     setTableViewportWidth(scroll.clientWidth);
     return () => observer.disconnect();
-  }, [page]);
+  }, [page, visible]);
   // Ignore our own responsive layout changes; retain only native user resizes.
   // The native box excludes the 2px inset and 1px header divider.
   useEffect(() => {
+    if (!visible) return;
     const observer = new ResizeObserver(entries => {
       setColumnWidths(previous => {
         let next = previous;
@@ -118,32 +122,42 @@ export function ApiCapturePage() {
     });
     for (const header of columnHeaders.current.values()) observer.observe(header);
     return () => observer.disconnect();
-  }, [page]);
+  }, [page, visible]);
   const revision = useRef(-1);
   const lastError = useRef<string | null>(null);
-  const location = useLocation();
-  const inSplit = useWorkspaceTabsStore(s => s.split?.path === "/api");
-  const visible = location.pathname === "/api" || (inSplit && !location.pathname.startsWith("/settings"));
-  const list = useQuery({ queryKey: ["api-capture", "list"], queryFn: () => captureData(commands.listApiCaptures()), enabled: isTauri() && connected, retry: false, gcTime: 0 });
+  const list = useQuery({ queryKey: ["api-capture", "list"], queryFn: () => captureData(commands.listApiCaptures()), enabled: isTauri() && visible && captureVisible && connected, retry: false, gcTime: 0 });
   const statusQuery = useQuery<CaptureStatus>({ queryKey: ["api-capture", "status"], queryFn: () => emptyStatus, enabled: false, initialData: emptyStatus, gcTime: 0 });
   const status = statusQuery.data;
-  useWorkspaceLease("/api", status.running || pending || replaying || collectionsOpened);
-  const interfaces = useQuery({ queryKey: ["capture-interfaces"], queryFn: () => captureData(commands.getNetworkSnapshot()), enabled: isTauri() && !status.running, staleTime: 60_000, retry: false });
+  useWorkspaceLease("/api", pending || replaying || collectionBusy, "pending");
+  useWorkspaceTabLease("/api", customReplayIds !== null, "dirty");
+  useWorkspaceTabLease("/api", !!newCollectionId);
+  const interfaces = useQuery({ queryKey: ["capture-interfaces"], queryFn: () => captureData(commands.getNetworkSnapshot()), enabled: isTauri() && visible && captureVisible && !status.running, staleTime: 60_000, retry: false });
   const addresses = useMemo(() => captureAddresses(interfaces.data?.adapters ?? []), [interfaces.data]);
   useEffect(() => { if (!status.running && addresses.length && !addresses.some(address => address.ip === ip)) setIp(addresses[0]!.ip); }, [addresses, ip, status.running]);
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || !visible) {
+      setConnected(false);
+      return;
+    }
     revision.current = -1;
     return connectCapture(async notice => {
       if (notice.status.error && notice.status.error !== lastError.current) toast.error(notice.status.error);
       lastError.current = notice.status.error;
+      if (notice.status.running) {
+        const [address, listeningPort] = notice.status.address.split(":");
+        if (address && listeningPort) {
+          setIp(address);
+          setPort(listeningPort);
+        }
+        setSystemProxy(notice.status.systemProxy);
+      }
       setConnected(true); client.setQueryData(["api-capture", "status"], notice.status);
       if (revision.current !== notice.status.revision) {
         revision.current = notice.status.revision;
         await Promise.all([client.invalidateQueries({ queryKey: ["api-capture", "list"] }), client.invalidateQueries({ queryKey: ["api-capture", "detail"] })]);
       }
     }, error => { setConnected(false); toast.error(captureError(error)); });
-  }, [client, connectionEpoch]);
+  }, [client, connectionEpoch, visible]);
   const pattern = useMemo(() => captureSearchPattern(filters.search), [filters.search]);
   const captures = useMemo(() => captureScope(list.data ?? [], favorites), [list.data, favorites]);
   const rows = useMemo(() => filterCaptures(captures, filters), [captures, filters]);
@@ -168,18 +182,19 @@ export function ApiCapturePage() {
   const contextIds = contextRows.map(row => row.id);
   const allFavorites = contextRows.length > 0 && contextRows.every(row => row.favorite);
   useEffect(() => {
+    if (!list.data || !visible || !connected) return;
     const retained = new Set(captures.map(row => row.id));
     setChecked(previous => {
       const next = new Set([...previous].filter(id => retained.has(id)));
       return next.size === previous.size ? previous : next;
     });
     if (selected !== null && list.data && !retained.has(selected)) setSelected(null);
-  }, [captures, list.data, selected]);
+  }, [captures, list.data, selected, visible, connected]);
   function cancelDrag() {
     if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
     dragFrame.current = null; drag.current = null;
   }
-  useEffect(() => cancelDrag, [page]);
+  useEffect(() => cancelDrag, [page, visible]);
   function updateDrag() {
     const active = drag.current;
     if (!active) return;
@@ -218,7 +233,13 @@ export function ApiCapturePage() {
     else if (contextRow) setChecked(matchingCaptureIds(rows, contextRow, kind));
     setSelected(null);
   }
-  const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => 32, overscan: 12, getItemKey: index => rows[index]?.id ?? index });
+  const offset = useRef(position?.offset ?? 0);
+  usePageMetadata<CaptureViewHandoff>("/api", "position", {
+    collections, history, previous: previousWorkspace.current, page, historyKind, ip, port, systemProxy, searchOpen, debugFilters: debugFilters[0], favoriteFilters: favoriteFilters[0],
+    selected, checked: [...checked], widths: columnWidths, get offset() { return offset.current; },
+  });
+  const virtualizer = useVirtualizer({ enabled: visible && captureVisible && !!list.data,
+    initialOffset: () => offset.current, count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => 32, overscan: 12, getItemKey: index => rows[index]?.id ?? index });
   const items = virtualizer.getVirtualItems();
   async function operate(action: () => Promise<unknown>) {
     if (pending) return; setPending(true);
@@ -253,6 +274,7 @@ export function ApiCapturePage() {
       setSearchOpen(false);
       setChecked(new Set());
       anchor.current = null;
+      offset.current = 0;
       viewport.current?.scrollTo(0, 0);
     }
     if (next === "collections") setCollectionsOpened(true);
@@ -306,11 +328,11 @@ export function ApiCapturePage() {
     <ResizableHandle aria-label="调整接口侧栏宽度" />
     <ResizablePanel id="capture-content" minSize="320px">
     <section className="capture-workspace" aria-label="接口工作区">
-      {collectionsOpened && <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载集合…</div>}><ApiCollectionsWorkspace active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status}
+      {collectionsOpened && <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载集合…</div>}><ApiCollectionsWorkspace restored={position?.collections ?? null} onPosition={setCollections} active={page === "collections" && visible} sidebarSlot={collectionSidebar} capture={status}
         search={collectionSearch} newCollectionId={newCollectionId} onNewCollectionClose={() => setNewCollectionId(null)} onBusyChange={setCollectionBusy} /></Suspense>}
-      {historyOpened && <Suspense fallback={page === "history" ? <div className="loading-state capture-empty" role="status">正在加载历史…</div> : null}><ApiHistoryWorkspace active={page === "history" && visible} kind={historyKind} onKindChange={setHistoryKind} sidebarSlot={historySidebar} /></Suspense>}
-      {settingsOpened && <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载配置…</div>}><CaptureSettings active={page === "settings"} /></Suspense>}
-      {captureVisible && <>
+      {historyOpened && <Suspense fallback={page === "history" ? <div className="loading-state capture-empty" role="status">正在加载历史…</div> : null}><ApiHistoryWorkspace restored={history} onPosition={setHistory} active={page === "history" && visible} kind={historyKind} onKindChange={setHistoryKind} sidebarSlot={historySidebar} /></Suspense>}
+      {settingsOpened && <Suspense fallback={<div className="loading-state capture-empty" role="status">正在加载配置…</div>}><CaptureSettings active={visible && page === "settings"} /></Suspense>}
+      {captureVisible && (visible || customReplayIds !== null) && <>
         <div className="capture-proxy-bar"><span className="capture-running-dot" data-running={status.running} title={status.running ? status.paused ? "捕获已暂停，代理仍在运行" : "捕获运行中" : "捕获未启动"} aria-hidden="true" /><span className="capture-proxy-label">代理</span>
           <Select value={ip} onValueChange={setIp} disabled={status.running || pending || !addresses.length}><SelectTrigger className="capture-address-select" aria-label="本机 IPv4 地址"><SelectValue placeholder={interfaces.isPending ? "读取 IPv4…" : "无可用 IPv4"} /></SelectTrigger><SelectContent>{addresses.map(address => <SelectItem key={address.ip} value={address.ip}>{address.ip} · {address.name}</SelectItem>)}</SelectContent></Select><span>:</span><input aria-label="代理端口" className="capture-proxy-port" inputMode="numeric" value={port} disabled={status.running || pending} onChange={e => setPort(e.target.value)} />
           <button type="button" className="icon-button" aria-label="刷新本机 IPv4 地址" title="刷新本机 IPv4 地址" disabled={!isTauri() || status.running || pending || interfaces.isFetching} onClick={() => void interfaces.refetch()}><RefreshCw size={16} /></button>
@@ -348,6 +370,7 @@ export function ApiCapturePage() {
           </div>
         </div>
         <div className="capture-results" ref={setContainer}><ContextMenu><ContextMenuTrigger asChild><div className="capture-table-scroll" ref={viewport} tabIndex={-1}
+          onScroll={event => { offset.current = event.currentTarget.scrollTop; }}
           onPointerDownCapture={event => { if (event.button === 0) dismissDetailPointer.current = selected !== null ? event.pointerId : null; }}
           onContextMenu={event => { if (!(event.target instanceof Element) || !event.target.closest("[data-capture-id]")) setContextId(null); }}
           onPointerMove={event => {
@@ -411,7 +434,7 @@ export function ApiCapturePage() {
           <ContextMenuItem variant="destructive" className="capture-context-delete" disabled={pending || !contextIds.length} onSelect={() => mutate({ kind: "delete" })}><Trash2 size={14} />删除</ContextMenuItem>
         </ContextMenuContent></ContextMenu>
         {customReplayIds && <Suspense fallback={null}><CaptureReplayDialog count={customReplayIds.length} enabled={status.running && !pending && !replaying} onClose={() => setCustomReplayIds(null)} onRestoreFocus={() => { const row = viewport.current?.querySelector<HTMLElement>(`[data-capture-id="${customReplayIds[0]}"]`); (row ?? viewport.current)?.focus({ preventScroll: true }); }} onConfirm={options => { const ids = customReplayIds; setCustomReplayIds(null); void replay(options, ids); }} /></Suspense>}
-        {selected !== null && <Suspense fallback={null}><CaptureInspector id={selected} container={container} onClose={() => setSelected(null)} onFavorite={favorite} /></Suspense>}</div>
+        {visible && selected !== null && list.data && captures.some(row => row.id === selected) && <Suspense fallback={null}><CaptureInspector id={selected} container={container} onClose={() => setSelected(null)} onFavorite={favorite} /></Suspense>}</div>
       </>}
     </section>
     </ResizablePanel>

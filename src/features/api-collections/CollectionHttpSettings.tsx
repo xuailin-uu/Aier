@@ -1,3 +1,4 @@
+import { useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -16,6 +17,8 @@ const options: Array<{ key: Exclude<keyof CollectionRequestSettings, "protocol" 
 export function CollectionHttpSettings({ http, collectionId, onChange }: { http: CollectionHttpConfiguration; collectionId: string; onChange: (value: CollectionHttpConfiguration) => void }) {
   const [confirm, setConfirm] = useState(false);
   const clear = useMutation({ mutationFn: () => collectionData(commands.clearApiCollectionCookies(collectionId)), gcTime: 0, onSuccess: () => { setConfirm(false); toast.success("集合 Cookie 已清空"); }, onError: error => toast.error(collectionError(error)) });
+  useWorkspaceLease("/api", clear.isPending, "pending");
+  useWorkspaceTabLease("/api", confirm);
   return <section className="collection-http-settings" aria-label="HTTP 请求设置">
     <label className="field-label">协议<Select value={http.settings.protocol} onValueChange={protocol => { if (protocol === "auto" || protocol === "http11" || protocol === "http2" || protocol === "http3") onChange({ ...http, settings: { ...http.settings, protocol } }); }}><SelectTrigger aria-label="协议"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="auto">自动</SelectItem><SelectItem value="http11">HTTP/1.1</SelectItem><SelectItem value="http2" disabled={!!http.settings.followDebug}>HTTP/2</SelectItem><SelectItem value="http3" disabled={!!http.settings.followDebug}>HTTP/3</SelectItem></SelectContent></Select></label>
     {http.settings.followDebug && <p>跟随调试已开启，使用客户端 HTTP/1.1；关闭后可选择 HTTP/2 或 HTTP/3。</p>}

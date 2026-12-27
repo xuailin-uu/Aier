@@ -1,4 +1,4 @@
-import type { CaptureHeader, CaptureSummary, CaptureReplayOptions, NetworkAdapterSnapshot } from "../../lib/ipc/bindings";
+import type { CaptureViewFilters, CaptureHeader, CaptureSummary, CaptureReplayOptions, NetworkAdapterSnapshot } from "../../lib/ipc/bindings";
 export const captureColumns = [
   { key: "id", label: "ID", width: 56 },
   { key: "methods", label: "方法", width: 96 },
@@ -24,7 +24,7 @@ export function captureColumnLayout(viewportWidth: number, overrides: Partial<Re
   }
   return { widths, trailingWidth: remaining, tableWidth: 26 + Object.values(widths).reduce((sum, width) => sum + width, 0) + remaining };
 }
-export type CaptureFilters = { search: string; transport: string; protocol: string; content: string; status: string; methods: string[]; statuses: string[]; servers: string[]; applications: string[]; resources: string[] };
+export type CaptureFilters = CaptureViewFilters;
 export const initialFilters: CaptureFilters = { search: "", transport: "all", protocol: "all", content: "all", status: "all", methods: [], statuses: [], servers: [], applications: [], resources: [] };
 export function contentKind(value: string): string {
   const type = value.toLowerCase();
