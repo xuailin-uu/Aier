@@ -91,6 +91,7 @@ pub struct AppState {
     pub tasks: TaskRegistry,
     pub(crate) notifications: Arc<crate::infrastructure::task_notification_settings::NotificationSettingsFile>,
     pub blocking_slots: Arc<Semaphore>,
+    pub(crate) tray_theme: Arc<crate::infrastructure::appearance_package::TrayTheme>,
     pub window_close_guard: crate::app_lifecycle::WindowCloseGuard,
     pub ui_performance: crate::modules::ui_performance::UiPerformanceService,
     #[cfg(feature = "desktop")]
@@ -268,6 +269,7 @@ impl AppState {
             tasks,
             blocking_slots,
             knowledge_documents,
+            tray_theme: crate::infrastructure::appearance_package::TrayTheme::open(app_data),
             window_close_guard: crate::app_lifecycle::WindowCloseGuard::default(),
             ui_performance: crate::modules::ui_performance::UiPerformanceService::default(),
             #[cfg(feature = "desktop")]

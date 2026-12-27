@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-#[derive(Clone, Copy, Deserialize, Serialize, Type)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AppearanceTheme {
     System,
@@ -121,5 +121,81 @@ pub(crate) mod file {
             read(&path).err().unwrap().code,
             "appearance.package_invalid"
         );
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TrayThemeFile {
+    version: u8,
+    theme: AppearanceTheme,
+}
+
+// WebView preferences remain authoritative. A cold background launch has no
+// localStorage, so mirror only the enum needed to paint the first native menu.
+pub(crate) struct TrayTheme {
+    path: std::path::PathBuf,
+    theme: parking_lot::Mutex<AppearanceTheme>,
+    written: parking_lot::Mutex<AppearanceTheme>,
+}
+
+impl TrayTheme {
+    pub(crate) fn open(root: &std::path::Path) -> std::sync::Arc<Self> {
+        let path = root.join("tray-theme.json");
+        let read = || {
+            super::cloud_document_files::ensure_safe_path(&path).ok()?;
+            let file = std::fs::File::open(&path).ok()?;
+            let stored: TrayThemeFile = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+            (stored.version == 1).then_some(stored.theme)
+        };
+        let theme = read().unwrap_or(AppearanceTheme::System);
+        std::sync::Arc::new(Self {
+            theme: parking_lot::Mutex::new(theme),
+            written: parking_lot::Mutex::new(theme),
+            path,
+        })
+    }
+
+    pub(crate) fn current(&self) -> AppearanceTheme {
+        *self.theme.lock()
+    }
+
+    pub(crate) fn select(&self, theme: AppearanceTheme) -> bool {
+        let mut current = self.theme.lock();
+        let changed = *current != theme;
+        *current = theme;
+        changed || self.written.try_lock().is_none_or(|written| *written != theme)
+    }
+
+    pub(crate) fn flush(&self) -> crate::error::AppResult<()> {
+        let mut written = self.written.lock();
+        let theme = self.current();
+        if *written == theme { return Ok(()); }
+        super::cloud_document_files::ensure_safe_path(&self.path)?;
+        super::cloud_document_files::atomic_json(&self.path, &TrayThemeFile { version: 1, theme })?;
+        *written = theme;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+    #[test]
+    fn native_theme_survives_a_windowless_start_and_ignores_unknown_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let load = || TrayTheme::open(root.path());
+        assert_eq!(load().current(), AppearanceTheme::System);
+        for theme in [AppearanceTheme::Dark, AppearanceTheme::Light, AppearanceTheme::System] {
+            let pref = load();
+            assert!(pref.select(theme));
+            pref.flush().unwrap();
+            assert!(!pref.select(theme));
+            assert_eq!(load().current(), theme);
+        }
+        for invalid in [r#"{"version":2,"theme":"dark"}"#,r#"{"version":1,"theme":"dark","extra":null}"#,"broken"] {
+            std::fs::write(load().path.clone(),invalid).unwrap();
+            assert_eq!(load().current(), AppearanceTheme::System);
+        }
     }
 }

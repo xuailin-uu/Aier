@@ -314,7 +314,7 @@ fn handle_tray_action<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
 }
 
 #[cfg(any(test, all(windows, feature = "desktop")))]
-fn tray_axis(cursor: f64, origin: i32, span: u32, preferred: f64) -> (i32, u32) {
+pub(crate) fn tray_axis(cursor: f64, origin: i32, span: u32, preferred: f64) -> (i32, u32) {
     let size = (preferred.round() as u32).min(span);
     let offset = (cursor.round() as i64 - i64::from(origin) - i64::from(size))
         .clamp(0, i64::from(span - size));

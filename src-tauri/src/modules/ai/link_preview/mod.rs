@@ -49,6 +49,35 @@ fn unavailable() -> AppErrorDto {
 }
 
 impl LinkPreviews {
+    // The tray uses the same pinned public HTTPS hops and bounded icon decode as
+    // a hover. No browser session, cookies, conversation or other host metadata.
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) async fn tray_icon(
+        &self,
+        raw: &str,
+        slots: Arc<Semaphore>,
+    ) -> Option<image::RgbaImage> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let url = reqwest::Url::parse(raw).ok()?;
+        if url.scheme() != "https" || self.tracker.is_closed() {
+            return None;
+        }
+        let data = transport::image(Some(url), true, slots.clone(), &self.tracker).await?;
+        let permit = slots.acquire_owned().await.ok()?;
+        let token = self.tracker.token();
+        tokio::task::spawn_blocking(move || {
+            let _resources = (permit, token);
+            let bytes = STANDARD.decode(data.split_once(',')?.1).ok()?;
+            let icon = image::load_from_memory(&bytes).ok()?;
+            Some(
+                icon.resize(36, 36, image::imageops::FilterType::Triangle)
+                    .into_rgba8(),
+            )
+        })
+        .await
+        .ok()?
+    }
+
     pub fn cancel(&self, key: &str) {
         if let Some(cancel) = self.active.lock().get(key) {
             cancel.cancel();

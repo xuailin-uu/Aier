@@ -33,3 +33,5 @@ pub(crate) mod side_browser;
 
 #[cfg(all(windows, feature = "desktop"))]
 pub(crate) mod task_notifications;
+#[cfg(any(test, all(windows, feature = "desktop")))]
+pub(crate) mod tray_popup;
