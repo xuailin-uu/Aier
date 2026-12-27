@@ -1,3 +1,5 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceTabLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Folder, MoreHorizontal, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -32,6 +34,9 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, toolbar,
   const team = kind === "teamCategory";
   const columns = team ? 3 : 4;
   const [action, setAction] = useState<MetadataAction | null>(null);
+  const active = useWorkspaceVisible();
+  const owner = team ? "/ai/chat" : "/ai/prompt";
+  useWorkspaceTabLease(owner, !!action, "dirty");
   const [error, setError] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -45,6 +50,7 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, toolbar,
   );
   const virtual = useVirtualizer({
     count: rows.length,
+    enabled: active,
     getScrollElement: () => scroll.current,
     getItemKey: (index) => rows[index]!.id,
     estimateSize: () => 49,
@@ -55,6 +61,8 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, toolbar,
   const after = virtual.getTotalSize() - (visible.at(-1)?.end ?? 0);
   const target = action && action.type !== "create" ? items.find((item) => item.id === action.id) : null;
   const draft = action && action.type !== "delete" ? action.name.trim() : "";
+  useWorkspaceTabDraft(owner, !!action && action.type !== "delete" &&
+    action.name !== (action.type === "create" ? "" : target?.name), (team ? "团队" : "提示词") + label + "有未保存的修改。", () => setAction(null));
   const canSubmit = action?.type === "delete" || (draft.length > 0 && draft !== target?.name);
 
   useEffect(() => {
@@ -67,6 +75,7 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, toolbar,
   const separateEditor = actionType === "create" || (actionId != null && !rows.some((item) => item.id === actionId));
 
   useEffect(() => {
+    if (!active) return;
     if (actionType === "delete") cancel.current?.focus();
     else if (actionType) {
       input.current?.focus();
@@ -79,8 +88,9 @@ export function PromptMetadataTable({ kind, items, counts, query, busy, toolbar,
       );
       (button ?? createButton.current)?.focus();
     }
-  }, [actionType, actionId]);
+  }, [actionType, actionId, active]);
 
+  if (!active) return null;
   const finish = () => {
     returnFocus.current = action;
     setAction(null);

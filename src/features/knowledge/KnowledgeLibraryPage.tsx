@@ -1,9 +1,9 @@
 import { SearchField } from "../../components/ui/SearchField";
 import { PageControls } from "../../components/ui/PageControls";
-import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
+import { useWorkspaceLease, useWorkspaceTabLease, usePageValue, useWorkspaceVisible } from "../../lib/workspace-resources";
 import ConfigProvider from "antd/es/config-provider";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { notificationKnowledgeBaseParam } from "../../lib/task-completion-navigation";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -40,25 +40,30 @@ export function KnowledgeLibraryPage() {
   const client = useQueryClient();
   const reduceMotion = useReducedMotion();
   const fadeTransition = { duration: reduceMotion ? 0 : 0.18 };
-  const query = useQuery({ queryKey: knowledgeQueryKey, queryFn: () => commandData(commands.listKnowledgeBases()) });
-  const bases = query.data ?? emptyBases;
+  const active = useWorkspaceVisible();
   const [search, setSearch] = usePageValue("/ai/knowledge", "search", "");
   const deferredSearch = useDeferredValue(search);
   const [filter, setFilter] = usePageValue("/ai/knowledge", "filter", "all");
   const [page, setPage] = usePageValue("/ai/knowledge", "page", 0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const selected = bases.find((base) => base.id === selectedId);
+  const [selectedId, setSelectedId] = usePageValue<string | null>("/ai/knowledge", "baseId", null);
   const [creating, setCreating] = useState(false);
-  const [managementPage, setManagementPage] = useState<"documents" | "configuration">("documents");
+  const [managementPage, setManagementPage] = usePageValue<"documents" | "configuration">("/ai/knowledge", "managementPage", "documents");
   const pinnedIds = useKnowledgePreferences((state) => state.pinnedIds);
   const setPinnedIds = useKnowledgePreferences((state) => state.setPinnedIds);
   const [deleteTarget, setDeleteTarget] = useState<KnowledgeBase | null>(null);
   const [dirty, setDirty] = useState(false);
   const [confirmBack, setConfirmBack] = useState(false);
-  const [section, setSection] = useState<KnowledgeSection>("general");
+  const [section, setSection] = usePageValue<KnowledgeSection>("/ai/knowledge", "section", "general");
   const [nextSection, setNextSection] = useState<KnowledgeSection | null>(null);
   const [configPending, setConfigPending] = useState(false);
-  useWorkspaceLease("/ai/knowledge", dirty || configPending || creating || !!selectedId);
+  const query = useQuery({
+    queryKey: knowledgeQueryKey,
+    enabled: active && !dirty && !configPending && !creating,
+    gcTime: 0,
+    queryFn: () => commandData(commands.listKnowledgeBases()),
+  });
+  const bases = query.data ?? emptyBases;
+  const selected = bases.find((base) => base.id === selectedId);
   const sectionMeta = knowledgeSections.find((entry) => entry.id === section)!;
   const filtered = useMemo(() => filterKnowledgeBases(bases, deferredSearch, filter === "favorites").sort((a, b) => Number(pinnedIds.includes(b.id)) - Number(pinnedIds.includes(a.id))), [bases, deferredSearch, filter, pinnedIds]);
   const pages = Math.max(1, Math.ceil(filtered.length / knowledgePageSize));
@@ -112,13 +117,21 @@ export function KnowledgeLibraryPage() {
     },
   });
   const pending = mutation.isPending || configPending;
+  useWorkspaceTabLease("/ai/knowledge", dirty || creating || !!deleteTarget);
+  useWorkspaceLease("/ai/knowledge", pending || favoritePendingIds.length > 0, "pending");
+
   const location = useLocation();
-  const handledNotification = useRef<string | null>(null);
+  const [handledNotification, setHandledNotification] = usePageValue<string | null>("/ai/knowledge", "baseNotification", null);
   useEffect(() => {
-    if (location.pathname !== "/ai/knowledge" || !query.isSuccess || dirty || pending || creating) return;
+    if (!active || !query.isSuccess || query.isFetching || dirty || pending || creating) return;
+    if (selectedId && !selected) {
+      setSelectedId(null);
+      toast.info("该知识库已删除或无法读取。");
+    }
+    if (location.pathname !== "/ai/knowledge") return;
     const id = new URLSearchParams(location.search).get(notificationKnowledgeBaseParam);
-    if (!id || handledNotification.current === location.key) return;
-    handledNotification.current = location.key;
+    if (!id || handledNotification === location.key) return;
+    setHandledNotification(location.key);
     if (!bases.some(base => base.id === id)) {
       toast.info("该知识库已删除或无法读取。");
       return;
@@ -126,7 +139,8 @@ export function KnowledgeLibraryPage() {
     setManagementPage("documents");
     setSection("general");
     setSelectedId(id);
-  }, [bases, creating, dirty, location.key, location.pathname, location.search, pending, query.isSuccess]);
+  }, [active, bases, creating, dirty, location.key, location.pathname, location.search, pending, query.isSuccess,
+    query.isFetching, handledNotification, selectedId, selected, setSelectedId, setSection, setManagementPage, setHandledNotification]);
 
   function open(base: KnowledgeBase, target: KnowledgeSection | "documents" = "documents") { setDirty(false); setManagementPage(target === "documents" ? "documents" : "configuration"); setSection(target === "documents" ? "general" : target); setSelectedId(base.id); }
   function navigateSection(value: KnowledgeSection) {
@@ -167,7 +181,7 @@ export function KnowledgeLibraryPage() {
 
           </div>
         </div>
-      ) : (
+      ) : active ? (
         <div className="knowledge-library">
           <aside className="knowledge-filters" aria-label="知识库筛选">
             <ToggleGroup type="single" orientation="vertical" value={filter} onValueChange={(value) => { if (value) { setFilter(value); setPage(0); } }} aria-label="知识库筛选">
@@ -224,7 +238,7 @@ export function KnowledgeLibraryPage() {
           </nav>}
           </div>
         </div>
-      )}
+      ) : null}
       <Dialog.Root open={creating} onOpenChange={(value) => { if (!pending) setCreating(value); }}>
         <Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content workspace-dialog knowledge-dialog" onInteractOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }}>
           <Dialog.Title>新建知识库</Dialog.Title><Dialog.Description>填写基本信息，创建后可进入知识库管理。</Dialog.Description>

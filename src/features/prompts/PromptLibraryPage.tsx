@@ -1,6 +1,6 @@
 import { SearchField } from "../../components/ui/SearchField";
 import { PageControls } from "../../components/ui/PageControls";
-import { useWorkspaceLease, usePageValue } from "../../lib/workspace-resources";
+import { useWorkspaceLease, useWorkspaceTabLease, usePageValue, useWorkspaceVisible } from "../../lib/workspace-resources";
 import type { DragEndEvent } from "@dnd-kit/core";
 import { DragDropContext, DragHandle, useSortableDrag } from "../../components/ui/DragDrop";
 import {
@@ -15,6 +15,7 @@ import {
   Suspense,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -94,23 +95,31 @@ type Notice = {
 
 export function PromptLibraryPage() {
   const queryClient = useQueryClient();
-  const libraryQuery = useQuery(promptLibraryQueryOptions());
+  const visible = useWorkspaceVisible();
+  const libraryQuery = useQuery({ ...promptLibraryQueryOptions(), enabled: visible });
   const library = libraryQuery.data ?? emptyLibrary;
-  const [activeView, setActiveView] = useState<(typeof libraryViews)[number]>(libraryViews[0]);
-  const { id: view, search: searchLabel } = activeView;
+  const [view, setView] = usePageValue<(typeof libraryViews)[number]["id"]>("/ai/prompt", "view", "home");
+  const searchLabel = libraryViews.find(item => item.id === view)!.search;
   const [searches, setSearches] = usePageValue("/ai/prompt", "searches", { home: "", category: "", tag: "" });
   const query = searches[view];
-  const setQuery = (value: string) => setSearches((current) => ({ ...current, [view]: value }));
+  const setQuery = (value: string) => {
+    if (view === "home" && value !== query) changePage(0);
+    setSearches((current) => ({ ...current, [view]: value }));
+  };
   const deferredQuery = useDeferredValue(searches.home);
   const [categoryId, setCategoryId] = usePageValue("/ai/prompt", "categoryId", "");
   const [tagId, setTagId] = usePageValue("/ai/prompt", "tagId", "");
   const [page, setPage] = usePageValue("/ai/prompt", "page", 0);
+  const [offset, setOffset] = usePageValue("/ai/prompt", "offset", 0);
+  const results = useRef<HTMLDivElement>(null);
   const [editor, setEditor] = useState<PromptEntry | "new" | null>(null);
-  const [previewTarget, setPreviewTarget] = useState<PromptEntry | null>(null);
+  const [previewId, setPreviewId] = usePageValue<string | null>("/ai/prompt", "preview", null);
+  const previewTarget = previewId ? library.prompts.find(item => item.id === previewId) ?? null : null;
   const [deleteTarget, setDeleteTarget] = useState<PromptEntry | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [reordering, setReordering] = useState(false);
-  useWorkspaceLease("/ai/prompt", !!editor || !!busyAction || reordering);
+  useWorkspaceLease("/ai/prompt", !!busyAction || reordering, "pending");
+  useWorkspaceTabLease("/ai/prompt", !!deleteTarget);
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -121,9 +130,23 @@ export function PromptLibraryPage() {
     [],
   );
 
-  useEffect(() => schedulePromptEditorPreload(), []);
+  useEffect(() => visible ? schedulePromptEditorPreload() : undefined, [visible]);
 
-  useEffect(() => setPage(0), [deferredQuery, categoryId, tagId]);
+  // Restoring filters is a read. Only a user change starts a new first page.
+  function changePage(next: number) {
+    setOffset(0);
+    setPage(next);
+  }
+  const showResults = visible && !editor && view === "home" && libraryQuery.isSuccess;
+  useLayoutEffect(() => {
+    if (showResults && results.current) results.current.scrollTop = offset;
+  }, [showResults, offset, page]);
+  useEffect(() => {
+    if (visible && libraryQuery.isSuccess && !libraryQuery.isFetching && previewId && !previewTarget) {
+      setPreviewId(null);
+      toast.info("该提示词已删除或无法读取。");
+    }
+  }, [visible, libraryQuery.isSuccess, libraryQuery.isFetching, previewId, previewTarget, setPreviewId]);
 
   const filteredPrompts = useMemo(
     () => filterPrompts(library.prompts, { query: deferredQuery, categoryId, tagId }),
@@ -247,8 +270,8 @@ export function PromptLibraryPage() {
     try {
       await commitPromptMetadata(view, action);
       if (action.type === "delete") {
-        if (view === "category" && categoryId === action.id) setCategoryId("");
-        if (view === "tag" && tagId === action.id) setTagId("");
+        if (view === "category" && categoryId === action.id) { setCategoryId(""); changePage(0); }
+        if (view === "tag" && tagId === action.id) { setTagId(""); changePage(0); }
       }
       await refreshLibrary();
     } finally {
@@ -272,6 +295,7 @@ export function PromptLibraryPage() {
     );
   }
 
+  if (!visible && view === "home") return null;
   const busy = busyAction !== null || reordering;
   const home = view === "home" && (
     <div className="ui-list-page prompt-library-home">
@@ -285,7 +309,7 @@ export function PromptLibraryPage() {
           </span>
         </div>
         <div className="ui-list-toolbar prompt-library-toolbar" aria-label="筛选与新建提示词">
-          <Select value={categoryId || "all"} onValueChange={(value) => setCategoryId(value === "all" ? "" : value)}>
+          <Select value={categoryId || "all"} onValueChange={(value) => { setCategoryId(value === "all" ? "" : value); changePage(0); }}>
             <SelectTrigger className="prompt-library-filter" aria-label="按分类筛选">
               <SelectValue />
             </SelectTrigger>
@@ -298,7 +322,7 @@ export function PromptLibraryPage() {
               ))}
             </SelectContent>
           </Select>
-          <Select value={tagId || "all"} onValueChange={(value) => setTagId(value === "all" ? "" : value)}>
+          <Select value={tagId || "all"} onValueChange={(value) => { setTagId(value === "all" ? "" : value); changePage(0); }}>
             <SelectTrigger className="prompt-library-filter" aria-label="按标签筛选">
               <SelectValue />
             </SelectTrigger>
@@ -336,7 +360,8 @@ export function PromptLibraryPage() {
         </div>
       )}
 
-      <div className="ui-list-scroll prompt-library-results" key={safePage}>
+      <div className="ui-list-scroll prompt-library-results" key={safePage} ref={results}
+        onScrollEnd={event => setOffset(event.currentTarget.scrollTop)}>
         {visiblePrompts.length > 0 ? (
           <DragDropContext
             onDragEnd={(event) => void reorderPrompts(event)}
@@ -351,7 +376,7 @@ export function PromptLibraryPage() {
                     onClone={() => void clonePrompt(prompt)}
                     onDelete={() => setDeleteTarget(prompt)}
                     onEdit={() => setEditor(prompt)}
-                    onPreview={() => setPreviewTarget(prompt)}
+                    onPreview={() => setPreviewId(prompt.id)}
                   />
                 ))}
               </div>
@@ -368,8 +393,8 @@ export function PromptLibraryPage() {
         {filteredPrompts.length > promptPageSize && (
           <nav className="prompt-pagination" aria-label="提示词分页">
             <PageControls
-              previous={{ disabled: safePage === 0, onClick: () => setPage((current) => Math.max(0, current - 1)) }}
-              next={{ disabled: safePage >= pageCount - 1, onClick: () => setPage((current) => Math.min(pageCount - 1, current + 1)) }}
+              previous={{ disabled: safePage === 0, onClick: () => changePage(Math.max(0, safePage - 1)) }}
+              next={{ disabled: safePage >= pageCount - 1, onClick: () => changePage(Math.min(pageCount - 1, safePage + 1)) }}
             >
               <span className="prompt-pagination__summary">
                 第 {safePage + 1} / {pageCount} 页 · {safePage * promptPageSize + 1}–{Math.min((safePage + 1) * promptPageSize, filteredPrompts.length)} 条
@@ -382,7 +407,7 @@ export function PromptLibraryPage() {
                     aria-current={item === safePage ? "page" : undefined}
                     aria-label={`第 ${item + 1} 页`}
                     key={item}
-                    onClick={() => setPage(item)}
+                    onClick={() => changePage(item)}
                   >
                     {item + 1}
                   </button>
@@ -420,7 +445,7 @@ export function PromptLibraryPage() {
                   key={item.id}
                   aria-current={view === item.id ? "page" : undefined}
                   disabled={busy}
-                  onClick={() => setActiveView(item)}
+                  onClick={() => setView(item.id)}
                 >
                   <item.icon size={19} aria-hidden="true" />{item.title}
                 </button>
@@ -459,10 +484,10 @@ export function PromptLibraryPage() {
       </ResizablePanelGroup>
 
       <PromptPreviewDialog
-        open={previewTarget !== null}
+        open={visible && previewTarget !== null}
         prompt={previewTarget}
         onOpenChange={(open) => {
-          if (!open) setPreviewTarget(null);
+          if (!open) setPreviewId(null);
         }}
       />
 

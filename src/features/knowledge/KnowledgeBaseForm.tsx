@@ -1,3 +1,6 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useFileSelection } from "./use-file-selection";
+import { useWorkspaceLease } from "../../lib/workspace-resources";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ImagePlus, Link, Save, Trash2 } from "lucide-react";
 
@@ -23,11 +26,16 @@ export function KnowledgeBaseForm({ base, pending, onSave, onDirtyChange, dialog
   const [cover, setCover] = useState<string | null>(null);
   const [coverMode, setCoverMode] = useState<"local" | "remote">(base?.coverKind === "remote" ? "remote" : "local");
   const [error, setError] = useState<string | null>(null);
+  const { selectFiles } = useFileSelection();
   const [readingFile, setReadingFile] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileReadVersion = useRef(0);
   const dirty = name !== (base?.name ?? "") || description !== (base?.description ?? "") || cover !== null;
 
+  useWorkspaceLease("/ai/knowledge", readingFile, "pending");
+  useWorkspaceTabDraft("/ai/knowledge", dirty, "知识库信息有未保存的修改。", () => {
+    if (!readingFile && !pending) onCancel?.();
+  });
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => { ++fileReadVersion.current; }, []);
 
@@ -63,7 +71,7 @@ export function KnowledgeBaseForm({ base, pending, onSave, onDirtyChange, dialog
             <KnowledgeCover base={base} source={cover === null ? undefined : cover} />
             <div className="knowledge-cover-controls">
               <div className="knowledge-inline-actions">
-                <Button className="settings-action" nativeType="button" disabled={readingFile} onClick={() => { setCoverMode("local"); fileInput.current?.click(); }}>
+                <Button className="settings-action" nativeType="button" disabled={readingFile} onClick={() => { setCoverMode("local"); selectFiles(fileInput.current); }}>
                   <ImagePlus size={15} aria-hidden="true" />{readingFile ? "读取中…" : "选择本地图片"}
                 </Button>
                 <Button className="settings-action" nativeType="button" onClick={() => setCoverMode("remote")}>

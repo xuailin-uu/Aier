@@ -1,3 +1,4 @@
+import { useWorkspaceVisible } from "../../lib/workspace-resources";
 import Skeleton from "antd/es/skeleton";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -8,19 +9,21 @@ import { commandData } from "./ipc";
 import { knowledgeCoverSource, knowledgeCoverTextTone } from "./knowledge-model";
 
 export function KnowledgeCover({ base, source, background = false, children }: { base?: KnowledgeBase | undefined; source?: string | null | undefined; background?: boolean; children?: ReactNode }) {
+  const visible = useWorkspaceVisible();
   const [loadedSource, setLoadedSource] = useState<string | null>(null);
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const cover = useQuery({
     queryKey: ["knowledge", "cover", base?.id, base?.updatedAt],
     queryFn: () => base ? commandData(commands.readKnowledgeCover({ knowledgeBaseId: base.id })) : Promise.resolve(null),
-    enabled: source === undefined && base?.coverKind === "local",
+    subscribed: visible,
+    enabled: visible && source === undefined && base?.coverKind === "local",
     // Do not retain a page of base64 images after its cards unmount.
     gcTime: 0,
     staleTime: Infinity,
     retry: false,
   });
   const candidate = source !== undefined ? source : base?.coverUrl ?? cover.data;
-  const url = knowledgeCoverSource(candidate);
+  const url = visible ? knowledgeCoverSource(candidate) : null;
   const failed = cover.isError || Boolean(url && failedSource === url);
   const [sample, setSample] = useState<{ url: string; tone: "black" | "white" } | null>(null);
   useEffect(() => {

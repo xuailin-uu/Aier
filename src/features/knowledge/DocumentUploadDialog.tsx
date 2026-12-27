@@ -1,3 +1,5 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useEffect, useState } from "react";
 import { Dialog } from "radix-ui";
 import { FileText, Upload, X } from "lucide-react";
@@ -10,16 +12,24 @@ import { formatDocumentSize, type PendingDocument } from "./document-model";
 import { parserFileLabels } from "./knowledge-settings";
 
 export function DocumentUploadDialog({ id, files, onChange, onComplete, onPendingChange }: { onPendingChange: (value: boolean) => void; id: string; files: PendingDocument[]; onChange: (files: PendingDocument[]) => void; onComplete: () => void }) {
-  const settings = useQuery({ queryKey: ["knowledge", "settings", id], refetchOnWindowFocus: false, queryFn: () => commandData(commands.getKnowledgeBaseSettings({ knowledgeBaseId: id })) });
+  const active = useWorkspaceVisible();
+  const settings = useQuery({ enabled: active, queryKey: ["knowledge", "settings", id], refetchOnWindowFocus: false, queryFn: () => commandData(commands.getKnowledgeBaseSettings({ knowledgeBaseId: id })) });
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
   const [engines, setEngines] = useState<Record<string, ParserEngineKind>>({});
   const [pending, setPending] = useState(false);
   const [progress, setProgress] = useState(0);
+  useWorkspaceLease("/ai/knowledge", pending, "pending");
+  useWorkspaceTabDraft("/ai/knowledge", files.length > 0,
+    pending ? "文档正在上传。" : "还有尚未上传的文件及解析选项。",
+    () => { if (!pending) onChange([]); });
   useEffect(() => { onPendingChange(pending); return () => onPendingChange(false); }, [pending, onPendingChange]);
   const types = [...new Set(files.map((file) => file.type))];
   useEffect(() => {
-    if (settings.data) setEngines(Object.fromEntries(settings.data.parsing.rules.map((rule) => [rule.fileType, rule.engine])));
+    if (settings.data) setEngines(previous => ({
+      ...Object.fromEntries(settings.data.parsing.rules.map((rule) => [rule.fileType, rule.engine])),
+      ...previous,
+    }));
   }, [settings.data]);
   function addTag() {
     const value = tagInput.trim();

@@ -41,6 +41,9 @@ export function promptLibraryQueryOptions() {
     queryKey: promptLibraryQueryKey,
     queryFn: () => commandData(commands.listPromptLibrary()),
     staleTime: 30_000,
+    // Share a completed navigation preload with the picker, but keep no
+    // unobserved prompt bodies beyond the existing freshness window.
+    gcTime: 30_000,
   };
 }
 

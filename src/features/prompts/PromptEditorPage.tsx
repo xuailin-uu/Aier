@@ -1,3 +1,5 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceTabLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { ChevronLeft, Eye, FilePenLine, Save } from "lucide-react";
@@ -69,9 +71,19 @@ export function PromptEditorPage({
   tags,
 }: PromptEditorPageProps) {
   const [value, setValue] = useState<PromptEditorValue>(() => valueFromPrompt(prompt));
+  const visible = useWorkspaceVisible();
+  const original = valueFromPrompt(prompt);
+  const dirty = value.title !== original.title || value.categoryId !== original.categoryId ||
+    value.content !== original.content || value.tagIds.length !== original.tagIds.length ||
+    value.tagIds.some((tag, index) => tag !== original.tagIds[index]);
+  // An editor can still own pending HTML, an IME composition or undo history
+  // even before onChange emits Markdown. Keep that consumer until handoff.
+  useWorkspaceTabLease("/ai/prompt", !dirty);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const markdownEditorRef = useRef<WangMarkdownEditorHandle>(null);
+  useWorkspaceTabDraft("/ai/prompt", () => dirty || !!markdownEditorRef.current?.hasPendingChanges(),
+    "提示词有未保存的修改。", onBack);
 
   useEffect(() => {
     setValue(valueFromPrompt(prompt));
@@ -221,7 +233,7 @@ export function PromptEditorPage({
           </Tabs.Content>
           <Tabs.Content className="prompt-editor-page__preview-panel" value="preview">
             <div className="prompt-markdown-preview">
-              {value.content.trim() ? (
+              {visible && value.content.trim() ? (
                 <Suspense fallback={<p>正在加载 Markdown 预览…</p>}>
                   <PromptMarkdownPreview id="prompt-editor-preview" value={value.content} />
                 </Suspense>

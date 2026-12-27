@@ -1,3 +1,5 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { useWorkspaceLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -29,7 +31,8 @@ function NumericField({ label, value, min, max, onChange, help }: { label: strin
 
 export function KnowledgeConfiguration({ id, section, onDirtyChange, onPendingChange }: { id: string; section: Section; onDirtyChange: (value: boolean) => void; onPendingChange: (value: boolean) => void }) {
   const key = ["knowledge", "settings", id] as const;
-  const query = useQuery({ queryKey: key, queryFn: () => commandData(commands.getKnowledgeBaseSettings({ knowledgeBaseId: id })), refetchOnWindowFocus: false });
+  const active = useWorkspaceVisible();
+  const query = useQuery({ queryKey: key, enabled: active, queryFn: () => commandData(commands.getKnowledgeBaseSettings({ knowledgeBaseId: id })), refetchOnWindowFocus: false });
   if (query.isPending) return <p role="status">正在读取配置…</p>;
   if (query.isError) return <div role="alert"><p className="knowledge-error">{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></div>;
   return <KnowledgeSettingsEditor key={`${id}:${section}`} id={id} section={section} initial={query.data} onDirtyChange={onDirtyChange} onPendingChange={onPendingChange} />;
@@ -37,18 +40,24 @@ export function KnowledgeConfiguration({ id, section, onDirtyChange, onPendingCh
 
 function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendingChange }: { id: string; section: Section; initial: KnowledgeSettings; onDirtyChange: (value: boolean) => void; onPendingChange: (value: boolean) => void }) {
   const client = useQueryClient();
+  const active = useWorkspaceVisible();
   const [draft, setDraft] = useState(initial);
   const [baseline, setBaseline] = useState(initial);
   const [error, setError] = useState<string | null>(null);
-  const models = useQuery({ queryKey: ["ai", "models"], queryFn: () => commandData(commands.listAiModels()), enabled: section === "models" });
-  const storage = useQuery({ queryKey: ["ai", "vector-databases"], queryFn: () => commandData(commands.getVectorDatabaseSettings()), enabled: section === "storage" });
-  const parsers = useQuery({ queryKey: ["ai", "parser-engines"], queryFn: () => commandData(commands.getParserEngineSettings()), enabled: section === "parsing" });
+  const models = useQuery({ queryKey: ["ai", "models"], queryFn: () => commandData(commands.listAiModels()), enabled: active && section === "models" });
+  const storage = useQuery({ queryKey: ["ai", "vector-databases"], queryFn: () => commandData(commands.getVectorDatabaseSettings()), enabled: active && section === "storage" });
+  const parsers = useQuery({ queryKey: ["ai", "parser-engines"], queryFn: () => commandData(commands.getParserEngineSettings()), enabled: active && section === "parsing" });
   const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
   const mutation = useMutation({
     mutationFn: (patch: KnowledgeSettingsPatch) => commandData(commands.saveKnowledgeBaseSettings({ knowledgeBaseId: id, patch })),
     onSuccess: (value) => { setDraft(value); setBaseline(value); setError(null); onDirtyChange(false); client.setQueryData(["knowledge", "settings", id], value); showSaveSuccessToast("知识库配置已保存"); },
     onError: (cause) => { setError(knowledgeErrorMessage(cause)); toast.error("知识库配置保存失败", { description: knowledgeErrorMessage(cause) }); },
   });
+  useWorkspaceTabDraft("/ai/knowledge", dirty, "知识库配置有未保存的修改。", () => {
+    setDraft(baseline);
+    onDirtyChange(false);
+  });
+  useWorkspaceLease("/ai/knowledge", mutation.isPending, "pending");
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     if (!dirty && initial !== baseline) { setDraft(initial); setBaseline(initial); }

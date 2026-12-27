@@ -1,8 +1,12 @@
+import { useWorkspaceTabDraft } from "../../components/shell/WorkspaceProtection";
+import { documentListOptions, documentQueueOptions, queueKey } from "./document-queries";
+import { useFileSelection } from "./use-file-selection";
 import { SearchField } from "../../components/ui/SearchField";
 import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import { PageControls } from "../../components/ui/PageControls";
+import { readPageMetadata, usePageMetadata, usePageValue, useWorkspaceLease, useWorkspaceTabLease, useWorkspaceVisible } from "../../lib/workspace-resources";
 import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { notificationDocumentParam, notificationKnowledgeBaseParam } from "../../lib/task-completion-navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Progress from "antd/es/progress";
@@ -14,7 +18,7 @@ import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, ConfirmDialog, ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, PathBreadcrumb, PathBreadcrumbs, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, ToggleGroup, ToggleGroupItem, showSaveSuccessToast } from "../../components/ui";
 import { commands, type KnowledgeDocument, type MoveKnowledgeDocumentRequest, type MoveKnowledgeDocumentsRequest } from "../../lib/ipc/bindings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
-import { documentStages, documentStatuses, emptyDocumentFilters, documentPageSizes, documentUploadAccept, uploadDocumentExtensions, filterDocuments, folderContents, formatDocumentSize, prepareDocuments, type PendingDocument } from "./document-model";
+import { documentStages, documentStatuses, emptyDocumentFilters, documentPageSizes, documentUploadAccept, uploadDocumentExtensions, filterDocuments, folderContents, formatDocumentSize, prepareDocuments, type DocumentFilters, type PendingDocument } from "./document-model";
 import { DocumentUploadDialog } from "./DocumentUploadDialog";
 import { DocumentPreviewDrawer } from "./DocumentPreviewDrawer";
 import { DocumentTraceDialog } from "./DocumentTraceDialog";
@@ -22,7 +26,6 @@ import { DocumentMoveMenu, BulkDocumentMoveMenu } from "./DocumentMoveMenu";
 import "./documents.css";
 
 const emptyDocuments: KnowledgeDocument[] = [];
-const queueKey = ["knowledge", "document-queue-progress"] as const;
 function FileIcon({ type }: { type: string }) { const Icon = type === "image" ? FileImage : ["csv", "json", "xml"].includes(type) ? FileSpreadsheet : FileText; return <Icon size={19} aria-hidden="true" />; }
 function Status({ document }: { document: KnowledgeDocument }) {
   const Icon = { waiting: Clock, processing: LoaderCircle, completed: CircleCheck, failed: CircleX, cancelled: Ban }[document.status];
@@ -32,37 +35,65 @@ function FilterSelect({ label, value, values, onChange }: { label: string; value
   return <Select value={value} onValueChange={onChange}><SelectTrigger aria-label={label}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">全部{label}</SelectItem>{values.map((entry) => <SelectItem key={entry.value} value={entry.value}>{entry.label}</SelectItem>)}</SelectContent></Select>;
 }
 
+// Use one slot per field, never one per visited library. Switching bases must
+// not apply an old selection, search or document reference to the new base.
+function useDocumentValue<T extends string | number | string[] | DocumentFilters | null>(id: string, key: string, initial: T) {
+  const saved = readPageMetadata<Record<string, unknown> | null>("/ai/knowledge", "documents", null);
+  const restored = saved?.id === id && Object.hasOwn(saved, key) ? saved[key] as T : initial;
+  const [record, setRecord] = usePageValue("/ai/knowledge", `documents.${key}`, { id, value: restored });
+  const update = useCallback((next: T | ((value: T) => T)) => {
+    setRecord(previous => ({
+      id,
+      value: typeof next === "function" ? next(previous.id === id ? previous.value : initial) : next,
+    }));
+  }, [id, initial, setRecord]);
+  return [record.id === id ? record.value : initial, update] as const;
+}
+
 export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPendingChange: (value: boolean) => void }) {
   const location = useLocation();
-  const active = location.pathname === "/ai/knowledge";
+  const active = useWorkspaceVisible();
   const statusTargets = useStatusBarTargets("/ai/knowledge");
   const client = useQueryClient();
-  const key = ["knowledge", "documents", id] as const;
-  const query = useQuery({ queryKey: key, gcTime: 0, enabled: active, queryFn: () => commandData(commands.listKnowledgeDocuments({ knowledgeBaseId: id })), refetchInterval: (query) => active && query.state.data?.some((doc) => doc.status === "waiting" || doc.status === "processing") ? 2000 : false });
-  const documents = query.data ?? emptyDocuments;
-  const handledNotification = useRef<string | null>(null);
-  useEffect(() => {
-    if (!active || !query.isSuccess || handledNotification.current === location.key) return;
-    const search = new URLSearchParams(location.search);
-    const target = search.get(notificationDocumentParam);
-    if (!target || search.get(notificationKnowledgeBaseParam) !== id) return;
-    handledNotification.current = location.key;
-    if (documents.some(document => document.id === target)) setTraceId(target);
-    else toast.info("该文档已删除或无法读取。");
-  }, [active, documents, id, location.key, location.search, query.isSuccess]);
-  const queueQuery = useQuery({ queryKey: queueKey, gcTime: 0, enabled: active, refetchInterval: 2000, queryFn: () => commandData(commands.getKnowledgeDocumentQueueProgress()) });
+  const list = documentListOptions(id, active);
+  const key = list.queryKey;
+  const query = useQuery(list);
+  const documents = active ? query.data ?? emptyDocuments : emptyDocuments;
+  const queueQuery = useQuery(documentQueueOptions(active));
   const progress = queueQuery.data;
   const completedPercent = progress?.total ? progress.completed / progress.total * 100 : 0;
   const failedPercent = progress?.total ? progress.failed / progress.total * 100 : 0;
-  const [filters, setFilters] = useState(emptyDocumentFilters);
+  const [filters, setFilters] = useDocumentValue(id, "filters", emptyDocumentFilters);
   const search = useDeferredValue(filters.search);
-  const [path, setPath] = useState("");
-  const [view, setView] = useState("table");
-  const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState(50);
-  const [selected, setSelected] = useState<string[]>([]);
-  const [traceId, setTraceId] = useState<string | null>(null);
-  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [path, setPath] = useDocumentValue<string>(id, "path", "");
+  const [view, setView] = useDocumentValue<string>(id, "view", "table");
+  const [page, setPage] = useDocumentValue<number>(id, "page", 0);
+  const [pageSize, setPageSize] = useDocumentValue<number>(id, "pageSize", 50);
+  const [selected, setSelected] = useDocumentValue<string[]>(id, "selected", []);
+  const [traceId, setTraceId] = useDocumentValue<string | null>(id, "traceId", null);
+  const [previewId, setPreviewId] = useDocumentValue<string | null>(id, "previewId", null);
+  usePageMetadata("/ai/knowledge", "documents", useMemo(() => ({
+    id, view, page, pageSize, selected, traceId, previewId,
+  }), [id, view, page, pageSize, selected, traceId, previewId]));
+  const [handledNotification, setHandledNotification] = usePageValue<string | null>("/ai/knowledge", "documentNotification", null);
+  useEffect(() => {
+    if (!active || location.pathname !== "/ai/knowledge" || !query.isSuccess || query.isFetching || handledNotification === location.key) return;
+    const search = new URLSearchParams(location.search);
+    const target = search.get(notificationDocumentParam);
+    if (!target || search.get(notificationKnowledgeBaseParam) !== id) return;
+    setHandledNotification(location.key);
+    if (documents.some(document => document.id === target)) setTraceId(target);
+    else toast.info("该文档已删除或无法读取。");
+  }, [active, documents, id, location.key, location.pathname, location.search, query.isSuccess, query.isFetching, handledNotification, setHandledNotification, setTraceId]);
+  useEffect(() => {
+    if (!active || !query.isSuccess || query.isFetching) return;
+    const missingTrace = traceId && !documents.some(doc => doc.id === traceId);
+    const missingPreview = previewId && !documents.some(doc => doc.id === previewId);
+    if (missingTrace) setTraceId(null);
+    if (missingPreview) setPreviewId(null);
+    if (missingTrace || missingPreview) toast.info("该文档已删除或无法读取。");
+  }, [active, documents, query.isSuccess, query.isFetching, traceId, previewId, setTraceId, setPreviewId]);
+  const { selecting, selectFiles } = useFileSelection();
   const [uploadFiles, setUploadFiles] = useState<PendingDocument[]>([]);
   const [deleting, setDeleting] = useState<string[]>([]);
   const [tagTargets, setTagTargets] = useState<string[]>([]);
@@ -81,7 +112,13 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
   const visibleIds = visible.flatMap((entry) => entry.kind === "file" ? [entry.file.id] : []);
   const activeSelected = selected.filter((docId) => documents.some((doc) => doc.id === docId));
   const preview = documents.find((doc) => doc.id === previewId);
-  const previewQuery = useQuery({ queryKey: ["knowledge", "document-preview", id, previewId, preview?.updatedAt], queryFn: () => commandData(commands.previewKnowledgeDocument({ knowledgeBaseId: id, documentId: previewId! })), enabled: active && Boolean(previewId), gcTime: 0 });
+  const previewQuery = useQuery({
+    queryKey: ["knowledge", "document-preview", id, preview?.id, preview?.updatedAt],
+    queryFn: () => commandData(commands.previewKnowledgeDocument({ knowledgeBaseId: id, documentId: preview!.id })),
+    enabled: !!preview,
+    subscribed: !!preview,
+    gcTime: 0,
+  });
   const mutation = useMutation({
     mutationFn: async (action: { kind: "delete" | "retry" | "cancel" | "tags"; ids: string[]; tags?: string[] }) => {
       if (action.kind === "tags") return commandData(commands.setKnowledgeDocumentTags({ knowledgeBaseId: id, documentIds: action.ids, tags: action.tags ?? [] }));
@@ -111,6 +148,12 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
     onSettled: () => { void client.invalidateQueries({ queryKey: ["knowledge", "documents"] }); void client.invalidateQueries({ queryKey: queueKey }); },
   });
   const pending = mutation.isPending || downloadMutation.isPending || moveMutation.isPending;
+  useWorkspaceLease("/ai/knowledge", pending, "pending");
+  useWorkspaceTabLease("/ai/knowledge", !!uploadFiles.length || !!tagTargets.length || !!deleting.length);
+  const initialTags = useRef<readonly string[]>([]);
+  useWorkspaceTabDraft("/ai/knowledge", () => tagTargets.length > 0 &&
+    (newTag !== "" || draftTags.length !== initialTags.current.length || draftTags.some((value, index) => value !== initialTags.current[index])),
+    "文档标签有未保存的修改。", () => setTagTargets([]));
   function move(ids: string[], destination: { targetBaseId: string; folder: string }) {
     if (destination.targetBaseId === id) moveMutation.mutate({ kind: "folder", request: { knowledgeBaseId: id, documentIds: ids, folder: destination.folder } });
     else moveMutation.mutate({ kind: "base", request: { knowledgeBaseId: id, documentId: ids[0]!, targetKnowledgeBaseId: destination.targetBaseId, folder: destination.folder } });
@@ -122,7 +165,11 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
   function updateFilter(field: keyof typeof filters, value: string) { setFilters((previous) => ({ ...previous, [field]: value })); setPage(0); setSelected([]); }
   function navigate(folder: string) { setPath(folder); setPage(0); setSelected([]); }
   function toggle(docId: string) { setSelected((ids) => ids.includes(docId) ? ids.filter((value) => value !== docId) : [...ids, docId]); }
-  function editTags(ids: string[]) { setTagTargets(ids); setDraftTags(ids.length === 1 ? documents.find((doc) => doc.id === ids[0])?.tags ?? [] : []); setNewTag(""); setTagSearch(""); }
+  function editTags(ids: string[]) {
+    const values = ids.length === 1 ? documents.find((doc) => doc.id === ids[0])?.tags ?? [] : [];
+    initialTags.current = values;
+    setTagTargets(ids); setDraftTags(values); setNewTag(""); setTagSearch("");
+  }
   function addTag() { const tag = newTag.trim(); if (tag && tag.length <= 40 && draftTags.length < 32) { setDraftTags((previous) => previous.includes(tag) ? previous : [...previous, tag]); setNewTag(""); } }
   function chooseFiles(files: FileList | null) { if (!files?.length) return; try { setUploadFiles(prepareDocuments(files)); } catch (error) { toast.warning("无法上传所选文件", { description: knowledgeErrorMessage(error) }); } }
   function actions(doc: KnowledgeDocument) {
@@ -142,6 +189,7 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
   }
   const dateInvalid = Boolean(filters.start && filters.end && filters.start > filters.end);
   return <div className="knowledge-documents">
+    {(active || selecting) && <>
     {statusTargets && <>{createPortal(<span className="knowledge-document-background-progress" role="status" title={queueQuery.isError ? knowledgeErrorMessage(queueQuery.error) : progress ? `本次运行的全局后台队列：共 ${progress.total} 项 · 等待 ${progress.waiting} · 处理中 ${progress.processing} · 完成 ${progress.completed} · 失败 ${progress.failed} · 已取消 ${progress.cancelled}` : "正在读取后台队列"}><Progress type="circle" size={18} strokeWidth={12} showInfo={false} percent={Math.min(100, completedPercent + failedPercent)} success={{ percent: completedPercent, strokeColor: "var(--success)" }} strokeColor="var(--destructive)" railColor="var(--border-strong)" aria-label={`后台文档总队列：已完成 ${Math.floor(completedPercent)}%，失败 ${progress?.failed ?? 0} 项`} /><span>{progress ? `${Math.floor(completedPercent)}%` : "—"}</span><span className={progress?.failed ? "knowledge-document-queue-failure" : undefined}>失败 {progress?.failed ?? "—"}</span></span>, statusTargets.left)}{createPortal(<ToggleGroup className="knowledge-document-view-switch" type="single" value={view} onValueChange={(value) => { if (value) setView(value); }} aria-label="文档视图"><ToggleGroupItem value="grid" aria-label="卡片视图"><Grid2X2 size={17} aria-hidden="true" /></ToggleGroupItem><ToggleGroupItem value="table" aria-label="表格视图"><List size={17} aria-hidden="true" /></ToggleGroupItem></ToggleGroup>, statusTargets.right)}</>}
     <div className="knowledge-document-toolbar"><SearchField
       aria-label="搜索文档名称"
@@ -152,7 +200,7 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
 
 
       <input hidden ref={fileInput} type="file" multiple accept={documentUploadAccept} onChange={(event) => { chooseFiles(event.target.files); event.target.value = ""; }} /><input hidden ref={(element) => { folderInput.current = element; element?.setAttribute("webkitdirectory", ""); }} type="file" multiple onChange={(event) => { chooseFiles(event.target.files); event.target.value = ""; }} />
-    <div className="knowledge-document-filters"><FilterSelect label="标签" value={filters.tag} values={tags.map((tag) => ({ value: `tag:${tag}`, label: tag }))} onChange={(value) => updateFilter("tag", value)} /><FilterSelect label="类型" value={filters.type} values={uploadDocumentExtensions.map((type) => ({ value: type, label: type }))} onChange={(value) => updateFilter("type", value)} /><FilterSelect label="状态" value={filters.status} values={Object.entries(documentStatuses).map(([value, label]) => ({ value, label }))} onChange={(value) => updateFilter("status", value)} /><div className="knowledge-document-dates"><input type="date" aria-label="更新开始日期" value={filters.start} max={filters.end || undefined} onChange={(event) => updateFilter("start", event.target.value)} /><span>—</span><input type="date" aria-label="更新结束日期" value={filters.end} min={filters.start || undefined} onChange={(event) => updateFilter("end", event.target.value)} /></div><Button className="settings-action" onClick={() => { setFilters(emptyDocumentFilters); setPage(0); }}>重置</Button></div>      <DropdownMenu><DropdownMenuTrigger type="button" className="el-button settings-action settings-action--primary" disabled={query.isError || query.isPending}><span><Upload size={15} aria-hidden="true" />上传<ChevronDown size={14} aria-hidden="true" /></span></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => fileInput.current?.click()}><Upload size={15} />上传文件</DropdownMenuItem><DropdownMenuItem onSelect={() => folderInput.current?.click()}><FolderUp size={15} />上传文件夹</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>
+    <div className="knowledge-document-filters"><FilterSelect label="标签" value={filters.tag} values={tags.map((tag) => ({ value: `tag:${tag}`, label: tag }))} onChange={(value) => updateFilter("tag", value)} /><FilterSelect label="类型" value={filters.type} values={uploadDocumentExtensions.map((type) => ({ value: type, label: type }))} onChange={(value) => updateFilter("type", value)} /><FilterSelect label="状态" value={filters.status} values={Object.entries(documentStatuses).map(([value, label]) => ({ value, label }))} onChange={(value) => updateFilter("status", value)} /><div className="knowledge-document-dates"><input type="date" aria-label="更新开始日期" value={filters.start} max={filters.end || undefined} onChange={(event) => updateFilter("start", event.target.value)} /><span>—</span><input type="date" aria-label="更新结束日期" value={filters.end} min={filters.start || undefined} onChange={(event) => updateFilter("end", event.target.value)} /></div><Button className="settings-action" onClick={() => { setFilters(emptyDocumentFilters); setPage(0); }}>重置</Button></div>      <DropdownMenu><DropdownMenuTrigger type="button" className="el-button settings-action settings-action--primary" disabled={query.isError || query.isPending}><span><Upload size={15} aria-hidden="true" />上传<ChevronDown size={14} aria-hidden="true" /></span></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => selectFiles(fileInput.current)}><Upload size={15} />上传文件</DropdownMenuItem><DropdownMenuItem onSelect={() => selectFiles(folderInput.current)}><FolderUp size={15} />上传文件夹</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>
     {dateInvalid && <p className="knowledge-error" role="alert">开始日期不能晚于结束日期</p>}
     <PathBreadcrumbs className="knowledge-document-breadcrumb" aria-label="文档路径">
       <PathBreadcrumb><button type="button" onClick={() => navigate("")} aria-current={!path ? "page" : undefined}><Folder size={14} aria-hidden="true" />根目录</button></PathBreadcrumb>
@@ -167,8 +215,9 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
         next={{ label: "下一页文档", disabled: safePage + 1 >= pages, onClick: () => setPage(safePage + 1) }}
       />
     </div>
-    {traceId && <DocumentTraceDialog baseId={id} document={documents.find((doc) => doc.id === traceId)} documentId={traceId} onClose={() => setTraceId(null)} onRetry={() => mutation.mutate({ kind: "retry", ids: [traceId] })} pending={pending} />}
-    <DocumentUploadDialog onPendingChange={onPendingChange} id={id} files={uploadFiles} onChange={setUploadFiles} onComplete={() => { void client.invalidateQueries({ queryKey: key }); void client.invalidateQueries({ queryKey: queueKey }); }} />
+    </>}
+    {active && traceId && documents.some(doc => doc.id === traceId) && <DocumentTraceDialog baseId={id} document={documents.find((doc) => doc.id === traceId)} documentId={traceId} onClose={() => setTraceId(null)} onRetry={() => mutation.mutate({ kind: "retry", ids: [traceId] })} pending={pending} />}
+    {uploadFiles.length > 0 && <DocumentUploadDialog onPendingChange={onPendingChange} id={id} files={uploadFiles} onChange={setUploadFiles} onComplete={() => { void client.invalidateQueries({ queryKey: key }); void client.invalidateQueries({ queryKey: queueKey }); }} />}
     <ConfirmDialog contentClassName="knowledge-document-delete-dialog" open={deleting.length > 0} title={`删除 ${deleting.length} 份文档？`} description="将移除文档、解析内容及其向量数据，此操作无法撤销。" pending={pending} onOpenChange={(open) => { if (!open && !pending) setDeleting([]); }} onConfirm={async () => { try { await mutation.mutateAsync({ kind: "delete", ids: deleting }); } catch { /* Mutation owns error feedback. */ } }} />
     <Dialog.Root open={tagTargets.length > 0} onOpenChange={(open) => { if (!open && !pending) setTagTargets([]); }}><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content workspace-dialog knowledge-tags-dialog">
       <header className="knowledge-tags-heading"><div><Dialog.Title>编辑标签</Dialog.Title><Dialog.Description>{tagTargets.length === 1 ? documents.find((doc) => doc.id === tagTargets[0])?.name : `为 ${tagTargets.length} 份文档替换标签`}</Dialog.Description></div><DialogCloseButton disabled={pending} aria-label="关闭标签编辑" /></header>
