@@ -60,6 +60,7 @@ mod implementation {
         entries: HashMap<String, Option<String>>,
         names: HashMap<String, Option<String>>,
         gpu: Option<GpuQuery>,
+        gpu_baseline_pending: bool,
         endpoints: HashMap<String, Vec<String>>,
         sampled_at: Option<std::time::Instant>,
         counters: HashMap<String, ProcessCounters>,
@@ -68,6 +69,20 @@ mod implementation {
     impl ProcessSampleCache {
         pub fn clear(&mut self) {
             *self = Self::default();
+        }
+
+        // A utilization rate has no displayable value on the first sample.
+        // Take that baseline once, before the next rate sample, and keep the
+        // same query until the cache is drained at shutdown.
+        pub fn prime_gpu(&mut self) -> bool {
+            if !std::mem::take(&mut self.gpu_baseline_pending) {
+                return false;
+            }
+            self.gpu = GpuQuery::open();
+            if let Some(query) = self.gpu.as_mut() {
+                let _ = query.sample();
+            }
+            true
         }
 
         fn resolve(&mut self, path: &str) -> Option<(String, String)> {
@@ -84,7 +99,10 @@ mod implementation {
         }
     }
 
-    pub fn collect_windows(icon_cache: &mut ProcessSampleCache) -> AppResult<SourceCollection> {
+    pub fn collect_windows(
+        icon_cache: &mut ProcessSampleCache,
+        defer_gpu_baseline: bool,
+    ) -> AppResult<SourceCollection> {
         let refresh = ProcessRefreshKind::nothing()
             .with_cpu()
             .with_memory()
@@ -106,7 +124,13 @@ mod implementation {
         let mut connections = HashMap::<u32, TcpUsage>::new();
         let mut tcp_endpoints = HashMap::new();
         if icon_cache.sampled_at.is_none() {
-            icon_cache.gpu = GpuQuery::open();
+            if defer_gpu_baseline {
+                icon_cache.gpu_baseline_pending = true;
+            } else {
+                icon_cache.gpu = GpuQuery::open();
+            }
+        } else {
+            icon_cache.prime_gpu();
         }
         let gpu = icon_cache.gpu.as_mut().and_then(GpuQuery::sample);
         let mut listeners = Vec::new();
@@ -1016,7 +1040,10 @@ impl ProcessSampleCache {
 }
 
 #[cfg(not(windows))]
-pub fn collect_windows(_icon_cache: &mut ProcessSampleCache) -> AppResult<SourceCollection> {
+pub fn collect_windows(
+    _icon_cache: &mut ProcessSampleCache,
+    _defer_gpu_baseline: bool,
+) -> AppResult<SourceCollection> {
     Err(AppErrorDto::new(
         "platform.windows_required",
         "进程与连接功能仅支持 Windows",

@@ -1001,9 +1001,6 @@ pub fn run() -> tauri::Result<()> {
             native_stage("native_ready", process_started_at());
             let state = handle.state::<AppState>();
             state.release_checks.start(handle.clone());
-            state
-                .port_processes
-                .start_initial_snapshot(state.tasks.clone());
             if !state.restoration_review {
                 state.managed_databases.start_auto_connect("main".into());
                 state.cloud_documents.start_auto_sync();

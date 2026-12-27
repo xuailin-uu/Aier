@@ -126,51 +126,95 @@ impl PortProcessService {
         })
     }
 
-    /// One finite collection alongside native window startup, sharing the same
-    /// refresh lock/cache and collector budgets as a page request. Keep its join
-    /// handle until shutdown so cancellation never detaches native resources.
-    pub fn start_initial_snapshot(&self, tasks: TaskRegistry) {
+    fn start_initial_snapshot(
+        &self,
+        tasks: &TaskRegistry,
+    ) -> Option<tokio::sync::oneshot::Receiver<AppResult<PortProcessSnapshot>>> {
         let mut startup = self.inner.startup_snapshot.lock();
         if startup.is_some() || self.inner.shutting_down.load(Ordering::Acquire) {
-            return;
+            return None;
         }
+        let (publish, snapshot) = tokio::sync::oneshot::channel();
         let service = self.clone();
+        let tasks = tasks.clone();
         let registration = tasks.register("main", "port-processes-startup");
         *startup = Some(tauri::async_runtime::spawn(async move {
             let started = Instant::now();
             tasks.set_state(&registration.id, TaskState::Running);
-            let result = service
-                .list(ListPortProcessesRequest {
-                    force_refresh: false,
-                })
-                .await;
+            let result = service.collect_snapshot(false, true).await;
             let cancelled = service.inner.cancellation.is_cancelled()
                 || registration.cancellation.is_cancelled();
-            let state = if cancelled {
+            let succeeded = result.is_ok();
+            tracing::info!(target: "app::performance", stage = "port_process_startup_snapshot",
+                task_id = %registration.id, duration_ms = started.elapsed().as_millis() as u64,
+                succeeded = succeeded && !cancelled, "initial port/process snapshot");
+            let _ = publish.send(result);
+            #[cfg(windows)]
+            if !cancelled {
+                service.prime_gpu().await;
+            }
+            let state = if service.inner.cancellation.is_cancelled()
+                || registration.cancellation.is_cancelled()
+            {
                 TaskState::Cancelled
-            } else if result.is_ok() {
+            } else if succeeded {
                 TaskState::Completed
             } else {
                 TaskState::Failed
             };
             tasks.set_state(&registration.id, state);
-            tracing::info!(target: "app::performance", stage = "port_process_startup_snapshot",
-                task_id = %registration.id, duration_ms = started.elapsed().as_millis() as u64,
-                succeeded = result.is_ok() && !cancelled, "initial port/process snapshot");
             tasks.remove(&registration.id);
         }));
+        Some(snapshot)
+    }
+
+    #[cfg(windows)]
+    async fn prime_gpu(&self) {
+        let inner = self.inner.clone();
+        let Ok(permit) = (tokio::select! {
+            _ = inner.cancellation.cancelled() => return,
+            permit = inner.blocking_slots.clone().acquire_owned() => permit,
+        }) else {
+            return;
+        };
+        if let Err(error) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut cache = inner.process_sample_cache.lock();
+            let started = Instant::now();
+            if !inner.shutting_down.load(Ordering::Acquire) && cache.prime_gpu() {
+                tracing::info!(target: "app::performance", stage = "port_gpu_baseline",
+                    duration_ms = started.elapsed().as_millis() as u64, "GPU baseline");
+            }
+            if inner.shutting_down.load(Ordering::Acquire) {
+                cache.clear();
+            }
+        })
+        .await
+        {
+            tracing::warn!(%error, "GPU baseline worker failed");
+        }
     }
 
     pub async fn changes(
         &self,
         revision: Option<u64>,
+        tasks: &TaskRegistry,
     ) -> AppResult<super::domain::PortProcessChanges> {
         let mut previous = self.inner.previous_push.lock().await;
-        let mut snapshot = self
-            .list(ListPortProcessesRequest {
+        let mut snapshot = if let Some(initial) = self.start_initial_snapshot(tasks) {
+            initial.await.map_err(|_| {
+                AppErrorDto::new(
+                    "system.snapshot_interrupted",
+                    "进程快照采集中断，请刷新重试",
+                )
+                .retryable()
+            })??
+        } else {
+            self.list(ListPortProcessesRequest {
                 force_refresh: false,
             })
-            .await?;
+            .await?
+        };
         let mut usage = HashMap::new();
         let mut order = Vec::new();
         let mut icon_keys = Vec::new();
@@ -217,14 +261,21 @@ impl PortProcessService {
     }
 
     pub async fn list(&self, request: ListPortProcessesRequest) -> AppResult<PortProcessSnapshot> {
+        self.collect_snapshot(request.force_refresh, false).await
+    }
+
+    async fn collect_snapshot(
+        &self,
+        force: bool,
+        defer_gpu_baseline: bool,
+    ) -> AppResult<PortProcessSnapshot> {
         self.ensure_running()?;
         let now = Instant::now();
         let (refresh_windows, refresh_external) = {
             let cache = self.inner.cache.lock();
             (
-                request.force_refresh
-                    || source_expired(&cache.windows, now, WINDOWS_REFRESH_INTERVAL),
-                request.force_refresh
+                force || source_expired(&cache.windows, now, WINDOWS_REFRESH_INTERVAL),
+                force
                     || source_expired(&cache.wsl, now, EXTERNAL_REFRESH_INTERVAL)
                     || source_expired(&cache.docker, now, EXTERNAL_REFRESH_INTERVAL),
             )
@@ -232,7 +283,7 @@ impl PortProcessService {
         if refresh_windows || refresh_external {
             let _refresh_guard = self.inner.refresh_lock.lock().await;
             self.ensure_running()?;
-            self.refresh_if_needed(request.force_refresh).await;
+            self.refresh_if_needed(force, defer_gpu_baseline).await;
         }
         Ok(self.build_snapshot())
     }
@@ -484,7 +535,7 @@ impl PortProcessService {
         Ok(())
     }
 
-    async fn refresh_if_needed(&self, force: bool) {
+    async fn refresh_if_needed(&self, force: bool, defer_gpu_baseline: bool) {
         let started = Instant::now();
         let now = Instant::now();
         let (refresh_windows, refresh_wsl, refresh_docker) = {
@@ -512,7 +563,7 @@ impl PortProcessService {
                     if inner.shutting_down.load(Ordering::Acquire) {
                         return Err(AppErrorDto::new("system.shutting_down", "应用正在退出"));
                     }
-                    let result = windows_platform::collect_windows(&mut cache);
+                    let result = windows_platform::collect_windows(&mut cache, defer_gpu_baseline);
                     // shutdown() cannot wait on a Win32 sample. If it could not take
                     // this lock, release the PDH query on its owning worker instead.
                     if inner.shutting_down.load(Ordering::Acquire) {
@@ -2005,26 +2056,7 @@ struct CommandOutput {
 }
 
 #[cfg(windows)]
-const WSL_SNAPSHOT_SCRIPT: &str = r#"
-for p in /proc/[0-9]*; do
-  [ -r "$p/status" ] || continue
-  pid=${p##*/}
-  name=$(cat "$p/comm" 2>/dev/null | tr '\036\037\r\n' '    ')
-  ppid=$(sed -n 's/^PPid:[[:space:]]*//p' "$p/status" 2>/dev/null)
-  statline=$(cat "$p/stat" 2>/dev/null)
-  rest=${statline##*) }
-  start='0'; i=1
-  for field in $rest; do
-    if [ "$i" -eq 20 ]; then start=$field; break; fi
-    i=$((i + 1))
-  done
-  cmd=$(tr '\000\036\037\r\n' '     ' < "$p/cmdline" 2>/dev/null)
-  cwd=$(readlink "$p/cwd" 2>/dev/null | tr '\036\037\r\n' '    ')
-  printf 'P\037%s\037%s\037%s\037%s\037%s\037%s\036' "$pid" "$ppid" "$start" "$name" "$cmd" "$cwd"
-done
-printf 'SOCKETS\036'
-ss -H -lntup 2>/dev/null || true
-"#;
+const WSL_SNAPSHOT_SCRIPT: &str = include_str!("wsl_snapshot.sh");
 
 #[cfg(windows)]
 const WSL_PREVIEW_SCRIPT: &str = r#"pid=$1; expected=$2
