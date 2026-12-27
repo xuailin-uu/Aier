@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Aier · 资源占用与响应时间实测</title>
+<style>
+:root{color-scheme:light dark;--bg:oklch(1 0 0);--fg:oklch(.254 .011 254);--t:oklch(.531 .017 251);--line:oklch(.876 .012 248);--soft:oklch(.965 .005 248);--blue:oklch(.5399 .1906 257.48);--green:oklch(.524 .14 148);--red:oklch(.552 .205 24.5)}
+@media(prefers-color-scheme:dark){:root{--bg:oklch(.176 .014 258);--fg:oklch(.943 .011 244);--t:oklch(.666 .018 251);--line:oklch(.33 .015 252);--soft:oklch(.267 .015 257);--green:oklch(.622 .166 146);--red:oklch(.665 .205 27)}}
+*{box-sizing:border-box}body{margin:auto;padding:0 4vw 4rem;max-width:1280px;background:var(--bg);color:var(--fg);font:15px/1.7 'Segoe UI','Microsoft YaHei UI',sans-serif;font-variant-numeric:tabular-nums}
+header,.flex,.tabs,nav{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding:22px 0;font-size:14px}
+header strong{font-size:16px}header strong:before{content:'▥';color:var(--blue);margin-right:10px;font-size:21px}
+h1{font-size:clamp(28px,3.5vw,48px);letter-spacing:-.035em;margin:36px 0 6px;line-height:1.3}
+h2{font-size:21px;margin:0}h3{font-size:16px}p{margin:8px 0 14px}small,.sub,nav,summary span{color:var(--t);font-size:13px}
+section{margin-top:32px;padding-top:24px;border-top:1px solid var(--line)}
+nav a{color:inherit;text-decoration:none}nav a:hover,summary:hover{color:var(--fg);text-decoration:underline}
+a:focus-visible,summary:focus-visible,button:focus-visible{outline:3px solid var(--blue);outline-offset:4px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:28px 0;gap:1px;background:var(--line);border-block:1px solid var(--line)}
+.stats div{padding:18px;background:var(--bg)}.stats strong{font-size:clamp(22px,2.4vw,35px);display:block;margin:3px 0}
+em{color:var(--green);font-style:normal}.bad{color:var(--red)}.tabs{gap:5px}
+button{font:inherit;font-size:14px;border:1px solid var(--line);border-radius:6px;padding:4px 12px;background:var(--bg);color:var(--fg);cursor:pointer}
+button:hover{background:var(--soft)}button[aria-pressed=true]{color:var(--on-primary);background:var(--blue);border-color:var(--blue)}button:active{transform:translateY(1px)}
+.legend span:before{display:inline-block;content:'';margin:0 6px 0 18px;width:16px;height:9px;background:var(--t);border-radius:2px}
+.legend span+span:before{background:var(--blue)}
+.row{display:grid;grid-template-columns:145px minmax(120px,1fr) 190px 82px;align-items:center;gap:16px;padding:11px 0;border-bottom:1px solid var(--soft)}
+.row b{font-size:14px;font-weight:550}.row span,.row em{text-align:right;font-size:14px}
+svg{width:100%;height:26px;display:block}.note{background:var(--soft);padding:14px 18px;margin:18px 0;border-radius:8px;font-size:14px}
+details{border-bottom:1px solid var(--line);padding:14px 0}summary{cursor:pointer;font-weight:600}summary span{float:right}
+table{width:100%;border-collapse:collapse;font-size:13px;text-align:right;white-space:nowrap}
+td,th{padding:7px 12px;border-bottom:1px solid var(--soft)}th:first-child,td:first-child{text-align:left;padding-left:0}
+.scroll{overflow:auto;scrollbar-color:var(--t) var(--soft);scrollbar-width:thin;margin-top:10px}footer{margin-top:24px;color:var(--t);font-size:13px}
+@media(max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}.row{grid-template-columns:1fr auto 64px;gap:6px}.row svg{grid-area:2/1/3/4}.row span,.row em,.row b{font-size:12px}.legend span:before{margin-left:5px}.stats div{padding:10px}.stats small{font-size:12px}summary span{float:none;margin-left:8px}}
+@media print{.tabs,nav{display:none}.row{break-inside:avoid}body{max-width:none;padding:0}}
+
+:root{--on-primary:oklch(1 0 0);--ring:var(--blue);--t2:color-mix(in oklab,var(--t) 70%,var(--fg));--ink:color-mix(in oklab,var(--blue) 76%,var(--fg))}
+body{font-size:14px;max-width:1320px}
+header strong:before{content:"";display:inline-block;width:14px;height:14px;border-radius:4px;background:linear-gradient(90deg,var(--blue) 33%,transparent 33% 46%,var(--blue) 46% 100%);vertical-align:-1px}
+header>span{color:var(--t2);font-size:13px}
+h1{font-size:clamp(32px,3.2vw,46px);font-weight:720;letter-spacing:-.035em}
+h2{letter-spacing:-.018em}h2 small{display:block;font-weight:500;letter-spacing:.035em;color:var(--ink);margin:0 0 4px}
+p.lede{font-size:16px;color:var(--t2);max-width:62em}
+.stats{margin-bottom:0;border-spacing:0}.stats strong{font-weight:660;letter-spacing:-.035em;line-height:1.35}
+.stats small,summary span,small,.sub{color:var(--t2)}
+.stats strong em{font-weight:500;font-size:.57em;letter-spacing:0}
+.stats div{padding-left:22px}.stats div:first-child{padding-left:0}.stats+section{border:none;margin-top:10px}
+.tabs{gap:4px}.tabs button{font-size:13px;min-height:32px}
+button[aria-pressed=true]{color:var(--on-primary)}button:disabled{opacity:.55;cursor:default;transform:none}
+section{scroll-margin-top:16px}
+.chart{margin:12px 0}.chart .row{grid-template-columns:164px minmax(110px,1fr) 184px 82px;border-color:var(--line)}
+.chart .row:last-child{border-color:transparent}
+.row svg{height:30px;overflow:visible}.row b{font-size:15px;font-weight:600}.row b small{display:block;margin-top:1px;font-weight:400;font-size:12px}
+.row span strong{font-weight:650}.row em{font-size:16px;font-weight:650}
+.legend{color:var(--t2)}.legend span:first-child:before{margin-left:0}
+.note{padding:14px 18px}.note p:last-child{margin-bottom:0}.note p:first-child{margin-top:0}
+nav{gap:24px}nav a{color:var(--t2)}
+table{font-variant-numeric:tabular-nums}thead th{color:var(--t2);font-weight:500;background:var(--bg)}
+tbody tr:hover{background:var(--soft)}
+th:first-child,td:first-child{padding-left:8px}td,th{padding-block:9px}th{position:sticky;top:0}
+.good{color:var(--green)}.bad{color:var(--red)}.wait{color:var(--t2)}
+.scroll{max-height:550px;overscroll-behavior:contain}
+.scroll::-webkit-scrollbar{width:9px;height:9px}.scroll::-webkit-scrollbar-thumb{background:var(--t);border-radius:8px;border:2px solid var(--bg)}
+.scroll::-webkit-scrollbar-track,.scroll::-webkit-scrollbar-corner{background:var(--bg)}.scroll::-webkit-scrollbar-button{display:none}
+code{font-family:ui-monospace,monospace;font-size:.95em}
+#units th:not(:first-child),#units td:not(:first-child){text-align:center}
+#units td:first-child{font-size:14px}#units td strong{display:inline-block;min-width:2.5em;font-size:13px;color:var(--ink)}
+.checkmark{display:inline-block;font-size:17px;font-weight:600;line-height:1.1}
+#checks summary,#errors summary{cursor:pointer}
+#all,#timings{max-height:485px}#timingNotes{max-width:80em}
+summary span{font-weight:400}
+h3{margin-bottom:8px}.sectionLead{font-size:15px}
+footer{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px}
+@media(max-width:850px){body{padding-inline:18px}.stats{grid-template-columns:repeat(2,1fr)}.stats div{padding:14px}.stats div:nth-child(odd){padding-left:0}.chart .row{grid-template-columns:1fr auto 68px;gap:8px}.row svg{grid-area:2/1/3/4}.row b,.row span,.row em{font-size:13px}nav{gap:15px}header>span{display:none}h1{font-size:32px}summary span{display:none}}
+@media print{.scroll{max-height:none}details:not([open]){display:none}.note{border:1px solid var(--line)}.stats,section{break-inside:avoid}}
+</style></head>
+<body>
+<header><strong>Aier · 桌面工具箱</strong>
+<nav aria-label="报告目录"><a href="#memory">资源占用</a><a href="#time">响应时间</a><a href="#checks">功能验证</a><a href="#records">实测记录</a></nav>
+<span id="stamp"></span></header>
+<main>
+<h1>退到托盘后，后台任务继续运行</h1>
+<p class="lede" id="lead"></p>
+<div class="stats" id="stats"></div>
+<section id="memory">
+<div class="flex"><h2><small>01　资源占用</small>页面隐藏后还需多少资源</h2><div class="tabs" id="metrics" role="group" aria-label="指标"></div></div>
+<div class="flex"><p class="sub" id="unit"></p><div class="legend"><span>优化前</span><span>优化后</span></div></div>
+<div class="chart" id="bars" aria-live="polite"></div>
+<div class="note" id="memoryNotes"></div>
+<details><summary>查看各轮资源读数 <span>指标跟随上方切换</span></summary><div id="resourceData" class="scroll"></div></details>
+</section>
+<section id="indexWork" hidden>
+<h2><small>01 B　文件名索引</small>同样的 50 万条文件名，还需要多少内存</h2>
+<p class="sub">Windows 单独运行原生索引。原始文件名、大小写变体和拼音共用缓冲区，过滤后再读取相关文本。每轮用 9 类检索各查 3 次，核对命中总数。未读取真实文件内容，也未采集磁盘遍历耗时。</p>
+<div class="scroll" id="indexResults"></div>
+<details><summary>查看索引测试的每轮变化 <span>含第一次方案及复测</span></summary>
+<p class="sub">每个样本用独立进程。进程内存相对第 5 个空载采样计算，采样间隔约 25 毫秒。建索引与查询时间分别按 Rust 进程内时钟统计。试验版本的 3 轮没有混入交替运行的 7 轮。</p>
+<div class="scroll" id="indexData"></div></details>
+</section>
+<section id="portWork" hidden>
+<h2><small>01 C　端口与进程</small>按需采集，减少重复启动子进程</h2>
+<p class="sub">下表仅测 WSL 采集器。在合成的 128 个进程目录上交替运行两个版本，输出逐字节相同。Windows 首次打开页面的等待时间另列，包含 GPU、进程图标和页面渲染。</p>
+<div id="portResults" class="scroll"></div>
+<details><summary>查看采集明细</summary><div id="portDetails" class="scroll"></div></details>
+</section>
+<section id="gpuWork" hidden>
+<h2><small>01 D　Windows 计数器</small>先显示进程列表，再准备 GPU 使用率</h2>
+<p class="sub" id="gpuSummary"></p>
+<details><summary>查看各轮首采和刷新结果</summary><div id="gpuDetails" class="scroll"></div></details>
+</section>
+<section id="time">
+<div class="flex"><h2><small>02　响应时间</small>启动、恢复和切页</h2><div id="timingGroup" class="tabs" role="group" aria-label="测速类别"></div></div>
+<p class="sub" id="timingNotes"></p><div id="timings" class="scroll" aria-live="polite"></div>
+<div class="note" id="timeNotes"></div>
+</section>
+<section id="checks"><h2><small>03　功能验证</small>任务是否连续，草稿能否找回</h2>
+<p id="progress" class="sectionLead"></p><div id="observed"></div>
+<details><summary>两阶段实施清单 <span>勾选表示这一步已有验收依据</span></summary>
+<p class="sub">每一列单独记录。空格表示还缺验证、仍有未达标项或用户已暂停该项。日志捕获专项按要求暂放。</p>
+<div id="units" class="scroll"></div></details>
+</section>
+<section id="records"><h2><small>04　实测记录</small>复测依据和未通过项</h2>
+<p id="counts" class="sectionLead"></p>
+<div class="note" id="method"></div>
+<details id="errors"><summary>查看超限、失败和待查样本 <span id="failCount"></span></summary><div class="scroll" id="failed"></div></details>
+<details id="history"><summary>按测试实例查看原始时间和资源峰值 <span>含开发过程中的试验版本</span></summary>
+<p class="sub">每次进入记录原始毫秒数。进程树以宿主 PID 及创建时间为准。资源峰值取这一轮所有采样中的最大值，不同指标的峰值可能出现在不同时间。</p>
+<div class="flex"><div class="tabs" id="runFilter" role="group" aria-label="样本类型"></div><button id="export">导出本页数据</button></div>
+<div class="scroll" id="all"></div></details>
+</section>
+</main>
+<footer><span id="versions"></span><span>离线报告 · 所有数据来自隔离测试实例</span></footer>
+<script id="evidence" type="application/json">{{DATA}}</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("evidence").textContent);
+const $ = id => document.getElementById(id);
+const text = (id,val) => { $(id).textContent=val };
+function node(tag,content,cls) {
+  const el=document.createElement(tag);
+  if(cls) el.className=cls;
+  if(content!=null) el.textContent=String(content);
+  return el;
+}
+function table(id,head,entries){
+  const t=node("table"), hr=t.createTHead().insertRow();
+  for(const h of head){ const th=node("th",h);th.scope="col";hr.append(th) }
+  const body=t.createTBody();
+  for(const entry of entries){
+    const row=body.insertRow();
+    for(const val of entry){
+      const td=row.insertCell();
+      if(val instanceof Node)td.append(val);
+      else td.textContent=String(val??"—");
+    }
+  }
+  $(id).replaceChildren(t);
+}
+const fmt=(x,d=1)=>x==null||!Number.isFinite(x)?"—":x.toLocaleString("zh-CN",{maximumFractionDigits:d,minimumFractionDigits:d});
+function mid(values) {
+  const ordered=values.filter(Number.isFinite).sort((a,b)=>a-b);
+  const half=ordered.length>>1;
+  return !ordered.length?null:ordered.length%2?ordered[half]:(ordered[half-1]+ordered[half])/2;
+}
+function buttons(id,opts,draw) {
+  const host=$(id);
+  const switchTo=(value)=>{
+    for(const item of host.children)item.setAttribute("aria-pressed",String(item.dataset.key===value));
+    draw(value);
+  };
+  for(const [key,name] of opts){
+    const btn=node("button",name);btn.type="button";btn.dataset.key=key;
+    btn.addEventListener("click",()=>switchTo(key));host.append(btn);
+  }
+  if(opts.length)switchTo(opts[0][0]);
+}
+const metrics={tree:["整树提交量","MiB",1],privateWs:["私有工作集","MiB",1],host:["Rust 主程序","MiB",1],webview:["WebView2","MiB",1],views:["网页进程","个",0],threads:["线程","条",0],handles:["句柄","个",0],cpuRate:["平均 CPU","ms/s",1],hostRate:["Rust CPU","ms/s",1]};
+function delta(a,b){
+  if(a==null||b==null||a===0)return "—";
+  const d=(b/a-1)*100;
+  return Math.abs(d)<0.05?"持平":(d>0?"+":"−")+fmt(Math.abs(d))+"%";
+}
+const routeLabel={
+  "/overview":"概览","/api":"接口","/database":"数据库","/ai/chat":"AI 对话","/ai/knowledge":"知识库","/ai/prompt":"提示词",
+  "/files/drafts":"云文档","/files/explorer":"文件管理","/schedule":"日程","/system/ports":"端口与进程",
+  "/system/network":"网络","/system/environment":"环境变量","/terminal/local":"本地终端",
+  "/settings/appearance":"外观","/settings/developer":"开发者","/settings/notifications":"通知","/settings/sync":"数据同步",
+  "/settings/ai/models":"模型","/settings/ai/general":"AI 通用","/settings/ai/agent":"智能体","/settings/ai/usage":"用量",
+  "/settings/ai/providers":"供应商","/settings/ai/plugins":"插件","/settings/ai/mcp-market":"MCP 市场",
+  "/settings/ai/web-search":"联网搜索","/settings/ai/translation":"翻译","/settings/ai/vector-databases":"向量数据库","/settings/ai/parser-engines":"解析引擎"
+};
+const routeName=key=>routeLabel[key]||key;
+function notes(id,entries){
+  for(const [title,message] of entries){
+    const p=node("p");p.append(node("b",title+"　"),document.createTextNode(message));$(id).append(p);
+  }
+}
+text("stamp",data.date);
+text("versions",data.meta.versions);
+text("lead",data.meta.lead);
+notes("memoryNotes",data.notes.memory);
+notes("timeNotes",data.notes.time);
+notes("observed",data.notes.features);
+const steps=Object.entries(data.plan).filter(([id])=>id!=="A1").flatMap(([,row])=>row.steps);
+const completed=steps.filter(Boolean).length;
+text("progress","实施清单已核实 "+completed+" / "+steps.length+" 项（"+Math.round(100*completed/steps.length)+"%）。日志捕获暂缓。未验收及超限项在下表单列。");
+notes("method",data.notes.method);
+const first=data.timings[0];
+const getMetric=(group,key)=>mid(group.data.map(row=>row[key]));
+function stat(what,num,unit,foot) {
+  const el=node("div"), value=node("strong",num);
+  value.append(node("em"," "+unit));
+  el.append(node("small",what),value,node("small",foot));
+  $("stats").append(el);
+}
+for(const spec of data.comparisons.slice(0,2)){
+  const a=getMetric(spec.before,"tree"),b=getMetric(spec.after,"tree");
+  stat(spec.title+" · 私有提交",fmt(b),"MiB","原为 "+fmt(a)+" MiB　"+delta(a,b));
+}
+if(first){
+  const {before:a,after:b}=first;
+  stat(first.group+" · 中位数",fmt(b.median/1000,2),"秒","原为 "+fmt(a.median/1000,2)+" 秒　"+first.status);
+}
+const ok=data.timings.filter(t=>t.kind==="route"&&!t.status.startsWith("隔离参考"));
+const pass=ok.filter(t=>["达到目标","容差内通过"].includes(t.status));
+if(ok.length && ok.every(t=>t.after.n>=3))stat("可比切页检查",pass.length,"/ "+ok.length,"含容差内通过的路径和场景");
+else {
+  const initial=data.runs.filter(run=>run.mode==="smoke" && run.profile==="warm" && run.label.includes(data.meta.landing)).map(run=>run.timings[0]?.resources);
+  stat("首页已完成资源请求",fmt(mid(initial),0),"个",data.meta.countLabel);
+}
+const ns="http://www.w3.org/2000/svg";
+function bars(key) {
+  const [name,unit,dec]=metrics[key], host=$("bars"), records=[];
+  const max=Math.max(1,...data.comparisons.flatMap(d=>[getMetric(d.before,key),getMetric(d.after,key)]));
+  const rate=key==="cpuRate"||key==="hostRate";
+  text("unit",name+" · "+unit+"　"+(rate?"整段隐藏平均每秒消耗的 CPU 毫秒数，单核满载为 1,000。":data.meta.timepoint));
+  host.replaceChildren();
+  for(const item of data.comparisons){
+    const a=getMetric(item.before,key), b=getMetric(item.after,key);
+    const row=node("div",null,"row");
+    const title=node("b",item.title);title.append(node("small",item.description));
+    const svg=document.createElementNS(ns,"svg");svg.setAttribute("aria-hidden","true");
+    [a,b].forEach((number,i)=>{
+      const bar=document.createElementNS(ns,"rect");
+      for(const [attr,value] of Object.entries({width:(100*(number??0)/max)+"%",height:10,y:i*14+3,rx:2,fill:i?"var(--blue)":"var(--t)"}))bar.setAttribute(attr,value);
+      svg.append(bar);
+    });
+    const raw=node("span",fmt(a,dec)+" → ");raw.append(node("strong",fmt(b,dec)));
+    const rate=node("em",delta(a,b),b>a?"bad":b===a?"wait":"good");
+    row.append(title,svg,raw,rate);host.append(row);
+    for(const [group,values] of [["优化前",item.before],["优化后",item.after]]){
+      const series=values.data.map(point=>point[key]);
+      records.push([item.title,group,series.map(v=>fmt(v,dec)).join(" / "),fmt(mid(series),dec),
+        fmt(Math.max(...series),dec),values.ids.join(" · "),values.problems.length?"待查":"已取样"]);
+    }
+  }
+  table("resourceData",["场景","版本","各轮 "+unit,"中位数","最大值","样本编号","状态"],records);
+}
+buttons("metrics",Object.entries(metrics).map(([k,v])=>[k,v[0]]),bars);
+if(data.indexSamples?.length) {
+  const rows=data.indexSamples, paired=rows.filter(x=>x.name.includes("-paired"));
+  const before=paired.filter(x=>x.variant==="before"),after=paired.filter(x=>x.variant==="after2");
+  if(before.length&&before.length===after.length) {
+    $("indexWork").hidden=false;
+    const keys=[["peak","进程新增提交峰值","MiB"],["buildMs","建立索引","ms"],["totalMs","27 次查询合计","ms"],["released","释放后相对空载","MiB"]];
+    table("indexResults",["指标","原版中位数","新版中位数","中位数变化","原版最差","新版最差"],keys.map(([key,label,unit])=>{
+      const a=before.map(x=>x[key]), b=after.map(x=>x[key]);
+      return [label+" ("+unit+")",fmt(mid(a),2),fmt(mid(b),2),delta(mid(a),mid(b)),fmt(Math.max(...a),2),fmt(Math.max(...b),2)];
+    }));
+  }
+  const version={before:"原版",after:"首次调整",after2:"按需读取"};
+  table("indexData",["样本","版本","新增峰值 MiB","构建 ms","查询合计 ms","释放后 MiB","每类三次合计 ms"],rows.map(x=>[
+    x.name,version[x.variant],fmt(x.peak,2),fmt(x.buildMs,1),fmt(x.totalMs,1),fmt(x.released,2),x.queryUs.map(u=>fmt(u/1000,1)).join(" / ")
+  ]));
+}
+if(data.portSamples.length){
+  $("portWork").hidden=false;
+  const rows=data.portSamples;
+  table("portResults",["指标","原版中位数","新版中位数","中位数变化","原版最差","新版最差"],
+    [["elapsed","耗时 ms"],["cpu","CPU ms"]].map(([key,label])=>{
+      const sample=variant=>rows.filter(x=>x.version===variant).map(x=>x[key]);
+      const a=sample("old"),b=sample("new");
+      return [label,fmt(mid(a),2),fmt(mid(b),2),delta(mid(a),mid(b)),fmt(Math.max(...a),2),fmt(Math.max(...b),2)];
+    }));
+  table("portDetails",["轮次","版本","耗时 ms","CPU ms","输出字节数"],rows.map(x=>
+    [x.round,x.version==="old"?"原版":"新版",fmt(x.elapsed,3),fmt(x.cpu,3),x.bytes]));
+}
+if(data.gpuSamples.length){
+  $("gpuWork").hidden=false;
+  const rows=data.gpuSamples;
+  const labels={deferred:"分开采集",serial:"串行采集"};
+  const series=v=>rows.filter(row=>row.variant===v).map(row=>row.firstUs/1000);
+  const old=mid(series("serial")),now=mid(series("deferred"));
+  text("gpuSummary","Windows 首次采集从 "+fmt(old,1)+" 降至 "+fmt(now,1)+" 毫秒（"+delta(old,now)+"）。GPU 准备工作在首份列表返回后完成，仍消耗 CPU。每组第一次采集没有可用的速率，第二次使用同一个查询取得真实数据。此处不含 WebView2 渲染。");
+  table("gpuDetails",["轮次","采集方式","首份列表 ms","随后初始化 GPU ms","下次刷新 ms","GPU 有效行数","图标数"],rows.map(x=>
+    [x.round,labels[x.variant],fmt(x.firstUs/1000,2),x.primeUs==null?"计入首份列表":fmt(x.primeUs/1000,2),fmt(x.secondUs/1000,2),x.data.map(p=>p.gpu_rows).join(" → "),x.data[0].app_icons]));
+}
+const groups=[...new Set(data.timings.map(item=>item.group))];
+buttons("timingGroup",groups.map(group=>[group,group]),group=>{
+  const results=data.timings.filter(item=>item.group===group);
+  const gate=results[0]?.target??1000;
+  const format=v=>fmt(v,1);
+  text("timingNotes","原始耗时以毫秒计。目标 "+gate+" ms，允许上限 "+(gate+500)+" ms。同负载的中位数和最差值均不得比原版多 500 ms 以上。");
+  table("timings",["页面","优化前各轮","优化后各轮","中位数变化","最差值变化","判定"],
+    results.map(({before,after,path,status})=>[
+      routeName(path),before.samples.map(format).join(" / "),after.samples.map(format).join(" / "),
+      format(before.median)+" → "+format(after.median),format(before.worst)+" → "+format(after.worst),
+      node("b",status,status==="达到目标"?"good":status.endsWith("通过")||status.endsWith("达到目标")?"":"bad")
+    ]));
+});
+table("units",["实施单元","依赖","实现","契约测试","实机","性能门禁","回退"],Object.entries(data.plan).map(([id,value])=>{
+  const label=node("span");label.append(node("strong",id),document.createTextNode(value.name));
+  return [label,...value.steps.map(done=>{
+    const icon=node("span",done?"✓":"—","checkmark "+(done?"good":"wait"));
+    icon.setAttribute("aria-label",done?"完成":"尚未通过");return icon;
+  })];
+}));
+const escalated=timing=>!timing.visible||!timing.succeeded||timing.ms==null||timing.ms>(timing.kind==="route"?1000:1500);
+const failed=[],problems=data.runs.filter(x=>x.problems.length);
+const titles={home:"启动",reopened:"主窗重建",route:"切页"};
+function runId(r) {return node("code",(r.desktop==="private"?"隔离 · ":"")+r.label);}
+function sampleTime(t) {return titles[t.kind]+" "+routeName(t.path)+" "+fmt(t.ms,1)}
+for(const run of data.runs){
+  const errors=run.problems.map(([stage,msg])=>(stage||"未知阶段")+" · "+msg);
+  const high=run.timings.filter(escalated).map(sampleTime);
+  if(errors.length||high.length)failed.push([runId(run),errors.join(" · ")||"—",high.join(" · ")||"—"]);
+}
+for(const name of data.incomplete)failed.push([name,"未取得完整退出记录","—"]);
+text("failCount",failed.length+" 个实例含超限、异常或缺少退出证据");
+const points=data.runs.reduce((n,run)=>n+run.samples,0);
+text("counts","共 "+data.runs.length+" 次已退出的桌面实例，"+fmt(points,0)+" 个进程树采样点。"+problems.length+" 次出现功能或测试异常。启动超限单列，不能据此推算功能通过率。");
+table("failed",["样本","功能、脚本或环境问题","时间超限或未就绪（ms）"],failed);
+buttons("runFilter",[["all","全部"],["gate","含异常或超限"],["warm","热启动"],["sleep","含托盘隐藏"]],selected=>{
+  const items=data.runs.filter(run=>selected==="all"||selected==="warm"&&run.profile==="warm"||
+    selected==="gate"&&(run.problems.length||run.timings.some(escalated))||selected==="sleep"&&run.intervals.length);
+  table("all",["测试实例","状态","检查条目","观测进程退出","树提交峰值","私有工作集峰值","主程序提交峰值","线程峰值","句柄峰值","各入口原始毫秒数"],
+    items.map(run=>{
+      const a=run.peak??{},last=run.reclamation?.samples?.at(-1);
+      return [runId(run),run.problems.length?"失败":run.timings.some(escalated)?"耗时超限":"未报错",run.checks,
+        !last?"另行检查":last.alive.length?"仍有残留":"归零",fmt(a.tree),fmt(a.privateWs),fmt(a.host),a.threads,a.handles,
+        run.timings.map(sampleTime).join(" · ")];
+    }));
+});
+$("export").addEventListener("click",()=>{
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  const link=node("a");link.href=url;link.download="aier-performance.json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+</script></body></html>
+
