@@ -72,12 +72,18 @@ export const systemSections = [
   { label: "网络", path: "/system/network", icon: Network },
 ] as const;
 
+export type SystemPath = typeof systemSections[number]["path"];
+
+export function isSystemPath(path: string): path is SystemPath {
+  return systemSections.some(section => section.path === path);
+}
+
 export const systemWorkspacePath = systemSections[0].path;
 
 // Deep links and route measurements keep their own paths. A workspace has one
 // lifetime for tab close, split view and unsaved PATH drafts.
 export function workspaceTabPath(path: string): string {
-  return systemSections.some(section => section.path === path) ? systemWorkspacePath : path;
+  return isSystemPath(path) ? systemWorkspacePath : path;
 }
 
 export const workspaceEmptyPath = "/workspace/empty";
@@ -93,20 +99,35 @@ export function workspaceNavigationItem(path: string): NavigationItem | undefine
   return workspaceNavigationItems.find((item) => item.path === path);
 }
 
+const settingsRouteLabels = {
+  "/settings/appearance": "外观设置",
+  "/settings/sync": "同步设置",
+  "/settings/notifications": "通知设置",
+  "/settings/developer": "开发者模式",
+  "/settings/ai/agent": "智能体配置",
+  "/settings/ai/usage": "使用分析",
+  "/settings/ai/providers": "模型供应商",
+  "/settings/ai/models": "模型池",
+  "/settings/ai/web-search": "联网搜索",
+  "/settings/ai/translation": "翻译配置",
+  "/settings/ai/general": "通用",
+  "/settings/ai/plugins": "插件",
+  "/settings/ai/mcp-market": "MCP 市场",
+  "/settings/ai/vector-databases": "向量数据库引擎",
+  "/settings/ai/parser-engines": "解析引擎",
+};
+
+export type SettingsPath = keyof typeof settingsRouteLabels;
+
+export function isSettingsPath(path: string): path is SettingsPath {
+  return Object.hasOwn(settingsRouteLabels, path);
+}
+
 export const routeLabels = new Map<string, string>([
   ...workspaceNavigationItems.map((item): [string, string] => [item.path, item.label]),
   [workspaceEmptyPath, "空工作区"],
   ["/settings", "设置"],
-  ["/settings/appearance", "外观设置"],
-  ["/settings/sync", "同步设置"],
-  ["/settings/notifications", "通知设置"],
-  ["/settings/developer", "开发者模式"],
-  ["/settings/ai/agent", "智能体配置"],
-  ["/settings/ai/usage", "使用分析"],
-  ["/settings/ai/providers", "模型供应商"],
-  ["/settings/ai/models", "模型池"],
-  ["/settings/ai/web-search", "联网搜索"],
-  ["/settings/ai/translation", "翻译配置"],
+  ...Object.entries(settingsRouteLabels),
   ["/system/processes", "进程与连接"],
   ["/system/environment", "环境变量"],
   ["/system/network", "网络"],

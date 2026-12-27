@@ -1,3 +1,19 @@
+let ownerId: string | null = null;
+const ownerListeners = new Set<() => void>();
+
+export function getWindowOwnerId() { return ownerId; }
+
+export function subscribeWindowOwner(listener: () => void) {
+  ownerListeners.add(listener);
+  return () => { ownerListeners.delete(listener); };
+}
+
+function publishOwner(value: string | null) {
+  if (ownerId === value) return;
+  ownerId = value;
+  for (const listener of ownerListeners) listener();
+}
+
 type CloseGuardDependencies = {
   listen: (close: () => Promise<void>) => Promise<() => void>;
   register: () => Promise<string>;
@@ -34,7 +50,10 @@ export function createWindowCloseGuardLifecycle(dependencies: CloseGuardDependen
       if (disposed) { unlisten(); unlisten = undefined; return; }
       try {
         token = await dependencies.register();
-        if (!disposed) onReady();
+        if (!disposed) {
+          publishOwner(token);
+          onReady();
+        }
       } catch (error) {
         unlisten(); unlisten = undefined;
         throw error;
@@ -43,6 +62,7 @@ export function createWindowCloseGuardLifecycle(dependencies: CloseGuardDependen
     return () => {
       if (disposed) return;
       disposed = true;
+      if (token && token === ownerId) publishOwner(null);
       unlisten?.(); unlisten = undefined;
       enqueue(async () => {
         unlisten?.(); unlisten = undefined;

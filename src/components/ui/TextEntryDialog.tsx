@@ -1,5 +1,5 @@
 import { DialogCloseButton } from "./DialogCloseButton";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
 
 
@@ -11,14 +11,17 @@ type TextEntryDialogProps = {
   confirmLabel?: string;
   maxLength?: number;
   pending?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
   onOpenChange: (open: boolean) => void;
   onConfirm: (value: string) => void;
 };
 
-export function TextEntryDialog({ open, title, label, initialValue = "", confirmLabel = "确认", maxLength, pending = false, onOpenChange, onConfirm }: TextEntryDialogProps) {
+export function TextEntryDialog({ open, title, label, initialValue = "", confirmLabel = "确认", maxLength, pending = false, onDirtyChange, onOpenChange, onConfirm }: TextEntryDialogProps) {
   const [value, setValue] = useState(initialValue);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => setValue(initialValue), [initialValue, open]);
+  const dirty = open && value !== initialValue;
+  useLayoutEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();

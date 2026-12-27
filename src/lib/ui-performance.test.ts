@@ -21,6 +21,34 @@ async function paint() {
   }
 }
 describe("UI performance diagnostics", () => {
+  it("keeps counters pull-only and can turn them off without losing the existing performance feed", async () => {
+    const m = await import("./ui-performance");
+    const client = new QueryClient();
+    const send = vi.fn(async (_samples: UiPerformanceSample[]) => undefined);
+    const counters = vi.fn(() => ({
+      activeViews: 1, retainedViews: 0, emptyContainers: 0, consumers: 0, dirty: 0, pending: 0, settingsBlocked: 0,
+    }));
+    cleanup = m.installUiPerformance(client, send, "/api", counters);
+    m.commitUiRoute("/api");
+    await paint();
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(counters).not.toHaveBeenCalled();
+    expect(window.__toolboxResidency?.().activeViews).toBe(1);
+    expect(counters).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    const first = m.uiPerformanceSamples();
+    cleanup();
+    expect(window.__toolboxResidency).toBeUndefined();
+    cleanup = m.installUiPerformance(client, send, "/overview");
+    expect(window.__toolboxResidency).toBeUndefined();
+    m.commitUiRoute("/overview");
+    await paint();
+    expect(m.uiPerformanceSamples().slice(0, first.length)).toEqual(first);
+    expect(m.uiPerformanceSamples().at(-1)).toMatchObject({ phase: "startupPresented", route: "/overview" });
+    expect(counters).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalled();
+    client.clear();
+  });
   it("notifies paint observers synchronously without exposing mutable retained samples", async () => {
     const m = await import("./ui-performance"); const client = new QueryClient();
     cleanup = m.installUiPerformance(client, async () => undefined);

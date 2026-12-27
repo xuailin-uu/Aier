@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWindowCloseGuardLifecycle } from "./window-close-guard";
+import { createWindowCloseGuardLifecycle, getWindowOwnerId, subscribeWindowOwner } from "./window-close-guard";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -23,6 +23,26 @@ function fixture() {
 }
 
 describe("native close guard lifecycle", () => {
+  it("only exposes an attached owner and clears it before native cleanup completes", async () => {
+    const f = fixture();
+    const changes: (string | null)[] = [];
+    const unsubscribe = subscribeWindowOwner(() => changes.push(getWindowOwnerId()));
+    const queued = deferred<string>();
+    f.dependencies.register.mockImplementationOnce(() => queued.promise);
+    const first = f.attach(f.onClose, f.onReady, f.onError);
+    await vi.waitFor(() => expect(f.dependencies.register).toHaveBeenCalledOnce());
+    first();
+    queued.resolve("stale");
+    const second = f.attach(f.onClose, f.onReady, f.onError);
+    await vi.waitFor(() => expect(getWindowOwnerId()).toBe("current-token"));
+    first();
+    second();
+    expect(getWindowOwnerId()).toBeNull();
+    expect(changes).toEqual(["current-token", null]);
+    unsubscribe();
+    await vi.waitFor(() => expect(f.dependencies.release).toHaveBeenCalledTimes(2));
+  });
+
   it("skips a StrictMode mount disposed before asynchronous setup begins", async () => {
     const f = fixture();
     f.attach(f.onClose, f.onReady, f.onError)();

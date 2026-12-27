@@ -1,4 +1,5 @@
 import { loadFeatureTheme } from "../components/shell/feature-theme-loader";
+import { windowVisible } from "./workspace-resources";
 import { traceModuleLoad } from "./ui-performance";
 import type { QueryClient } from "@tanstack/react-query";
 
@@ -34,23 +35,51 @@ export const workspaceFeatureLoaders = {
   "/system/environment": () => traceModuleLoad("/system/environment", () => import("../features/environment-variables")),
 };
 
+type OverviewBundle = {
+  OverviewPage: typeof import("../features/overview").OverviewPage;
+  Theme: typeof import("../components/shell/FeatureTheme").default;
+};
+
+// Store only the two imported modules. A page, query observer, chart or user
+// selection must never outlive its workspace view through this cache.
+let overviewPending: Promise<OverviewBundle> | undefined;
+let overviewLoaded: OverviewBundle | undefined;
+
+export function loadedOverview() {
+  return overviewLoaded;
+}
+
+export function loadOverviewBundle() {
+  return overviewPending ??= Promise.all([workspaceFeatureLoaders["/overview"](), loadFeatureTheme()])
+    .then(([{ OverviewPage }, { default: Theme }]) => {
+      overviewLoaded = { OverviewPage, Theme };
+      return overviewLoaded;
+    })
+    .catch((error: unknown) => {
+      overviewPending = undefined;
+      throw error;
+    });
+}
+
 const MAX_WORKSPACE_PRELOADS = 2;
 const preloadingPaths = new Set<string>();
 
 export async function preloadWorkspaceRoute(path: string, queryClient: QueryClient): Promise<void> {
-  if (!Object.hasOwn(workspaceFeatureLoaders, path)
+  if (!windowVisible() || !Object.hasOwn(workspaceFeatureLoaders, path)
     || preloadingPaths.has(path) || preloadingPaths.size >= MAX_WORKSPACE_PRELOADS) return;
   preloadingPaths.add(path);
   try {
-    if (path === "/ai/prompt") {
+    if (path === "/overview") {
+      await loadOverviewBundle();
+    } else if (path === "/ai/prompt") {
       const [module] = await Promise.all([loadPromptFeature(), loadFeatureTheme()]);
-      await module.preloadPromptExperience(queryClient);
+      if (windowVisible()) await module.preloadPromptExperience(queryClient);
     } else if (path === "/system/ports") {
       const [module] = await Promise.all([workspaceFeatureLoaders["/system/ports"](), loadFeatureTheme()]);
-      await module.preloadPortProcesses(queryClient);
+      if (windowVisible()) await module.preloadPortProcesses(queryClient);
     } else if (path === "/system/network") {
       const [module] = await Promise.all([workspaceFeatureLoaders["/system/network"](), loadFeatureTheme()]);
-      await module.preloadNetworkMonitor(queryClient);
+      if (windowVisible()) await module.preloadNetworkMonitor(queryClient);
     } else if (Object.hasOwn(workspaceFeatureLoaders, path)) {
       await Promise.all([workspaceFeatureLoaders[path as keyof typeof workspaceFeatureLoaders](), loadFeatureTheme()]);
     }

@@ -99,3 +99,39 @@ describe("工作页面标签", () => {
     expect(normalizeWorkspaceSplitRatio(90)).toBe(75);
   });
 });
+
+it("按真实子页返回系统标签，关闭后忘记该标签的子页", () => {
+  const store = useWorkspaceTabsStore.getState();
+  store.openTab("/system/network");
+  expect(useWorkspaceTabsStore.getState()).toMatchObject({
+    tabPaths: ["/system/ports"], lastWorkPath: "/system/network", systemPath: "/system/network",
+  });
+  store.openTab("/overview");
+  store.splitTab("/system/ports", "right");
+  store.selectSystemSection("/system/environment");
+  expect(useWorkspaceTabsStore.getState()).toMatchObject({
+    tabPaths: ["/system/ports", "/overview"], lastWorkPath: "/overview",
+    systemPath: "/system/environment", focusedPane: "split",
+  });
+  store.closeTab("/system/ports");
+  expect(useWorkspaceTabsStore.getState()).toMatchObject({
+    tabPaths: ["/overview"], lastWorkPath: "/overview", split: null,
+    systemPath: "/system/ports", focusedPane: "primary",
+  });
+});
+
+it("重建后同一主路由的首次提交保留分屏位置与焦点", () => {
+  const store = useWorkspaceTabsStore.getState();
+  store.openTab("/database");
+  store.openTab("/system/environment");
+  store.splitTab("/database", "down");
+  store.setSplitRatio(47.5);
+  store.focusPane("split");
+  store.openTab("/system/environment");
+  expect(useWorkspaceTabsStore.getState()).toMatchObject({
+    lastWorkPath: "/system/environment", systemPath: "/system/environment", focusedPane: "split",
+    split: { path: "/database", direction: "down", ratio: 47.5 },
+  });
+  store.closeSplit();
+  expect(useWorkspaceTabsStore.getState().focusedPane).toBe("primary");
+});

@@ -4,6 +4,7 @@ import type { UiPerformancePhase, UiPerformanceSample } from "./ipc/bindings";
 declare global {
   interface Window {
     __toolboxStartupTrace?: { headMs: number; longTaskMs: number; resources: number; transferBytes: number };
+    __toolboxResidency?: typeof import("./workspace-resources").getWorkspaceResourceCounts;
     __toolboxUiPerformanceSamples?: () => readonly UiPerformanceSample[];
   }
 }
@@ -125,9 +126,10 @@ export function commitUiRoute(path: string) {
   scheduleReady();
 }
 
-export function installUiPerformance(client: QueryClient, send: Sink, initialPath = "/workspace/empty"): () => void {
+export function installUiPerformance(client: QueryClient, send: Sink, initialPath = "/workspace/empty", counters?: Window["__toolboxResidency"]): () => void {
   queryClient = client; sink = send;
   window.__toolboxUiPerformanceSamples = uiPerformanceSamples;
+  if (counters) window.__toolboxResidency = counters;
   startupPath = performanceRoute(initialPath) ?? "/workspace/empty";
   record("startupEntry", startupPath, performance.now());
   activeRoute = "";
@@ -158,6 +160,7 @@ export function installUiPerformance(client: QueryClient, send: Sink, initialPat
     unsubscribe(); document.removeEventListener("click", click, true);
     window.removeEventListener("pagehide", dispose);
     delete window.__toolboxUiPerformanceSamples;
+    delete window.__toolboxResidency;
     if (navigation) clearTimeout(navigation.timeout);
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined; startupPath = undefined; navigation = undefined; queryClient = undefined; sink = undefined; queue.length = 0;
