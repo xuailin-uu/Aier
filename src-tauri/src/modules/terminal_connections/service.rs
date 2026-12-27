@@ -1,5 +1,7 @@
 mod remote_projects;
+mod transfers;
 pub use remote_projects::*;
+pub use transfers::TerminalTransferSnapshot;
 
 use super::{
     ConnectionTestResult, PrivateKeyMutation, ProbeTerminalAssetLatenciesRequest,
@@ -74,6 +76,7 @@ struct Inner {
     remote_file_slots: Arc<Semaphore>,
     remote_command_slots: Arc<Semaphore>,
     remote_project_tasks: TaskTracker,
+    transfer_tasks: TaskTracker,
     remote_project_jobs: remote_projects::RemoteProjectJobs,
     sessions: Mutex<HashMap<String, Arc<SshTerminalSession>>>,
     terminal_slots: Arc<Semaphore>,
@@ -101,7 +104,7 @@ struct SshTerminalSession {
     host: String,
     port: u16,
     remote_files: tokio::sync::Mutex<Option<ssh::SharedSshRemoteFiles>>,
-    transfer: Mutex<Option<CancellationToken>>,
+    transfer: Mutex<Option<Arc<transfers::Transfer>>>,
     cwd: RwLock<Option<String>>,
     cwd_synchronized: AtomicBool,
     finished: AtomicBool,
@@ -176,6 +179,7 @@ impl TerminalConnectionService {
             remote_file_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_FILE_OPERATIONS)),
             remote_command_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REMOTE_COMMANDS)),
             remote_project_tasks: TaskTracker::new(),
+            transfer_tasks: TaskTracker::new(),
             remote_project_jobs: remote_projects::RemoteProjectJobs::default(),
             sessions: Mutex::new(HashMap::new()),
             terminal_slots,
@@ -229,6 +233,7 @@ impl TerminalConnectionService {
         self.0.remote_file_slots.close();
         self.0.remote_command_slots.close();
         self.0.remote_project_tasks.close();
+        self.0.transfer_tasks.close();
         self.0.terminal_slots.close();
         for token in self.0.active.lock().values() {
             token.cancel();
@@ -243,6 +248,7 @@ impl TerminalConnectionService {
     }
     pub async fn wait_for_shutdown(&self) {
         self.0.remote_project_tasks.wait().await;
+        self.0.transfer_tasks.wait().await;
         loop {
             let notified = self.0.released.notified();
             if self.0.active.lock().is_empty() && self.0.latency_active.lock().is_empty() {
@@ -585,80 +591,6 @@ impl TerminalConnectionService {
         let input = ssh::bash_change_directory_input(&location.display_path)?;
         self.send_terminal_command(session_id, SshTerminalCommand::Write(input))?;
         Ok(EmptyResponse { ok: true })
-    }
-
-    pub fn cancel_terminal_transfer(&self, id: &str) -> AppResult<()> {
-        let session = self.remote_session(id)?;
-        if let Some(token) = session.transfer.lock().as_ref() {
-            token.cancel();
-        }
-        Ok(())
-    }
-
-    pub async fn transfer_terminal_file(
-        &self,
-        id: &str,
-        protocol: super::TerminalTransferProtocol,
-        receive: bool,
-        progress: Channel<f64>,
-    ) -> AppResult<Option<String>> {
-        let session = self.remote_session(id)?;
-        let cancel = session.cancellation.child_token();
-        {
-            let mut slot = session.transfer.lock();
-            if slot.is_some() {
-                return Err(AppErrorDto::new(
-                    "ssh.transfer_busy",
-                    "当前终端正在传输文件",
-                ));
-            }
-            *slot = Some(cancel.clone());
-        }
-        struct Release<'a>(&'a SshTerminalSession);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                if let Some(token) = self.0.transfer.lock().take() {
-                    token.cancel();
-                }
-            }
-        }
-        let _release = Release(&session);
-        let path = if receive {
-            self.pick_local_folder("选择接收文件的保存目录").await?
-        } else {
-            self.pick_local_file("选择要发送的文件").await?
-        };
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        if cancel.is_cancelled() {
-            return Err(AppErrorDto::new("ssh.transfer_cancelled", "文件传输已取消"));
-        }
-        self.run_remote_task(
-            &session,
-            "terminal-transfer",
-            REMOTE_TRANSFER_TIMEOUT,
-            |task| async move {
-                let (done, mut result) = tokio::sync::oneshot::channel();
-                let job = ssh::modem::Job {
-                    path,
-                    receive,
-                    protocol,
-                    progress,
-                    cancel: cancel.clone(),
-                    done,
-                };
-                self.send_terminal_command(id, SshTerminalCommand::Transfer(job))?;
-                let response = tokio::select! {
-                    value = &mut result => value,
-                    _ = task.cancelled() => { cancel.cancel(); result.await }
-                };
-                response
-                    .map_err(|_| AppErrorDto::new("terminal.closed", "终端已断开"))?
-                    .map(Some)
-            },
-        )
-        .await
     }
 
     pub async fn download_remote_entry(
@@ -1394,7 +1326,11 @@ impl TerminalConnectionService {
         if matches!(
             command,
             SshTerminalCommand::Input(_) | SshTerminalCommand::Write(_)
-        ) && session.transfer.lock().is_some()
+        ) && session
+            .transfer
+            .lock()
+            .as_ref()
+            .is_some_and(|job| job.active())
         {
             return Err(AppErrorDto::new(
                 "ssh.transfer_busy",
@@ -1938,6 +1874,13 @@ async fn run_ssh_terminal(
         }
     }
     let cancelled = session.cancellation.is_cancelled();
+    // Reject new jobs and release the result sender of any job stranded in
+    // the queue before waiting for its owner. No lock spans the await.
+    drop(commands);
+    let transfer = session.transfer.lock().clone();
+    if let Some(transfer) = transfer {
+        transfer.drain().await;
+    }
     if let Some(parser) = integration.as_mut() {
         for item in parser.finish() {
             let _ = send_ssh_parsed_item(&session, item);

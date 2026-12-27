@@ -1,11 +1,15 @@
 use super::*;
 use crate::modules::terminal_connections::TerminalTransferProtocol as Protocol;
-use tauri::ipc::Channel as Progress;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Semaphore;
+use tokio_util::task::TaskTracker;
+
 pub(crate) struct Job {
+    pub blocking: Arc<Semaphore>,
     pub path: PathBuf,
     pub receive: bool,
     pub protocol: Protocol,
-    pub progress: Progress<f64>,
+    pub progress: Box<dyn Fn(u64) + Send + Sync>,
     pub cancel: CancellationToken,
     pub done: tokio::sync::oneshot::Sender<AppResult<String>>,
 }
@@ -66,30 +70,82 @@ impl Link for SshShell {
     }
 }
 
+// Never hold a general file permit while waiting for the remote peer.
+// Dropping a JoinHandle cannot stop a rename already running on a worker.
+struct LocalFiles {
+    slots: Arc<Semaphore>,
+    workers: TaskTracker,
+    published: Arc<AtomicBool>,
+}
+
+impl LocalFiles {
+    fn new(slots: Arc<Semaphore>) -> Self {
+        Self {
+            slots,
+            workers: TaskTracker::new(),
+            published: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let slot = self
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| aborted())?;
+        self.workers
+            .spawn_blocking(move || {
+                let _slot = slot;
+                operation()
+            })
+            .await
+            .map_err(|_| protocol_error())?
+            .map_err(io_error)
+    }
+
+    async fn publish(&self, temp: tempfile::TempPath, destination: PathBuf) -> AppResult<()> {
+        let published = self.published.clone();
+        self.run(move || {
+            temp.persist_noclobber(destination).map_err(|e| e.error)?;
+            published.store(true, Ordering::Release);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn finish(&self, result: AppResult<String>) -> AppResult<String> {
+        self.workers.close();
+        self.workers.wait().await;
+        if result.is_err() && self.published.load(Ordering::Acquire) {
+            return Err(AppErrorDto::new(
+                "ssh.transfer_partial",
+                "传输未完整确认，已有文件保存到接收目录，请先检查再重试",
+            ));
+        }
+        result
+    }
+}
+
 struct Wire<'a, T> {
     link: &'a mut T,
+    files: LocalFiles,
     pending: std::vec::IntoIter<u8>,
-    progress: &'a dyn ProgressSink,
+    progress: &'a (dyn Fn(u64) + Sync),
     reported: Instant,
     bytes: u64,
 }
 
-trait ProgressSink: Sync {
-    fn report(&self, bytes: u64) -> AppResult<()>;
-}
-impl ProgressSink for Progress<f64> {
-    fn report(&self, bytes: u64) -> AppResult<()> {
-        self.send(bytes as f64).map_err(|_| aborted())
-    }
-}
 impl<T: Link> Wire<'_, T> {
-    fn advance(&mut self, n: usize) -> AppResult<()> {
+    fn advance(&mut self, n: usize) {
         self.bytes += n as u64;
         if self.reported.elapsed() >= Duration::from_millis(100) {
             self.reported = Instant::now();
-            self.progress.report(self.bytes)?;
+            (self.progress)(self.bytes);
         }
-        Ok(())
     }
     async fn byte(&mut self) -> AppResult<u8> {
         loop {
@@ -154,7 +210,7 @@ impl<T: Link> Wire<'_, T> {
                 .map_err(io_error)?;
             self.packet(id, &block, crc).await?;
             left -= take as u64;
-            self.advance(take)?;
+            self.advance(take);
             id = id.wrapping_add(1);
         }
         loop {
@@ -251,10 +307,10 @@ impl<T: Link> Wire<'_, T> {
             };
             let target = available_local_path(&parent, &name).await?;
             let folder = parent.clone();
-            let temp = tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(folder))
-                .await
-                .map_err(|_| protocol_error())?
-                .map_err(io_error)?;
+            let temp = self
+                .files
+                .run(move || tempfile::NamedTempFile::new_in(folder))
+                .await?;
             let (file, temp) = temp.into_parts();
             let mut file = tokio::fs::File::from_std(file);
             let mut expected = 1u8;
@@ -268,23 +324,21 @@ impl<T: Link> Wire<'_, T> {
                     if let Some(left) = &mut remaining {
                         *left -= count as u64;
                     }
-                    self.advance(count)?;
+                    self.link.send(vec![ACK]).await?;
+                    self.advance(count);
                     expected = expected.wrapping_add(1);
-                } else if id != expected.wrapping_sub(1) {
+                } else if id == expected.wrapping_sub(1) {
+                    self.link.send(vec![ACK]).await?;
+                } else {
                     return Err(protocol_error());
                 }
-                self.link.send(vec![ACK]).await?;
             }
             if remaining.unwrap_or(0) != 0 {
                 return Err(protocol_error());
             }
             file.flush().await.map_err(io_error)?;
             drop(file);
-            let destination = target.clone();
-            tokio::task::spawn_blocking(move || temp.persist_noclobber(destination))
-                .await
-                .map_err(|_| protocol_error())?
-                .map_err(|e| io_error(e.error))?;
+            self.files.publish(temp, target.clone()).await?;
             self.link.send(vec![ACK]).await?;
             if !batch {
                 return Ok(target.display().to_string());
@@ -302,8 +356,9 @@ impl Job {
     pub async fn run(mut self, shell: &mut SshShell) {
         let mut wire = Wire {
             link: shell,
+            files: LocalFiles::new(self.blocking),
             pending: Vec::new().into_iter(),
-            progress: &self.progress,
+            progress: &*self.progress,
             reported: Instant::now(),
             bytes: 0,
         };
@@ -312,7 +367,7 @@ impl Job {
             _=self.cancel.cancelled()=>Err(aborted()),
             _=self.done.closed()=>Err(aborted()),
             result=async {
-                self.progress.report(0)?;
+                (self.progress)(0);
                 if self.receive {wire.download(&self.path,self.protocol).await}
                 else {wire.upload(&self.path,self.protocol).await}
             }=>result,
@@ -322,9 +377,9 @@ impl Job {
                 tokio::time::timeout(Duration::from_secs(1), wire.link.write(vec![CAN; 8])).await;
         } else {
             wire.link.pending_output = wire.pending.collect();
-            let _ = self.progress.report(wire.bytes);
         }
-        let _ = self.done.send(result);
+        (self.progress)(wire.bytes);
+        let _ = self.done.send(wire.files.finish(result).await);
     }
 }
 
@@ -332,11 +387,6 @@ impl Job {
 mod tests {
     use super::*;
     struct Peer(tokio::io::DuplexStream);
-    impl ProgressSink for () {
-        fn report(&self, _: u64) -> AppResult<()> {
-            Ok(())
-        }
-    }
     impl Link for Peer {
         async fn read_chunk(&mut self) -> AppResult<Vec<u8>> {
             let mut data = vec![0; 47];
@@ -354,8 +404,9 @@ mod tests {
     fn wire(peer: &mut Peer) -> Wire<'_, Peer> {
         Wire {
             link: peer,
+            files: LocalFiles::new(Arc::new(Semaphore::new(1))),
             pending: Vec::new().into_iter(),
-            progress: &(),
+            progress: &|_| {},
             reported: Instant::now(),
             bytes: 0,
         }
@@ -424,5 +475,97 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().code, "ssh.transfer_cancelled");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+    #[tokio::test]
+    async fn disconnect_before_ack_does_not_advance_or_publish_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let (a, mut b) = tokio::io::duplex(512);
+        let mut a = Peer(a);
+        let mut rx = wire(&mut a);
+        let (result, ()) = tokio::join!(rx.download(folder.path(), Protocol::Xmodem), async move {
+            assert_eq!(b.read_u8().await.unwrap(), CRC);
+            let mut data = vec![SOH, 1, 254];
+            data.extend([b'x'; 128]);
+            data.extend(trailer(&data[3..], true));
+            b.write_all(&data).await.unwrap();
+            drop(b);
+        });
+        assert!(result.is_err());
+        assert_eq!(rx.bytes, 0);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn duplicate_packet_is_acked_without_advancing_twice() {
+        let folder = tempfile::tempdir().unwrap();
+        let (a, mut b) = tokio::io::duplex(512);
+        let mut a = Peer(a);
+        let mut rx = wire(&mut a);
+        let (result, ()) = tokio::join!(rx.download(folder.path(), Protocol::Xmodem), async {
+            assert_eq!(b.read_u8().await.unwrap(), CRC);
+            let mut data = vec![SOH, 1, 254];
+            data.extend([b'x'; 128]);
+            data.extend(trailer(&data[3..], true));
+            for _ in 0..2 {
+                b.write_all(&data).await.unwrap();
+                assert_eq!(b.read_u8().await.unwrap(), ACK);
+            }
+            b.write_u8(EOT).await.unwrap();
+            assert_eq!(b.read_u8().await.unwrap(), ACK);
+        });
+        assert_eq!(rx.bytes, 128);
+        assert_eq!(tokio::fs::read(result.unwrap()).await.unwrap(), [b'x'; 128]);
+    }
+
+    #[tokio::test]
+    async fn cancelled_file_work_is_joined_without_consuming_an_extra_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let files = Arc::new(LocalFiles::new(slots.clone()));
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let worker = files.clone();
+        let task = tokio::spawn(async move {
+            worker
+                .run(move || {
+                    let _ = started.send(());
+                    resume.recv_timeout(Duration::from_secs(3)).unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        assert_eq!(slots.available_permits(), 0);
+        assert!(!files.workers.is_empty());
+        release.send(()).unwrap();
+        assert_eq!(
+            files.finish(Err(aborted())).await.unwrap_err().code,
+            "ssh.transfer_cancelled"
+        );
+        assert!(files.workers.is_empty());
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_final_ack_reports_saved_data_and_never_overwrites_an_existing_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("received");
+        let staged = || {
+            tempfile::NamedTempFile::new_in(folder.path())
+                .unwrap()
+                .into_temp_path()
+        };
+        let files = LocalFiles::new(Arc::new(Semaphore::new(1)));
+        let first = staged();
+        std::fs::write(&first, b"original").unwrap();
+        files.publish(first, target.clone()).await.unwrap();
+        assert!(files.publish(staged(), target.clone()).await.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert_eq!(
+            files.finish(Err(aborted())).await.unwrap_err().code,
+            "ssh.transfer_partial"
+        );
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 }

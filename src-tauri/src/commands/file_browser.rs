@@ -20,6 +20,7 @@ use crate::contracts::{
     SaveTextFileResponse, TextFileContent, TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
+use crate::modules::terminal_connections::TerminalTransferSnapshot;
 use crate::tasks::TaskState;
 
 async fn blocking<T, F>(slots: Arc<Semaphore>, message: &'static str, operation: F) -> AppResult<T>
@@ -690,18 +691,63 @@ pub async fn transfer_terminal_file(
     session_id: String,
     protocol: crate::modules::terminal_connections::TerminalTransferProtocol,
     receive: bool,
-    on_progress: Channel<f64>,
-) -> AppResult<Option<String>> {
+) -> AppResult<TerminalTransferSnapshot> {
     state
         .terminal_connections
-        .transfer_terminal_file(&session_id, protocol, receive, on_progress)
-        .await
+        .transfer_terminal_file(&session_id, protocol, receive)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn cancel_terminal_transfer(state: State<'_, AppState>, session_id: String) -> AppResult<()> {
+pub fn get_terminal_transfer(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> AppResult<Option<TerminalTransferSnapshot>> {
     state
         .terminal_connections
-        .cancel_terminal_transfer(&session_id)
+        .get_terminal_transfer(&session_id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn subscribe_terminal_transfer(
+    state: State<'_, AppState>,
+    session_id: String,
+    transfer_id: String,
+    subscription_id: String,
+    on_progress: Channel<TerminalTransferSnapshot>,
+) -> AppResult<TerminalTransferSnapshot> {
+    state.terminal_connections.subscribe_terminal_transfer(
+        &session_id,
+        &transfer_id,
+        &subscription_id,
+        on_progress,
+    )
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn unsubscribe_terminal_transfer(
+    state: State<'_, AppState>,
+    session_id: String,
+    transfer_id: String,
+    subscription_id: String,
+) -> AppResult<()> {
+    state.terminal_connections.unsubscribe_terminal_transfer(
+        &session_id,
+        &transfer_id,
+        &subscription_id,
+    )
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_terminal_transfer(
+    state: State<'_, AppState>,
+    session_id: String,
+    transfer_id: String,
+) -> AppResult<()> {
+    state
+        .terminal_connections
+        .cancel_terminal_transfer(&session_id, &transfer_id)
 }

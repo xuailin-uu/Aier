@@ -2,7 +2,7 @@ mod service;
 pub use service::{
     RemoteProjectBinding, RemoteProjectCommand, RemoteProjectCommandResult,
     RemoteProjectConnection, RemoteProjectDirectoriesRequest, RemoteProjectDirectoryListing,
-    TerminalConnectionService,
+    TerminalConnectionService, TerminalTransferSnapshot,
 };
 
 use super::terminal_assets::TerminalAssetInput;
@@ -80,7 +80,7 @@ pub struct SelectedPrivateKeyFile {
     pub file_name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum TerminalTransferProtocol {
     Xmodem,
     Xmodem1K,
