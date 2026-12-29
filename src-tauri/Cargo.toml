@@ -1,6 +1,6 @@
 [package]
 name = "tools-desktop"
-version = "0.1.6"
+version = "0.1.7"
 description = "Windows-first developer toolbox"
 edition = "2024"
 rust-version = "1.97.1"
