@@ -177,10 +177,15 @@ debug = "line-tables-only"
 
 [profile.release]
 codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# Parallelize the desktop crate without multiplying codegen units for dependencies.
+# Windows measurements: docs/measurements/2026-12-29-release-build.md
+[profile.release.package.tools-desktop]
+codegen-units = 16
 
 # P2: bound inbound MySQL packets before allocating payload buffers.
 [patch.crates-io]
