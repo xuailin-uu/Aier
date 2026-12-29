@@ -1,26 +1,36 @@
+use reqwest::{StatusCode, header};
 use serde::Deserialize;
 use tauri::Url;
 
 #[derive(Deserialize)]
-pub(super) struct GitHubRelease {
-    tag_name: String,
-    draft: bool,
-    prerelease: bool,
-    assets: Vec<ReleaseAsset>,
-    #[cfg(windows)]
-    body: Option<String>,
-    #[cfg(windows)]
-    published_at: Option<String>,
+struct Manifest {
+    version: String,
+    notes: Option<String>,
+    pub_date: Option<String>,
+    platforms: Platforms,
 }
 
-#[cfg(windows)]
-impl GitHubRelease {
-    fn note(self, version: String) -> super::ReleaseNote {
-        super::ReleaseNote {
-            version,
-            body: self.body,
-            published_at: self.published_at,
+#[derive(Deserialize)]
+struct Platforms {
+    #[serde(rename = "windows-x86_64")]
+    windows: WindowsAsset,
+}
+
+#[derive(Deserialize)]
+struct WindowsAsset {
+    url: String,
+    signature: String,
+}
+
+impl Manifest {
+    fn validate(&self, version: &str, installer: &str) -> Result<(), &'static str> {
+        if self.version != version || self.platforms.windows.url != installer {
+            return Err("update.github_metadata_invalid");
         }
+        if self.platforms.windows.signature.trim().is_empty() {
+            return Err("update.signature_invalid");
+        }
+        Ok(())
     }
 }
 
@@ -33,13 +43,39 @@ struct GitHubReleaseNote {
     published_at: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct ReleaseAsset {
-    #[cfg(windows)]
-    id: u64,
-    name: String,
-    state: String,
-    size: u64,
+// GitHub resolves /latest/download to the pinned asset first. Never follow an
+// arbitrary Location, even on github.com, or trust a tag from another repository.
+fn pinned_version<'a>(releases: &str, location: &'a str) -> Result<&'a str, &'static str> {
+    let version = location
+        .strip_prefix(releases)
+        .and_then(|path| path.strip_prefix("/download/v"))
+        .and_then(|path| path.strip_suffix("/latest.json"))
+        .ok_or("update.download_source_invalid")?;
+    if super::stable_version(version).as_deref() != Some(version) {
+        return Err("update.github_metadata_invalid");
+    }
+    Ok(version)
+}
+
+fn check_status(
+    status: StatusCode,
+    headers: &header::HeaderMap,
+    failure: &'static str,
+) -> Result<(), &'static str> {
+    match status {
+        StatusCode::OK => Ok(()),
+        StatusCode::TOO_MANY_REQUESTS => Err("update.github_rate_limited"),
+        StatusCode::FORBIDDEN
+            if headers.contains_key(header::RETRY_AFTER)
+                || headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|value| value == "0") =>
+        {
+            Err("update.github_rate_limited")
+        }
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err("update.github_access_denied"),
+        _ => Err(failure),
+    }
 }
 
 pub(super) fn repository(page: &Url) -> Option<(&str, &str)> {
@@ -53,19 +89,32 @@ pub(super) async fn check(
     current: &semver::Version,
 ) -> Result<Option<super::ReleaseNote>, &'static str> {
     let github = GitHub::connect(page)?;
-    let Some(release) = github.latest().await? else {
+    let Some(release) = github.candidate(current).await? else {
         return Ok(None);
     };
-    Ok(candidate(&release, current)?.map(|version| release.note(version)))
+    Ok(Some(super::ReleaseNote {
+        version: release.version,
+        body: release.notes,
+        published_at: release.pub_date,
+    }))
 }
 
-#[cfg(windows)]
+fn installer_size(response: &reqwest::Response) -> Result<u64, &'static str> {
+    // A HEAD response has an empty body even when Content-Length is nonzero.
+    response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .filter(|size| *size > 0)
+        .ok_or("update.github_assets_incomplete")
+}
+
 struct GitHub {
     base: String,
+    releases: String,
     client: reqwest::Client,
 }
 
-#[cfg(windows)]
 impl GitHub {
     fn connect(page: &Url) -> Result<Self, &'static str> {
         let (owner, repo) = repository(page).ok_or("update.configuration")?;
@@ -78,71 +127,126 @@ impl GitHub {
             .build()
             .map_err(|_| "update.check_failed")?;
         Ok(Self {
+            releases: format!("https://github.com/{name}/releases"),
             base: format!("https://api.github.com/repos/{name}"),
             client,
         })
     }
 
-    fn request(&self, path: &str, accept: &'static str) -> reqwest::RequestBuilder {
-        use reqwest::header;
+    async fn api(
+        &self,
+        path: &str,
+        failure: &'static str,
+    ) -> Result<reqwest::Response, &'static str> {
         self.client
             .get(format!("{}{path}", self.base))
-            .header(header::ACCEPT, accept)
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|_| failure)
     }
 
-    async fn latest(&self) -> Result<Option<GitHubRelease>, &'static str> {
-        use reqwest::{StatusCode, header};
+    async fn candidate(&self, current: &semver::Version) -> Result<Option<Manifest>, &'static str> {
+        let Some(release) = self.latest(current).await? else {
+            return Ok(None);
+        };
+        // Check availability without fetching the installer before user consent.
         let response = self
-            .request("/releases/latest", "application/vnd.github+json")
+            .asset(&release.platforms.windows.url, reqwest::Method::HEAD)
+            .await?;
+        installer_size(&response)?;
+        Ok(Some(release))
+    }
+
+    async fn latest(&self, current: &semver::Version) -> Result<Option<Manifest>, &'static str> {
+        let response = self
+            .client
+            .get(format!("{}/latest/download/latest.json", self.releases))
             .timeout(std::time::Duration::from_secs(15))
             .send()
             .await
             .map_err(|_| "update.check_failed")?;
         if response.status() == StatusCode::NOT_FOUND {
-            // A repository with only prereleases has no latest stable release.
-            let accessible = self
-                .request("/releases?per_page=1", "application/vnd.github+json")
-                .timeout(std::time::Duration::from_secs(15))
-                .send()
+            return self.no_stable_release().await;
+        }
+        if response.status() != StatusCode::FOUND {
+            check_status(response.status(), response.headers(), "update.check_failed")?;
+            return Err("update.download_source_invalid");
+        }
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or("update.download_source_invalid")?;
+        let version = pinned_version(&self.releases, location)?;
+        let target =
+            semver::Version::parse(version).map_err(|_| "update.github_metadata_invalid")?;
+        if !target.cmp_precedence(current).is_gt() {
+            return Ok(None);
+        }
+
+        let manifest = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            self.asset(location, reqwest::Method::GET)
+                .await?
+                .json::<Manifest>()
                 .await
-                .map_err(|_| "update.check_failed")?;
-            return if accessible.status() == StatusCode::OK {
-                Ok(None)
-            } else {
-                Err("update.github_access_denied")
-            };
-        }
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::FORBIDDEN
-                if response.headers().contains_key(header::RETRY_AFTER)
-                    || response
-                        .headers()
-                        .get("x-ratelimit-remaining")
-                        .is_some_and(|value| value == "0") =>
-            {
-                return Err("update.github_rate_limited");
-            }
-            StatusCode::TOO_MANY_REQUESTS => return Err("update.github_rate_limited"),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                return Err("update.github_access_denied");
-            }
-            _ => return Err("update.check_failed"),
-        }
-        let release = response
-            .json::<GitHubRelease>()
+                .map_err(|_| "update.github_metadata_invalid")
+        })
+        .await
+        .map_err(|_| "update.check_failed")??;
+        let installer = format!(
+            "{}/download/v{version}/{}",
+            self.releases,
+            super::setup_name(version)
+        );
+        manifest.validate(version, &installer)?;
+        let mut response = self
+            .asset(&format!("{installer}.sig"), reqwest::Method::GET)
+            .await?;
+        let mut signature = Vec::new();
+        // A Tauri signature has two fixed-size signatures and a short trusted comment.
+        while let Some(bytes) = response
+            .chunk()
             .await
-            .map_err(|_| "update.github_metadata_invalid")?;
-        Ok(Some(release))
+            .map_err(|_| "update.download_failed")?
+        {
+            if signature.len() + bytes.len() > 16 * 1024 {
+                return Err("update.signature_invalid");
+            }
+            signature.extend_from_slice(&bytes);
+        }
+        if std::str::from_utf8(&signature).map(str::trim).ok()
+            != Some(manifest.platforms.windows.signature.trim())
+        {
+            return Err("update.signature_invalid");
+        }
+        Ok(Some(manifest))
     }
 
-    async fn asset(&self, asset: &ReleaseAsset) -> Result<reqwest::Response, &'static str> {
-        use reqwest::{StatusCode, header};
+    // A missing feed alone cannot distinguish a repository with no stable
+    // release from an incomplete upload or an inaccessible repository.
+    async fn no_stable_release(&self) -> Result<Option<Manifest>, &'static str> {
+        let latest = self.api("/releases/latest", "update.check_failed").await?;
+        if latest.status() != StatusCode::NOT_FOUND {
+            check_status(latest.status(), latest.headers(), "update.check_failed")?;
+            return Err("update.github_assets_incomplete");
+        }
+        let list = self
+            .api("/releases?per_page=1", "update.check_failed")
+            .await?;
+        check_status(list.status(), list.headers(), "update.github_access_denied")?;
+        Ok(None)
+    }
+
+    async fn asset(
+        &self,
+        url: &str,
+        method: reqwest::Method,
+    ) -> Result<reqwest::Response, &'static str> {
         let mut response = self
-            .request(
-                &format!("/releases/assets/{}", asset.id),
-                "application/octet-stream",
-            )
+            .client
+            .request(method.clone(), url)
             .send()
             .await
             .map_err(|_| "update.download_failed")?;
@@ -154,21 +258,21 @@ impl GitHub {
                 .and_then(|value| Url::parse(value).ok())
                 .filter(asset_redirect_allowed)
                 .ok_or("update.download_source_invalid")?;
-            // Only follow GitHub's signed release CDN redirect.
             response = self
                 .client
-                .get(next)
+                .request(method, next)
                 .send()
                 .await
                 .map_err(|_| "update.download_failed")?;
         }
-        if response.status() != StatusCode::OK
-            || response
-                .content_length()
-                .is_some_and(|size| size != asset.size)
-        {
-            return Err("update.download_failed");
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err("update.github_assets_incomplete");
         }
+        check_status(
+            response.status(),
+            response.headers(),
+            "update.download_failed",
+        )?;
         Ok(response)
     }
 }
@@ -178,33 +282,18 @@ pub(super) async fn history(
     page: &Url,
     number: u32,
 ) -> Result<super::ReleaseHistory, &'static str> {
-    use reqwest::{StatusCode, header};
     let github = GitHub::connect(page)?;
     let response = github
-        .request(
-            &format!("/releases?page={number}"),
-            "application/vnd.github+json",
-        )
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|_| "update.history_failed")?;
-    match response.status() {
-        StatusCode::OK => {}
-        StatusCode::TOO_MANY_REQUESTS => return Err("update.github_rate_limited"),
-        StatusCode::FORBIDDEN
-            if response
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|value| value == "0") =>
-        {
-            return Err("update.github_rate_limited");
-        }
-        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND => {
-            return Err("update.github_access_denied");
-        }
-        _ => return Err("update.history_failed"),
+        .api(&format!("/releases?page={number}"), "update.history_failed")
+        .await?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err("update.github_access_denied");
     }
+    check_status(
+        response.status(),
+        response.headers(),
+        "update.history_failed",
+    )?;
     // Only use the next relation. Build the actual request against the configured repository.
     let has_next = response
         .headers()
@@ -263,43 +352,15 @@ pub(super) async fn download(
     use tokio::io::AsyncWriteExt;
 
     let github = GitHub::connect(page)?;
-    let release = github.latest().await?.ok_or("update.release_changed")?;
-    if candidate(&release, current)?.as_deref() != Some(version) {
-        return Err("update.release_changed");
+    let release = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("update.download_cancelled"),
+        result = github.latest(current) => result?,
     }
-    let find_asset = |name: &str| {
-        release
-            .assets
-            .iter()
-            .find(|asset| asset.name == name)
-            .ok_or("update.github_assets_incomplete")
-    };
-    let name = super::setup_name(version);
-    let installer = find_asset(&name)?;
-    let signature = find_asset(&format!("{name}.sig"))?;
-    // A Tauri signature has two fixed-size signatures and a short trusted comment.
-    if signature.size > 16 * 1024 {
-        return Err("update.signature_invalid");
-    }
-    let mut signature_data = Vec::new();
-    let mut response = github.asset(signature).await?;
-    while let Some(bytes) = response
-        .chunk()
-        .await
-        .map_err(|_| "update.download_failed")?
-    {
-        if signature_data.len() as u64 + bytes.len() as u64 > signature.size {
-            return Err("update.signature_invalid");
-        }
-        signature_data.extend_from_slice(&bytes);
-    }
-    if signature_data.len() as u64 != signature.size {
-        return Err("update.signature_invalid");
-    }
-    let signature = std::str::from_utf8(&signature_data)
-        .map_err(|_| "update.signature_invalid")?
-        .trim()
-        .to_owned();
+    .filter(|release| release.version == version)
+    .ok_or("update.release_changed")?;
+    let installer = release.platforms.windows;
+    let signature = installer.signature.trim().to_owned();
 
     let final_path = destination.to_owned();
     let (stage, file) = tokio::task::spawn_blocking(move || {
@@ -323,7 +384,12 @@ pub(super) async fn download(
     .await
     .map_err(|_| "update.download_failed")??;
     let mut file = tokio::fs::File::from_std(file);
-    let mut response = github.asset(installer).await?;
+    let mut response = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("update.download_cancelled"),
+        result = github.asset(&installer.url, reqwest::Method::GET) => result?,
+    };
+    let size = installer_size(&response)?;
     let mut count = 0u64;
     loop {
         let chunk = tokio::select! {
@@ -337,14 +403,14 @@ pub(super) async fn download(
         count = count
             .checked_add(bytes.len() as u64)
             .ok_or("update.download_failed")?;
-        if count > installer.size {
+        if count > size {
             return Err("update.download_failed");
         }
         file.write_all(&bytes)
             .await
             .map_err(|_| "update.download_failed")?;
     }
-    if count != installer.size {
+    if count != size {
         return Err("update.download_failed");
     }
     file.sync_all()
@@ -435,39 +501,6 @@ fn verify_file_signature(
     verifier.finalize().map_err(|_| "update.signature_invalid")
 }
 
-fn candidate(
-    release: &GitHubRelease,
-    current: &semver::Version,
-) -> Result<Option<String>, &'static str> {
-    if release.draft || release.prerelease {
-        return Ok(None);
-    }
-    let tag = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
-    let version = super::stable_version(tag).ok_or("update.github_metadata_invalid")?;
-    if version != tag {
-        return Err("update.github_metadata_invalid");
-    }
-    let target = semver::Version::parse(&version).map_err(|_| "update.github_metadata_invalid")?;
-    if !target.cmp_precedence(current).is_gt() {
-        return Ok(None);
-    }
-    let name = super::setup_name(&version);
-    for name in [&name, &format!("{name}.sig"), "latest.json"] {
-        let mut matches = release.assets.iter().filter(|asset| asset.name == name);
-        if !matches
-            .next()
-            .is_some_and(|asset| asset.state == "uploaded" && asset.size != 0)
-            || matches.next().is_some()
-        {
-            return Err("update.github_assets_incomplete");
-        }
-    }
-    Ok(Some(version))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,40 +534,137 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_newer_complete_stable_releases_are_reported() {
-        let raw = json!({"tag_name": "v0.2.0", "draft": false, "prerelease": false, "assets": [
-            {"id": 1, "name": "Aier-0.2.0-Setup.exe", "size": 10, "state": "uploaded"},
-            {"id": 2, "name": "Aier-0.2.0-Setup.exe.sig", "size": 5, "state": "uploaded"},
-            {"id": 3, "name": "latest.json", "size": 3, "state": "uploaded"}
-        ]});
-        let mut release: GitHubRelease = serde_json::from_value(raw).unwrap();
-        assert_eq!(
-            candidate(&release, &semver::Version::new(0, 1, 9)),
-            Ok(Some("0.2.0".to_owned()))
-        );
-        assert_eq!(
-            candidate(&release, &semver::Version::new(0, 2, 0)),
-            Ok(None)
-        );
+    #[tokio::test]
+    async fn public_feed_check_never_needs_the_rate_limited_api() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let releases = format!("{origin}/releases");
+        let mut github = GitHub::connect(
+            &Url::parse("https://github.com/example/Aier/releases/latest").unwrap(),
+        )
+        .unwrap();
+        github.client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        github.base = format!("{origin}/api");
+        github.releases = releases.clone();
+        let server = tokio::spawn(async move {
+            let setup = "/releases/download/v0.2.0/Aier-0.2.0-Setup.exe";
+            let manifest =
+                json!({"version":"0.2.0","notes":"release notes","pub_date":"2026-12-29T00:00:00Z","platforms":{"windows-x86_64":{
+                    "url":format!("{origin}{setup}"),"signature":"fixture"
+                }}})
+                .to_string();
+            let location = format!("Location: {releases}/download/v0.2.0/latest.json\r\n");
+            let mut requests = Vec::new();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                let path = line.split_whitespace().nth(1).unwrap();
+                let (status, extra, body) = match path {
+                    "/releases/latest/download/latest.json" => ("302 Found", location.as_str(), ""),
+                    "/releases/download/v0.2.0/latest.json" => ("200 OK", "", manifest.as_str()),
+                    "/releases/download/v0.2.0/Aier-0.2.0-Setup.exe.sig" => {
+                        ("200 OK", "", "fixture\n")
+                    }
+                    path if path == setup => ("200 OK", "", "installer"),
+                    _ => ("429 Too Many Requests", "", ""),
+                };
+                let done = path == setup || status.starts_with("429");
+                let body_len = body.len();
+                let bytes = if line.starts_with("HEAD ") { "" } else { body };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\n{extra}Content-Length: {body_len}\r\nConnection: close\r\n\r\n{bytes}"
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                requests.push(line);
+                if done {
+                    return requests;
+                }
+            }
+        });
+        let stable = semver::Version::new(0, 2, 0);
+        assert!(github.candidate(&stable).await.unwrap().is_none());
         let beta = semver::Version::parse("0.2.0-beta.1").unwrap();
-        assert_eq!(candidate(&release, &beta), Ok(Some("0.2.0".to_owned())));
-        release.prerelease = true;
-        assert_eq!(
-            candidate(&release, &semver::Version::new(0, 1, 9)),
-            Ok(None)
+        let result = github.candidate(&beta).await.unwrap().unwrap();
+        assert_eq!(result.version, "0.2.0");
+        assert_eq!(result.notes.as_deref(), Some("release notes"));
+        assert_eq!(result.pub_date.as_deref(), Some("2026-12-29T00:00:00Z"));
+        let requests = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests.last().unwrap().starts_with("HEAD "));
+        assert!(requests.iter().all(|line| !line.contains("/api/")));
+    }
+
+    #[test]
+    fn latest_redirect_pins_the_configured_repository_and_stable_tag() {
+        let base = "https://github.com/example/Aier/releases";
+        let pinned = format!("{base}/download/v0.2.0/latest.json");
+        assert_eq!(pinned_version(base, &pinned), Ok("0.2.0"));
+        for invalid in [
+            pinned.replace("example", "other"),
+            pinned.replace("https:", "http:"),
+            pinned.replace("0.2.0", "0.2.0-beta.1"),
+            pinned.replace("0.2.0", "00.2.0"),
+            pinned.replace("0.2.0", "0.2.0+build"),
+            pinned.replace("0.2.0", "0.2.0/other"),
+            format!("{pinned}?url=other"),
+        ] {
+            assert!(pinned_version(base, &invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn manifest_must_match_tag_platform_and_exact_setup_url() {
+        let url = "https://github.com/example/Aier/releases/download/v0.2.0/Aier-0.2.0-Setup.exe";
+        let mut raw = json!({"version":"0.2.0","platforms":{"windows-x86_64":{"url":url,"signature":"fixture"}}});
+        let mut manifest: Manifest = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(manifest.validate("0.2.0", url), Ok(()));
+        assert!(manifest.validate("0.2.1", url).is_err());
+        assert!(
+            manifest
+                .validate("0.2.0", &url.replace("example", "other"))
+                .is_err()
         );
-        release.prerelease = false;
-        release.assets[0].name = "Aier-0.2.1-Setup.exe".to_owned();
+        manifest.platforms.windows.signature = " ".into();
+        assert!(manifest.validate("0.2.0", url).is_err());
+        raw["platforms"] = json!({});
+        assert!(serde_json::from_value::<Manifest>(raw).is_err());
+    }
+
+    #[test]
+    fn access_denied_and_rate_limits_are_distinct() {
+        let mut headers = header::HeaderMap::new();
+        let rate = Err("update.github_rate_limited");
         assert_eq!(
-            candidate(&release, &semver::Version::new(0, 1, 9)),
-            Err("update.github_assets_incomplete")
+            check_status(StatusCode::TOO_MANY_REQUESTS, &headers, "failed"),
+            rate
         );
-        release.assets[0].name = "Aier-0.2.0-Setup.exe".to_owned();
-        release.assets.pop();
         assert_eq!(
-            candidate(&release, &semver::Version::new(0, 1, 9)),
-            Err("update.github_assets_incomplete")
+            check_status(StatusCode::FORBIDDEN, &headers, "failed"),
+            Err("update.github_access_denied")
+        );
+        headers.insert(
+            "x-ratelimit-remaining",
+            header::HeaderValue::from_static("0"),
+        );
+        assert_eq!(
+            check_status(StatusCode::FORBIDDEN, &headers, "failed"),
+            rate
+        );
+        headers.clear();
+        headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static("120"));
+        assert_eq!(
+            check_status(StatusCode::FORBIDDEN, &headers, "failed"),
+            rate
         );
     }
 

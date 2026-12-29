@@ -25,7 +25,7 @@
 | 安装器保留内置 Agent Node、运行包和 Skills CLI，WSL 依赖改由应用检测。MCP 市场 CLI 另从 PATH 解析 Node 和 pnpm。 | 待验收无 WSL、依赖缺失、离线和显式修复。分别验证 Agent 与 MCP 市场。[WSL 配置](../src-tauri/windows/agent-wsl.nsh) · [Agent 打包](../scripts/windows/prepare-agent.ps1) · [运行时定位](../src-tauri/src/modules/ai/agent.rs) · [市场 CLI](../src-tauri/src/infrastructure/mcp_market_cli.rs) |
 | Rust 为用户档案加独占锁。主库用 SQLx WAL、外键、5 秒忙等待和最多 4 个池连接。旧库先校验迁移历史，存在待执行迁移时先备份。缺库或迁移失败时拦截依赖主库的服务。 | 待补齐 Windows 实包故障矩阵、普通配置和受保护配置的恢复验证。[启动入口](../src-tauri/src/lib.rs) · [数据库](../src-tauri/src/infrastructure/database.rs) |
 | 窗口关闭已有前端保护和有界资源回收，`AppState::shutdown()` 超时以日志报告。数据库与更新事件写入脱敏滚动日志，主库不可用时仍可打开恢复点目录。 | 应用内安装前还需可核验的关闭结果，以及独立的恢复执行和诊断导出入口。[关闭保护](../src-tauri/src/app_lifecycle.rs) · [资源回收](../src-tauri/src/app.rs) · [日志](../src-tauri/src/infrastructure/logging.rs) |
-| 公开仓库 xuailin-uu/Aier 的默认分支为 develop。签名构建直接匿名读取发行记录，无需设置 GitHub 凭据。 | 候选发布先使用隔离标识和测试签名，正式构建使用独立的正式签名。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) · [公开仓库](https://github.com/xuailin-uu/Aier) |
+| 公开仓库 xuailin-uu/Aier 的默认分支为 develop。签名构建匿名读取最新正式版附件，历史记录按页读取 GitHub API，无需设置 GitHub 凭据。 | 候选发布先使用隔离标识和测试签名，正式构建使用独立的正式签名。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) · [公开仓库](https://github.com/xuailin-uu/Aier) |
 
 ## W01 发行身份和构建
 
@@ -70,7 +70,7 @@
 
 ## W05 GitHub 发行
 
-- [ ] 签名更新源从配置中的 `releases/latest/download/latest.json` 解析仓库，实际检查使用匿名 GitHub Releases API。安装版启动时后台检查，设置 → 关于也可手动检查。分别验收无正式 Release、限流、签名错误和安装交接。旧私有通道安装包需手动升级一次。安装包和更新清单统一来自同一版本的发行构建。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases) · [GitHub Release 附件 API](https://docs.github.com/en/rest/releases/assets)
+- [ ] 签名更新源使用配置中的 [GitHub 最新发行附件](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases) `releases/latest/download/latest.json`。只接受同仓库正式版标签跳转。发现更高版本后核对清单、Windows x64 地址、签名附件与安装包可用性。仅当入口返回 404 时查询 API 以区分无正式版、缺附件和不可访问。见[限流复测记录](measurements/2026-12-29-update-feed.md)。安装版启动时后台检查，设置 → 关于也可手动检查。分别验收无正式 Release、限流、签名错误和安装交接。旧私有通道安装包需手动升级一次。安装包和更新清单统一来自同一版本的发行构建。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases) · [GitHub Release 附件 API](https://docs.github.com/en/rest/releases/assets)
 - [ ] 在发行配置产出 Windows x64 NSIS 和官方 updater 签名。客户端内置发布公钥，签名私钥仅用于受控的发行构建。Windows Authenticode 身份和 Tauri updater 签名单独验证。草稿阶段检查平台、版本、文件地址和签名对应关系，附件齐备后再公开正式 Release。测试发布仓库和签名与正式版隔离。核对重复发布及附件误传不会向旧客户端提供混合版本。
 - [ ] 锁定兼容的 `tauri-plugin-updater` 版本，再对照该版本核实下载、校验、安装、退出及重启行为。下载阶段按实际实现制定有界资源与取消策略，验收覆盖真实安装包大小。当前官方 Rust 实现会在 Windows 启动安装器后结束应用进程，安装前的备份与资源释放必须先完成。[Tauri Updater 配置](https://v2.tauri.app/plugin/updater/) · [Windows updater 实现](https://docs.rs/tauri-plugin-updater/latest/src/tauri_plugin_updater/updater.rs.html) · [GitHub 最新发行附件](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
 - [ ] A13 发布测试 Release 并从旧版实包读取该更新清单。
