@@ -7,6 +7,7 @@ import * as resources from "../lib/workspace-resources";
 import { WorkspaceProtectionProvider } from "../components/shell/WorkspaceProtection";
 import { AppearanceSettingsPage } from "./SettingsPage";
 import NotificationSettingsPage from "./NotificationSettingsPage";
+import AboutSettingsPage from "./AboutSettingsPage";
 import DeveloperSettingsPage from "./DeveloperSettingsPage";
 import { CloudSyncSettingsPage } from "../features/cloud-documents/CloudSyncSettingsPage";
 import { AiGeneralSettingsPage } from "../features/ai-settings/AiGeneralSettingsPage";
@@ -30,6 +31,7 @@ const pages = {
   "/settings/sync": CloudSyncSettingsPage,
   "/settings/developer": DeveloperSettingsPage,
   "/settings/notifications": NotificationSettingsPage,
+  "/settings/about": AboutSettingsPage,
   "/settings/ai/general": AiGeneralSettingsPage,
   "/settings/ai/agent": AiAgentSettingsPage,
   "/settings/ai/usage": AiUsageAnalyticsPage,

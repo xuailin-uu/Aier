@@ -23,7 +23,7 @@ import { acquireWorkspaceLease, isWorkspaceResumeReady, unreadWorkspaceGeneratio
 import { workspaceTabPath } from "../../lib/workspace-navigation";
 import { commands, events } from "../../lib/ipc/bindings";
 import { taskCompletionActivatedEvent } from "../../lib/task-completion-navigation";
-import { ReleaseUpdateControl, useReleaseUpdates } from "../../features/release-updates";
+import { ReleaseUpdateContext, ReleaseUpdateControl, useReleaseUpdates } from "../../features/release-updates";
 import { useWindowTitlebar } from "./use-window-titlebar";
 
 type ResolvedTheme = Exclude<ThemePreference, "system">;
@@ -202,7 +202,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
           <header className="app-titlebar" data-tauri-drag-region={titlebar.integrated || undefined}>
             {horizontalNavigation ? (
               <PrimaryNavigation layout="horizontal" resolvedTheme={resolvedTheme}
-                updateButton={updates.desktop && <ReleaseUpdateControl {...updates} className="horizontal-navigation__item horizontal-navigation__tool" />}
+                updateButton={updates.desktop && updates.available && <ReleaseUpdateControl {...updates} className="horizontal-navigation__item horizontal-navigation__tool" />}
                 onOpenSettings={() => { void marketPreauthentication.start(); }} />
             ) : (
               <div className="app-titlebar__drag-region" data-tauri-drag-region />
@@ -249,7 +249,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
             <PrimaryNavigation
               layout={navigationLayout}
               resolvedTheme={resolvedTheme}
-              updateButton={updates.desktop && <ReleaseUpdateControl {...updates} className="icon-button" />}
+              updateButton={updates.desktop && updates.available && <ReleaseUpdateControl {...updates} className="icon-button" />}
               onOpenSettings={() => { void marketPreauthentication.start(); }}
             />
           )}
@@ -270,7 +270,7 @@ function ProtectedAppShell({ renderWorkspaceRoute }: AppShellProps) {
                 tabIndex={-1}
               >
                 <WorkspacePaneContext.Provider value={{ path: location.pathname, pane: visible ? "settings" : "retained" }}>
-                  <Outlet />
+                  <ReleaseUpdateContext.Provider value={updates}><Outlet /></ReleaseUpdateContext.Provider>
                 </WorkspacePaneContext.Provider>
               </main>
             </div>

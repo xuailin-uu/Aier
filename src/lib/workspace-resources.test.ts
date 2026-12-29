@@ -212,6 +212,7 @@ it.each([
   { path: "/settings/sync", entry: {} },
   { path: "/settings/developer", entry: { before: null, expandedIds: [1, 2] } },
   { path: "/settings/notifications", entry: {} },
+  { path: "/settings/about", entry: {} },
   { path: "/settings/ai/general", entry: { memoryScope: "project", memoryExpanded: true, memoryPage: 0 } },
   { path: "/settings/ai/agent", entry: {} },
   { path: "/settings/ai/usage", entry: {

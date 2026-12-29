@@ -505,11 +505,8 @@ fn record(dir: &Path, job: &Job, phase: &str, code: Option<&str>) -> AppResult<(
 }
 
 fn higher(target: &str, current: &str) -> bool {
-    fn numbers(version: &str) -> Option<Vec<u64>> {
-        let version = super::stable_version(version)?;
-        version.split('.').map(|part| part.parse().ok()).collect()
-    }
-    matches!((numbers(target), numbers(current)), (Some(target), Some(current)) if target > current)
+    matches!((semver::Version::parse(target), semver::Version::parse(current)),
+        (Ok(target), Ok(current)) if target.pre.is_empty() && target.cmp_precedence(&current).is_gt())
 }
 
 pub(crate) fn handoff_error(code: &str) -> AppErrorDto {

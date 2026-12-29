@@ -2,7 +2,6 @@ use std::{path::PathBuf, time::Duration};
 
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, Runtime, Url};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_specta::Event;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -17,7 +16,7 @@ use crate::{
 
 use super::{
     ReleaseHistory, ReleaseNote, configured_page, handoff, load_skipped_version, private_github,
-    receipt, setup_name, update_public_key, uses_private_repository,
+    receipt, setup_name, update_public_key,
 };
 
 const SKIPPED_FILE: &str = "skipped-release.v1.json";
@@ -57,13 +56,8 @@ impl ReleaseChecks {
         ReleaseUpdateStatus {
             current_version: app.package_info().version.to_string(),
             enabled: self.is_enabled(),
-            private_repository: uses_private_repository(app.config()),
             available: self.available.lock().clone(),
         }
-    }
-
-    pub(crate) fn show_panel<R: Runtime>(&self, app: &AppHandle<R>) {
-        let _ = ReleaseUpdateChanged { open_panel: true }.emit_to(app, "main");
     }
 
     pub(crate) async fn check_now<R: Runtime>(
@@ -92,7 +86,7 @@ impl ReleaseChecks {
         let page = self.page(app)?;
         tokio::select! {
             _ = self.cancellation.cancelled() => Err(update_error("update.cancelled")),
-            result = private_github::history(&page, uses_private_repository(app.config()), page_number) => result.map_err(update_error),
+            result = private_github::history(&page, page_number) => result.map_err(update_error),
         }
     }
 
@@ -171,26 +165,6 @@ impl ReleaseChecks {
         }
     }
 
-    pub(crate) fn configure_private_access<R: Runtime>(&self, app: &AppHandle<R>) {
-        let Ok(page) = self.page(app) else { return };
-        let Some((owner, repo)) = private_github::repository(&page) else {
-            return;
-        };
-        match private_github::credential::prompt(&format!("{owner}/{repo}")) {
-            Ok(true) => {
-                crate::app_lifecycle::restore(app);
-                self.show_panel(app);
-            }
-            Ok(false) => {}
-            Err(code) => app
-                .dialog()
-                .message(update_error(code).message)
-                .title("Aier GitHub 更新权限")
-                .kind(MessageDialogKind::Warning)
-                .show(|_| {}),
-        }
-    }
-
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
     }
@@ -237,7 +211,7 @@ impl ReleaseChecks {
         let current = app.package_info().version.clone();
         tokio::select! {
             _ = self.cancellation.cancelled() => Err(update_error("update.cancelled")),
-            result = private_github::check(page, uses_private_repository(app.config()), (current.major, current.minor, current.patch)) =>
+            result = private_github::check(page, &current) =>
                 result.map_err(update_error),
         }
     }
@@ -301,17 +275,8 @@ impl ReleaseChecks {
             .tasks
             .register_hosted_id(id.to_string(), "main", "release_download");
         services.tasks.set_state(&task.id, TaskState::Running);
-        let version_tuple = (current.major, current.minor, current.patch);
-        let result = private_github::download(
-            page,
-            version,
-            uses_private_repository(app.config()),
-            version_tuple,
-            key,
-            &path,
-            &task.cancellation,
-        )
-        .await;
+        let result =
+            private_github::download(page, version, current, key, &path, &task.cancellation).await;
         services.tasks.set_state(
             &task.id,
             match &result {
@@ -371,7 +336,7 @@ async fn check_periodically<R: Runtime>(app: AppHandle<R>, page: Url) {
             }
         }).await;
     }
-    let mut delay = Duration::from_secs(30);
+    let mut delay = Duration::ZERO;
     loop {
         tokio::select! {
             _ = checks.cancellation.cancelled() => return,
@@ -410,11 +375,7 @@ fn profile<R: Runtime>(app: &AppHandle<R>) -> AppResult<PathBuf> {
 fn update_error(code: &'static str) -> AppErrorDto {
     let message = match code {
         "update.configuration" => "当前安装未配置签名更新源。",
-        "update.github_credentials_missing" | "update.github_access_denied" => {
-            "无法读取 GitHub 发行记录。私有仓库需要有 Contents 读取权限的 GitHub 凭据。"
-        }
-        "update.github_credentials_invalid" => "请输入细粒度 GitHub Token。",
-        "update.github_credentials_failed" => "无法访问 Windows 中保存的 GitHub 更新凭据。",
+        "update.github_access_denied" => "GitHub 发行记录暂时不可用，请稍后重试。",
         "update.github_rate_limited" => "GitHub 暂时限制了更新请求，请稍后重试。",
         "update.github_assets_incomplete" => "该 GitHub 发行版缺少完整的 Windows 更新附件。",
         "update.signature_invalid" | "update.installer_version_invalid" => {

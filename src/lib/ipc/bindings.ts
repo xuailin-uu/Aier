@@ -5648,7 +5648,6 @@ export type ReleaseUpdateChanged = {
 export type ReleaseUpdateStatus = {
 	currentVersion: string,
 	enabled: boolean,
-	privateRepository: boolean,
 	available: ReleaseNote | null,
 };
 

@@ -12,7 +12,7 @@
 | W02 | W01 | 首装选目录、覆盖安装、修复卸载、WebView2 和 WSL 依赖处理 | A02–A05 | 自选安装、同版修复、占用拦截和卸载已实测 |
 | W03 | W02 | 首启初始化、配置兜底、迁移门禁和独立诊断入口 | A06–A09 | 已实现首启及迁移保护与独立诊断导出，Windows 故障矩阵待补齐 |
 | W04 | W03 | 一致性备份、升级前快照、手动恢复、崩溃对账 | A10–A12 | 已加入原档案切换、续做和中断回退。周期备份、保留策略及 Windows 原生恢复验收待完成 |
-| W05 | W02 | GitHub Releases、安装包签名、Tauri updater 签名与发布校验 | A13 | 私有仓库已发布隔离测试版，远端附件经下载核对 |
+| W05 | W02 | GitHub Releases、安装包签名、Tauri updater 签名与发布校验 | A13 | 当前仓库已公开，匿名检查与历史读取通过，正式版安装待验 |
 | W06 | W02、W03、W04、W05 | 自动检查、提示、确认、下载、原位更新、首启回执 | A14–A17 | 私有包已接入安全退出、安装前恢复点、原目录覆盖及重启。应用内实包验收见实施记录 |
 | W07 | W03、W04 | 可移植数据包、按模块导出、预览及冲突处理 | A18–A20 | 提示词和远程数据库连接配置已覆盖隔离档案往返。其余模块和加密包逐项验收 |
 | W08 | W06、W07 | Windows 实包端到端验收、日志脱敏、收尾清理 | A21–A22 | 已扩展双版本实包验证入口，等待完整联调 |
@@ -25,7 +25,7 @@
 | 安装器保留内置 Agent Node、运行包和 Skills CLI，WSL 依赖改由应用检测。MCP 市场 CLI 另从 PATH 解析 Node 和 pnpm。 | 待验收无 WSL、依赖缺失、离线和显式修复。分别验证 Agent 与 MCP 市场。[WSL 配置](../src-tauri/windows/agent-wsl.nsh) · [Agent 打包](../scripts/windows/prepare-agent.ps1) · [运行时定位](../src-tauri/src/modules/ai/agent.rs) · [市场 CLI](../src-tauri/src/infrastructure/mcp_market_cli.rs) |
 | Rust 为用户档案加独占锁。主库用 SQLx WAL、外键、5 秒忙等待和最多 4 个池连接。旧库先校验迁移历史，存在待执行迁移时先备份。缺库或迁移失败时拦截依赖主库的服务。 | 待补齐 Windows 实包故障矩阵、普通配置和受保护配置的恢复验证。[启动入口](../src-tauri/src/lib.rs) · [数据库](../src-tauri/src/infrastructure/database.rs) |
 | 窗口关闭已有前端保护和有界资源回收，`AppState::shutdown()` 超时以日志报告。数据库与更新事件写入脱敏滚动日志，主库不可用时仍可打开恢复点目录。 | 应用内安装前还需可核验的关闭结果，以及独立的恢复执行和诊断导出入口。[关闭保护](../src-tauri/src/app_lifecycle.rs) · [资源回收](../src-tauri/src/app.rs) · [日志](../src-tauri/src/infrastructure/logging.rs) |
-| 私有仓库 `xuailin-uu/Aier` 的默认分支为 `develop`。Windows 构建支持私有更新通道。更新凭据按仓库写入当前用户的 Windows 凭据管理器。 | 候选发布先使用隔离标识和测试签名，正式构建使用独立的正式签名。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) · [私有仓库](https://github.com/xuailin-uu/Aier) |
+| 公开仓库 xuailin-uu/Aier 的默认分支为 develop。签名构建直接匿名读取发行记录，无需设置 GitHub 凭据。 | 候选发布先使用隔离标识和测试签名，正式构建使用独立的正式签名。[更新检查](../src-tauri/src/release_updates.rs) · [清单生成](../scripts/windows/new-github-release-assets.ps1) · [公开仓库](https://github.com/xuailin-uu/Aier) |
 
 ## W01 发行身份和构建
 
@@ -70,7 +70,7 @@
 
 ## W05 GitHub 发行
 
-- [ ] 公开更新通道使用 GitHub Releases 的固定入口 `releases/latest/download/latest.json`。`Aier` 采用私有通道，客户端走 GitHub Releases API，并使用当前 Windows 用户按仓库保存的细粒度读取凭据。分别验收授权、撤销、过期、无正式 Release 和限流。安装包和更新清单统一来自同一版本的发行构建。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases) · [GitHub Release 附件 API](https://docs.github.com/en/rest/releases/assets)
+- [ ] 签名更新源从配置中的 `releases/latest/download/latest.json` 解析仓库，实际检查使用匿名 GitHub Releases API。安装版启动时后台检查，设置 → 关于也可手动检查。分别验收无正式 Release、限流、签名错误和安装交接。旧私有通道安装包需手动升级一次。安装包和更新清单统一来自同一版本的发行构建。[GitHub Releases API](https://docs.github.com/en/rest/releases/releases) · [GitHub Release 附件 API](https://docs.github.com/en/rest/releases/assets)
 - [ ] 在发行配置产出 Windows x64 NSIS 和官方 updater 签名。客户端内置发布公钥，签名私钥仅用于受控的发行构建。Windows Authenticode 身份和 Tauri updater 签名单独验证。草稿阶段检查平台、版本、文件地址和签名对应关系，附件齐备后再公开正式 Release。测试发布仓库和签名与正式版隔离。核对重复发布及附件误传不会向旧客户端提供混合版本。
 - [ ] 锁定兼容的 `tauri-plugin-updater` 版本，再对照该版本核实下载、校验、安装、退出及重启行为。下载阶段按实际实现制定有界资源与取消策略，验收覆盖真实安装包大小。当前官方 Rust 实现会在 Windows 启动安装器后结束应用进程，安装前的备份与资源释放必须先完成。[Tauri Updater 配置](https://v2.tauri.app/plugin/updater/) · [Windows updater 实现](https://docs.rs/tauri-plugin-updater/latest/src/tauri_plugin_updater/updater.rs.html) · [GitHub 最新发行附件](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
 - [ ] A13 发布测试 Release 并从旧版实包读取该更新清单。
@@ -159,7 +159,7 @@ Windows 实包验证使用隔离应用标识，编译产物覆盖 W01、W02 的�
 
 补跑的 WSL `cargo test --locked --offline --features desktop --lib infrastructure::` 有 217 项通过、2 项忽略、0 项失败，包含手动备份复用、摘要校验和取消请求。WSL `cargo test --locked --offline --features desktop --lib release_updates::tests` 有 2 项通过，覆盖仓库地址约束和跳过版本持久化。Windows 通过 `cargo check --locked --offline --release` 检查这两批变更，日志为 `D:\DeveloperToolbox\windows-release-checked\manual-backup-check.log` 和 `D:\DeveloperToolbox\windows-release-checked\update-choice-check.log`。两批变更尚未重新打进 Windows 实包做界面验收。
 
-## 私有仓库接入后的验收记录
+## 历史验收记录（仓库公开前）
 
 | 阶段与提交 | 该批实际结果 | 该批结束时尚待验收或开发 |
 | --- | --- | --- |

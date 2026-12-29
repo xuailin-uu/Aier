@@ -120,7 +120,7 @@ for (const [i,t] of team.turns.entries()) {
 }
 export const replies = {
   register_window_close_guard: id(20), get_release_update_status: {
-    currentVersion: "0.1.2", enabled: false, privateRepository: false, available: null,
+    currentVersion: "0.1.2", enabled: false, available: null,
   },
   "plugin:window|is_maximized": false, "plugin:window|set_decorations": null,
   sync_tray_theme: null, take_tray_activation: null, read_ai_chat_view: null,

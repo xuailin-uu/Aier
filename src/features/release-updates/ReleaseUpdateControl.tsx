@@ -1,7 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleArrowDown } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { createContext, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { commands, events } from "../../lib/ipc/bindings";
 import "./release-updates.css";
 
@@ -91,6 +91,8 @@ export function useReleaseUpdates() {
 
   return {
     desktop,
+    status: status.data,
+    statusError: status.error,
     label,
     available: Boolean(candidate),
     panel,
@@ -102,11 +104,15 @@ export function useReleaseUpdates() {
   };
 }
 
+export const ReleaseUpdateContext = createContext<Pick<ReturnType<typeof useReleaseUpdates>,
+  "desktop" | "status" | "statusError" | "show"> | null>(null);
+
 type UpdateControlProps = Pick<ReturnType<typeof useReleaseUpdates>, "label" | "available" | "show"> & {
   className: string;
 };
 
 export function ReleaseUpdateControl({ label, available, className, show }: UpdateControlProps) {
+  if (!available) return null;
   return (
     <button type="button" className={`release-update-trigger ${className}`}
       aria-label={label} title={label} aria-haspopup="dialog"

@@ -164,7 +164,6 @@ pub struct ReleaseHistory {
 pub struct ReleaseUpdateStatus {
     pub current_version: String,
     pub enabled: bool,
-    pub private_repository: bool,
     pub available: Option<ReleaseNote>,
 }
 
@@ -204,7 +203,6 @@ pub fn get_release_update_status<R: Runtime>(
     Ok(ReleaseUpdateStatus {
         current_version: window.package_info().version.to_string(),
         enabled: false,
-        private_repository: false,
         available: None,
     })
 }

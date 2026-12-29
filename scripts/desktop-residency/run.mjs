@@ -54,7 +54,7 @@ server.listen(port,host);await once(server,'listening');
 const meter=spawn(launcher,['meter'],{windowsHide:true,stdio:['pipe','pipe','inherit']});
 const samples=createInterface({input:meter.stdout})[Symbol.asyncIterator]();
 const routes=['/api','/overview','/database','/ai/chat','/ai/knowledge','/ai/prompt','/files/drafts','/files/explorer','/schedule','/system/ports','/system/environment','/system/network','/terminal/local'];
-const settings=['appearance','sync','notifications','developer','ai/general','ai/agent','ai/usage','ai/providers','ai/models','ai/plugins','ai/mcp-market','ai/web-search','ai/translation','ai/vector-databases','ai/parser-engines'].map(x=>'/settings/'+x);
+const settings=['appearance','sync','notifications','developer','about','ai/general','ai/agent','ai/usage','ai/providers','ai/models','ai/plugins','ai/mcp-market','ai/web-search','ai/translation','ai/vector-databases','ai/parser-engines'].map(x=>'/settings/'+x);
 try{
  if((await samples.next()).value!=='ready')throw Error('meter not available');
  for(let i=1;i<=runs;i++)await run(i);
@@ -225,6 +225,7 @@ async function run(i){
         path.startsWith('/system/')?e?.querySelector('.system-sidebar a[aria-current=page][href="'+path+'"]'):
         path==='/settings/ai/usage'?e?.querySelector('.ai-usage-page[data-ready=true]'):
         path==='/settings/notifications'?e?.querySelectorAll('[role=switch]:enabled').length===3:
+        path==='/settings/about'?e?.querySelector('.about-settings[data-ready=true] button'):
         path==='/settings/developer'?e?.querySelector('[aria-label=记录运行日志]:enabled'):
         path==='/settings/ai/agent'?e?.querySelector('[aria-label=轻量模型]:enabled'):true;
        if(valid&&specific&&document.visibilityState==='visible'){

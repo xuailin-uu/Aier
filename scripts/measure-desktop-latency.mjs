@@ -106,18 +106,19 @@ try {
  await ev(`document.querySelector('button[aria-label="展开功能区"]')?.click()`);await sleep(50);
  const agentSettingsOnly = label.includes('agent-settings');
  const notificationsOnly = label.includes('notification-settings');
+ const aboutOnly = label.includes('about-settings');
  const developerSettingsOnly = label.includes('developer-settings');
  const usageOnly = label.includes('usage-settings');
- if (agentSettingsOnly || developerSettingsOnly || notificationsOnly || usageOnly) {
-  const path = notificationsOnly ? '/settings/notifications' : usageOnly ? '/settings/ai/usage' : developerSettingsOnly ? '/settings/developer' : '/settings/ai/agent';
+ if (aboutOnly || agentSettingsOnly || developerSettingsOnly || notificationsOnly || usageOnly) {
+  const path = aboutOnly ? '/settings/about' : notificationsOnly ? '/settings/notifications' : usageOnly ? '/settings/ai/usage' : developerSettingsOnly ? '/settings/developer' : '/settings/ai/agent';
   await ev(`document.querySelector('a[href="/settings"]')?.click()`);
   await wait(`!!document.querySelector('[data-workspace-path="\${path}"]')`,17000);
  }
- for(const [path,expectedLabel] of (notificationsOnly?[['/settings/notifications','通知']]:usageOnly?[['/settings/ai/usage','使用分析']]:agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:developerSettingsOnly?[['/settings/developer','开发者模式']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/overview','概览'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/schedule','日程'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
+ for(const [path,expectedLabel] of (aboutOnly?[['/settings/about','关于']]:notificationsOnly?[['/settings/notifications','通知']]:usageOnly?[['/settings/ai/usage','使用分析']]:agentSettingsOnly?[['/settings/ai/agent','智能体配置']]:developerSettingsOnly?[['/settings/developer','开发者模式']]:label.includes('startup-only')?[]:label.includes('ports-first')?[['/system/ports','系统']]:label.includes('environment-first')?[['/system/ports','系统'],['/system/environment','系统']]:[['/api','接口'],['/overview','概览'],['/database','数据库'],['/ai/chat','AI 对话'],['/ai/knowledge','知识库'],['/ai/prompt','提示词'],['/files/drafts','云文档'],['/files/explorer','文件管理'],['/schedule','日程'],['/terminal/local','终端'],['/system/ports','系统'],['/system/environment','系统'],['/system/network','系统']])){
   const start=performance.now();
-  const surface=notificationsOnly ? '.notification-settings' : usageOnly ? '.ai-usage-page' : agentSettingsOnly ? '.ai-agent-settings' : developerSettingsOnly ? '.developer-settings' : '#workspace-content';
+  const surface=aboutOnly ? '.about-settings' : notificationsOnly ? '.notification-settings' : usageOnly ? '.ai-usage-page' : agentSettingsOnly ? '.ai-agent-settings' : developerSettingsOnly ? '.developer-settings' : '#workspace-content';
   const element=`document.querySelector('${surface}')`;
-  const ready=notificationsOnly ? "e.querySelectorAll('[role=switch]:enabled').length===3" : usageOnly ? "e.dataset.ready==='true'"
+  const ready=aboutOnly ? "e.dataset.ready==='true' && e.querySelector('button')" : notificationsOnly ? "e.querySelectorAll('[role=switch]:enabled').length===3" : usageOnly ? "e.dataset.ready==='true'"
    : path==='/overview' ? "e.querySelector('.overview-page[data-ready=true]')"
    : agentSettingsOnly ? "e.querySelector('#ai-agent-heading') && e.querySelector('[aria-label=轻量模型]:enabled')"
    : developerSettingsOnly ? "e.querySelector('#developer-heading') && e.querySelector('[aria-label=记录运行日志]:enabled')"

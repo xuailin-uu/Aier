@@ -16,6 +16,7 @@ describe("设置页全文搜索", () => {
     ["/settings/appearance", "适合弱光环境"],
     ["/settings/appearance", "使用标签页"],
     ["/settings/notifications", "知识库文档处理"],
+    ["/settings/about", "检查更新"],
     ["/settings/sync", "坚果云第三方应用密码"],
     ["/settings/ai/general", "剩余空间"],
     ["/settings/ai/general", "默认应用"],

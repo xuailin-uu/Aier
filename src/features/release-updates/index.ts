@@ -1,1 +1,1 @@
-export { ReleaseUpdateControl, useReleaseUpdates } from "./ReleaseUpdateControl";
+export { ReleaseUpdateContext, ReleaseUpdateControl, useReleaseUpdates } from "./ReleaseUpdateControl";

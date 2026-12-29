@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Cpu,
   Bug,
+  Info,
   Database,
   Globe2,
   Check,
@@ -110,6 +111,7 @@ const settingsNavigationGroups = [
       { icon: RefreshCw, label: "同步", path: "/settings/sync" },
       { icon: Bell, label: "通知", path: "/settings/notifications" },
       { icon: Bug, label: "开发者模式", path: "/settings/developer" },
+      { icon: Info, label: "关于", path: "/settings/about" },
     ],
   },
   {
@@ -244,12 +246,11 @@ export function SettingsPage() {
                           isActive ? "settings-navigation__item is-active" : "settings-navigation__item"
                         }
                         key={item.path}
-                        aria-current={isActive ? "page" : undefined}
                         type="text"
                         onClick={() => openSetting(item.match)}
                       >
                         <item.icon size={16} aria-hidden="true" />
-                        <span data-workspace-path={item.path}>
+                        <span data-workspace-path={item.path} aria-current={isActive ? "page" : undefined}>
                           {item.label}
                           {item.match.excerpt && <small title={item.match.text}>{item.match.excerpt}</small>}
                         </span>

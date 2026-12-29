@@ -42,6 +42,7 @@ const pages: Record<SettingsPath, Rules> = {
   "/settings/appearance": {},
   "/settings/sync": {},
   "/settings/notifications": {},
+  "/settings/about": {},
   "/settings/developer": {
     before: optional(hostPage),
     // RETAINED_EVENTS in developer_diagnostics.rs bounds the event ring.

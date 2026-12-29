@@ -71,6 +71,7 @@ describe("UI performance diagnostics", () => {
     const m = await import("./ui-performance");
     expect(m.performanceRoute("/api?token=private#secret")).toBe("/api");
     expect(m.performanceRoute("/settings/notifications")).toBe("/settings/notifications");
+    expect(m.performanceRoute("/settings/about")).toBe("/settings/about");
     expect(m.performanceRoute("/settings/ai/agent")).toBe("/settings/ai/agent");
     expect(m.performanceRoute("/settings/ai/general")).toBe("/settings/ai/general");
     expect(m.performanceRoute("https://private.invalid/api")).toBeNull();

@@ -33,17 +33,6 @@ fn setup_name(version: &str) -> String {
 }
 
 #[cfg(windows)]
-pub(crate) fn uses_private_repository(config: &tauri::Config) -> bool {
-    config
-        .plugins
-        .0
-        .get("aierRelease")
-        .and_then(|release| release.get("private"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-}
-
-#[cfg(windows)]
 pub(crate) fn update_public_key(config: &tauri::Config) -> Option<&str> {
     config
         .plugins

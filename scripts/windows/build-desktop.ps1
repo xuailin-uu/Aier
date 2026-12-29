@@ -5,7 +5,6 @@ param(
   [switch]$Validation,
   [switch]$HeadlessValidation,
   [string]$UpdateRepository,
-  [switch]$PrivateUpdates,
   [switch]$ValidationUpdateBaseline,
   [string]$UpdaterPublicKeyFile,
   [string]$ReleaseNotesPath
@@ -47,17 +46,17 @@ function Copy-ReleaseFile([string]$source, [string]$relativePath) {
 
 Push-Location $projectRoot
 try {
+  if ($UpdaterPublicKeyFile -and -not $UpdateRepository) {
+    $UpdateRepository = 'xuailin-uu/Aier'
+  }
   if ($HeadlessValidation -and (-not $Validation -or $UpdateRepository)) {
     throw 'Headless validation requires -Validation and cannot use a GitHub update channel.'
   }
-  if ([bool]$UpdateRepository -ne [bool]$UpdaterPublicKeyFile) {
-    throw 'An update release requires both the GitHub repository and its updater public key.'
+  if ($UpdateRepository -and -not $UpdaterPublicKeyFile) {
+    throw 'An update release requires its updater public key.'
   }
-  if ($PrivateUpdates -and -not $UpdateRepository) {
-    throw 'Private GitHub updates require a repository and its updater public key.'
-  }
-  if ($ValidationUpdateBaseline -and (-not $Validation -or -not $PrivateUpdates)) {
-    throw 'An unsigned updater baseline is available only for isolated private-update validation.'
+  if ($ValidationUpdateBaseline -and (-not $Validation -or -not $UpdateRepository)) {
+    throw 'An unsigned updater baseline is available only for isolated update validation.'
   }
   if ($UpdateRepository) {
     if ($OfflineInstaller -or (-not $env:TAURI_SIGNING_PRIVATE_KEY -and -not $ValidationUpdateBaseline) -or
@@ -156,9 +155,6 @@ try {
         endpoints = @("https://github.com/$UpdateRepository/releases/latest/download/latest.json")
         windows = @{ installMode = 'passive' }
       }
-    }
-    if ($PrivateUpdates) {
-      $releaseOverrides.plugins.aierRelease = @{ private = $true }
     }
   }
   if ($HeadlessValidation) {

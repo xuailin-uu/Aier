@@ -50,10 +50,9 @@ pub(super) fn repository(page: &Url) -> Option<(&str, &str)> {
 #[cfg(windows)]
 pub(super) async fn check(
     page: &Url,
-    private: bool,
-    current: (u64, u64, u64),
+    current: &semver::Version,
 ) -> Result<Option<super::ReleaseNote>, &'static str> {
-    let github = GitHub::connect(page, private).await?;
+    let github = GitHub::connect(page)?;
     let Some(release) = github.latest().await? else {
         return Ok(None);
     };
@@ -64,28 +63,13 @@ pub(super) async fn check(
 struct GitHub {
     base: String,
     client: reqwest::Client,
-    authorization: Option<reqwest::header::HeaderValue>,
 }
 
 #[cfg(windows)]
 impl GitHub {
-    async fn connect(page: &Url, private: bool) -> Result<Self, &'static str> {
-        use reqwest::header;
+    fn connect(page: &Url) -> Result<Self, &'static str> {
         let (owner, repo) = repository(page).ok_or("update.configuration")?;
         let name = format!("{owner}/{repo}");
-        let authorization = if private {
-            let credential_name = name.clone();
-            let token = tokio::task::spawn_blocking(move || credential::read(&credential_name))
-                .await
-                .map_err(|_| "update.github_credentials_failed")??;
-            let bearer = zeroize::Zeroizing::new(format!("Bearer {}", token.as_str()));
-            let mut authorization = header::HeaderValue::from_str(&bearer)
-                .map_err(|_| "update.github_credentials_failed")?;
-            authorization.set_sensitive(true);
-            Some(authorization)
-        } else {
-            None
-        };
         let client = reqwest::Client::builder()
             .user_agent(concat!("Aier/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -96,20 +80,14 @@ impl GitHub {
         Ok(Self {
             base: format!("https://api.github.com/repos/{name}"),
             client,
-            authorization,
         })
     }
 
     fn request(&self, path: &str, accept: &'static str) -> reqwest::RequestBuilder {
         use reqwest::header;
-        let request = self
-            .client
+        self.client
             .get(format!("{}{path}", self.base))
-            .header(header::ACCEPT, accept);
-        match &self.authorization {
-            Some(authorization) => request.header(header::AUTHORIZATION, authorization.clone()),
-            None => request,
-        }
+            .header(header::ACCEPT, accept)
     }
 
     async fn latest(&self) -> Result<Option<GitHubRelease>, &'static str> {
@@ -121,7 +99,7 @@ impl GitHub {
             .await
             .map_err(|_| "update.check_failed")?;
         if response.status() == StatusCode::NOT_FOUND {
-            // Listing releases checks the same Contents permission as the latest endpoint.
+            // A repository with only prereleases has no latest stable release.
             let accessible = self
                 .request("/releases?per_page=1", "application/vnd.github+json")
                 .timeout(std::time::Duration::from_secs(15))
@@ -176,7 +154,7 @@ impl GitHub {
                 .and_then(|value| Url::parse(value).ok())
                 .filter(asset_redirect_allowed)
                 .ok_or("update.download_source_invalid")?;
-            // GitHub's CDN uses a scoped, signed URL. Never forward the repository token.
+            // Only follow GitHub's signed release CDN redirect.
             response = self
                 .client
                 .get(next)
@@ -198,11 +176,10 @@ impl GitHub {
 #[cfg(windows)]
 pub(super) async fn history(
     page: &Url,
-    private: bool,
     number: u32,
 ) -> Result<super::ReleaseHistory, &'static str> {
     use reqwest::{StatusCode, header};
-    let github = GitHub::connect(page, private).await?;
+    let github = GitHub::connect(page)?;
     let response = github
         .request(
             &format!("/releases?page={number}"),
@@ -277,8 +254,7 @@ fn asset_redirect_allowed(url: &Url) -> bool {
 pub(super) async fn download(
     page: &Url,
     version: &str,
-    private: bool,
-    current: (u64, u64, u64),
+    current: &semver::Version,
     pubkey: &str,
     destination: &std::path::Path,
     cancel: &tokio_util::sync::CancellationToken,
@@ -286,7 +262,7 @@ pub(super) async fn download(
     use crate::infrastructure::cloud_document_files::ensure_safe_path;
     use tokio::io::AsyncWriteExt;
 
-    let github = GitHub::connect(page, private).await?;
+    let github = GitHub::connect(page)?;
     let release = github.latest().await?.ok_or("update.release_changed")?;
     if candidate(&release, current)?.as_deref() != Some(version) {
         return Err("update.release_changed");
@@ -461,7 +437,7 @@ fn verify_file_signature(
 
 fn candidate(
     release: &GitHubRelease,
-    current: (u64, u64, u64),
+    current: &semver::Version,
 ) -> Result<Option<String>, &'static str> {
     if release.draft || release.prerelease {
         return Ok(None);
@@ -474,14 +450,8 @@ fn candidate(
     if version != tag {
         return Err("update.github_metadata_invalid");
     }
-    let mut parts = version
-        .split('.')
-        .filter_map(|component| component.parse::<u64>().ok());
-    let target = match (parts.next(), parts.next(), parts.next()) {
-        (Some(major), Some(minor), Some(patch)) => (major, minor, patch),
-        _ => return Err("update.github_metadata_invalid"),
-    };
-    if target <= current {
+    let target = semver::Version::parse(&version).map_err(|_| "update.github_metadata_invalid")?;
+    if !target.cmp_precedence(current).is_gt() {
         return Ok(None);
     }
     let name = super::setup_name(&version);
@@ -496,148 +466,6 @@ fn candidate(
         }
     }
     Ok(Some(version))
-}
-
-#[cfg(windows)]
-pub(super) mod credential {
-    use windows::{
-        Win32::{
-            Foundation::{ERROR_CANCELLED, ERROR_NOT_FOUND},
-            Security::Credentials::{
-                CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW,
-                CREDUI_FLAGS_ALWAYS_SHOW_UI, CREDUI_FLAGS_DO_NOT_PERSIST,
-                CREDUI_FLAGS_GENERIC_CREDENTIALS, CREDUI_INFOW, CredFree, CredReadW,
-                CredUIPromptForCredentialsW, CredWriteW,
-            },
-        },
-        core::{PCWSTR, PWSTR},
-    };
-    use zeroize::Zeroizing;
-
-    fn target(product: &str, repository: &str) -> Vec<u16> {
-        format!("{product}/GitHubUpdates/{repository}")
-            .encode_utf16()
-            .chain([0])
-            .collect()
-    }
-
-    fn valid_token(token: &str) -> bool {
-        token.strip_prefix("github_pat_").is_some_and(|part| {
-            !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
-    }
-
-    pub(super) fn read(repository: &str) -> Result<Zeroizing<String>, &'static str> {
-        match read_target("Aier", repository) {
-            Err("update.github_credentials_missing") => read_target("DeveloperToolbox", repository),
-            result => result,
-        }
-    }
-
-    fn read_target(product: &str, repository: &str) -> Result<Zeroizing<String>, &'static str> {
-        let name = target(product, repository);
-        let mut credential = std::ptr::null_mut();
-        // SAFETY: The target is NUL-terminated and the credential pointer is a valid out parameter.
-        if let Err(error) = unsafe {
-            CredReadW(
-                PCWSTR(name.as_ptr()),
-                CRED_TYPE_GENERIC,
-                None,
-                &mut credential,
-            )
-        } {
-            return if error.code() == windows::core::HRESULT::from_win32(ERROR_NOT_FOUND.0) {
-                Err("update.github_credentials_missing")
-            } else {
-                Err("update.github_credentials_failed")
-            };
-        }
-        if credential.is_null() {
-            return Err("update.github_credentials_failed");
-        }
-        // SAFETY: CredReadW owns this allocation until CredFree. Copy only the blob bytes it reports.
-        let token = unsafe {
-            let stored = &*credential;
-            let result = if stored.CredentialBlob.is_null() || stored.CredentialBlobSize == 0 {
-                None
-            } else {
-                let bytes = std::slice::from_raw_parts(
-                    stored.CredentialBlob,
-                    stored.CredentialBlobSize as usize,
-                );
-                std::str::from_utf8(bytes)
-                    .ok()
-                    .filter(|token| valid_token(token))
-                    .map(|token| Zeroizing::new(token.to_owned()))
-            };
-            CredFree(credential.cast());
-            result
-        };
-        token.ok_or("update.github_credentials_failed")
-    }
-
-    pub(crate) fn prompt(repository: &str) -> Result<bool, &'static str> {
-        let mut name = target("Aier", repository);
-        let caption: Vec<_> = "Aier GitHub 更新权限".encode_utf16().chain([0]).collect();
-        let message: Vec<_> = format!("请在密码栏输入仅有 {repository} 仓库 Contents 读取权限的细粒度 GitHub Token。凭据将保存在 Windows 凭据管理器。")
-            .encode_utf16().chain([0]).collect();
-        let info = CREDUI_INFOW {
-            cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
-            pszCaptionText: PCWSTR(caption.as_ptr()),
-            pszMessageText: PCWSTR(message.as_ptr()),
-            ..Default::default()
-        };
-        let mut username = [0u16; 514];
-        for (slot, value) in username.iter_mut().zip("GitHub".encode_utf16()) {
-            *slot = value;
-        }
-        let mut password = Zeroizing::new([0u16; 256]);
-        // SAFETY: All strings are NUL-terminated, and both output arrays live for this modal call.
-        let result = unsafe {
-            CredUIPromptForCredentialsW(
-                Some(&info),
-                PCWSTR(name.as_ptr()),
-                None,
-                0,
-                &mut username,
-                &mut password[..],
-                None,
-                CREDUI_FLAGS_ALWAYS_SHOW_UI
-                    | CREDUI_FLAGS_DO_NOT_PERSIST
-                    | CREDUI_FLAGS_GENERIC_CREDENTIALS,
-            )
-        };
-        if result == ERROR_CANCELLED {
-            return Ok(false);
-        }
-        if result.0 != 0 {
-            return Err("update.github_credentials_failed");
-        }
-        let end = password
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(password.len());
-        let token = Zeroizing::new(
-            String::from_utf16(&password[..end])
-                .map_err(|_| "update.github_credentials_invalid")?,
-        );
-        if !valid_token(&token) {
-            return Err("update.github_credentials_invalid");
-        }
-        let mut blob = Zeroizing::new(token.as_bytes().to_vec());
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(name.as_mut_ptr()),
-            CredentialBlobSize: blob.len() as u32,
-            CredentialBlob: blob.as_mut_ptr(),
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
-            UserName: PWSTR(username.as_mut_ptr()),
-            ..Default::default()
-        };
-        // SAFETY: Credential fields point into live buffers owned by this function.
-        unsafe { CredWriteW(&credential, 0) }.map_err(|_| "update.github_credentials_failed")?;
-        Ok(true)
-    }
 }
 
 #[cfg(test)]
@@ -674,33 +502,44 @@ mod tests {
     }
 
     #[test]
-    fn only_newer_complete_stable_private_releases_are_reported() {
+    fn only_newer_complete_stable_releases_are_reported() {
         let raw = json!({"tag_name": "v0.2.0", "draft": false, "prerelease": false, "assets": [
             {"id": 1, "name": "Aier-0.2.0-Setup.exe", "size": 10, "state": "uploaded"},
             {"id": 2, "name": "Aier-0.2.0-Setup.exe.sig", "size": 5, "state": "uploaded"},
             {"id": 3, "name": "latest.json", "size": 3, "state": "uploaded"}
         ]});
         let mut release: GitHubRelease = serde_json::from_value(raw).unwrap();
-        assert_eq!(candidate(&release, (0, 1, 9)), Ok(Some("0.2.0".to_owned())));
-        assert_eq!(candidate(&release, (0, 2, 0)), Ok(None));
+        assert_eq!(
+            candidate(&release, &semver::Version::new(0, 1, 9)),
+            Ok(Some("0.2.0".to_owned()))
+        );
+        assert_eq!(
+            candidate(&release, &semver::Version::new(0, 2, 0)),
+            Ok(None)
+        );
+        let beta = semver::Version::parse("0.2.0-beta.1").unwrap();
+        assert_eq!(candidate(&release, &beta), Ok(Some("0.2.0".to_owned())));
         release.prerelease = true;
-        assert_eq!(candidate(&release, (0, 1, 9)), Ok(None));
+        assert_eq!(
+            candidate(&release, &semver::Version::new(0, 1, 9)),
+            Ok(None)
+        );
         release.prerelease = false;
         release.assets[0].name = "Aier-0.2.1-Setup.exe".to_owned();
         assert_eq!(
-            candidate(&release, (0, 1, 9)),
+            candidate(&release, &semver::Version::new(0, 1, 9)),
             Err("update.github_assets_incomplete")
         );
         release.assets[0].name = "Aier-0.2.0-Setup.exe".to_owned();
         release.assets.pop();
         assert_eq!(
-            candidate(&release, (0, 1, 9)),
+            candidate(&release, &semver::Version::new(0, 1, 9)),
             Err("update.github_assets_incomplete")
         );
     }
 
     #[test]
-    fn private_asset_redirects_are_limited_to_https_github_release_storage() {
+    fn asset_redirects_are_limited_to_https_github_release_storage() {
         let page = Url::parse("https://github.com/example/Aier/releases/latest").unwrap();
         assert_eq!(repository(&page), Some(("example", "Aier")));
         for asset in [

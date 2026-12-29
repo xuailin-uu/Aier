@@ -114,7 +114,7 @@ export default function ReleaseUpdateDialog({ status, checkError, checking, chec
               {candidate && <ReleaseNotes release={candidate} />}
               {candidate && canInstall && !busy && <p className="release-update-muted">数据备份已完成。</p>}
               {!candidate && !busy && statusError == null && (
-                <p>{checked ? "当前已是最新正式版。" : "当前安装未配置签名更新源。"}</p>
+                <p>{checked ? "没有可用的正式版更新。" : "当前安装未配置签名更新源。"}</p>
               )}
             </Tabs.Content>
             <Tabs.Content value="history" className="release-update-pane" tabIndex={0}>
