@@ -21,12 +21,13 @@ if (-not $manifestFile.FullName.StartsWith("$releaseRoot\", [StringComparison]::
 $directory = $manifestFile.DirectoryName
 $manifest = Get-Content -LiteralPath $manifestFile.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
 $expectedIdentifier = if ($Validation) { 'com.toolsdesktop.app.validation' } else { 'com.toolsdesktop.app' }
+$isBeta = $manifest.version -cmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.[1-9][0-9]*$'
 if ($manifest.schemaVersion -ne 1 -or $manifest.validation -ne [bool]$Validation -or
     $manifest.headlessValidation -ne $false -or $manifest.productName -cne 'Aier' -or
     $manifest.identifier -cne $expectedIdentifier -or $manifest.target -cne 'x86_64-pc-windows-msvc' -or
-    $manifest.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
+    (-not $isBeta -and $manifest.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') -or
     $manifest.installer -cne "Aier-$($manifest.version)-Setup.exe") {
-  throw 'The manifest does not describe a standard Windows x64 stable installer for this channel.'
+  throw 'The manifest does not describe a standard Windows x64 stable or beta installer for this channel.'
 }
 
 $installer = $manifest.installer
@@ -73,6 +74,11 @@ if ((Test-Path -LiteralPath $metadataPath) -or (Test-Path -LiteralPath $checksum
   throw 'GitHub release assets have already been prepared for this build.'
 }
 [IO.File]::WriteAllLines($checksumPath, [string[]]$hashes, [Text.UTF8Encoding]::new($false))
+# Prereleases are installed manually. Keep them out of the stable updater feed.
+if ($isBeta) {
+  Write-Host "Prepared GitHub beta assets for $tag at $directory"
+  return
+}
 $pending = Join-Path $directory '.latest.json.pending'
 [IO.File]::WriteAllText($pending, ($metadata | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
 [IO.File]::Move($pending, $metadataPath)
