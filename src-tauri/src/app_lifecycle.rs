@@ -160,12 +160,21 @@ pub fn request_close<R: Runtime>(
     let token = id.to_owned();
     let result = app.run_on_main_thread(move || {
         let state = handle.state::<AppState>();
-        // Keep the window alive until the existing bounded shutdown drains all
-        // workers. A cancelled UI confirmation never reaches this operation.
+        let main = handle.get_webview_window("main");
+        // A focused WebView can send WM_SETFOCUS back to its parent during
+        // controller destruction. Transfer focus while both are still alive.
+        #[cfg(windows)]
+        let hid_main = main.as_ref().is_some_and(|window| {
+            window.is_visible().unwrap_or(true) && window.hide().is_ok()
+        });
         state.shutdown();
-        if let Some(window) = handle.get_webview_window("main")
+        if let Some(window) = main
             && window.destroy().is_err()
         {
+            #[cfg(windows)]
+            if hid_main {
+                let _ = window.show();
+            }
             state.window_close_guard.retry(&token);
             tracing::error!("main window destruction failed after application shutdown");
             return;
