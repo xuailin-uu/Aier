@@ -416,6 +416,10 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  !ifdef INDEX_SETUP
+    !insertmacro AierIndexComponent install
+  !endif
+
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
@@ -554,6 +558,11 @@ Section Uninstall
   !endif
 
   Call un.ToolboxAssertStopped
+  !ifdef INDEX_SETUP
+    ${If} $UpdateMode != 1
+      !insertmacro AierIndexComponent remove
+    ${EndIf}
+  !endif
 
   ; Delete the app directory and its content from disk
   ; Copy main executable

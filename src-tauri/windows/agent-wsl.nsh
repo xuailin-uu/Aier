@@ -1,5 +1,11 @@
 ; WSL tools are checked by the Agent on demand. Installing the Windows app
 ; must not start a distribution as root or install its packages.
+!if /FileExists "$%AIER_INDEX_SERVICE%"
+  !include "${__FILEDIR__}\index-hooks.nsh"
+  !define INDEX_SETUP "$%AIER_INDEX_SERVICE%.setup.exe"
+  !system '"${NSISDIR}\makensis.exe" /V2 /INPUTCHARSET UTF8 "/DBINARY=$%AIER_INDEX_SERVICE%" "/DOUTPUT=${INDEX_SETUP}" "${__FILEDIR__}\index-service.nsi"' = 0
+!endif
+
 Var ToolboxInstallError
 Var ToolboxPriorPath
 Var ToolboxLegacyPath

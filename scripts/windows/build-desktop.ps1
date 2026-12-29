@@ -175,14 +175,27 @@ try {
     catch [Threading.AbandonedMutexException] { $ownsReleaseLock = $true }
     if (-not $ownsReleaseLock) { throw 'Another desktop release build is active.' }
     $started = [DateTime]::UtcNow
+    $priorIndexService = $env:AIER_INDEX_SERVICE
     $priorReleaseFlag = $env:TOOLBOX_RELEASE_BUILD
     $priorConPtyOffline = $env:TOOLBOX_CONPTY_OFFLINE
     try {
+      if ($Validation) {
+        # Validation installs never register or remove the production service.
+        $env:AIER_INDEX_SERVICE = $null
+      } else {
+        & cargo build --locked --manifest-path src-tauri/Cargo.toml --release -p toolbox-file-index --bin aier-index-service
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to build the isolated NTFS journal service.' }
+        $env:AIER_INDEX_SERVICE = Join-Path $env:CARGO_TARGET_DIR 'release\aier-index-service.exe'
+        if (-not (Test-Path -LiteralPath $env:AIER_INDEX_SERVICE -PathType Leaf)) {
+          throw 'Missing NTFS journal service executable.'
+        }
+      }
       $env:TOOLBOX_RELEASE_BUILD = '1'
       $env:TOOLBOX_CONPTY_OFFLINE = if ($OfflineDependencies) { "1" } else { "0" }
       & $env:ComSpec /d /s /c "call `"$pnpm`" tauri:build --ci $configArgument"
       if ($LASTEXITCODE -ne 0) { throw "Tauri build failed with code $LASTEXITCODE." }
     } finally {
+      $env:AIER_INDEX_SERVICE = $priorIndexService
       $env:TOOLBOX_RELEASE_BUILD = $priorReleaseFlag
       $env:TOOLBOX_CONPTY_OFFLINE = $priorConPtyOffline
     }
