@@ -12,7 +12,7 @@ export default function AboutSettingsPage() {
     : !status ? "正在读取版本信息…"
     : !status.enabled ? "当前版本未配置签名更新源。"
     : status.available ? `发现新版本 ${status.available.version}，可查看更新日志并安装。`
-    : "启动时自动检查更新，也可以手动检查并查看更新日志。";
+    : "启动时自动检查更新，之后每 12 小时检查一次。有新版本时，导航栏会显示更新图标。";
 
   return (
     <section className="about-settings" aria-labelledby="about-heading" data-ready={Boolean(status)}>

@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use parking_lot::Mutex;
 use tauri::{AppHandle, Manager, Runtime, Url};
@@ -336,15 +336,21 @@ async fn check_periodically<R: Runtime>(app: AppHandle<R>, page: Url) {
             }
         }).await;
     }
-    let mut delay = Duration::ZERO;
+    // Keep the cadence anchored to startup. A late wakeup needs only one check.
+    let mut schedule = super::check_schedule();
     loop {
         tokio::select! {
             _ = checks.cancellation.cancelled() => return,
-            _ = tokio::time::sleep(delay) => {}
+            _ = schedule.tick() => {}
         }
-        delay = Duration::from_secs(12 * 60 * 60);
-        let Ok(_operation) = checks.operation.try_lock() else {
+        // An ongoing manual check already covers this tick. Other operations
+        // (such as saving a skipped version) must not cost a full interval.
+        if checks.manual_check.try_lock().is_err() {
             continue;
+        }
+        let _operation = tokio::select! {
+            _ = checks.cancellation.cancelled() => return,
+            guard = checks.operation.lock() => guard,
         };
         match checks.check(&app, &page).await {
             Ok(candidate) => {

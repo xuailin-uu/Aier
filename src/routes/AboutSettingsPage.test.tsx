@@ -22,7 +22,7 @@ it("keeps manual checks in About and only shows the navigation icon for an updat
   const installed = about(true);
   expect(installed).toContain("0.1.2-beta.1");
   expect(installed).toContain("检查更新");
-  expect(installed).toContain("启动时自动检查更新");
+  expect(installed).toContain("每 12 小时检查一次");
   expect(installed).not.toContain("配置读取权限");
   expect(installed).not.toContain("disabled");
   expect(about(false)).toContain("disabled");

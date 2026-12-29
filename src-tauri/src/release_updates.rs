@@ -28,6 +28,13 @@ impl ReleaseChecks {
 }
 
 #[cfg(any(windows, test))]
+fn check_schedule() -> tokio::time::Interval {
+    let mut schedule = tokio::time::interval(std::time::Duration::from_secs(12 * 60 * 60));
+    schedule.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    schedule
+}
+
+#[cfg(any(windows, test))]
 fn setup_name(version: &str) -> String {
     format!("Aier-{version}-Setup.exe")
 }
@@ -134,6 +141,19 @@ fn load_skipped_version(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn automatic_checks_start_immediately_then_follow_twelve_hour_intervals() {
+        use tokio::time::{Duration, Instant, MissedTickBehavior};
+        let before = Instant::now();
+        let mut schedule = check_schedule();
+        assert_eq!(schedule.period(), Duration::from_secs(43_200));
+        assert_eq!(schedule.missed_tick_behavior(), MissedTickBehavior::Skip);
+        let first = tokio::time::timeout(Duration::from_secs(1), schedule.tick())
+            .await
+            .unwrap();
+        assert!(first >= before && first <= Instant::now());
+    }
 
     #[test]
     fn notification_only_opens_the_configured_github_release_page() {
