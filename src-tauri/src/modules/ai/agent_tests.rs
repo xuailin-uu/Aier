@@ -3342,6 +3342,16 @@ async fn agent_scope_reopens_identity_and_rejects_cross_scope_history() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires bundled Node runtime and isolated SQLite; local provider only"]
 async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
+    verify_restart_resume(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bundled Node runtime and isolated SQLite; local provider only"]
+async fn update_restart_resumes_journal_without_repeating_completed_work() {
+    verify_restart_resume(true).await;
+}
+
+async fn verify_restart_resume(update: bool) {
     let ready = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let (base, requests, server) = gated_provider(Some((ready.clone(), release.clone()))).await;
@@ -3429,7 +3439,19 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
                 .is_some_and(|calls| calls.len() == 3)
         }));
     }
-    // Keep the committed bytes at the crash boundary, before the original owner finishes.
+    // For a normal update the snapshot is taken AFTER cancellation and shutdown.
+    if update {
+        chat.prepare_update_restart();
+        chat.shutdown();
+        chat.wait_for_shutdown().await;
+        assert_eq!(
+            AgentJournal::interrupted(chat.pool().unwrap())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
     let copy = tempfile::tempdir().unwrap();
     let database = copy.path().join("restart.sqlite");
     sqlx::query("VACUUM INTO ?")
@@ -3437,8 +3459,10 @@ async fn agent_reconnect_and_host_restart_resume_same_task_and_receipt() {
         .execute(chat.pool().unwrap())
         .await
         .unwrap();
-    chat.shutdown();
-    chat.wait_for_shutdown().await;
+    if !update {
+        chat.shutdown();
+        chat.wait_for_shutdown().await;
+    }
     release.notify_one();
 
     let persistence = Persistence::for_test(&database, Arc::new(TestDataProtector)).await;

@@ -63,6 +63,7 @@ export type WangMarkdownEditorProps = {
   disabled: boolean;
   maxLength?: number;
   onChange: (markdown: string) => void;
+  onPending?: () => void;
   onSave?: () => void;
   /** Optional library-owned attachment writer; quick drafts keep data URLs. */
   uploadImage?: (file: File) => Promise<string>;
@@ -93,6 +94,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
     disabled,
     maxLength = defaultMaxLength,
     onChange,
+    onPending,
     onSave,
     uploadImage,
     placeholder = "输入 Markdown 内容…",
@@ -104,6 +106,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
     const editorContainerRef = useRef<HTMLDivElement>(null);
     const outlineRef = useRef<HTMLElement>(null);
     const onChangeRef = useRef(onChange);
+    const onPendingRef = useRef(onPending);
     const onSaveRef = useRef(onSave);
     const uploadImageRef = useRef(uploadImage);
     uploadImageRef.current = uploadImage;
@@ -117,6 +120,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
     const [isFullScreen, setIsFullScreen] = useState(false);
 
     onChangeRef.current = onChange;
+    onPendingRef.current = onPending;
     onSaveRef.current = onSave;
     valueRef.current = value;
 
@@ -428,6 +432,7 @@ export const WangMarkdownEditor = forwardRef<WangMarkdownEditorHandle, WangMarkd
       const nextHtml = changedEditor.getHtml();
       setHtml(nextHtml);
       pendingHtmlRef.current = nextHtml;
+      onPendingRef.current?.();
       if (updateTimerRef.current !== null) window.clearTimeout(updateTimerRef.current);
       updateTimerRef.current = window.setTimeout(() => emitMarkdown(nextHtml), markdownUpdateDelay);
     }, [emitMarkdown]);

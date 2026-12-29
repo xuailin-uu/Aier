@@ -1,3 +1,4 @@
+import type { UpdateDocument } from "../../lib/workspace-resume";
 import { SearchField } from "../../components/ui/SearchField";
 import { readPageMetadata, runWorkspaceOperation, usePageMetadata, useWorkspaceActivity, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
 import { useSettingsOperation } from "../../lib/settings-operation";
@@ -25,7 +26,7 @@ import { useProtectWorkspace, useWorkspaceProtection, useWorkspaceTabDraft } fro
 import { ConfirmDialog, ContextMenuCheckboxItem, ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, ResizableHandle, ResizablePanel, ResizablePanelGroup, TextEntryDialog, showSaveSuccessToast, severeToastClassName } from "../../components/ui";
 import { commands, events, type CloudSpreadsheetFormat, type CloudDocument, type CloudDocumentKind, type CloudDocumentMeta, type CloudFolderColor, type CopyCloudDocumentRequest, type CloudBatchAction, type CloudBatchRequest, type CloudBatchReport } from "../../lib/ipc/bindings";
 import { cloudData, cloudErrorMessage, CloudDocumentError } from "./ipc";
-import { DocumentSaveSession } from "./save-session";
+import { DocumentAutosave, DocumentSaveSession } from "./save-session";
 import type { WangMarkdownEditorHandle } from "../quick-drafts/markdown";
 import { CloudDocumentTree, CloudTreeRoot } from "./CloudDocumentTree";
 import { CloudMoveMenu } from "./CloudMoveMenu";
@@ -67,7 +68,16 @@ const MarkdownEditor = lazy(() => import("../quick-drafts/markdown").then(({ Wan
 /** Single active editor; the shared save session owns the durable revision. */
 export function CloudDocumentPage() {
   const visible = useWorkspaceActivity();
-  const [position] = useState(() => readPageMetadata("/files/drafts", "position", emptyCloudPosition()));
+  const [position] = useState(() => {
+    const initial = emptyCloudPosition();
+    const reopen = readPageMetadata<UpdateDocument | null>("/files/drafts", "updateDocument", null);
+    if (reopen) {
+      const { libraryId, ...document } = reopen;
+      initial.libraryId = libraryId;
+      initial.document = { ...document, anchor: null, head: null, scrollLeft: 0, scrollTop: 0 };
+    }
+    return readPageMetadata("/files/drafts", "position", initial);
+  });
   usePageMetadata("/files/drafts", "position", position);
   const [restoring, setRestoring] = useState(!!position.libraryId);
   const [readError, setReadError] = useState<string | null>(null);
@@ -117,7 +127,7 @@ export function CloudDocumentPage() {
   const snapshotFlush = useRef<Promise<void> | null>(null);
   const snapshotFlushCommits = useRef(true);
   const snapshotDirty = useRef(false);
-  const firstDirtyAt = useRef<number | null>(null);
+  const [autosave] = useState(() => new DocumentAutosave());
   const [snapshotStatus, setSnapshotStatus] = useState("");
   const markdownRef = useRef<WangMarkdownEditorHandle | null>(null);
   const [, renderStatus] = useState(0);
@@ -131,7 +141,6 @@ export function CloudDocumentPage() {
   const textEditorRef = useRef<TextCodeEditorHandle>(null);
   const [textSearchOpen, setTextSearchOpen] = useState(false);
   const [textHistory, setTextHistory] = useState({ canUndo: false, canRedo: false });
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(false);
   const statusTargets = useStatusBarTargets("/files/drafts");
   const unsupported = isSnapshotDocument(session?.document.meta) || session?.document.meta.kind === "markdown";
@@ -205,8 +214,8 @@ export function CloudDocumentPage() {
     selectedFolderId, revealId, search, trash, pinnedOnly, pinnedExpanded, libraryExpanded]);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; if (timer.current) clearTimeout(timer.current); };
-  }, []);
+    return () => { mounted.current = false; autosave.cancel(); };
+  }, [autosave]);
   useEffect(() => {
     if (!active || !library.data) return;
     let attached = true;
@@ -242,8 +251,7 @@ export function CloudDocumentPage() {
   const flush = useCallback((commitEditing = true): Promise<void> => {
     if (snapshotFlush.current) return commitEditing && !snapshotFlushCommits.current ? snapshotFlush.current.then(() => flush(true)) : snapshotFlush.current;
     snapshotFlushCommits.current = commitEditing;
-    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
-    firstDirtyAt.current = null;
+    autosave.cancel();
     const current = sessionRef.current;
     const task = Promise.resolve().then(async () => {
       if (current?.document.meta.kind === "markdown" && markdownRef.current && !current.document.waitingForSync) current.update(markdownRef.current.flush());
@@ -257,11 +265,11 @@ export function CloudDocumentPage() {
     }).finally(() => { snapshotFlush.current = null; });
     snapshotFlush.current = task;
     return task;
-  }, []);
+  }, [autosave]);
   useProtectWorkspace("/files/drafts", () => sessionRef.current && (snapshotDirty.current || snapshotRef.current?.hasPendingChanges() || sessionRef.current.dirty || (sessionRef.current.document.meta.kind === "markdown" && !sessionRef.current.document.waitingForSync && markdownRef.current?.hasPendingChanges())) ? {
     description: `${sessionRef.current.document.meta.name} 有未保存修改`,
     save: flush,
-    discard: () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } snapshotDirty.current = false; sessionRef.current = null; setSession(null); setSnapshotStatus(""); setMetrics(null); },
+    discard: () => { autosave.cancel(); snapshotDirty.current = false; sessionRef.current = null; setSession(null); setSnapshotStatus(""); setMetrics(null); },
   } : null);
   const run = async (action: () => Promise<void>, protect = false) => {
     if (busyRef.current || uploadJob.pending || batchJob.pending) return;
@@ -274,7 +282,7 @@ export function CloudDocumentPage() {
     const next = new DocumentSaveSession(document, (request) => cloudData(commands.saveCloudDocument(request)), () => {
       if (mounted.current && sessionRef.current === next) renderStatus((value) => value + 1);
     });
-    snapshotDirty.current = false; firstDirtyAt.current = null; setSnapshotStatus("");
+    snapshotDirty.current = false; autosave.cancel(); setSnapshotStatus("");
     setInteracted(false); setComposing(false); setTextSearchOpen(false);
     sessionRef.current = next; setSession(next); setGeneration((value) => value + 1); setMetrics(null); setTextHistory({ canUndo: false, canRedo: false });
     setSelectedFolderId(null);
@@ -307,22 +315,38 @@ export function CloudDocumentPage() {
     });
     return () => { attached = false; };
   }, [library.data, position, readError, restoring, visible]);
+  const scheduleAutosave = () => {
+    if (!session || session.document.waitingForSync || session.document.meta.deleted ||
+      !mounted.current || sessionRef.current !== session) return;
+    autosave.schedule(() => {
+      // A slow snapshot may still be encoding the preceding edit. Recheck
+      // ownership after it settles and collect any newer editor state.
+      const save = () => {
+        if (!mounted.current || sessionRef.current !== session) return;
+        if (session.dirty || snapshotDirty.current || markdownRef.current?.hasPendingChanges()) {
+          return flush(false);
+        }
+      };
+      void Promise.resolve(snapshotFlush.current).then(save, save).catch(notifyError);
+    });
+  };
   const update = (content: string) => {
     if (!mounted.current || sessionRef.current !== session) return;
     rememberInteraction();
-    sessionRef.current?.update(content);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => { timer.current = null; void flush().catch(notifyError); }, 350);
+    session?.update(content);
+    if (session?.dirty) scheduleAutosave();
+    else autosave.cancel();
   };
-  const nativePending = () => { rememberInteraction(); if (mounted.current && sessionRef.current === session) { snapshotDirty.current = true; renderStatus(value => value + 1); } };
-  const nativeDirty = () => {
+  // A cell still being typed is committed by the editor, not by a timer.
+  const nativePending = () => {
     rememberInteraction();
     if (!mounted.current || sessionRef.current !== session) return;
     snapshotDirty.current = true;
-    firstDirtyAt.current ??= Date.now();
     renderStatus(value => value + 1);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => { timer.current = null; void flush(false).catch(notifyError); }, Math.max(0, Math.min(1_000, firstDirtyAt.current + 5_000 - Date.now())));
+  };
+  const nativeDirty = () => {
+    nativePending();
+    scheduleAutosave();
   };
   const toggle = (meta: CloudDocumentMeta) => {
     setRevealId(meta.id);
@@ -653,7 +677,7 @@ export function CloudDocumentPage() {
         onCompositionStartCapture={() => { setComposing(true); rememberInteraction(); }}
         onCompositionEndCapture={() => setComposing(false)}>
         {session ? <><header><button type="button" className="icon-button" aria-label="返回文档列表" title="返回文档列表" disabled={busy} onClick={backToDocuments}><ChevronLeft size={16} /></button><button className="cloud-documents__title-button" title="点击重命名" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => { setName(session.document.meta.name); setNameAction({ type: "rename", target: session.document.meta }); }}>{documentDisplayName(session.document.meta)}</button><div>{(preview || (isSpreadsheetFile(session.document.meta) && !isCsvDocument(session.document.meta))) && <span className="cloud-documents__preview-label">只读预览</span>}{!preview && !isSpreadsheetFile(session.document.meta) && !isSnapshotDocument(session.document.meta) && session.document.meta.kind !== "markdown" && session.document.meta.kind !== "binary" && <><button type="button" className="icon-button" title={textSearchOpen ? "关闭搜索" : "搜索和替换（Ctrl+F）"} aria-label={textSearchOpen ? "关闭搜索" : "搜索和替换"} aria-expanded={textSearchOpen} disabled={busy || session.document.waitingForSync} onClick={() => textEditorRef.current?.openSearch()}>{textSearchOpen ? <X size={16} /> : <Search size={16} />}</button><button className="icon-button" title="撤销（Ctrl+Z）" aria-label="撤销" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canUndo} onClick={() => textEditorRef.current?.undo()}><Undo2 size={16} /></button><button className="icon-button" title="重做（Ctrl+Y）" aria-label="重做" disabled={busy || session.document.waitingForSync || session.document.meta.deleted || !textHistory.canRedo} onClick={() => textEditorRef.current?.redo()}><Redo2 size={16} /></button></>}{isSpreadsheetFile(session.document.meta) && !isCsvDocument(session.document.meta) && session.document.meta.kind === "binary" && <button type="button" className="icon-button" aria-label="转为可编辑表格" title="转为可编辑表格副本" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void convertUploadedSpreadsheet(session.document.meta)}><FilePlus2 size={16} /></button>}{session.document.meta.kind === "sheet" ? <DropdownMenu><DropdownMenuTrigger asChild><button className="icon-button" title="导出表格" aria-label="导出表格" disabled={busy || session.document.waitingForSync || session.document.meta.deleted}><Download size={16} /></button></DropdownMenuTrigger><DropdownMenuContent className="cloud-documents__scroll-surface" align="end">{sheetExportItems(session.document.meta, "dropdown")}</DropdownMenuContent></DropdownMenu> : <button className="icon-button" title="导出文件" aria-label="导出文件" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void exportDocument(session.document.meta)}><Download size={16} /></button>}<button className="icon-button" title="保存（Ctrl+S）" aria-label="保存" disabled={busy || session.document.waitingForSync || !!preview || (isSpreadsheetFile(session.document.meta) && !isCsvDocument(session.document.meta)) || (session.document.meta.kind === "binary" && !isCsvDocument(session.document.meta))} onClick={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })}><Save size={16} /></button></div></header>
-          {preview && !active ? null : preview ? <div className="cloud-documents__preview"><FileContentPreview key={generation} name={session.document.meta.name} {...preview} /></div> : isSpreadsheetFile(session.document.meta) ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载表格…</p>}><CsvEditor key={generation} ref={snapshotRef} name={session.document.meta.name} binary={session.document.meta.kind === "binary"} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onPending={nativePending} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "binary" ? <div className="empty-panel empty-panel--fill"><CloudDocumentIcon kind="binary" name={session.document.meta.name} /><strong>{session.document.meta.name}</strong><p>文件已保存，可导出原文件。</p><button className="button button--primary ui-list-action cloud-documents-home__action" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void exportDocument(session.document.meta)}><Download size={16} />导出原文件</button></div> : session.document.meta.kind === "document" || session.document.meta.kind === "slides" ? <p role="status">此文档类型已停用，可从文件菜单导出原始快照备份。</p> : session.document.meta.kind === "sheet" ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载表格…</p>}><SheetEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onPending={nativePending} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "board" ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载画板…</p>}><BoardEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onOpen={() => importDocument(session.document.meta.parentId)} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "markdown" ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载 Markdown…</p>}><MarkdownEditor key={generation} editorRef={markdownRef} value={session.content} onChange={update} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} disabled={session.document.waitingForSync || session.document.meta.deleted || busy} /></Suspense> : <TextCodeEditor extensions={extensions} onSearchOpenChange={setTextSearchOpen} appearance="document" preserveLineEndings showHistoryInMenu={false} key={generation} ref={textEditorRef} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onHistoryChange={(canUndo, canRedo) => setTextHistory(previous => previous.canUndo === canUndo && previous.canRedo === canRedo ? previous : { canUndo, canRedo })} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />}
+          {preview && !active ? null : preview ? <div className="cloud-documents__preview"><FileContentPreview key={generation} name={session.document.meta.name} {...preview} /></div> : isSpreadsheetFile(session.document.meta) ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载表格…</p>}><CsvEditor key={generation} ref={snapshotRef} name={session.document.meta.name} binary={session.document.meta.kind === "binary"} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onPending={nativePending} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "binary" ? <div className="empty-panel empty-panel--fill"><CloudDocumentIcon kind="binary" name={session.document.meta.name} /><strong>{session.document.meta.name}</strong><p>文件已保存，可导出原文件。</p><button className="button button--primary ui-list-action cloud-documents-home__action" disabled={busy || session.document.waitingForSync || session.document.meta.deleted} onClick={() => void exportDocument(session.document.meta)}><Download size={16} />导出原文件</button></div> : session.document.meta.kind === "document" || session.document.meta.kind === "slides" ? <p role="status">此文档类型已停用，可从文件菜单导出原始快照备份。</p> : session.document.meta.kind === "sheet" ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载表格…</p>}><SheetEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onPending={nativePending} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "board" ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载画板…</p>}><BoardEditor key={generation} ref={snapshotRef} content={session.document.content} readOnly={session.document.waitingForSync || session.document.meta.deleted} disabled={busy} onDirty={nativeDirty} onOpen={() => importDocument(session.document.meta.parentId)} onSave={() => run(async () => { showSaveSuccessToast("已保存到本地"); })} onError={notifyError} onStatus={setSnapshotStatus} /></Suspense> : session.document.meta.kind === "markdown" ? <Suspense fallback={<p className="loading-state loading-state--fill" role="status">正在加载 Markdown…</p>}><MarkdownEditor key={generation} editorRef={markdownRef} value={session.content} onPending={scheduleAutosave} onChange={update} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} disabled={session.document.waitingForSync || session.document.meta.deleted || busy} /></Suspense> : <TextCodeEditor extensions={extensions} onSearchOpenChange={setTextSearchOpen} appearance="document" preserveLineEndings showHistoryInMenu={false} key={generation} ref={textEditorRef} ariaLabel={`${session.document.meta.name} 文本编辑器`} fileName={session.document.meta.name} initialValue={session.document.content} onChange={update} onMetricsChange={setMetrics} onHistoryChange={(canUndo, canRedo) => setTextHistory(previous => previous.canUndo === canUndo && previous.canRedo === canRedo ? previous : { canUndo, canRedo })} onSave={() => void run(async () => { showSaveSuccessToast("已保存到本地"); })} readOnly={session.document.waitingForSync || session.document.meta.deleted || busy} maxLength={2 * 1024 * 1024} />}
         </> : active && <CloudDocumentsHome position={position} key={String(trash)} search={debouncedSearch} trash={trash} busy={busy} version={homeVersion} location={homeLocation} onNavigate={navigateHome} toolbar={homeToolbar} onOpen={open} onSync={() => void synchronize()} actions={documentActions} />}
       </div>
       </ResizablePanel>

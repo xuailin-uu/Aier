@@ -47,6 +47,7 @@ pub async fn request_application_close<R: Runtime>(
         return Err(crate::error::AppErrorDto::new("app.restart_unsupported", "当前平台不支持管理员重启"));
     }
     crate::app_lifecycle::request_close(window.app_handle(), window.label(), &id, update_install_id)
+        .await
 }
 
 #[tauri::command]

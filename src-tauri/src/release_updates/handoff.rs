@@ -74,12 +74,6 @@ pub(crate) async fn launch(
     previous_version: String,
     public_key: String,
 ) -> AppResult<()> {
-    let database = profile.join("tools-desktop.sqlite3");
-    ensure_safe_path(&database)?;
-    let id = installer.id;
-    // All application Repository pools have already closed. Keep the profile lease
-    // through the snapshot and release it only when this process exits.
-    Persistence::create_stopped_update_backup(&database, id).await?;
     let (dir, job) = tokio::task::spawn_blocking(move || {
         prepare(
             &profile,
@@ -291,6 +285,11 @@ fn run_job(
         return Err(handoff_error("update.parent_exit_timeout"));
     }
     let lease = DesktopProfile::open(profile)?;
+    // The process handle and profile lease are authoritative. A slow or
+    // missing task receipt cannot race the final snapshot or prevent handoff.
+    let database = profile.join("tools-desktop.sqlite3");
+    ensure_safe_path(&database)?;
+    tauri::async_runtime::block_on(Persistence::create_stopped_update_backup(&database, job.id))?;
     Persistence::verify_update_backup(profile, job.id)?;
     require_current_installation(registry, &installed)?;
     record(job_dir, job, "installer_starting", None)?;

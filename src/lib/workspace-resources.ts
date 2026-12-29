@@ -5,7 +5,7 @@ import { useWorkspaceTabsStore, type WorkspacePane } from "../stores/workspace-t
 import {
   isSettingsPath, type SettingsPath, workspaceEmptyPath, workspaceNavigationItem, workspaceTabPath,
 } from "./workspace-navigation";
-import type { PlannerEditHandoff, PlannerHandoff } from "./ipc/bindings";
+import type { CloudHandoff, PlannerEditHandoff, PlannerHandoff } from "./ipc/bindings";
 import { createWorkspaceHandoff } from "./workspace-handoff";
 import { createResumeTransaction, getStoredHandoff } from "./workspace-resume";
 
@@ -423,6 +423,20 @@ const resume = createResumeTransaction((path, pane) =>
 
 let unresolved: string | null = null;
 export const unreadWorkspaceGeneration = () => unresolved;
+// A fresh process can restore the layout and re-read a saved cloud document.
+// Never persist tray handoffs, unsubmitted edits, commands or session handles.
+export function prepareUpdateResume(path: string) {
+  const snapshot = createResumeTransaction(() => false, positions);
+  const cloud = readPageMetadata<CloudHandoff | null>("/files/drafts", "position", null);
+  const doc = cloud?.document;
+  const reference = cloud?.libraryId && doc && useWorkspaceTabsStore.getState().tabPaths.includes("/files/drafts")
+    ? { libraryId: cloud.libraryId, id: doc.id, revision: doc.revision, waitingForSync: doc.waitingForSync } : undefined;
+  if (!snapshot.prepare(path, undefined, undefined, reference) && (!reference || !snapshot.prepare(path))) {
+    return null;
+  }
+  return snapshot.cancel;
+}
+
 export function prepareResume(path: string, generation?: string, id?: string) {
   if (unresolved || recovering) return false;
   refreshWorkspaceGuards();

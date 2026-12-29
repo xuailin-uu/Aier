@@ -34,7 +34,7 @@ impl MemoryWorker {
         let done = self.done.clone();
         let current = self.current.clone();
         let stop = self.shutdown.clone();
-        let registration = tasks.register_hosted("ai-memory", "memory-session");
+        let registration = tasks.register_background_service("ai-memory", "memory-session");
         tasks.set_state(&registration.id, TaskState::Running);
         files.begin_loading();
         *handle = Some(tauri::async_runtime::spawn(async move {
@@ -55,11 +55,16 @@ impl MemoryWorker {
                 }
                 let sleep = match repo.claim().await {
                     Ok(Some(job)) => {
+                        // Waiting for queued work is a service. Only a claimed
+                        // job has user work to protect through commit or release.
+                        let operation = tasks.register_hosted("ai-memory", "memory-judgment");
+                        tasks.set_state(&operation.id, TaskState::Running);
                         let cancel = stop.child_token();
                         *current.lock() = Some(cancel.clone());
                         let result = tokio::select! {
                             biased;
                             _=registration.cancellation.cancelled()=>None,
+                            _=operation.cancellation.cancelled()=>None,
                             _=cancel.cancelled()=>None,
                             result=judge(&ai,&repo,&files,&job,&cancel)=>Some(result)
                         };
@@ -74,6 +79,7 @@ impl MemoryWorker {
                             }
                             Some(Ok(())) => {}
                         }
+                        tasks.remove(&operation.id);
                         done.notify_waiters();
                         continue;
                     }

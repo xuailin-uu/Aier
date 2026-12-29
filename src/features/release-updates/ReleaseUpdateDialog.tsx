@@ -113,7 +113,7 @@ export default function ReleaseUpdateDialog({ initialSection, status, checkError
               <Dialog.Title className="release-update-title">{candidate ? `Aier ${candidate.version} 可更新` : "Aier 更新与安装"}</Dialog.Title>
               <Dialog.Description className="release-update-description">
                 {status && `当前版本 ${status.currentVersion}。`}
-                {candidate && "安装前会退出 Aier，完成后自动重新打开。"}
+                {candidate && "验证通过后将保存云文档，自动停止任务、安装更新并重启。其他未保存的草稿将丢弃。"}
               </Dialog.Description>
             </div>
             <DialogCloseButton aria-label="关闭" disabled={action.isPending} />

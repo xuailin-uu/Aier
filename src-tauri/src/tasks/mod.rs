@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -110,6 +110,8 @@ pub struct TaskRegistry {
     tasks: Arc<RwLock<HashMap<String, TaskRegistration>>>,
     completion_sink: Arc<RwLock<Option<CompletionSink>>>,
     finished: Arc<AtomicU64>,
+    closing: Arc<AtomicBool>,
+    shutdown_progress: Arc<tokio::sync::Notify>,
     window_consumer_finished: Arc<tokio::sync::Notify>,
 }
 
@@ -162,7 +164,7 @@ impl TaskRegistry {
         task_type: &'static str,
         ownership: Ownership,
     ) -> TaskRegistration {
-        let registration = TaskRegistration {
+        let mut registration = TaskRegistration {
             id,
             owner: owner.into(),
             task_type,
@@ -171,9 +173,14 @@ impl TaskRegistry {
             ownership,
             completion_target: None,
         };
-        self.tasks
-            .write()
-            .insert(registration.id.clone(), registration.clone());
+        let mut tasks = self.tasks.write();
+        // A request racing shutdown must see cancellation immediately, but
+        // stays accounted for until its owner acknowledges completion.
+        if self.closing.load(Ordering::Acquire) {
+            registration.state = TaskState::Cancelling;
+            registration.cancellation.cancel();
+        }
+        tasks.insert(registration.id.clone(), registration.clone());
         registration
     }
 
@@ -257,6 +264,9 @@ impl TaskRegistry {
 
     fn record_finished(&self, task: &TaskRegistration) {
         self.finished.fetch_add(1, Ordering::Relaxed);
+        if self.closing.load(Ordering::Acquire) {
+            self.shutdown_progress.notify_waiters();
+        }
         if task.ownership == Ownership::Window {
             self.window_consumer_finished.notify_waiters();
         }
@@ -305,6 +315,27 @@ impl TaskRegistry {
             .read()
             .values()
             .any(|task| task.ownership != Ownership::Service && task.state.is_active())
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        self.closing.store(true, Ordering::Release);
+    }
+
+    // The caller owns the single application deadline. Cancellation itself
+    // is not a completion receipt, even for work without a dedicated join.
+    pub(crate) async fn wait_for_shutdown(&self) {
+        loop {
+            let changed = self.shutdown_progress.notified();
+            if !self
+                .tasks
+                .read()
+                .values()
+                .any(|task| task.state.is_active())
+            {
+                return;
+            }
+            changed.await;
+        }
     }
 
     pub fn cancel_all(&self) {
@@ -438,8 +469,47 @@ mod tests {
         assert!(task.cancellation.is_cancelled());
     }
 
+    #[tokio::test]
+    async fn update_waits_for_release_including_services_and_late_registrations() {
+        let tasks = TaskRegistry::default();
+        let worker = tasks.register_background_service("system", "memory-session");
+        assert!(!tasks.has_update_blockers());
+        let first = tasks.register("private path", "terminal");
+        let second = tasks.register_hosted("private host", "ssh-terminal");
+        tasks.set_state(&second.id, TaskState::Paused);
+        tasks.cancel(&first.id);
+        assert!(tasks.has_update_blockers());
+        tasks.begin_shutdown();
+        tasks.cancel_all();
+        let late = tasks.register("private owner", "unrecognized");
+        assert!(late.cancellation.is_cancelled());
+        assert!(first.cancellation.is_cancelled() && worker.cancellation.is_cancelled());
+        assert_eq!(tasks.active_counts().len(), 4);
+
+        let wait = tasks.wait_for_shutdown();
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("cancellation alone cannot allow installation"),
+            _ = std::future::ready(()) => {}
+        }
+        tasks.remove(&first.id);
+        tasks.set_state(&second.id, TaskState::Cancelled);
+        tasks.remove(&late.id);
+        assert!(!tasks.has_update_blockers());
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("service still active"),
+            _ = std::future::ready(()) => {}
+        }
+        tasks.remove(&worker.id);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .unwrap();
+    }
+
     #[test]
-    fn update_blocks_user_work_and_still_drains_background_services() {
+    fn update_identifies_user_work_and_still_drains_background_services() {
         let registry = TaskRegistry::default();
         let scheduler = registry.register_background_service("ai-schedules", "schedule-worker");
         let index = registry.register_background_service("application", "native-file-index");

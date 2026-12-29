@@ -122,10 +122,8 @@ impl ReleaseChecks {
             .map_err(|_| update_error("update.busy"))?;
         let page = self.page(app)?;
         self.require_candidate(version)?;
-        let services = app.state::<AppState>();
-        if services.tasks.has_update_blockers() {
-            return Err(crate::app_lifecycle::update_tasks_active());
-        }
+        // Keep all work running until the package is verified and the
+        // main window has saved its recovery state.
         self.backup_now(app, version).await?;
         let prepared = self
             .installer

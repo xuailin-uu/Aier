@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import {
-  acquireWorkspaceLease, hasUnregisteredScheduleDraft, isWorkspaceResumeReady, readPageMetadata, refreshWorkspaceGuards, settingsBlocker, settingsExitBlocker, unreadWorkspaceGeneration, useWorkspaceGuard, useWorkspaceLocation,
+  acquireWorkspaceLease, prepareUpdateResume, hasUnregisteredScheduleDraft, isWorkspaceResumeReady, readPageMetadata, refreshWorkspaceGuards, settingsBlocker, settingsExitBlocker, unreadWorkspaceGeneration, useWorkspaceGuard, useWorkspaceLocation,
 } from "../../lib/workspace-resources";
 import { useWindowResidency } from "../../lib/window-residency";
 import { isTauri } from "@tauri-apps/api/core";
@@ -65,6 +65,7 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const entries = useRef(new Map<string, Map<symbol, Entry>>());
   const prompt = useRef<Pending | null>(null);
   const requesting = useRef(false);
+  const updating = useRef(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
   const isRequesting = useCallback(() => requesting.current, []);
@@ -149,9 +150,39 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
   const hide = useWindowResidency(
     () => pathRef.current, () => !requesting.current && !wouldBlock(paths(), "hibernate"), closeReady, draftExit,
   );
+  const installUpdate = useCallback(async (token: string, id: string) => {
+    if (updating.current) return;
+    updating.current = true;
+    const release = acquireWorkspaceLease("", "pending");
+    let rollback: (() => void) | null = null;
+    try {
+      // Only invoke existing save hooks. A discard callback can run a queued
+      // mutation or delete a file, so unpersisted drafts simply expire on exit.
+      const cloud: Promise<void>[] = [];
+      for (const [path, group] of entries.current) {
+        for (const entry of group.values()) {
+          const save = entry.current()?.save;
+          if (!save) continue;
+          const result = Promise.resolve().then(save);
+          if (path === "/files/drafts") cloud.push(result);
+          else void result.catch(() => undefined);
+        }
+      }
+      await Promise.all(cloud);
+      rollback = prepareUpdateResume(pathRef.current);
+      if (!rollback) toast.warning("未能保存工作区布局，更新后将打开默认页面。");
+      data(await commands.requestApplicationClose(token, id, false));
+    } catch (error) {
+      rollback?.();
+      updating.current = false;
+      throw error;
+    } finally {
+      release();
+    }
+  }, []);
   const finish = (allowed: boolean) => { const value = prompt.current; prompt.current = null; setPending(null); value?.resolve(allowed); };
   useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => { if ([...entries.current.values()].some(group => [...group.values()].some(entry => entry.current()))) { event.preventDefault(); event.returnValue = ""; } };
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (!updating.current && [...entries.current.values()].some(group => [...group.values()].some(entry => entry.current()))) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload",beforeUnload);
     return () => { window.removeEventListener("beforeunload",beforeUnload); prompt.current?.resolve(false); prompt.current = null; };
   },[]);
@@ -161,15 +192,20 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     return attachWindowCloseGuard(
       async (token) => {
         const disposition = await hide(token);
-        if (disposition.hidden || hasUnregisteredScheduleDraft()) return;
+        if (disposition.hidden) return;
+        if (disposition.updateInstallId) {
+          await installUpdate(token, disposition.updateInstallId);
+          return;
+        }
+        if (hasUnregisteredScheduleDraft()) return;
         await request(paths(), async () => {
-          data(await commands.requestApplicationClose(token, disposition.updateInstallId, false));
+          data(await commands.requestApplicationClose(token, null, false));
         });
       },
       () => setCloseReady(true),
       (error) => { toast.error(message(error)); },
     );
-  },[hide,paths,request]);
+  },[hide,installUpdate,paths,request]);
   return <context.Provider value={{register,wouldBlock,request,paths,closeReady,busy:isRequesting}}>
     {children}
     <ConfirmDialog open={pending !== null} title="放弃未保存修改" description={pending?.descriptions.join("\n") ?? ""} confirmLabel="放弃并继续" pending={busy} onOpenChange={(open) => { if (!open) finish(false); }} onConfirm={async () => {

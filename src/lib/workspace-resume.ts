@@ -10,7 +10,9 @@ import { objectWithOnly, settingsPositionRules, workspaceUuid } from "./workspac
 
 const key = "toolbox:workspace-resume-v2";
 const legacyKey = "toolbox:workspace-resume-v1";
+export type UpdateDocument = { libraryId: string; id: string; revision: string; waitingForSync: boolean };
 type Snapshot = WorkspaceLayout & {
+  updateDocument?: UpdateDocument;
   path: string;
   version: 2;
   generation: string | null;
@@ -23,7 +25,7 @@ type Stored = { key: string; raw: string; snapshot: Snapshot };
 // truncating a user's tabs or persisting page values, text, URLs or parameters.
 function validate(value: unknown, legacy: boolean): Snapshot | null {
   const fields = ["path", "tabPaths", "split"];
-  if (!legacy) fields.push("version", "generation", "lastWorkPath", "systemPath", "focusedPane", "position", "handoff");
+  if (!legacy) fields.push("version", "generation", "lastWorkPath", "systemPath", "focusedPane", "position", "handoff", "updateDocument");
   if (!objectWithOnly(value, fields) || (!legacy && value.version !== 2)) return null;
   const { path, tabPaths, split } = value;
   if (typeof path !== "string" || !Array.isArray(tabPaths) ||
@@ -54,6 +56,14 @@ function validate(value: unknown, legacy: boolean): Snapshot | null {
   } else if (focusedPane === "split") return null;
   if (primary === workspaceEmptyPath && tabPaths.length !== (secondary ? 1 : 0)) return null;
   const snapshot: Snapshot = { version: 2, generation, path, tabPaths, split: secondary, systemPath, lastWorkPath, focusedPane };
+  if (value.updateDocument !== undefined) {
+    const doc = value.updateDocument;
+    if (generation || !tabPaths.includes("/files/drafts") ||
+        !objectWithOnly(doc, ["libraryId", "id", "revision", "waitingForSync"]) ||
+        !workspaceUuid(doc.libraryId) || !workspaceUuid(doc.id) || !workspaceUuid(doc.revision) ||
+        typeof doc.waitingForSync !== "boolean") return null;
+    snapshot.updateDocument = { libraryId: doc.libraryId, id: doc.id, revision: doc.revision, waitingForSync: doc.waitingForSync };
+  }
   if (value.handoff !== undefined) {
     if (!generation || !workspaceUuid(value.handoff)) return null;
     snapshot.handoff = value.handoff;
@@ -98,7 +108,7 @@ export function createResumeTransaction(
   let prepared: Stored | null = null;
   let restoring: Stored | null = null;
 
-  function prepare(path: string, generation?: string, handoff?: string) {
+  function prepare(path: string, generation?: string, handoff?: string, updateDocument?: UpdateDocument) {
     if (restoring) return false;
     const state = useWorkspaceTabsStore.getState();
     const lastWorkPath = isSettingsPath(path) ? state.lastWorkPath : path;
@@ -108,7 +118,7 @@ export function createResumeTransaction(
       ? Object.fromEntries([...page].filter(([field]) => Object.hasOwn(rules, field)))
       : undefined;
     const snapshot = validate({
-      version: 2, generation: generation ?? null, path, lastWorkPath, position, handoff,
+      version: 2, generation: generation ?? null, path, lastWorkPath, position, handoff, updateDocument,
       tabPaths: state.tabPaths, split: state.split, focusedPane: state.focusedPane,
       systemPath: isSystemPath(lastWorkPath) ? lastWorkPath : state.systemPath,
     }, false);
@@ -139,6 +149,9 @@ export function createResumeTransaction(
       if (snapshot.handoff && (!generation || !loaded?.(generation, snapshot.handoff))) return defaultHomePath;
       const { path, lastWorkPath, tabPaths, split, systemPath, focusedPane } = snapshot;
       restoring = { key: name, raw, snapshot };
+      if (snapshot.updateDocument) {
+        positions.set("/files/drafts", new Map([["updateDocument", snapshot.updateDocument]]));
+      }
       if (snapshot.position) positions.set(path, new Map(Object.entries(snapshot.position)));
       useWorkspaceTabsStore.setState({ lastWorkPath, tabPaths, split, systemPath, focusedPane });
       return path;

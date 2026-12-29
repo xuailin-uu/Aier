@@ -51,3 +51,22 @@ export class DocumentSaveSession {
     return this.pending;
   }
 }
+
+// Start a single deadline at the first change. Continuous typing must not
+// postpone the save, and clean documents do not need a polling timer.
+export class DocumentAutosave {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  schedule(save: () => void) {
+    if (this.timer !== null) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      save();
+    }, 3_000);
+  }
+
+  cancel() {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+}

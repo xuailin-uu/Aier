@@ -127,7 +127,7 @@ impl WindowCloseGuard {
     }
 }
 
-pub fn request_close<R: Runtime>(
+pub async fn request_close<R: Runtime>(
     app: &AppHandle<R>,
     owner: &str,
     id: &str,
@@ -142,7 +142,7 @@ pub fn request_close<R: Runtime>(
     }
     #[cfg(all(windows, feature = "desktop"))]
     if let Some(update_id) = update_id {
-        let result = begin_update_close(app, &update_id);
+        let result = begin_update_close(app, &update_id).await;
         if result.is_err() {
             app.state::<AppState>().window_close_guard.retry(id);
         }
@@ -252,9 +252,6 @@ pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) -> AppResult<(
     let id = state.release_checks.prepared_id().ok_or_else(|| {
         crate::release_updates::handoff::handoff_error("update.installer_unavailable")
     })?;
-    if state.tasks.has_update_blockers() {
-        return Err(update_tasks_active());
-    }
     restore(app);
     let main = app
         .get_webview_window("main")
@@ -288,15 +285,6 @@ pub(crate) fn request_update_exit<R: Runtime>(app: &AppHandle<R>) -> AppResult<(
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-pub(crate) fn update_tasks_active() -> AppErrorDto {
-    AppErrorDto::new(
-        "update.tasks_active",
-        "请先完成或停止正在执行的任务，再安装更新。",
-    )
-    .retryable()
-}
-
-#[cfg(all(windows, feature = "desktop"))]
 pub(crate) fn take_update_exit(state: &AppState) -> Option<String> {
     state
         .window_close_guard
@@ -308,14 +296,11 @@ pub(crate) fn take_update_exit(state: &AppState) -> Option<String> {
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()> {
+async fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()> {
     use crate::release_updates::{handoff, update_public_key};
     let state = app.state::<AppState>();
     let id = uuid::Uuid::parse_str(id)
         .map_err(|_| handoff::handoff_error("update.invalid_operation"))?;
-    if state.tasks.has_update_blockers() {
-        return Err(update_tasks_active());
-    }
     let profile = crate::application_data_dir(app)
         .map_err(|_| handoff::handoff_error("storage.profile_path"))?;
     let product = app
@@ -332,49 +317,16 @@ fn begin_update_close<R: Runtime>(app: &AppHandle<R>, id: &str) -> AppResult<()>
         .ok_or_else(|| handoff::handoff_error("update.installer_unavailable"))?;
     let version = app.package_info().version.to_string();
     let registry = handoff::install_registry_name(app.config()).to_owned();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let state = handle.state::<AppState>();
-        if !state.drain_for_shutdown() {
-            show_update_stop(
-                &handle,
-                &handoff::handoff_error("update.shutdown_incomplete"),
-            );
-            return;
-        }
-        if let Some(main) = handle.get_webview_window("main") {
-            let _ = main.hide();
-        }
-        tauri::async_runtime::spawn(async move {
-            match handoff::launch(profile, installer, product, registry, version, key).await {
-                Ok(()) => handle.exit(0),
-                Err(error) => show_update_stop(&handle, &error),
-            }
-        });
-    })
-    .map_err(|_| handoff::handoff_error("update.close_request_failed"))
-}
-
-#[cfg(all(windows, feature = "desktop"))]
-fn show_update_stop<R: Runtime>(app: &AppHandle<R>, error: &AppErrorDto) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    tracing::warn!(target: "app::update", code = %error.code, request_id = %error.request_id, "in-app installation stopped");
-    let handle = app.clone();
-    app.dialog()
-        .message(format!("{}\n\n错误码 {}", error.message, error.code))
-        .title("Aier更新")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "重新打开".into(),
-            "退出".into(),
-        ))
-        .show(move |reopen| {
-            if reopen {
-                handle.request_restart();
-            } else {
-                handle.exit(1);
-            }
-        });
+    // Have a verified helper ready before interrupting any work. It waits
+    // for the OS process handle, not a prediction based on the task list.
+    handoff::launch(profile, installer, product, registry, version, key).await?;
+    state.ai_chat.prepare_update_restart();
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.hide();
+    }
+    // ExitRequested owns the normal bounded shutdown, including terminal jobs.
+    app.exit(0);
+    Ok(())
 }
 
 #[cfg(all(windows, feature = "desktop"))]

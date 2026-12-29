@@ -5251,10 +5251,81 @@ mod tests {
         reopened.wait_for_shutdown().await;
     }
 
+    async fn enqueue_test_memory(pool: &sqlx::SqlitePool, model: &AiModel, message: &str) {
+        use crate::infrastructure::ai_memory_repository::{Memories, enqueue};
+        use crate::modules::ai::memory::AiMemoryChange;
+        let repo = Memories(pool);
+        repo.change(AiMemoryChange::Configure {
+            recall: true,
+            contribute: true,
+        })
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_conversations(id,title,created_at,updated_at) VALUES('a','test','1','1')").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,content,created_at,updated_at) VALUES('u','a',0,'user',?,'1','1'),('r','a',1,'assistant','','1','1')").bind(message).execute(&mut *tx).await.unwrap();
+        enqueue(&mut tx, "a", "u", "r", &model.id, &model.provider_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn memory_worker_update_shutdown_releases_claim_and_stops_idle_service() {
+        use crate::infrastructure::ai_memory_repository::Memories;
+        use crate::modules::ai::memory_worker::MemoryWorker;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let (dir, service, _, model) =
+            test_service(&url, AiApiFormat::ChatCompletions, AiModelConfig::default()).await;
+        let pool = Persistence::for_test(
+            &dir.path().join("memory.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await
+        .pool_handle()
+        .unwrap();
+        let files = super::super::memory_files::MemoryFiles::new(
+            dir.path().join("ai-memory"),
+            Arc::new(Semaphore::new(1)),
+        );
+        let worker = MemoryWorker::default();
+        let tasks = crate::tasks::TaskRegistry::default();
+        worker.start(
+            pool.clone(),
+            Arc::new(service),
+            tasks.clone(),
+            files.clone(),
+        );
+        files.wait_for_initial_load().await;
+        assert_eq!(tasks.active_counts().get("memory-session"), Some(&1));
+        assert!(!tasks.has_update_blockers());
+        enqueue_test_memory(&pool, &model, "以后验收只看桌面").await;
+        worker.wake();
+        // Hold the loopback request open until the real shutdown signal.
+        let _pending = tokio::time::timeout(Duration::from_secs(6), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tasks.active_counts().get("memory-judgment"), Some(&1));
+        tasks.begin_shutdown();
+        worker.shutdown();
+        tasks.cancel_all();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            worker.join().await;
+            tasks.wait_for_shutdown().await;
+        })
+        .await
+        .unwrap();
+        assert!(tasks.active_counts().is_empty());
+        assert!(Memories(&pool).claim().await.unwrap().is_some());
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn memory_worker_uses_an_independent_request_and_survives_restart() {
-        use crate::infrastructure::ai_memory_repository::{Memories, enqueue};
-        use crate::modules::ai::{memory::AiMemoryChange, memory_worker::MemoryWorker};
+        use crate::infrastructure::ai_memory_repository::Memories;
+        use crate::modules::ai::memory_worker::MemoryWorker;
         let message = "以后验收只看桌面";
         let judgment = json!({"items":[{"quote":message,"intent":"remember","topic":"验收范围","rule":"仅验证桌面端","category":"feedback","personal":true,"relation":"new"}]});
         let event =
@@ -5271,20 +5342,7 @@ mod tests {
         let path = dir.path().join("memory.sqlite");
         let open = || Persistence::for_test(&path, Arc::new(TestDataProtector));
         let pool = open().await.pool_handle().unwrap();
-        let repo = Memories(&pool);
-        repo.change(AiMemoryChange::Configure {
-            recall: true,
-            contribute: true,
-        })
-        .await
-        .unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("INSERT INTO ai_chat_conversations(id,title,created_at,updated_at) VALUES('a','test','1','1')").execute(&mut *tx).await.unwrap();
-        sqlx::query("INSERT INTO ai_chat_messages(id,conversation_id,sequence,role,content,created_at,updated_at) VALUES('u','a',0,'user',?,'1','1'),('r','a',1,'assistant','','1','1')").bind(message).execute(&mut *tx).await.unwrap();
-        enqueue(&mut tx, "a", "u", "r", &model.id, &model.provider_id)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
+        enqueue_test_memory(&pool, &model, message).await;
         let files = super::super::memory_files::MemoryFiles::new(
             dir.path().join("ai-memory"), Arc::new(Semaphore::new(1)));
         let worker = MemoryWorker::default();

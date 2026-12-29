@@ -1019,6 +1019,7 @@ struct AiChatInner {
     background_stop: CancellationToken,
     titling: Mutex<std::collections::HashSet<String>>,
     shutting_down: AtomicBool,
+    update_resumes: Mutex<HashSet<String>>,
     pool: Option<SqlitePool>,
     attachment_root: PathBuf,
     agent_lease_root: PathBuf,
@@ -1325,6 +1326,7 @@ impl AiChatService {
                 background_stop: CancellationToken::new(),
                 titling: Default::default(),
                 shutting_down: AtomicBool::new(false),
+                update_resumes: Mutex::new(HashSet::new()),
                 pool: persistence.pool_handle(),
                 attachment_root: app_data.join("ai-chat-attachments"),
                 agent_lease_root: app_data.join("ai-agent-leases"),
@@ -1482,6 +1484,27 @@ impl AiChatService {
         self.inner.memory_worker.wake();
         Ok(())
     }
+    #[cfg(any(test, all(windows, feature = "desktop")))]
+    pub(crate) fn prepare_update_restart(&self) {
+        let running = self.inner.active.lock();
+        let mut resume = self.inner.update_resumes.lock();
+        for active in running.values() {
+            // Only a live, journaled foreground Agent is resumable. Never
+            // resurrect a user cancellation, a paused run or a scheduled job.
+            if active.agent_mode
+                && active.task.agent_execution
+                && !active.task.context_compression
+                && !active.memory_only
+                && active.team_run.is_none()
+                && active.scheduled.is_none()
+                && !active.cancellation.is_cancelled()
+                && *active.status.borrow() == AiChatTaskStatus::Running
+            {
+                resume.insert(active.task.task_id.clone());
+            }
+        }
+    }
+
     pub fn shutdown(&self) {
         if let Some(team) = self.team_if_open() {
             team.shutdown();
@@ -4577,6 +4600,7 @@ impl AiChatService {
                     AppErrorDto::new("ai.chat_task_not_found", "生成任务不存在或已结束")
                 });
         };
+        self.inner.update_resumes.lock().remove(task_id);
         let _ = active.status.send(AiChatTaskStatus::Cancelling);
         self.inner.tasks.cancel(task_id);
         active.cancellation.cancel();
@@ -5301,6 +5325,27 @@ impl AiChatService {
 
     async fn finish_cancelled_generation(&self, active: &ActiveChatTask) {
         let text = active.text.lock().clone();
+        if active.agent_mode
+            && self
+                .inner
+                .update_resumes
+                .lock()
+                .remove(&active.task.task_id)
+        {
+            // Keep the journal's streaming row intact for resume_agent_tasks.
+            // The local worker still reaches a terminal state for shutdown.
+            if let Err(error) = self
+                .checkpoint_assistant(&active.task.assistant_message_id, &text)
+                .await
+            {
+                tracing::warn!(code = %error.code, "update will use the last Agent checkpoint");
+            }
+            self.inner
+                .tasks
+                .set_state(&active.task.task_id, TaskState::Cancelled);
+            self.finish_task(active, AiChatTaskStatus::Cancelled);
+            return;
+        }
         if active.agent_mode {
             let saved = self
                 .finish_assistant(&active.task.assistant_message_id, &text, "cancelled")

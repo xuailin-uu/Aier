@@ -296,6 +296,7 @@ impl AppState {
         if self.shutdown_started.swap(true, Ordering::AcqRel) {
             return false;
         }
+        self.tasks.begin_shutdown();
         let deadline = Instant::now() + APP_SHUTDOWN_TIMEOUT;
         #[cfg(all(windows, feature = "desktop"))]
         self.tasks.clear_completion_sink();
@@ -359,6 +360,7 @@ impl AppState {
                 self.knowledge_documents.wait_for_shutdown().await;
                 self.cloud_documents.wait_for_shutdown().await;
                 self.managed_databases.wait_for_shutdown().await;
+                self.tasks.wait_for_shutdown().await;
                 self.persistence.close().await;
             })
         });
@@ -367,6 +369,7 @@ impl AppState {
             && self.tasks.active_counts().is_empty();
         if !drained {
             tracing::error!(
+                active = ?self.tasks.active_counts(),
                 "background tasks, port/process collectors, or database exceeded application shutdown deadline"
             );
         }
