@@ -78,6 +78,15 @@
 .fm-index-rows > div > span { display: flex; align-items: center; gap: var(--space-2); }
 .fm-index-rows > div > span:nth-child(2) { justify-self: end; }
 .fm-index-rows > div > :nth-child(n+3) { grid-column: 1 / -1; }
+.fm-index-rows .fm-index-permission {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  background: var(--file-index-permission-surface);
+  border-radius: var(--radius-md);
+}
+.fm-index-permission .button { flex: none; margin-left: auto; }
 .fm-index-rows small { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
 .fm-index-rows svg { width: var(--space-4); height: var(--space-4); color: var(--muted-foreground); }
 .fm-index-summary .fm-index-ok, .fm-index-rows .fm-index-ok { color: var(--success); }

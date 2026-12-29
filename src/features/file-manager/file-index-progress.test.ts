@@ -10,6 +10,7 @@ const volumes = [
 ] satisfies [FileIndexStatus["volumes"][number], FileIndexStatus["volumes"][number]];
 
 const status: FileIndexStatus = {
+  administrator: false,
   building: true,
   indexed: 12,
   skipped: 0,
@@ -19,6 +20,14 @@ const status: FileIndexStatus = {
 };
 
 describe("file index progress", () => {
+  it("only offers one-time elevation while scanning or retrying missed folders", () => {
+    expect(indexDetails(status).canAuthorize).toBe(true);
+    expect(indexDetails({ ...status, administrator: true }).canAuthorize).toBe(false);
+    const idle = { ...status, building: false, volumes: [volumes[0]] };
+    expect(indexDetails(idle).canAuthorize).toBe(false);
+    expect(indexDetails({ ...idle, skipped: 2 }).canAuthorize).toBe(true);
+  });
+
   it("reports completed volumes when the current scan has no known total", () => {
     const progress = describeFileIndex(status);
     expect(progress.label).toContain("磁盘完成度 50%（1/2）");

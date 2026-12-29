@@ -771,6 +771,7 @@ pub struct FileIndexVolumeProgress {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIndexStatus {
+    pub administrator: bool,
     pub building: bool,
     pub indexed: u64,
     pub skipped: u64,

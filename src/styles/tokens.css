@@ -84,6 +84,7 @@
   --file-index-dialog-width: 520px;
   --file-index-summary-surface: var(--popover);
   --file-index-track: var(--file-space-track);
+  --file-index-permission-surface: var(--muted);
   --file-space-track: color-mix(in oklab, var(--foreground) 10%, transparent);
   --file-space-used: oklch(0.61 0.214 357);
   --table-row-divider-width: 1px;

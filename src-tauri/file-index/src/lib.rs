@@ -10,7 +10,11 @@ use std::{
 };
 
 #[cfg(windows)]
+mod administrator;
+#[cfg(windows)]
 mod broker;
+#[cfg(windows)]
+pub use administrator::{AdminReader, run_admin_reader};
 #[cfg(windows)]
 mod ntfs;
 #[cfg(windows)]
@@ -96,6 +100,8 @@ pub struct Index {
     // A start cursor covers changes during a walk, never its completeness.
     pub resume_from: Option<(u64, i64)>,
     torn_tail: bool,
+    #[cfg(windows)]
+    admin: std::sync::Weak<AdminReader>,
 }
 
 fn is_link(metadata: &fs::Metadata) -> bool {
@@ -128,6 +134,8 @@ impl Index {
             checkpoint: None,
             resume_from: None,
             torn_tail: false,
+            #[cfg(windows)]
+            admin: std::sync::Weak::new(),
         }
     }
     pub fn len(&self) -> usize {
@@ -336,6 +344,20 @@ impl Index {
         let entries = match listing {
             Ok(it) => it,
             Err(e) => {
+                #[cfg(windows)]
+                if e.kind() == io::ErrorKind::PermissionDenied
+                    && let Some(reader) = self.admin.upgrade()
+                    && let Some(entries) = reader.list(folder, stop)
+                {
+                    let mut rows = Vec::with_capacity(entries.len());
+                    for (name, directory) in entries {
+                        if folder.join(&name) != self.excluded {
+                            rows.push(Row::new(self.intern(&name)?, directory));
+                        }
+                    }
+                    // Never mark an elevated listing unchanged for a subsequent normal scan.
+                    return self.commit_listing(folder, rows, 0, false);
+                }
                 // If the whole volume goes offline, retain its last usable
                 // generation. A child disappearing only invalidates that branch.
                 if folder == self.root {

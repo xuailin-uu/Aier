@@ -228,16 +228,22 @@ export function FileManagerPage() {
   };
   const indexQuery = useQuery({
     queryKey: ["native-file-index"],
-    queryFn: () => fileCommandData(commands.getFileIndexStatus(false)),
+    queryFn: () => fileCommandData(commands.getFileIndexStatus(false, false)),
     enabled: active && local,
     refetchInterval: (query) => detailsOpen ? 600 : query.state.data?.building ? 1200 : 10000,
     retry: false,
   });
   const rebuildIndex = useMutation({
-    mutationFn: () => fileCommandData(commands.getFileIndexStatus(true)),
+    mutationFn: () => fileCommandData(commands.getFileIndexStatus(true, false)),
     onMutate: () => queryClient.cancelQueries({ queryKey: ["native-file-index"] }),
     onSuccess: (status) => queryClient.setQueryData(["native-file-index"], status),
     onError: (error) => toast.error(fileErrorMessage(error)),
+  });
+  const authorizeIndex = useMutation({
+    mutationFn: () => fileCommandData(commands.getFileIndexStatus(false, true)),
+    onSuccess: (status) => queryClient.setQueryData(["native-file-index"], status),
+    onError: (error) => toast.warning(fileErrorMessage(error)),
+    retry: false,
   });
   const everythingQuery = useQuery({
     enabled: active && !local,
@@ -288,7 +294,7 @@ export function FileManagerPage() {
     window.addEventListener("focus", sync);
     return () => window.removeEventListener("focus", sync);
   }, [active, queryClient]);
-  useWorkspaceLease(explorerPath, (active && detailsOpen) || restoring || mutationPending || opening || rebuildIndex.isPending || changeFavorite.isPending, "pending");
+  useWorkspaceLease(explorerPath, (active && detailsOpen) || restoring || mutationPending || opening || rebuildIndex.isPending || authorizeIndex.isPending || changeFavorite.isPending, "pending");
   useWorkspaceTabLease(explorerPath, !!renameEntry || !!deleteEntry || !!creation);
   useWorkspaceTabDraft(explorerPath, (!!renameEntry && renameDirty) || (!!creation && creationDirty),
     "文件或文件夹名称有未保存的修改。", () => {
@@ -852,6 +858,8 @@ export function FileManagerPage() {
                   everything={everythingStatus}
                   error={local ? indexQuery.error : everythingQuery.error}
                   rebuilding={rebuildIndex.isPending}
+                  authorizing={authorizeIndex.isPending}
+                  onAuthorize={() => authorizeIndex.mutate()}
                   onRebuild={() => rebuildIndex.mutate()}
                   onSwitch={switchEngine}
                   onRetry={() => {

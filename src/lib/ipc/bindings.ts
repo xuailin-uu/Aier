@@ -573,7 +573,7 @@ export const commands = {
 	hasMore: boolean,
 	elapsedMs: number,
 } | null, AppErrorDto>(__TAURI_INVOKE("search_files", { engine, entryRef, request })),
-	getFileIndexStatus: (rebuild: boolean | null) => typedError<FileIndexStatus, AppErrorDto>(__TAURI_INVOKE("get_file_index_status", { rebuild })),
+	getFileIndexStatus: (rebuild: boolean | null, administrator: boolean | null) => typedError<FileIndexStatus, AppErrorDto>(__TAURI_INVOKE("get_file_index_status", { rebuild, administrator })),
 	changeFileFavorite: (request: ChangeFileFavoriteRequest) => typedError<string[], AppErrorDto>(__TAURI_INVOKE("change_file_favorite", { request })),
 	readFileItemDetails: (entryRef: string) => typedError<FileItemDetails, AppErrorDto>(__TAURI_INVOKE("read_file_item_details", { entryRef })),
 	listWslDriveSpace: () => typedError<FileDrive[], AppErrorDto>(__TAURI_INVOKE("list_wsl_drive_space")),
@@ -3849,6 +3849,7 @@ export type FileEntryAction = { action: "extract"; chooseDirectory: boolean } | 
 export type FileIndexPhase = "queued" | "loadingSnapshot" | "replayingJournal" | "enumeratingMft" | "scanning" | "saving" | "ready" | "partial" | "failed";
 
 export type FileIndexStatus = {
+	administrator: boolean,
 	building: boolean,
 	indexed: number,
 	skipped: number,

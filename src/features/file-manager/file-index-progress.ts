@@ -99,6 +99,7 @@ export function indexDetails(status: FileIndexStatus) {
     : saved ? `已保存 ${count(saved)} 个目录` : "等待保存";
   return {
     title, estimate, writePercent, ready, rebuilding, committed, save, saveError,
+    canAuthorize: !status.administrator && (skipped > 0 || volumes.some((disk) => disk.phase === "scanning")),
     items: `已索引 ${count(status.indexed)} 项`,
     update: rebuilding ? "重建中" : phase === "scanning" && status.indexed && !saving.length
       ? "核对目录变更" : phase ? labels[phase] : title,

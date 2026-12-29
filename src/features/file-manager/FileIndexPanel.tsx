@@ -1,5 +1,5 @@
 import Progress from "antd/es/progress";
-import { ChevronRight, CircleAlert, CircleCheck, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Save, X } from "lucide-react";
+import { ChevronRight, CircleAlert, CircleCheck, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Save, ShieldCheck, X } from "lucide-react";
 import { Dialog } from "radix-ui";
 import type { EverythingStatus, FileIndexStatus } from "../../lib/ipc/bindings";
 import { indexDetails, labels } from "./file-index-progress";
@@ -15,6 +15,8 @@ type Props = {
   error: unknown;
   rebuilding: boolean;
   onRebuild: () => void;
+  authorizing: boolean;
+  onAuthorize: () => void;
   onSwitch: () => void;
   onRetry: () => void;
   onInstall: () => void;
@@ -75,6 +77,22 @@ export function FileIndexPanel(props: Props) {
                       ))}
                       {details.pending && <span>{details.pending}</span>}
                     </small>
+                    {!error && (details.canAuthorize || index.administrator || props.authorizing) && (
+                      <div className="fm-index-permission">
+                        <small role="status">
+                          {props.authorizing ? "请在 Windows 中确认管理员授权。"
+                            : index.administrator ? "本次索引已启用管理员模式，完成后自动退出该模式。"
+                            : "部分目录可能需要管理员权限。授权仅用于本次索引，读取文件名和目录名。"}
+                        </small>
+                        {!index.administrator && (
+                          <button type="button" className="button button--secondary"
+                            disabled={props.authorizing || props.rebuilding} onClick={props.onAuthorize}>
+                            <ShieldCheck size={16} aria-hidden="true" />
+                            {props.authorizing ? "等待授权…" : "以管理员模式启动"}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <span><Save />保存进度</span>
@@ -99,7 +117,7 @@ export function FileIndexPanel(props: Props) {
               {local ? "切换到 Everything" : "切换到本地索引"}
             </button>
             {local ? (
-              <button type="button" className="button button--primary" disabled={index?.building || props.rebuilding}
+              <button type="button" className="button button--primary" disabled={index?.building || props.rebuilding || props.authorizing || index?.administrator}
                 onClick={props.onRebuild}>重建索引</button>
             ) : !ready && (
               <>

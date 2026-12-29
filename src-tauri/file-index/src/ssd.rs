@@ -71,7 +71,7 @@ struct Request {
     stamp: u64,
     reply: SyncSender<Option<Listing>>,
 }
-enum Listing {
+pub(super) enum Listing {
     Same,
     Rows(u64, Vec<(String, bool)>),
 }
@@ -271,7 +271,16 @@ impl Pipeline {
 // A single relative open rejects reparses in *any* component. Enumerate
 // through that exact handle so a later path replacement cannot redirect I/O.
 fn read(job: &Request, buf: &mut [u64]) -> Option<Listing> {
-    let mut path: Vec<u16> = job.relative.as_os_str().encode_wide().collect();
+    read_relative(&job.base, &job.relative, job.stamp, buf)
+}
+
+pub(super) fn read_relative(
+    base: &fs::File,
+    relative: &Path,
+    previous: u64,
+    buf: &mut [u64],
+) -> Option<Listing> {
+    let mut path: Vec<u16> = relative.as_os_str().encode_wide().collect();
     let len = u16::try_from(path.len() * 2).ok()?;
     let name = UNICODE_STRING {
         Length: len,
@@ -280,7 +289,7 @@ fn read(job: &Request, buf: &mut [u64]) -> Option<Listing> {
     };
     let attrs = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: job.base.as_raw_handle(),
+        RootDirectory: base.as_raw_handle(),
         ObjectName: &name,
         Attributes: OBJ_DONT_REPARSE,
         ..Default::default()
@@ -312,7 +321,7 @@ fn read(job: &Request, buf: &mut [u64]) -> Option<Listing> {
     if stamp == 0 {
         return None;
     }
-    if stamp == job.stamp {
+    if stamp == previous {
         return Some(Listing::Same);
     }
     let mut entries = Vec::new();
