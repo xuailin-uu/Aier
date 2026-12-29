@@ -340,6 +340,20 @@ fn asset_redirect_allowed(url: &Url) -> bool {
 }
 
 #[cfg(windows)]
+fn create_download_stage(
+    parent: &std::path::Path,
+) -> Result<(std::fs::File, tempfile::TempPath), &'static str> {
+    // Windows cannot read PE version resources while a writable handle is open.
+    // Keep the cleanup guard separate from the sole writer, even on cancellation.
+    tempfile::Builder::new()
+        .prefix(".toolbox-update-")
+        .suffix(".exe")
+        .tempfile_in(parent)
+        .map(tempfile::NamedTempFile::into_parts)
+        .map_err(|_| "update.destination_invalid")
+}
+
+#[cfg(windows)]
 pub(super) async fn download(
     page: &Url,
     version: &str,
@@ -363,7 +377,7 @@ pub(super) async fn download(
     let signature = installer.signature.trim().to_owned();
 
     let final_path = destination.to_owned();
-    let (stage, file) = tokio::task::spawn_blocking(move || {
+    let (file, stage) = tokio::task::spawn_blocking(move || {
         ensure_safe_path(&final_path).map_err(|_| "update.destination_invalid")?;
         let parent = final_path.parent().ok_or("update.destination_invalid")?;
         if final_path
@@ -373,13 +387,7 @@ pub(super) async fn download(
         {
             return Err("update.destination_invalid");
         }
-        let stage = tempfile::Builder::new()
-            .prefix(".toolbox-update-")
-            .suffix(".exe")
-            .tempfile_in(parent)
-            .map_err(|_| "update.destination_invalid")?;
-        let file = stage.reopen().map_err(|_| "update.destination_invalid")?;
-        Ok::<_, &'static str>((stage, file))
+        create_download_stage(parent)
     })
     .await
     .map_err(|_| "update.download_failed")??;
@@ -424,7 +432,7 @@ pub(super) async fn download(
     let cancellation = cancel.clone();
     tokio::task::spawn_blocking(move || {
         verify_installer(
-            stage.path(),
+            &stage,
             &key,
             &verification_signature,
             &version,
@@ -505,6 +513,28 @@ fn verify_file_signature(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[test]
+    fn download_stage_releases_writer_before_windows_version_check() {
+        use crate::infrastructure::platform::windows::installer_product_version;
+        let source = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("cmd.exe");
+        let directory = tempfile::tempdir().unwrap();
+        // The original system path can have a separate localized MUI version.
+        let reference = directory.path().join("reference.exe");
+        std::fs::copy(&source, &reference).unwrap();
+        let version = installer_product_version(&reference).unwrap();
+        let (mut writer, stage) = create_download_stage(directory.path()).unwrap();
+        std::io::copy(&mut std::fs::File::open(source).unwrap(), &mut writer).unwrap();
+        writer.sync_all().unwrap();
+        drop(writer);
+        assert_eq!(installer_product_version(&stage), Some(version));
+        let path = stage.to_path_buf();
+        drop(stage);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn locked_tauri_signer_output_is_verified_before_use() {
