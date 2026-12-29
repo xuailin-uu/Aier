@@ -6,9 +6,11 @@ import { History } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useState } from "react";
 import { commands, type ReleaseNote, type ReleaseUpdateStatus } from "../../lib/ipc/bindings";
+import { installedNote, mergeHistory } from "./release-history";
 import { releaseData, releaseError, releaseStatusKey } from "./ReleaseUpdateControl";
 
 type Props = {
+  initialSection: "update" | "history";
   status: ReleaseUpdateStatus | undefined;
   checkError: unknown;
   checking: boolean;
@@ -27,25 +29,26 @@ function ReleaseNotes({ release }: { release: ReleaseNote }) {
   ) : <p className="release-update-muted">此版本未附更新说明。</p>;
 }
 
-function ReleaseHistory() {
+function ReleaseHistory({ status }: { status: ReleaseUpdateStatus }) {
+  const installed = installedNote(status.currentVersion);
+  const [showOthers, setShowOthers] = useState(false);
+  const online = showOthers && status.enabled;
   const history = useInfiniteQuery({
     queryKey: ["release-history"],
+    enabled: online,
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => releaseData(await commands.listReleaseHistory(pageParam)),
     getNextPageParam: (page) => page.nextPage ?? undefined,
     retry: false,
   });
-  const releases = history.data?.pages.flatMap((page) => page.releases) ?? [];
+  const releases = mergeHistory(installed, online ? history.data?.pages.flatMap(page => page.releases) ?? [] : []);
   return (
     <>
-      {history.isPending && <p role="status">正在读取更新日志…</p>}
-      {history.isError && <p role="alert">{releaseError(history.error)}</p>}
-      {!history.isPending && !history.isError && releases.length === 0 && !history.hasNextPage
-        && <p className="release-update-muted">暂无已发布的更新日志。</p>}
       {releases.map((release) => (
         <article className="release-update-history-entry" key={release.version}>
           <header>
-            <h3>Aier {release.version.replace(/^v(?=\d)/, "")}</h3>
+            <h3>Aier {release.version}</h3>
+            {release.version === installed?.version && <span className="release-update-muted">当前版本</span>}
             {release.publishedAt && (
               <time dateTime={release.publishedAt}>{new Date(release.publishedAt).toLocaleDateString("zh-CN")}</time>
             )}
@@ -53,20 +56,32 @@ function ReleaseHistory() {
           <ReleaseNotes release={release} />
         </article>
       ))}
-      {history.hasNextPage ? (
+      {!installed && !online && <p className="release-update-muted">当前安装未附带对应版本的更新日志。</p>}
+      {status.enabled && !online && (
+        <button className="button button--secondary" type="button" onClick={() => setShowOthers(true)}>
+          {installed ? "查看其他版本" : "从 GitHub 读取更新日志"}
+        </button>
+      )}
+      {online && history.isPending && <p role="status">正在读取 GitHub 更新日志…</p>}
+      {online && history.isError && <p role="alert">{releaseError(history.error)}</p>}
+      {online && history.isSuccess && !history.hasNextPage && !releases.some(note => note.version !== installed?.version) && (
+        <p className="release-update-muted">{installed ? "暂无其他版本的更新日志。" : "暂无已发布的更新日志。"}</p>
+      )}
+      {online && history.hasNextPage ? (
         <button className="button button--secondary" type="button" disabled={history.isFetching}
           onClick={() => { void history.fetchNextPage(); }}>
           {history.isFetchingNextPage ? "正在加载…" : "加载更早版本"}
         </button>
-      ) : history.isError && (
-        <button className="button button--secondary" type="button" onClick={() => { void history.refetch(); }}>重试</button>
+      ) : online && history.isError && (
+        <button className="button button--secondary" type="button" disabled={history.isFetching}
+          onClick={() => { void history.refetch(); }}>重试</button>
       )}
     </>
   );
 }
 
-export default function ReleaseUpdateDialog({ status, checkError, checking, checked, onCheck, onClose, restoreFocus }: Props) {
-  const [section, setSection] = useState("update");
+export default function ReleaseUpdateDialog({ initialSection, status, checkError, checking, checked, onCheck, onClose, restoreFocus }: Props) {
+  const [section, setSection] = useState<string>(initialSection);
   const queryClient = useQueryClient();
   const candidate = status?.available;
   const action = useMutation({
@@ -114,17 +129,17 @@ export default function ReleaseUpdateDialog({ status, checkError, checking, chec
               {candidate && <ReleaseNotes release={candidate} />}
               {candidate && canInstall && !busy && <p className="release-update-muted">数据备份已完成。</p>}
               {!candidate && !busy && statusError == null && (
-                <p>{checked ? "没有可用的正式版更新。" : "当前安装未配置签名更新源。"}</p>
+                <p>{checked ? "没有可用的正式版更新。" : status?.enabled ? "点击下方按钮检查新版本。" : "当前安装未配置签名更新源。"}</p>
               )}
             </Tabs.Content>
             <Tabs.Content value="history" className="release-update-pane" tabIndex={0}>
-              {status?.enabled ? <ReleaseHistory /> : (
-                <p>{checking ? "正在连接更新源…" : "当前安装未配置更新日志来源。"}</p>
+              {status ? <ReleaseHistory status={status} /> : (
+                <p>{checking ? "正在读取版本信息…" : "暂时无法读取当前版本。"}</p>
               )}
             </Tabs.Content>
           </Tabs.Root>
           <div className="dialog-actions">
-            {status?.enabled && <span className="release-update-source">更新源 GitHub Releases</span>}
+            {status?.enabled && section === "update" && <span className="release-update-source">更新源 GitHub Releases</span>}
             {section === "update" && candidate && (
               <button className="button button--secondary" type="button" disabled={busy}
                 onClick={() => action.mutate({ kind: "skip", version: candidate.version })}>跳过此版本</button>
@@ -138,7 +153,7 @@ export default function ReleaseUpdateDialog({ status, checkError, checking, chec
                   onClick={() => action.mutate({ kind: "install", version: candidate.version })}>安装并重启</button>
               ) : (
                 <button className="button button--primary" type="button" disabled={busy}
-                  onClick={() => { action.reset(); onCheck(); }}>重新检查</button>
+                  onClick={() => { action.reset(); onCheck(); }}>{checked || checkError ? "重新检查" : "检查更新"}</button>
               )
             )}
           </div>

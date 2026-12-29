@@ -23,7 +23,7 @@ export function releaseError(error: unknown): string {
 export function useReleaseUpdates() {
   const desktop = isTauri();
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<"update" | "history" | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const checkInFlight = useRef(false);
   const status = useQuery({
@@ -51,7 +51,7 @@ export function useReleaseUpdates() {
     void events.releaseUpdateChanged.listen(({ payload }) => {
       if (disposed) return;
       if (payload.openPanel) {
-        setOpen(true);
+        setOpen("update");
         checkNow();
       } else {
         void queryClient.invalidateQueries({ queryKey: releaseStatusKey });
@@ -74,12 +74,14 @@ export function useReleaseUpdates() {
   const panel = open ? (
     <Suspense fallback={null}>
       <ReleaseUpdateDialog
+        key={open}
+        initialSection={open}
         status={status.data}
         checkError={check.error ?? status.error}
         checking={check.isPending || (desktop && status.isPending)}
         checked={check.isSuccess}
         onCheck={checkNow}
-        onClose={() => { setOpen(false); }}
+        onClose={() => { setOpen(null); }}
         restoreFocus={() => {
           const current = trigger.current;
           if (current?.isConnected) current.focus();
@@ -96,10 +98,11 @@ export function useReleaseUpdates() {
     label,
     available: Boolean(candidate),
     panel,
-    show: (button: HTMLButtonElement) => {
+    show: (button: HTMLButtonElement, section: "update" | "history" = "update") => {
       trigger.current = button;
-      setOpen(true);
-      checkNow();
+      setOpen(section);
+      if (section === "update") checkNow();
+      else if (!checkInFlight.current) check.reset();
     },
   };
 }

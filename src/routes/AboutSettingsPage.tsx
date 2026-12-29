@@ -22,6 +22,8 @@ export default function AboutSettingsPage() {
       </div>
       <SettingsGroup title="软件更新">
         <SettingsRow title="检查更新" description={description}>
+          <ElementButton className="settings-action" disabled={!updates?.desktop || !status}
+            onClick={event => updates?.show(event.currentTarget, "history")}>更新日志</ElementButton>
           <ElementButton className="settings-action settings-action--primary" type="primary"
             disabled={!updates?.desktop || (!status?.enabled && !updates.statusError)}
             onClick={event => updates?.show(event.currentTarget)}>检查更新</ElementButton>
