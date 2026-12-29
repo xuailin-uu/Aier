@@ -307,7 +307,7 @@ function OverviewContent({ editing, onToggleEditing, managerOpen, setManagerOpen
         <UsageChart
           type={instance.type}
           charts={charts.data}
-          data={analyticsQuery.isFetching ? undefined : data}
+          data={data}
           metric={metric}
           compact={instance.span <= 4}
           overview

@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
+import { trimPageResults } from "../../lib/page-query-cache";
+import { usageKey } from "./usage-cache";
 
 import {
   commands,
@@ -31,10 +33,11 @@ export const usageRangeOptions: readonly { value: Extract<AiUsageRange, string>;
 
 export function useAiUsageAnalytics(query: AiUsageQuery, enabled = true) {
   return useQuery({
-    gcTime: 0,
-    queryKey: ["ai-usage-analytics", query],
+    gcTime: 60_000,
+    queryKey: usageKey("analytics", query),
     enabled: enabled && isTauri(),
-    queryFn: async () => {
+    queryFn: async ({ client, queryKey }) => {
+      trimPageResults(client, [queryKey[0]]);
       const result = await commands.getAiUsageAnalytics(query);
       if (result.status === "error") throw new Error(result.error.message);
       return result.data;
@@ -44,10 +47,11 @@ export function useAiUsageAnalytics(query: AiUsageQuery, enabled = true) {
 
 export function useAiUsageLogs(query: AiUsageLogQuery, enabled = true) {
   return useQuery({
-    gcTime: 0,
-    queryKey: ["ai-usage-logs", query],
+    gcTime: query.search ? 0 : 60_000,
+    queryKey: usageKey("logs", query),
     enabled: enabled && isTauri(),
-    queryFn: async () => {
+    queryFn: async ({ client, queryKey }) => {
+      trimPageResults(client, [queryKey[0]]);
       const result = await commands.listAiUsageLogs(query);
       if (result.status === "error") throw new Error(result.error.message);
       return result.data;

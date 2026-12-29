@@ -48,7 +48,6 @@ import {
 import { UsageRangePicker } from "./UsageRangePicker";
 import { UsageLogDetailModal } from "./UsageLogDetailModal";
 import { UsageLogTable } from "./UsageLogTable";
-import "./usage-analytics.css";
 
 export function AiUsageAnalyticsPage() {
   const desktop = isTauri();
@@ -173,7 +172,7 @@ export function AiUsageAnalyticsPage() {
                 <h3>{title}</h3>
                 {type === "chart-model-share" && <ModelShareSwitch metric={metric} onChange={setMetric} />}
               </header>
-              <UsageChart type={type} charts={charts.data} data={loading ? undefined : data} metric={metric} />
+              <UsageChart type={type} charts={charts.data} data={data} metric={metric} />
             </article>
           ))}
         </div>

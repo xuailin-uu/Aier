@@ -55,6 +55,10 @@ it("零尺寸时延后创建，恢复时使用最新数据，卸载后忽略观�
   expect(chart.setOption).toHaveBeenCalledWith({ title: { text: "新值" } }, { notMerge: true });
   notify();
   paint();
+  expect(chart.resize).not.toHaveBeenCalled();
+  box.clientWidth = 480;
+  notify();
+  paint();
   expect(chart.resize).toHaveBeenCalledTimes(1);
   expect(chart.setOption).toHaveBeenCalledTimes(1);
   box.clientHeight = 0;

@@ -88,7 +88,7 @@ export function FileViewControls(props: Props) {
         <DropdownMenuContent align="end" className="file-manager-scroll-surface">
           <DropdownMenuRadioGroup value={props.sort} onValueChange={(value) => props.onSort(value as FileSortOption)}>
             {sorts.map(([value, label]) => (
-              <DropdownMenuRadioItem key={value} value={value} indicator="check">
+              <DropdownMenuRadioItem key={value} value={value}>
                 {label}
               </DropdownMenuRadioItem>
             ))}
@@ -113,8 +113,8 @@ export function FileViewControls(props: Props) {
                 value={props.showNext ? "next" : "one"}
                 onValueChange={(value) => props.onNext(value === "next")}
               >
-                <DropdownMenuRadioItem value="one" indicator="check">仅当前目录</DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="next" indicator="check">当前目录和下一级</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="one">仅当前目录</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="next">当前目录和下一级</DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
             </>
           )}

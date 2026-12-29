@@ -1052,9 +1052,9 @@ export function FileManagerPage() {
                             if (nextFileType) setSearchRegex(false);
                           }}
                         >
-                          <DropdownMenuRadioItem value="all" indicator="check">全部类型</DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="all">全部类型</DropdownMenuRadioItem>
                           {FILE_TYPE_OPTIONS.map((option) => (
-                            <DropdownMenuRadioItem key={option.value} value={option.value} indicator="check">
+                            <DropdownMenuRadioItem key={option.value} value={option.value}>
                               {option.label}
                             </DropdownMenuRadioItem>
                           ))}

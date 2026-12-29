@@ -167,6 +167,7 @@ export function TokenTrendChart({
       }
 
       return {
+        animation: false,
         backgroundColor: "transparent",
         tooltip: {
           trigger: "axis",
@@ -264,6 +265,7 @@ export function ModelShareChart({
 }) {
   const buildOption = useCallback(
     (palette: ChartPalette): EChartsOption => ({
+      animation: false,
       backgroundColor: "transparent",
       title: {
         text: formatTokenCount(data.reduce((sum, item) => sum + (metric === "tokens" ? item.totalTokens ?? 0 : item.calls), 0)),
@@ -368,6 +370,7 @@ export function ProjectShareChart({
 }) {
   const buildOption = useCallback(
     (palette: ChartPalette): EChartsOption => ({
+      animation: false,
       backgroundColor: "transparent",
       title: {
         text: formatTokenCount(data.reduce((sum, item) => sum + item.conversations, 0)),
@@ -457,6 +460,7 @@ export function ToolRankingChart({
         data: counts,
       });
       return {
+        animation: false,
         backgroundColor: "transparent",
         tooltip: {
           trigger: "axis",
@@ -516,6 +520,7 @@ export function LatencyTrendChart({
 
   const buildOption = useCallback(
     (palette: ChartPalette): EChartsOption => ({
+      animation: false,
       backgroundColor: "transparent",
       tooltip: {
         trigger: "axis",

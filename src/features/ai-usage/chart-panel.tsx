@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import ConfigProvider from "antd/es/config-provider";
 import Skeleton from "antd/es/skeleton";
@@ -82,7 +83,7 @@ export function UsageSkeleton({ height, label, share = false }: { height: number
   );
 }
 
-export function UsageChart({ type, charts, data, metric, overview = false, compact = false }: {
+export const UsageChart = memo(function UsageChart({ type, charts, data, metric, overview = false, compact = false }: {
   type: UsageChartType;
   charts: typeof import("./usage-charts") | undefined;
   data: AiUsageAnalyticsResponse | undefined;
@@ -119,4 +120,4 @@ export function UsageChart({ type, charts, data, metric, overview = false, compa
     case "chart-latency-trend":
       return <charts.LatencyTrendChart data={data.trend} height={height} />;
   }
-}
+});

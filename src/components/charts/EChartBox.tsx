@@ -126,18 +126,23 @@ export function EChartBox({
   const chartRef = useRef<ECharts | null>(null);
   const themeVersion = useThemeVersion();
   const stale = useRef(true);
+  const size = useRef({ width: 0, height: 0 });
 
   // The first visible ResizeObserver delivery can arrive after data or theme
   // changes. Use the latest committed option and never start a zero-size SVG.
   const draw = useEffectEvent((resize: boolean) => {
     if (!resize) stale.current = true;
     const el = containerRef.current;
-    if (!el || !el.clientWidth || !el.clientHeight) return;
+    if (!el) return;
+    const { clientWidth: width, clientHeight: height } = el;
+    if (!width || !height) return;
     const current = chartRef.current;
-    if (resize && current) {
+    // The observer also reports the initial size after init has drawn it.
+    if (current && (size.current.width !== width || size.current.height !== height)) {
       current.resize();
-      if (!stale.current) return;
     }
+    size.current = { width, height };
+    if (resize && current && !stale.current) return;
     chartRef.current ??= init(el, undefined, { renderer: "svg" });
     chartRef.current.setOption(buildOption(readChartPalette()), { notMerge: true });
     stale.current = false;
