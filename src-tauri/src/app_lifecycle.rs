@@ -156,9 +156,59 @@ pub fn request_close<R: Runtime>(
             "此平台无法执行 Windows 覆盖安装",
         ));
     }
+    schedule_exit(app, id, || true)
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) async fn restart_as_administrator<R: Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+) -> AppResult<()> {
+    use crate::infrastructure::platform::windows::administrator;
+    let state = app.state::<AppState>();
+    let guard = &state.window_close_guard;
+    if !guard.begin("main", id)? {
+        return Err(AppErrorDto::new("app.closing", "应用正在退出"));
+    }
+    let result = async {
+        let check = || {
+            if state.tasks.has_update_blockers() || state.view_handoffs.has_unsaved() {
+                return Err(AppErrorDto::new(
+                    "app.restart_busy",
+                    "请先保存修改并完成或停止正在执行的任务，再以管理员身份重启。",
+                ).retryable());
+            }
+            Ok(())
+        };
+        check()?;
+        let restart = crate::commands::file_manager::blocking(
+            state.blocking_slots.clone(),
+            "无法启动管理员授权",
+            administrator::launch,
+        ).await?;
+        check()?;
+        schedule_exit(app, id, move || restart.commit())
+    }.await;
+    if let Err(error) = &result {
+        guard.retry(id);
+        tracing::info!(code = %error.code, "administrator restart not completed");
+    }
+    result
+}
+
+fn schedule_exit<R: Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+    proceed: impl FnOnce() -> bool + Send + 'static,
+) -> AppResult<()> {
     let handle = app.clone();
     let token = id.to_owned();
     let result = app.run_on_main_thread(move || {
+        if !proceed() {
+            handle.state::<AppState>().window_close_guard.retry(&token);
+            tracing::warn!("administrator restart process unavailable");
+            return;
+        }
         let state = handle.state::<AppState>();
         let main = handle.get_webview_window("main");
         // A focused WebView can send WM_SETFOCUS back to its parent during

@@ -11,87 +11,6 @@ const INDEX_BYTES: usize = 1024 * 1024 * 1024;
 const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
 impl FileSearchService {
-    pub async fn authorize_index(&self) -> AppResult<FileIndexStatus> {
-        let busy = || AppErrorDto::new("file.index_busy", "正在处理管理员索引请求");
-        let shared = self.shared.clone();
-        let request = shared
-            .authorizing
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| busy())?;
-        {
-            let state = shared.state.lock();
-            if state.administrator {
-                return Err(busy());
-            }
-            if state.skipped == 0
-                && !state
-                    .volumes
-                    .iter()
-                    .any(|v| v.phase == FileIndexPhase::Scanning)
-            {
-                return Err(AppErrorDto::new(
-                    "file.index_idle",
-                    "当前没有需要授权的目录读取任务",
-                ));
-            }
-        }
-        let permit = self
-            .slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| cancel_error())?;
-        let tasks = self.tasks.clone();
-        let task = tasks.register_hosted("main", "file-index-authorization");
-        let id = task.id.clone();
-        tasks.set_state(&id, TaskState::Running);
-        let result = tokio::task::spawn_blocking(move || {
-            let (_permit, _request) = (permit, request);
-            if shared.stop.is_cancelled() || task.cancellation.is_cancelled() {
-                return Err(cancel_error());
-            }
-            let reader = toolbox_file_index::AdminReader::launch(uuid::Uuid::new_v4().as_u128()).map_err(|e| {
-                tracing::warn!(target:"file_browser::performance", os_code=e.raw_os_error(), "file_index_authorization_failed");
-                if e.raw_os_error() == Some(1223) {
-                    AppErrorDto::new("file.index_cancelled", "已取消授权，本地索引继续使用普通权限")
-                } else {
-                    AppErrorDto::new("file.index_authorization", "未能启动管理员索引，请使用当前 Windows 账户确认授权")
-                }
-            })?;
-            let mut pending = shared.admin.lock();
-            let mut state = shared.state.lock();
-            if shared.stop.is_cancelled() || task.cancellation.is_cancelled() {
-                return Err(cancel_error());
-            }
-            if !state.building && state.skipped == 0 {
-                return Err(AppErrorDto::new("file.index_idle", "目录读取已完成，无需管理员授权"));
-            }
-            *pending = Some(reader);
-            state.administrator = true;
-            tracing::info!(target:"file_browser::performance", "file_index_authorized");
-            Ok(state.clone())
-        }).await.unwrap_or_else(|_| Err(AppErrorDto::new("file.index_worker", "管理员索引启动失败")));
-        tasks.set_state(
-            &id,
-            match &result {
-                Ok(_) => TaskState::Completed,
-                Err(error)
-                    if error.code == "file.index_cancelled"
-                        || error.code == "file.operation_cancelled" =>
-                {
-                    TaskState::Cancelled
-                }
-                Err(_) => TaskState::Failed,
-            },
-        );
-        tasks.remove(&id);
-        if let Some(worker) = self.worker.lock().as_ref() {
-            worker.thread().unpark();
-        }
-        result
-    }
-
     pub(super) fn start(&self, rebuild: bool) -> AppResult<()> {
         let mut handle = self.worker.lock();
         if self.shared.stop.is_cancelled() {
@@ -102,7 +21,7 @@ impl FileSearchService {
         {
             if rebuild {
                 let mut status = self.shared.state.lock();
-                if !status.building && !status.administrator {
+                if !status.building {
                     self.shared.rebuild.store(true, Ordering::Release);
                     status.building = true;
                     status.warning = None;
@@ -141,7 +60,6 @@ impl FileSearchService {
                         budget: 0,
                     };
                     let mut discover = Instant::now();
-                    let mut admin: Option<Arc<toolbox_file_index::AdminReader>> = None;
                     while !shared.stop.is_cancelled()
                         && !task.cancellation.is_cancelled()
                         && !slots.is_closed()
@@ -155,31 +73,7 @@ impl FileSearchService {
                             owner.discover(force);
                             discover = Instant::now() + Duration::from_secs(10);
                         }
-                        if let Some(reader) = shared.admin.lock().take() {
-                            // Resume the current generation. Retry earlier misses without
-                            // discarding progress or replacing the searchable catalogue.
-                            for disk in &mut owner.disks {
-                                let target = disk.staging.as_ref().unwrap_or(&disk.index).clone();
-                                target.write().use_admin_reader(&reader);
-                                for path in target.read().missed_paths() {
-                                    disk.enqueue(path.clone());
-                                }
-                            }
-                            admin = Some(reader);
-                        }
                         let active = owner.step();
-                        if let Some(reader) = &admin && (!active || !reader.connected()) {
-                            let disconnected = !reader.connected();
-                            drop(admin.take());
-                            let mut status = shared.state.lock();
-                            status.administrator = false;
-                            if disconnected {
-                                for disk in &mut owner.disks {
-                                    disk.warning.get_or_insert("管理员索引已断开，将继续使用普通权限");
-                                }
-                            }
-                            tracing::info!(target:"file_browser::performance", disconnected, "file_index_authorization_ended");
-                        }
                         drop(permit);
                         thread::park_timeout(if active {
                             Duration::from_millis(2)
@@ -187,8 +81,6 @@ impl FileSearchService {
                             POLL
                         });
                     }
-                    drop(admin);
-                    shared.admin.lock().take();
                     drop(owner);
                     shared.volumes.write().clear();
                     tasks.remove(&task.id);
@@ -806,11 +698,7 @@ impl Owner {
         for disk in &self.disks {
             let index = disk.index.read();
             status.indexed += index.len() as u64;
-            status.skipped += disk
-                .staging
-                .as_ref()
-                .map_or_else(|| index.missed(), |stage| stage.read().missed())
-                as u64;
+            status.skipped += index.missed() as u64;
             status.building |= disk.building() || disk.busy();
             status.volumes.push(FileIndexVolumeProgress {
                 drive_id: disk.id.clone(),
@@ -846,7 +734,6 @@ impl Owner {
         if self.shared.rebuild.load(Ordering::Acquire) {
             return;
         }
-        status.administrator = state.administrator;
         status.revision = state.revision
             + u64::from(
                 state.building != status.building

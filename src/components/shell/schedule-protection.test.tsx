@@ -84,7 +84,7 @@ it("only the exact schedule draft may request a handoff, and exit still requires
     expect(storage.requestApplicationClose).not.toHaveBeenCalled();
     await act(async () => { exitRestored("guard"); });
     await act(async () => prompt.onConfirm());
-    expect(storage.requestApplicationClose).toHaveBeenCalledExactlyOnceWith("guard", null);
+    expect(storage.requestApplicationClose).toHaveBeenCalledExactlyOnceWith("guard", null, false);
     discard.mockClear();
     let result!: Promise<boolean>;
     await act(async () => { result = close(); });

@@ -11,7 +11,7 @@ use crate::contracts::{
 };
 use crate::error::{AppErrorDto, AppResult};
 
-pub(super) async fn blocking<T, F>(slots: Arc<Semaphore>, message: &'static str, operation: F) -> AppResult<T>
+pub(crate) async fn blocking<T, F>(slots: Arc<Semaphore>, message: &'static str, operation: F) -> AppResult<T>
 where
     T: Send + 'static,
     F: FnOnce() -> AppResult<T> + Send + 'static,
@@ -285,16 +285,15 @@ pub async fn get_file_index_status<R: tauri::Runtime>(
     window: tauri::Window<R>,
     state: State<'_, AppState>,
     rebuild: Option<bool>,
-    administrator: Option<bool>,
 ) -> AppResult<crate::contracts::FileIndexStatus> {
     check_manager_window(&window)?;
-    if administrator == Some(true) {
-        if rebuild == Some(true) {
-            return Err(AppErrorDto::new("file.index_conflict", "请分别执行重建和管理员授权"));
-        }
-        return state.file_search.authorize_index().await;
-    }
-    state.file_search.status(rebuild.unwrap_or(false))
+    let status = state.file_search.status(rebuild.unwrap_or(false))?;
+    #[cfg(windows)]
+    let status = crate::contracts::FileIndexStatus {
+        administrator: crate::infrastructure::platform::windows::administrator::is_administrator(),
+        ..status
+    };
+    Ok(status)
 }
 
 #[tauri::command]

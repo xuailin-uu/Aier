@@ -32,10 +32,6 @@ struct Shared {
     volumes: RwLock<BTreeMap<String, (u32, Catalog)>>,
     #[cfg(windows)]
     rebuild: std::sync::atomic::AtomicBool,
-    #[cfg(windows)]
-    admin: Mutex<Option<Arc<toolbox_file_index::AdminReader>>>,
-    #[cfg(windows)]
-    authorizing: Arc<tokio::sync::Mutex<()>>,
     stop: CancellationToken,
 }
 
@@ -68,14 +64,6 @@ impl FileSearchService {
         #[cfg(not(windows))]
         let _ = rebuild;
         Ok(self.shared.state.lock().clone())
-    }
-
-    #[cfg(not(windows))]
-    pub async fn authorize_index(&self) -> AppResult<FileIndexStatus> {
-        Err(AppErrorDto::new(
-            "file.index_platform",
-            "仅 Windows 支持管理员索引",
-        ))
     }
 
     pub async fn search(

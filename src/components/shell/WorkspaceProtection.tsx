@@ -143,7 +143,7 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
     if (!unreadWorkspaceGeneration() && (!registered || !isWorkspaceResumeReady())) return;
     if (!wouldBlock(targets, "close")) return;
     void request(targets, async () => {
-      data(await commands.requestApplicationClose(id, null));
+      data(await commands.requestApplicationClose(id, null, false));
     }).catch(error => toast.error(message(error)));
   }, [paths, request, wouldBlock]);
   const hide = useWindowResidency(
@@ -163,7 +163,7 @@ export function WorkspaceProtectionProvider({children}: {children:ReactNode}) {
         const disposition = await hide(token);
         if (disposition.hidden || hasUnregisteredScheduleDraft()) return;
         await request(paths(), async () => {
-          data(await commands.requestApplicationClose(token, disposition.updateInstallId));
+          data(await commands.requestApplicationClose(token, disposition.updateInstallId, false));
         });
       },
       () => setCloseReady(true),

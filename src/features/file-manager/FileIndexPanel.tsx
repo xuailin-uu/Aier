@@ -80,9 +80,9 @@ export function FileIndexPanel(props: Props) {
                     {!error && (details.canAuthorize || index.administrator || props.authorizing) && (
                       <div className="fm-index-permission">
                         <small role="status">
-                          {props.authorizing ? "请在 Windows 中确认管理员授权。"
-                            : index.administrator ? "本次索引已启用管理员模式，完成后自动退出该模式。"
-                            : "部分目录可能需要管理员权限。授权仅用于本次索引，读取文件名和目录名。"}
+                          {props.authorizing ? "请在 Windows 中确认。授权后 Aier 将重启。"
+                            : index.administrator ? "Aier 正以管理员身份运行。完全退出后，本次授权结束。"
+                            : "部分目录需要管理员权限。确认后整个 Aier 将以管理员身份重启，仅本次运行有效。"}
                         </small>
                         {!index.administrator && (
                           <button type="button" className="button button--secondary"
@@ -117,7 +117,7 @@ export function FileIndexPanel(props: Props) {
               {local ? "切换到 Everything" : "切换到本地索引"}
             </button>
             {local ? (
-              <button type="button" className="button button--primary" disabled={index?.building || props.rebuilding || props.authorizing || index?.administrator}
+              <button type="button" className="button button--primary" disabled={index?.building || props.rebuilding || props.authorizing}
                 onClick={props.onRebuild}>重建索引</button>
             ) : !ready && (
               <>

@@ -874,6 +874,11 @@ fn export_storage_startup_diagnostic<R: tauri::Runtime>(
 pub fn run() -> tauri::Result<()> {
     use modules::ui_performance::{native_stage, process_started_at};
     let process_started = process_started_at();
+    #[cfg(windows)]
+    let admin_restart = match infrastructure::platform::windows::administrator::wait_for_restart() {
+        Some(false) => return Ok(()),
+        result => result.is_some(),
+    };
     let context = tauri::generate_context!();
     #[cfg(windows)]
     let background = std::env::args_os().nth(1).is_some_and(|arg| arg == "--background");
@@ -1006,7 +1011,7 @@ pub fn run() -> tauri::Result<()> {
         let result = directory.and_then(|path| storage_startup::open(path, bindings_duration));
         let _ = publish_storage.send(result);
     });
-    app.run(|handle, event| {
+    app.run(move |handle, event| {
         if handle.try_state::<AppState>().is_none() {
             return;
         }
@@ -1014,6 +1019,13 @@ pub fn run() -> tauri::Result<()> {
             native_stage("native_ready", process_started_at());
             let state = handle.state::<AppState>();
             state.release_checks.start(handle.clone());
+            #[cfg(windows)]
+            if admin_restart && !state.restoration_review {
+                // Resume the same native cache even if startup opens the overview.
+                if let Err(error) = state.file_search.status(false) {
+                    tracing::warn!(code = %error.code, "native index could not resume after restart");
+                }
+            }
             if !state.restoration_review {
                 state.managed_databases.start_auto_connect("main".into());
                 state.cloud_documents.start_auto_sync();

@@ -30,11 +30,22 @@ pub fn release_window_close_guard<R: Runtime>(
 }
 #[tauri::command]
 #[specta::specta]
-pub fn request_application_close<R: Runtime>(
+pub async fn request_application_close<R: Runtime>(
     window: WebviewWindow<R>,
     id: String,
     update_install_id: Option<String>,
+    administrator: Option<bool>,
 ) -> AppResult<()> {
+    if administrator == Some(true) {
+        require_main(&window)?;
+        if update_install_id.is_some() {
+            return Err(crate::error::AppErrorDto::new("app.restart_conflict", "请分别执行更新安装和管理员重启"));
+        }
+        #[cfg(all(windows, feature = "desktop"))]
+        return crate::app_lifecycle::restart_as_administrator(window.app_handle(), &id).await;
+        #[cfg(not(all(windows, feature = "desktop")))]
+        return Err(crate::error::AppErrorDto::new("app.restart_unsupported", "当前平台不支持管理员重启"));
+    }
     crate::app_lifecycle::request_close(window.app_handle(), window.label(), &id, update_install_id)
 }
 
