@@ -10,12 +10,21 @@ use std::{
 };
 
 #[cfg(windows)]
+mod broker;
+#[cfg(windows)]
 mod ntfs;
 #[cfg(windows)]
+pub use broker::run_service;
+#[cfg(windows)]
+mod ssd;
+#[cfg(windows)]
 pub use ntfs::{Cursor, Journal};
+#[cfg(windows)]
+pub use ssd::{Readers, solid_state};
 mod query;
 mod snapshot;
 pub use query::{Hit, Page, Query};
+pub use snapshot::SaveBatch;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -35,7 +44,7 @@ fn mask(text: &str) -> u64 {
 
 // The name table is already bounded by the catalogue budget. Store only the
 // name and kind here, resolving metadata on visible hits as for NTFS records.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Row(u32);
 
 impl Row {
@@ -52,20 +61,41 @@ impl Row {
 }
 
 // Two boxed slices per B-tree entry, including node slack and allocation headers.
-const FOLDER_OVERHEAD: usize = 96;
+struct Folder {
+    rows: Box<[Row]>,
+    // A zero stamp always requires enumeration, including legacy and partial listings.
+    stamp: u64,
+}
+
+#[cfg(not(windows))]
+fn directory_stamp(path: &Path) -> u64 {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|m| m.is_dir() && !is_link(m))
+        .and_then(|m| m.modified().ok()?.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_nanos() as u64)
+}
+#[cfg(windows)]
+use windows::directory_stamp;
+
+const FOLDER_OVERHEAD: usize = 96 + size_of::<u64>();
 const ROW_BYTES: usize = size_of::<Row>();
 
 pub struct Index {
     root: PathBuf,
     excluded: PathBuf,
-    folders: BTreeMap<Box<[u32]>, Box<[Row]>>,
+    folders: BTreeMap<Box<[u32]>, Folder>,
     names: Names,
     count: usize,
     used: usize,
     budget: usize,
     missed: HashSet<PathBuf>,
+    deferred: Box<[u64]>,
     revision: u64,
     pub checkpoint: Option<(u64, i64)>,
+    // A start cursor covers changes during a walk, never its completeness.
+    pub resume_from: Option<(u64, i64)>,
+    torn_tail: bool,
 }
 
 fn is_link(metadata: &fs::Metadata) -> bool {
@@ -93,8 +123,11 @@ impl Index {
             used: 0,
             budget,
             missed: HashSet::new(),
+            deferred: Box::default(),
             revision: 0,
             checkpoint: None,
+            resume_from: None,
+            torn_tail: false,
         }
     }
     pub fn len(&self) -> usize {
@@ -104,7 +137,26 @@ impl Index {
         self.count == 0
     }
     pub fn missed(&self) -> usize {
-        self.missed.len()
+        self.missed.len() + self.deferred.len()
+    }
+    // IDs belong to the volume and journal of this snapshot. They never
+    // confer permission to enumerate a directory or to display its name.
+    fn set_deferred(&mut self, mut ids: Vec<u64>) -> io::Result<()> {
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.as_slice() == self.deferred.as_ref() {
+            return Ok(());
+        }
+        let old = size_of_val(&*self.deferred);
+        let new = size_of_val(ids.as_slice());
+        self.charge(new.saturating_sub(old))?;
+        self.used -= old.saturating_sub(new);
+        self.deferred = ids.into_boxed_slice();
+        self.revision += 1;
+        Ok(())
+    }
+    pub fn missed_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.missed.iter()
     }
     pub fn directory_count(&self) -> usize {
         self.folders.len()
@@ -174,7 +226,7 @@ impl Index {
     fn folder(&self, path: &Path) -> Option<&[Row]> {
         self.folders
             .get(self.key(path)?.as_slice())
-            .map(AsRef::as_ref)
+            .map(|folder| &*folder.rows)
     }
 
     fn folder_path(&self, key: &[u32]) -> PathBuf {
@@ -183,6 +235,15 @@ impl Index {
             path.push(self.names.raw(id));
         }
         path
+    }
+
+    fn mark_missed(&mut self, path: &Path) -> io::Result<()> {
+        if !self.missed.contains(path) {
+            self.charge(96 + path.as_os_str().len())?;
+            self.missed.insert(path.to_owned());
+            self.revision += 1;
+        }
+        Ok(())
     }
 
     fn forget(&mut self, path: &Path) {
@@ -195,18 +256,27 @@ impl Index {
                 && key.starts_with(&prefix)
             {
                 let key = key.clone();
-                if let Some(rows) = self.folders.remove(&key) {
-                    self.count -= rows.len();
-                    self.used -= FOLDER_OVERHEAD + size_of_val(&*key) + size_of_val(&*rows);
+                if let Some(entry) = self.folders.remove(&key) {
+                    self.count -= entry.rows.len();
+                    self.used -= FOLDER_OVERHEAD + size_of_val(&*key) + size_of_val(&*entry.rows);
                 }
             }
         }
-        self.missed.retain(|dir| !dir.starts_with(path));
+        self.missed.retain(|dir| {
+            if dir.starts_with(path) {
+                self.used -= 96 + dir.as_os_str().len();
+                false
+            } else {
+                true
+            }
+        });
     }
 
-    fn replace(&mut self, folder: PathBuf, mut rows: Vec<Row>) -> io::Result<()> {
-        rows.sort_unstable_by(|a, b| self.names.raw(a.name()).cmp(self.names.raw(b.name())));
-        if rows.windows(2).any(|w| w[0].name() == w[1].name()) {
+    fn replace(&mut self, folder: PathBuf, rows: Vec<Row>, stamp: u64) -> io::Result<()> {
+        if rows
+            .windows(2)
+            .any(|w| self.names.raw(w[0].name()) >= self.names.raw(w[1].name()))
+        {
             return Err(invalid());
         }
         // A watcher or journal replay can report a folder before its parent.
@@ -215,7 +285,10 @@ impl Index {
             key.push(self.intern(part.to_str().ok_or_else(invalid)?)?);
         }
         let old = self.folders.get(key.as_slice());
-        let previous = old.map_or(0, |rows| rows.len());
+        if old.is_some_and(|entry| entry.rows.as_ref() == rows && entry.stamp == stamp) {
+            return Ok(());
+        }
+        let previous = old.map_or(0, |entry| entry.rows.len());
         let overhead = if old.is_none() {
             FOLDER_OVERHEAD + size_of_val(key.as_slice())
         } else {
@@ -224,8 +297,13 @@ impl Index {
         self.charge(overhead + rows.len().saturating_sub(previous) * ROW_BYTES)?;
         self.used -= previous.saturating_sub(rows.len()) * ROW_BYTES;
         self.count = self.count - previous + rows.len();
-        self.folders
-            .insert(key.into_boxed_slice(), rows.into_boxed_slice());
+        self.folders.insert(
+            key.into_boxed_slice(),
+            Folder {
+                rows: rows.into_boxed_slice(),
+                stamp,
+            },
+        );
         self.revision += 1;
         Ok(())
     }
@@ -248,17 +326,32 @@ impl Index {
         if !self.allowed(folder) {
             return Err(invalid());
         }
-        let listing = self.check_folder(folder).and_then(|_| fs::read_dir(folder));
+        // Capture the stamp before enumeration so a concurrent change cannot
+        // bless an older listing with a newer timestamp.
+        let mut stamp = 0;
+        let listing = self.check_folder(folder).and_then(|_| {
+            stamp = directory_stamp(folder);
+            fs::read_dir(folder)
+        });
         let entries = match listing {
             Ok(it) => it,
             Err(e) => {
+                // If the whole volume goes offline, retain its last usable
+                // generation. A child disappearing only invalidates that branch.
+                if folder == self.root {
+                    return Err(e);
+                }
+                // Repeated access denial has no new state to persist.
+                if e.kind() != io::ErrorKind::NotFound
+                    && self.missed.contains(folder)
+                    && self.folder(folder).is_none()
+                {
+                    return Ok(());
+                }
                 self.forget(folder);
                 self.revision += 1;
                 if e.kind() != io::ErrorKind::NotFound {
-                    self.missed.insert(folder.to_owned());
-                }
-                if folder == self.root {
-                    return Err(e);
+                    self.mark_missed(folder)?;
                 }
                 return Ok(());
             }
@@ -291,6 +384,22 @@ impl Index {
             }
             rows.push(Row::new(name, meta.is_dir()));
         }
+        self.commit_listing(folder, rows, stamp, missing)
+    }
+
+    fn commit_listing(
+        &mut self,
+        folder: &Path,
+        mut rows: Vec<Row>,
+        stamp: u64,
+        mut missing: bool,
+    ) -> io::Result<()> {
+        // A rename during enumeration can yield the same name twice.
+        // Keep one row and require another listing instead of failing the drive.
+        rows.sort_unstable_by(|a, b| self.names.raw(a.name()).cmp(self.names.raw(b.name())));
+        let listed = rows.len();
+        rows.dedup_by_key(|r| r.name());
+        missing |= listed != rows.len();
         let gone = if let Some(old) = self.folder(folder) {
             let current: HashSet<_> = rows
                 .iter()
@@ -307,11 +416,12 @@ impl Index {
         for path in gone {
             self.forget(&path);
         }
-        self.replace(folder.to_owned(), rows)?;
+        self.replace(folder.to_owned(), rows, if missing { 0 } else { stamp })?;
         if missing {
-            self.missed.insert(folder.to_owned());
-        } else {
-            self.missed.remove(folder);
+            self.mark_missed(folder)?;
+        } else if self.missed.remove(folder) {
+            self.used -= 96 + folder.as_os_str().len();
+            self.revision += 1;
         }
         Ok(())
     }
@@ -323,6 +433,10 @@ impl Index {
 pub struct Walk {
     path: PathBuf,
     offsets: Vec<usize>,
+    verify: bool,
+    resume: bool,
+    #[cfg(windows)]
+    prefetched: Option<ssd::Pipeline>,
 }
 
 impl Walk {
@@ -330,7 +444,44 @@ impl Walk {
         Self {
             path,
             offsets: Vec::new(),
+            verify: false,
+            resume: false,
+            #[cfg(windows)]
+            prefetched: None,
         }
+    }
+
+    /// Revisit cached parents before children. Even if the parent is unchanged,
+    /// a nested directory may have changed while the application was closed.
+    pub fn reconcile(path: PathBuf) -> Self {
+        Self {
+            verify: true,
+            ..Self::new(path)
+        }
+    }
+
+    /// A validated USN replay covers concurrent edits. Traverse known
+    /// ancestors in memory and issue reads only for the unfinished frontier.
+    pub fn resume(path: PathBuf) -> Self {
+        Self {
+            resume: true,
+            ..Self::reconcile(path)
+        }
+    }
+
+    pub fn step_recorded(
+        &mut self,
+        index: &mut Index,
+        batch: &mut SaveBatch,
+        stop: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        let path = self.path.clone();
+        let revision = index.revision();
+        let more = self.step(index, stop)?;
+        if index.revision() != revision {
+            batch.record(index, &path)
+        }
+        Ok(more)
     }
 
     /// Refresh one folder. Returns true if another folder is ready.
@@ -338,8 +489,29 @@ impl Walk {
         if stop() {
             return Err(cancelled());
         }
-        index.refresh_rows(&self.path, stop)?;
+        #[cfg(windows)]
+        if let Some(mut pipeline) = self.prefetched.take() {
+            let result = pipeline.step(self, index, stop);
+            if matches!(result, Ok(true)) {
+                self.prefetched = Some(pipeline);
+            }
+            return result;
+        }
+        let unchanged = self.verify
+            && index
+                .key(&self.path)
+                .and_then(|key| index.folders.get(key.as_slice()))
+                .is_some_and(|entry| {
+                    self.resume || (entry.stamp != 0 && entry.stamp == directory_stamp(&self.path))
+                });
+        if !unchanged {
+            index.refresh_rows(&self.path, stop)?;
+        }
         self.offsets.push(0);
+        self.advance(index, stop)
+    }
+
+    fn advance(&mut self, index: &Index, stop: &dyn Fn() -> bool) -> io::Result<bool> {
         while let Some(offset) = self.offsets.last_mut() {
             if let Some(rows) = index.folder(&self.path) {
                 for row in rows.get(*offset..).ok_or_else(invalid)? {
@@ -349,7 +521,7 @@ impl Walk {
                     *offset += 1;
                     if row.directory() {
                         self.path.push(index.names.raw(row.name()));
-                        if index.folder(&self.path).is_none() {
+                        if self.verify || index.folder(&self.path).is_none() {
                             return Ok(true);
                         }
                         self.path.pop();

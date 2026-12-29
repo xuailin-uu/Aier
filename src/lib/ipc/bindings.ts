@@ -3862,6 +3862,12 @@ export type FileIndexVolumeProgress = {
 	phase: FileIndexPhase,
 	scannedDirectories: number,
 	estimatedDirectories: number | null,
+	rebuilding: boolean,
+	pendingDirectories: number,
+	catalogDirectories: number,
+	savedDirectories: number,
+	writingDirectories: number,
+	saveFailed: boolean,
 };
 
 export type FileItemDetails = {

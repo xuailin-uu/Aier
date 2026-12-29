@@ -317,13 +317,15 @@ async function run(i){
        window.__gateCommands.getEverythingStatus=async()=>({status:'ok',data:{availability:'notInstalled',serviceState:'notInstalled',transport:'none',version:null,canSearch:false,canRetry:false,cleanupWarning:null,message:null}});
      });
      await nav('/files/explorer');
-     await until(()=>call(()=>document.querySelector('.file-everything-status')?.textContent.includes('切换到本地索引')),5000,'Everything preference');
+     await until(()=>call(()=>!!document.querySelector('.fm-index-summary[data-engine=everything]')),5000,'Everything preference');
      await state('engine-entered');await delay(6500);await state('engine-paused');await delay(350);
      const active=()=>/"native-file-index": 1/.test(r.status.at(-1)?.line??'');
      const extra=active();r.checks.push({tag:'engine-extra',nativeBefore:extra});
      if(extra!==['before','base3','relbefore'].includes(variant))throw Error('Unexpected native worker on secondary engine');
-     await call(()=>[...document.querySelectorAll('.file-everything-status button')].find(x=>x.textContent.includes('切换到本地索引'))?.click());
-     await until(()=>call(()=>document.querySelector('.file-everything-status')?.textContent.includes('切换到 Everything')),5000,'native preference');
+     await call(()=>document.querySelector('.fm-index-summary')?.click());
+     await until(()=>call(()=>!!document.querySelector('.fm-index-dialog')),5000,'index details');
+     await call(()=>[...document.querySelectorAll('.fm-index-dialog button')].find(x=>x.textContent.includes('切换到本地索引'))?.click());
+     await until(()=>call(()=>!!document.querySelector('.fm-index-summary[data-engine=native]')),5000,'native preference');
      await until(async()=>{send('status');await delay(150);return active()},6000,'start exactly one native index worker');
      await state('native-entered');await nav('/overview');await delay(1200);await state('native-away');
      await nav('/files/explorer');await delay(1000);await state('native-back');await delay(250);

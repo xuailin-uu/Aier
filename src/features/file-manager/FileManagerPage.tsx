@@ -1,9 +1,7 @@
 import { SearchField } from "../../components/ui/SearchField";
 import { emptyExplorerPosition, entryStamp, explorerPath, needsResolution, resolveExplorer } from "./handoff";
 import { readPageMetadata, runWorkspaceOperation, usePageMetadata, useWorkspaceActivity, useWorkspaceLease, useWorkspaceTabLease } from "../../lib/workspace-resources";
-import { useStatusBarTargets } from "../../components/shell/use-status-bar-targets";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Channel } from "@tauri-apps/api/core";
 import {
@@ -54,7 +52,7 @@ import type {
   FileSearchResult,
 } from "../../lib/ipc/bindings";
 import { commands } from "../../lib/ipc/bindings";
-import { describeFileIndex } from "./file-index-progress";
+import { FileIndexPanel } from "./FileIndexPanel";
 import { everythingStatusQueryKey, observeEverythingStatus } from "./everything-status";
 import { DeleteEntryDialog, TextEntryDialog } from "./FileManagerDialogs";
 import { FileViewControls } from "./FileViewControls";
@@ -205,7 +203,7 @@ export function FileManagerPage() {
   const [searchResponse, setSearchResponse] = useState<FileSearchResponse | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const statusBarTargets = useStatusBarTargets("/files/explorer");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const searchRequestSequenceRef = useRef(0);
   const queryClient = useQueryClient();
 
@@ -219,6 +217,7 @@ export function FileManagerPage() {
   const [engine, setEngine] = useState<FileSearchEngine>(readFileSearchEngine);
   const local = engine === "native";
   const switchEngine = () => {
+    setDetailsOpen(false);
     const next = local ? "everything" : "native";
     setEngine(next);
     try {
@@ -231,7 +230,7 @@ export function FileManagerPage() {
     queryKey: ["native-file-index"],
     queryFn: () => fileCommandData(commands.getFileIndexStatus(false)),
     enabled: active && local,
-    refetchInterval: (query) => query.state.data?.building ? 1200 : 10000,
+    refetchInterval: (query) => detailsOpen ? 600 : query.state.data?.building ? 1200 : 10000,
     retry: false,
   });
   const rebuildIndex = useMutation({
@@ -289,7 +288,7 @@ export function FileManagerPage() {
     window.addEventListener("focus", sync);
     return () => window.removeEventListener("focus", sync);
   }, [active, queryClient]);
-  useWorkspaceLease(explorerPath, restoring || mutationPending || opening || rebuildIndex.isPending || changeFavorite.isPending, "pending");
+  useWorkspaceLease(explorerPath, (active && detailsOpen) || restoring || mutationPending || opening || rebuildIndex.isPending || changeFavorite.isPending, "pending");
   useWorkspaceTabLease(explorerPath, !!renameEntry || !!deleteEntry || !!creation);
   useWorkspaceTabDraft(explorerPath, (!!renameEntry && renameDirty) || (!!creation && creationDirty),
     "文件或文件夹名称有未保存的修改。", () => {
@@ -404,86 +403,6 @@ export function FileManagerPage() {
   const canSearch = active && hasScope && (!!searchFolder || wslSearch || local || everythingReady);
   const index = indexQuery.data;
   const localRevision = local && !searchFolder && !wslSearch ? index?.revision : undefined;
-  const indexProgress = index ? describeFileIndex(index) : undefined;
-  const localLabel = indexQuery.error ? fileErrorMessage(indexQuery.error)
-    : indexProgress?.label ?? "正在加载本地索引…";
-  const searchIndexLabel = everythingReady
-    ? `Everything${everythingStatus?.version ? ` ${everythingStatus.version}` : ""} 服务已就绪`
-    : (everythingStatus?.message ?? "正在检测 Everything…");
-  const statusBarPortals = statusBarTargets ? (
-    <>
-      {createPortal(
-        <div className="file-everything-status" data-ready={(local ? indexProgress?.ready : everythingReady) ? "true" : undefined}>
-          {local ? (
-            <>
-              {index?.building ? <LoaderCircle className="is-spinning" size={13} aria-hidden="true" /> :
-                indexQuery.error || (indexProgress && !indexProgress.ready) ? <CircleAlert size={13} aria-hidden="true" /> :
-                indexProgress?.ready ? <span className="file-everything-status__dot" aria-hidden="true" /> :
-                <LoaderCircle className="is-spinning" size={13} aria-hidden="true" />}
-              <span role="status" title={[localLabel, indexProgress?.detail, index?.warning].filter(Boolean).join("\n")}>
-                {localLabel}
-              </span>
-              {index?.warning && <small title={index.warning}>{index.warning}</small>}
-              <button type="button" className="button button--secondary file-status-action"
-                disabled={index?.building || rebuildIndex.isPending} onClick={() => rebuildIndex.mutate()}>
-                重建索引
-              </button>
-            </>
-          ) : (
-            <>
-                {everythingStatus?.availability === "checking" ||
-                everythingStatus?.availability === "starting" ||
-                everythingStatus?.availability === "databaseLoading" ? (
-                  <LoaderCircle className="is-spinning" size={13} aria-hidden="true" />
-                ) : everythingReady ? (
-                  <span className="file-everything-status__dot" aria-hidden="true" />
-                ) : (
-                  <CircleAlert size={13} aria-hidden="true" />
-                )}
-                <span role="status" aria-live="polite">
-                  {searchIndexLabel}
-                </span>
-                {!everythingReady && everythingStatus?.cleanupWarning && <small>{everythingStatus.cleanupWarning}</small>}
-                {!everythingReady && (
-                  <>
-                    <button
-                      className="button button--secondary file-status-action"
-                      type="button"
-                      disabled={everythingStatus?.canRetry === false}
-                      onClick={() => {
-                        void fileCommandData(commands.retryEverythingConnection())
-                          .then(() => queryClient.invalidateQueries({ queryKey: ["everything-status"] }))
-                          .catch((error) => toast.error(fileErrorMessage(error)));
-                      }}
-                    >
-                      重新检测
-                    </button>
-                    <button
-                      className="button button--primary file-status-action"
-                      type="button"
-                      onClick={() => {
-                        void fileCommandData(commands.openEverythingDownloadPage()).catch((error) =>
-                          toast.error(fileErrorMessage(error)),
-                        );
-                      }}
-                    >
-                      安装服务
-                    </button>
-                  </>
-                )}
-            </>
-          )}
-          <button className="button button--secondary file-status-action" type="button"
-            onClick={switchEngine}>
-            {local ? "切换到 Everything" : "切换到本地索引"}
-          </button>
-        </div>,
-        statusBarTargets.left,
-        "file-manager-everything-status",
-      )}
-    </>
-  ) : null;
-
   const refreshDirectories = useCallback(async () => {
     void queryClient.invalidateQueries({ queryKey: ["file-manager-favorites"] });
     await queryClient.invalidateQueries({ queryKey: ["file-manager-directory"] });
@@ -914,7 +833,6 @@ export function FileManagerPage() {
 
   return (
     <>
-      {statusBarPortals}
       <main className="file-manager-page split-pane-page" ref={pageRef} inert={restoring}>
         <ResizablePanelGroup orientation="horizontal" className="file-manager-columns">
           <ResizablePanel
@@ -924,7 +842,31 @@ export function FileManagerPage() {
             maxSize="45%"
             groupResizeBehavior="preserve-pixel-size"
           >
-            {active && <FileSidebar {...navigation} />}
+            {active && (
+              <FileSidebar {...navigation}>
+                <FileIndexPanel
+                  local={local}
+                  open={detailsOpen}
+                  onOpenChange={setDetailsOpen}
+                  index={index}
+                  everything={everythingStatus}
+                  error={local ? indexQuery.error : everythingQuery.error}
+                  rebuilding={rebuildIndex.isPending}
+                  onRebuild={() => rebuildIndex.mutate()}
+                  onSwitch={switchEngine}
+                  onRetry={() => {
+                    void fileCommandData(commands.retryEverythingConnection())
+                      .then(() => queryClient.invalidateQueries({ queryKey: everythingStatusQueryKey }))
+                      .catch((error) => toast.error(fileErrorMessage(error)));
+                  }}
+                  onInstall={() => {
+                    void fileCommandData(commands.openEverythingDownloadPage()).catch((error) =>
+                      toast.error(fileErrorMessage(error)),
+                    );
+                  }}
+                />
+              </FileSidebar>
+            )}
           </ResizablePanel>
           <ResizableHandle aria-label="调整文件管理侧栏宽度" />
           <ResizablePanel id="file-manager-content" minSize="320px">

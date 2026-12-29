@@ -81,6 +81,9 @@
   --file-thumbnail-size: 2.75rem;
   --file-recycle-row-height: 44px;
   --file-drive-icon: color-mix(in oklab, var(--decorative-blue) 38%, var(--split-pane-muted-foreground));
+  --file-index-dialog-width: 520px;
+  --file-index-summary-surface: var(--popover);
+  --file-index-track: var(--file-space-track);
   --file-space-track: color-mix(in oklab, var(--foreground) 10%, transparent);
   --file-space-used: oklch(0.61 0.214 357);
   --table-row-divider-width: 1px;

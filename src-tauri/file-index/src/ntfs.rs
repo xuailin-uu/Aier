@@ -14,7 +14,12 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
     System::{
         IO::DeviceIoControl,
-        Ioctl::{FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL},
+        Ioctl::{
+            FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL,
+            USN_REASON_BASIC_INFO_CHANGE, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
+            USN_REASON_HARD_LINK_CHANGE, USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME,
+            USN_REASON_REPARSE_POINT_CHANGE, USN_REASON_SECURITY_CHANGE,
+        },
     },
 };
 
@@ -26,6 +31,7 @@ pub struct Cursor {
 
 pub struct Journal {
     file: fs::File,
+    remote: Option<Cursor>,
     root: PathBuf,
 }
 
@@ -39,6 +45,7 @@ struct Entry {
     id: u64,
     parent: u64,
     attributes: u32,
+    reason: u32,
     name: String,
 }
 fn parse(mut buf: &[u8], mut visit: impl FnMut(Entry) -> io::Result<()>) -> io::Result<()> {
@@ -65,9 +72,39 @@ fn parse(mut buf: &[u8], mut visit: impl FnMut(Entry) -> io::Result<()>) -> io::
             id: u64::from_le_bytes(number(record, 8)?),
             parent: u64::from_le_bytes(number(record, 16)?),
             attributes: u32::from_le_bytes(number(record, 52)?),
+            reason: u32::from_le_bytes(number(record, 40)?),
             name,
         })?;
         buf = &buf[len..];
+    }
+    Ok(())
+}
+
+// Changes to contents alone do not affect the catalogue. Size and
+// modification time are queried from the file when displaying a hit.
+const CHANGES: u32 = USN_REASON_FILE_CREATE
+    | USN_REASON_FILE_DELETE
+    | USN_REASON_HARD_LINK_CHANGE
+    | USN_REASON_RENAME_OLD_NAME
+    | USN_REASON_RENAME_NEW_NAME
+    | USN_REASON_SECURITY_CHANGE
+    | USN_REASON_REPARSE_POINT_CHANGE
+    | USN_REASON_BASIC_INFO_CHANGE;
+
+fn collect_parent(parents: &mut HashSet<u64>, entry: Entry) -> io::Result<()> {
+    parents.insert(entry.parent);
+    if entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        // The containing directory will drop the entire old subtree. Opening
+        // a deleted child by file ID would otherwise invalidate every replay.
+        if entry.reason & USN_REASON_FILE_DELETE != 0 {
+            parents.remove(&entry.id);
+        } else if entry.reason & (USN_REASON_SECURITY_CHANGE | USN_REASON_REPARSE_POINT_CHANGE) != 0
+        {
+            parents.insert(entry.id);
+        }
+    }
+    if parents.capacity() * size_of::<u64>() > 16 * 1024 * 1024 {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -83,11 +120,36 @@ impl Journal {
             .read(true)
             .open(format!(r"\\.\{}", &drive[..2]))?;
         let journal = Self {
+            remote: None,
             file,
             root: root.to_owned(),
         };
         journal.cursor()?;
         Ok(journal)
+    }
+
+    /// The service returns no paths or handles. OpenFileById below runs
+    /// against the local drive root with the interactive user's token.
+    pub fn connect(root: &Path, stop: &dyn Fn() -> bool) -> io::Result<Self> {
+        match Self::open(root) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                let file = fs::OpenOptions::new()
+                    .access_mode(FILE_TRAVERSE)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(root)?;
+                let (cursor, _) = broker::request(root, None, stop)?;
+                Ok(Self {
+                    root: root.to_owned(),
+                    file,
+                    remote: Some(cursor),
+                })
+            }
+            other => other,
+        }
+    }
+
+    pub fn direct(&self) -> bool {
+        self.remote.is_none()
     }
 
     fn read(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
@@ -133,6 +195,9 @@ impl Journal {
         ))
     }
     pub fn cursor(&self) -> io::Result<Cursor> {
+        if let Some(cursor) = self.remote {
+            return Ok(cursor);
+        }
         Ok(self.bounds()?.1)
     }
 
@@ -179,13 +244,11 @@ impl Journal {
         Ok(path)
     }
 
-    /// Replay only into dirty parent directories. A gap, unknown record version
-    /// or deleted/unresolvable parent invalidates the fast resume path.
-    pub fn replay(
+    pub(super) fn changed_parents(
         &self,
         mut from: Cursor,
         stop: &dyn Fn() -> bool,
-    ) -> io::Result<HashSet<PathBuf>> {
+    ) -> io::Result<(Cursor, HashSet<u64>)> {
         let (first, end) = self.bounds()?;
         if from.id != end.id || from.next < first || from.next > end.next {
             return Err(invalid());
@@ -198,35 +261,69 @@ impl Journal {
             }
             let mut req = [0; 40];
             req[..8].copy_from_slice(&from.next.to_le_bytes());
-            req[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+            req[8..12].copy_from_slice(&CHANGES.to_le_bytes());
             req[32..].copy_from_slice(&end.id.to_le_bytes());
             let n = self.read(FSCTL_READ_USN_JOURNAL, &req, &mut buf)?;
             let next = i64::from_le_bytes(number(&buf[..n], 0)?);
             if next <= from.next {
                 return Err(invalid());
             }
-            parse(&buf[8..n], |entry| {
-                parents.insert(entry.parent);
-                if parents.capacity() * size_of::<u64>() > 16 * 1024 * 1024 {
-                    return Err(invalid());
-                }
-                Ok(())
-            })?;
+            parse(&buf[8..n], |entry| collect_parent(&mut parents, entry))?;
             from.next = next;
         }
+        Ok((end, parents))
+    }
+
+    /// Never treat a partial journal response as a completed replay.
+    pub fn replay(
+        &self,
+        index: &mut Index,
+        from: Cursor,
+        stop: &dyn Fn() -> bool,
+    ) -> io::Result<HashSet<PathBuf>> {
+        let (_, parents) = if self.remote.is_some() {
+            broker::request(&self.root, Some(from), stop)?
+        } else {
+            self.changed_parents(from, stop)?
+        };
+        self.resolve(index, parents, stop)
+    }
+
+    fn resolve(
+        &self,
+        index: &mut Index,
+        mut parents: HashSet<u64>,
+        stop: &dyn Fn() -> bool,
+    ) -> io::Result<HashSet<PathBuf>> {
+        if self.root != index.root {
+            return Err(invalid());
+        }
+        parents.extend(index.deferred.iter().copied());
+        if parents.capacity() * size_of::<u64>() > 16 * 1024 * 1024 {
+            return Err(invalid());
+        }
+        let mut deferred = Vec::new();
         let mut paths = HashSet::new();
         let mut bytes = 0;
         for parent in parents {
             if stop() {
                 return Err(cancelled());
             }
-            let path = self.directory(parent)?;
+            let path = match self.directory(parent) {
+                Ok(p) => p,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    deferred.push(parent);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             bytes += path.as_os_str().len() + 64;
             if bytes > 32 * 1024 * 1024 {
                 return Err(invalid());
             }
             paths.insert(path);
         }
+        index.set_deferred(deferred)?;
         Ok(paths)
     }
 
@@ -234,7 +331,7 @@ impl Journal {
     /// rejected links, inaccessible directories and detached records cannot
     /// contribute descendants. Driver records lack size/mtime; fetch on hit.
     pub fn enumerate(&self, mut index: Index, stop: &dyn Fn() -> bool) -> io::Result<Index> {
-        if self.root != index.root {
+        if self.remote.is_some() || self.root != index.root {
             return Err(invalid());
         }
         let mut children: HashMap<u64, Vec<Entry>> = HashMap::new();
@@ -289,7 +386,7 @@ impl Journal {
                 .and_then(|f| f.metadata())
                 .is_ok_and(|m| !is_link(&m) && m.is_dir())
             {
-                index.missed.insert(path);
+                index.mark_missed(&path)?;
                 continue;
             }
             let mut rows = Vec::new();
@@ -307,7 +404,8 @@ impl Journal {
                 }
                 rows.push(Row::new(index.intern(&entry.name)?, directory));
             }
-            index.replace(path, rows)?;
+            rows.sort_unstable_by(|a, b| index.names.raw(a.name()).cmp(index.names.raw(b.name())));
+            index.replace(path, rows, 0)?;
         }
         if index.is_empty() {
             return Err(invalid());
@@ -316,9 +414,58 @@ impl Journal {
     }
 }
 
+impl Index {
+    pub fn clear_deferred(&mut self) -> bool {
+        if self.deferred.is_empty() {
+            return false;
+        }
+        self.revision += 1;
+        self.used -= size_of_val(&*self.deferred);
+        self.deferred = Box::default();
+        true
+    }
+    pub fn retry_deferred(&mut self, stop: &dyn Fn() -> bool) -> io::Result<HashSet<PathBuf>> {
+        if self.deferred.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let file = fs::OpenOptions::new()
+            .access_mode(FILE_TRAVERSE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.root)?;
+        let local = Journal {
+            file,
+            root: self.root.clone(),
+            remote: None,
+        };
+        local.resolve(self, HashSet::new(), stop)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deleted_parents_collapse_to_the_surviving_directory() {
+        let mut ids = HashSet::new();
+        for (id, parent, reason) in [
+            (22, 21, USN_REASON_FILE_DELETE),
+            (21, 20, USN_REASON_FILE_DELETE),
+            (11, 20, USN_REASON_SECURITY_CHANGE),
+        ] {
+            collect_parent(
+                &mut ids,
+                Entry {
+                    id,
+                    parent,
+                    attributes: FILE_ATTRIBUTE_DIRECTORY,
+                    reason,
+                    name: "item".to_string(),
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(ids, HashSet::from([11, 20]));
+    }
     #[test]
     fn only_valid_v2_records() {
         let mut record = [0u8; 64];

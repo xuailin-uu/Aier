@@ -10,6 +10,39 @@ use windows_sys::Win32::{
     },
 };
 
+// Query the directory itself with list permission. A protected, replaced
+// or unsupported directory must go through the normal checked listing.
+pub(super) fn directory_stamp(path: &Path) -> u64 {
+    let Ok(file) = fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return 0;
+    };
+    handle_stamp(&file)
+}
+
+pub(super) fn handle_stamp(file: &fs::File) -> u64 {
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: synchronous query into a correctly sized, aligned FILE_BASIC_INFO.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&mut info as *mut FILE_BASIC_INFO).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0
+        || info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+            != FILE_ATTRIBUTE_DIRECTORY
+    {
+        return 0;
+    }
+    info.ChangeTime as u64
+}
+
 /// Only used by the dedicated scan thread. Never alter a shared pool worker.
 pub fn background() {
     // SAFETY: the pseudo handle denotes the calling thread and is not closed.
@@ -73,10 +106,10 @@ impl Watch {
     }
     fn arm(&mut self) -> io::Result<()> {
         *self.op = OVERLAPPED::default();
+        // Size and mtime are fetched on demand for visible hits. Watching
+        // every log/DB write overflows the volume-wide name notification buffer.
         let filter = FILE_NOTIFY_CHANGE_FILE_NAME
             | FILE_NOTIFY_CHANGE_DIR_NAME
-            | FILE_NOTIFY_CHANGE_SIZE
-            | FILE_NOTIFY_CHANGE_LAST_WRITE
             | FILE_NOTIFY_CHANGE_ATTRIBUTES
             | FILE_NOTIFY_CHANGE_SECURITY;
         // SAFETY: live directory handle, DWORD-aligned owned buffer and one

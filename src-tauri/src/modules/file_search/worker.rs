@@ -1,7 +1,7 @@
 use super::*;
 use crate::contracts::{FileIndexPhase, FileIndexVolumeProgress};
 use std::{collections::BTreeSet, path::PathBuf, sync::atomic::Ordering, thread, time::Duration};
-use toolbox_file_index::{Cursor, Journal, Walk, Watch, volume};
+use toolbox_file_index::{Cursor, Journal, Readers, SaveBatch, Walk, Watch, volume};
 
 const POLL: Duration = Duration::from_millis(250);
 const CHECKPOINT: Duration = Duration::from_secs(90);
@@ -27,6 +27,7 @@ impl FileSearchService {
                     status.warning = None;
                     status.volumes.iter_mut().for_each(|volume| {
                         volume.phase = FileIndexPhase::Queued;
+                        volume.rebuilding = true;
                         volume.scanned_directories = 0;
                     });
                     worker.thread().unpark();
@@ -47,7 +48,11 @@ impl FileSearchService {
                 .spawn(move || {
                     toolbox_file_index::background();
                     tasks.set_state(&task.id, TaskState::Running);
+                    let reader_slots = slots.clone();
                     let mut owner = Owner {
+                        readers: Readers::new(move || {
+                            reader_slots.clone().try_acquire_owned().ok()
+                        }),
                         shared: shared.clone(),
                         cache,
                         disks: Vec::new(),
@@ -106,10 +111,13 @@ struct Disk {
     warning: Option<&'static str>,
     dirty: bool,
     save_at: Instant,
+    batch: SaveBatch,
+    retry_missed_at: Instant,
     retry: Option<Instant>,
     phase: FileIndexPhase,
     use_snapshot: bool,
     save_failed: bool,
+    saved_directories: u64,
     estimate: Option<u64>,
     scanned: u64,
     scan_time: Duration,
@@ -132,6 +140,11 @@ impl Disk {
         self.bytes += charge;
         self.pending.insert(path);
     }
+    fn start_walk(&mut self, mut walk: Walk, readers: &mut Readers) {
+        let parallel = walk.accelerate(readers).unwrap_or(false);
+        tracing::info!(target: "file_browser::performance", drive = %self.id, parallel, "file_index_walk");
+        self.walk = Some(walk);
+    }
     fn busy(&self) -> bool {
         self.walk.is_some() || !self.pending.is_empty()
     }
@@ -145,15 +158,72 @@ impl Disk {
         }
         if let Some(walk) = &mut self.walk {
             let target = self.staging.as_ref().unwrap_or(&self.index);
-            if !walk.step(&mut target.write(), stop)? {
+            let mut index = target.write();
+            let revision = index.revision();
+            let more = walk.step_recorded(&mut index, &mut self.batch, stop)?;
+            if !more {
                 self.walk = None;
             }
+            self.dirty |= index.revision() != revision;
             if self.phase == FileIndexPhase::Scanning {
                 self.scanned += 1;
             }
-            self.dirty = true;
         }
         Ok(())
+    }
+
+    fn retry_missed(&mut self, cache: &Path, stop: &dyn Fn() -> bool) {
+        if self.phase != FileIndexPhase::Partial
+            || self.busy()
+            || self.watch.is_none()
+            || Instant::now() < self.retry_missed_at
+        {
+            return;
+        }
+        self.retry_missed_at = Instant::now() + CHECKPOINT;
+        // Sharing violations may resolve without a file-name notification.
+        // Feed only missing paths into the same bounded and deduplicated queue.
+        let index = self.index.clone();
+        let recovered = index.write().retry_deferred(stop);
+        if let Ok(dirs) = recovered {
+            self.dirty |= !dirs.is_empty();
+            for dir in dirs {
+                if !dir.starts_with(cache) {
+                    self.enqueue(dir)
+                }
+            }
+        }
+        for path in index.read().missed_paths() {
+            self.enqueue(path.clone());
+            if self.watch.is_none() {
+                break;
+            }
+        }
+    }
+
+    fn save_progress(&mut self, stop: &dyn Fn() -> bool) {
+        if !self.batch.pending() || Instant::now() < self.save_at {
+            return;
+        }
+        // A replacement has its own log until it is sealed. The previous
+        // snapshot remains searchable even if the process exits mid-rebuild.
+        let (catalog, path) = match &self.staging {
+            Some(stage) => (stage, self.path.with_extension("building")),
+            None => (&self.index, self.path.clone()),
+        };
+        let index = catalog.read();
+        if self
+            .batch
+            .flush(&index, &path, &self.identity, stop)
+            .is_ok()
+        {
+            self.saved_directories = index.directory_count() as u64;
+            self.save_failed = false;
+        } else {
+            self.save_failed = true;
+            self.save_at = Instant::now() + CHECKPOINT;
+            tracing::warn!(target:"file_browser::performance",drive=%self.id,"file_index_progress_write_failed");
+        }
     }
 
     fn fail(&mut self, message: &'static str) {
@@ -222,6 +292,7 @@ impl Disk {
     }
 }
 struct Owner {
+    readers: Readers,
     shared: Arc<Shared>,
     cache: PathBuf,
     disks: Vec<Disk>,
@@ -297,10 +368,13 @@ impl Owner {
                 warning,
                 dirty: false,
                 save_at: Instant::now(),
+                batch: SaveBatch::default(),
+                retry_missed_at: Instant::now() + CHECKPOINT,
                 retry,
                 phase: FileIndexPhase::Queued,
                 use_snapshot: !force,
                 save_failed: false,
+                saved_directories: 0,
                 estimate,
                 scanned: 0,
                 scan_time: Duration::ZERO,
@@ -322,7 +396,7 @@ impl Owner {
         let budget = self.budget;
         let excluded = self.cache.clone();
         let fresh = || Index::new(root.clone(), excluded.clone(), budget);
-        let journal = Journal::open(&root);
+        let journal = Journal::connect(&root, stop);
         if let Err(error) = &journal {
             tracing::info!(
                 target: "file_browser::performance",
@@ -332,6 +406,9 @@ impl Owner {
             );
         }
         let journal = journal.ok();
+        if let Some(journal) = &journal {
+            tracing::info!(target:"file_browser::performance",drive=%self.disks[self.next].id,service=!journal.direct(),"file_index_journal_connected");
+        }
         let before = journal
             .as_ref()
             .and_then(|journal| journal.cursor().ok())
@@ -347,11 +424,57 @@ impl Owner {
                 start.elapsed(),
                 if loaded.is_ok() { "ok" } else { "fallback" },
             );
+            // Resume a user-requested rebuild without exposing its partial
+            // contents or overwriting the previously published generation.
+            let replacement = disk.path.with_extension("building");
+            if replacement.is_file()
+                && !stop()
+                && let Ok(mut stage) = fresh().load(&replacement, &disk.identity, stop)
+            {
+                let disk = &mut self.disks[self.next];
+                if let Ok(previous) = loaded {
+                    disk.estimate = directory_estimate(&previous);
+                    *disk.index.write() = previous;
+                }
+                disk.use_snapshot = false;
+                disk.saved_directories = stage.directory_count() as u64;
+                disk.batch = SaveBatch::loaded(&stage);
+                disk.pending.remove(&root);
+                disk.bytes = disk.pending.iter().map(|p| 128 + p.as_os_str().len()).sum();
+                let changes = stage.resume_from.take().and_then(|(id, next)| {
+                    journal
+                        .as_ref()?
+                        .replay(&mut stage, Cursor { id, next }, stop)
+                        .ok()
+                });
+                let walk = if let Some(changes) = changes {
+                    for path in changes.into_iter().chain(stage.missed_paths().cloned()) {
+                        if !path.starts_with(&excluded) {
+                            disk.enqueue(path);
+                        }
+                    }
+                    Walk::resume(root)
+                } else {
+                    stage.clear_deferred();
+                    Walk::reconcile(root)
+                };
+                stage.checkpoint = before;
+                disk.staging = Some(Arc::new(RwLock::new(stage)));
+                disk.dirty = true;
+                disk.start_walk(walk, &mut self.readers);
+                self.set_phase(FileIndexPhase::Scanning);
+                return;
+            }
             if let Ok(mut cache) = loaded {
-                if let (Some(journal), Some((id, next))) = (&journal, cache.checkpoint) {
+                let interrupted = cache.resume_from.is_some();
+                self.disks[self.next].batch = SaveBatch::loaded(&cache);
+                self.disks[self.next].saved_directories = cache.directory_count() as u64;
+                if let (Some(journal), Some((id, next))) =
+                    (&journal, cache.checkpoint.or(cache.resume_from))
+                {
                     self.set_phase(FileIndexPhase::ReplayingJournal);
                     let start = Instant::now();
-                    let changes = journal.replay(Cursor { id, next }, stop);
+                    let changes = journal.replay(&mut cache, Cursor { id, next }, stop);
                     let disk = &mut self.disks[self.next];
                     disk.trace_phase(
                         "replay_journal",
@@ -361,11 +484,18 @@ impl Owner {
                     if let Ok(changes) = changes {
                         disk.pending.clear();
                         disk.bytes = 0;
-                        for dir in changes {
+                        // Access may have changed without a visible name event.
+                        for dir in changes.into_iter().chain(cache.missed_paths().cloned()) {
                             if !dir.starts_with(&excluded) {
                                 disk.enqueue(dir);
                             }
                         }
+                        if interrupted {
+                            // A partial catalogue does not estimate the size of the volume.
+                            disk.estimate = None;
+                            disk.start_walk(Walk::resume(root.clone()), &mut self.readers);
+                        }
+                        cache.resume_from = None;
                         cache.checkpoint = before;
                         disk.dirty = true;
                         *disk.index.write() = cache;
@@ -378,8 +508,25 @@ impl Owner {
                 *disk.index.write() = cache;
             }
         }
+        // No usable journal (or a watcher gap). Keep the searchable catalog
+        // and check directory stamps in place, including on an interrupted build.
+        let disk = &mut self.disks[self.next];
+        if disk.use_snapshot && disk.index.read().directory_count() != 0 {
+            disk.pending.remove(&disk.root);
+            disk.bytes = disk.pending.iter().map(|p| 128 + p.as_os_str().len()).sum();
+            disk.start_walk(Walk::reconcile(root), &mut self.readers);
+            let mut index = disk.index.write();
+            disk.dirty |= index.checkpoint != before;
+            disk.dirty |= index.clear_deferred();
+            index.resume_from = None;
+            index.checkpoint = before;
+            drop(index);
+            self.set_phase(FileIndexPhase::Scanning);
+            return;
+        }
         if self.disks[self.next].index.read().directory_count() == 0
             && let Some(journal) = journal
+            && journal.direct()
             && !stop()
         {
             self.set_phase(FileIndexPhase::EnumeratingMft);
@@ -406,12 +553,17 @@ impl Owner {
         } else {
             disk.index.write().checkpoint = before;
         }
+        if disk.pending.remove(&disk.root) {
+            disk.bytes -= 128 + disk.root.as_os_str().len();
+            disk.start_walk(Walk::new(root), &mut self.readers);
+        }
         self.set_phase(FileIndexPhase::Scanning);
     }
 
     fn finish(&mut self, stop: &dyn Fn() -> bool) {
         let disk = &mut self.disks[self.next];
         let building = disk.building();
+        let changed = disk.dirty;
         if let Some(index) = disk.staging.take() {
             disk.index = index;
             self.shared
@@ -419,21 +571,60 @@ impl Owner {
                 .write()
                 .insert(disk.id.clone(), (disk.serial, disk.index.clone()));
         }
-        if disk.dirty && Instant::now() >= disk.save_at {
-            if building {
-                self.set_phase(FileIndexPhase::Saving);
+        if !building
+            && disk.dirty
+            && disk.watch.is_some()
+            && disk.batch.pending()
+            && !disk.batch.compact_due()
+            && !disk.batch.needs_snapshot()
+            && !disk.save_failed
+        {
+            disk.save_progress(stop);
+            if !disk.batch.pending() {
+                disk.dirty = false;
             }
+        }
+        if disk.dirty && Instant::now() >= disk.save_at {
+            self.set_phase(FileIndexPhase::Saving);
             let disk = &mut self.disks[self.next];
             if disk.watch.is_none() {
                 disk.index.write().checkpoint = None;
             }
             let start = Instant::now();
-            let result = disk.index.read().save(&disk.path, &disk.identity, stop);
+            let result = disk.index.read().save_with_progress(
+                &disk.path,
+                &disk.identity,
+                stop,
+                &|written| {
+                    if let Some(vol) = self
+                        .shared
+                        .state
+                        .lock()
+                        .volumes
+                        .iter_mut()
+                        .find(|vol| vol.drive_id == disk.id)
+                    {
+                        vol.writing_directories = written;
+                    }
+                },
+            );
             disk.save_failed = result.is_err();
             if !disk.save_failed {
                 disk.dirty = false;
+                disk.batch.committed();
+                if !disk.use_snapshot {
+                    let replacement = disk.path.with_extension("building");
+                    if let Err(error) = std::fs::remove_file(replacement)
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(target:"file_browser::performance",drive=%disk.id,"file_index_replacement_cleanup_failed");
+                    }
+                    disk.use_snapshot = true;
+                }
+                disk.saved_directories = disk.index.read().directory_count() as u64;
+            } else {
+                disk.save_at = Instant::now() + CHECKPOINT;
             }
-            disk.save_at = Instant::now() + CHECKPOINT;
             disk.trace_phase(
                 "save_snapshot",
                 start.elapsed(),
@@ -442,12 +633,16 @@ impl Owner {
         }
         let disk = &mut self.disks[self.next];
         if !stop() {
+            if changed && !disk.dirty && !building {
+                self.shared.state.lock().revision += 1;
+            }
             disk.phase = if disk.warning().is_some() || disk.index.read().missed() > 0 {
                 FileIndexPhase::Partial
             } else {
                 FileIndexPhase::Ready
             };
             if building {
+                disk.retry_missed_at = Instant::now() + CHECKPOINT;
                 disk.trace_build();
             }
         }
@@ -466,10 +661,12 @@ impl Owner {
                 self.prepare(&stop);
             }
             let disk = &mut self.disks[self.next];
+            disk.retry_missed(&self.cache, &stop);
             let scanning = disk.phase == FileIndexPhase::Scanning;
             let tick = Instant::now();
             while !stop() && tick.elapsed() < Duration::from_millis(35) && disk.busy() {
                 match disk.refresh_next(&stop) {
+                    Ok(()) if disk.batch.full() => break,
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::OutOfMemory => {
                         disk.fail("索引达到内存预算，已保留可检索部分")
@@ -483,6 +680,9 @@ impl Owner {
                 if disk.phase == FileIndexPhase::Failed {
                     disk.trace_build();
                 }
+            }
+            if disk.busy() && !stop() && disk.phase != FileIndexPhase::Failed {
+                disk.save_progress(&stop);
             }
             disk.watch(&self.cache);
             if !stop() && !disk.busy() && disk.phase != FileIndexPhase::Failed {
@@ -499,12 +699,25 @@ impl Owner {
             let index = disk.index.read();
             status.indexed += index.len() as u64;
             status.skipped += index.missed() as u64;
-            status.building |= disk.building();
+            status.building |= disk.building() || disk.busy();
             status.volumes.push(FileIndexVolumeProgress {
                 drive_id: disk.id.clone(),
-                phase: disk.phase,
+                phase: if disk.busy() && !disk.building() {
+                    FileIndexPhase::Scanning
+                } else {
+                    disk.phase
+                },
                 scanned_directories: disk.scanned,
                 estimated_directories: disk.estimate,
+                rebuilding: !disk.use_snapshot && disk.building(),
+                pending_directories: disk.pending.len() as u64 + u64::from(disk.walk.is_some()),
+                catalog_directories: disk.staging.as_ref().map_or_else(
+                    || index.directory_count(),
+                    |stage| stage.read().directory_count(),
+                ) as u64,
+                saved_directories: disk.saved_directories,
+                writing_directories: 0,
+                save_failed: disk.save_failed,
             });
             if let Some(warning) = disk.warning() {
                 let text = status.warning.get_or_insert_with(String::new);
@@ -522,13 +735,17 @@ impl Owner {
             return;
         }
         status.revision = state.revision
-            + u64::from(state.building != status.building || state.warning != status.warning);
+            + u64::from(
+                state.building != status.building
+                    || state.warning != status.warning
+                    || (!status.building && state.skipped != status.skipped),
+            );
         *state = status;
     }
 }
 
 fn directory_estimate(index: &Index) -> Option<u64> {
-    (index.directory_count() != 0 && index.missed() == 0).then_some(index.directory_count() as u64)
+    (index.directory_count() != 0).then_some(index.directory_count() as u64)
 }
 
 #[cfg(test)]
@@ -556,6 +773,7 @@ fn staged_rebuild_watch_and_detach() {
         disks: vec![],
         next: 0,
         budget: INDEX_BYTES,
+        readers: Readers::new(|| Some(())),
     };
     let settle = |owner: &mut Owner, want| {
         let start = Instant::now();
@@ -627,6 +845,7 @@ fn wide_rebuild_keeps_siblings_out_of_queue_and_drains_changes_before_publish() 
         disks: vec![],
         next: 0,
         budget: INDEX_BYTES,
+        readers: Readers::new(|| Some(())),
     };
     owner.reconcile(
         vec![(
@@ -695,4 +914,204 @@ fn wide_rebuild_keeps_siblings_out_of_queue_and_drains_changes_before_publish() 
     assert!(disk.watch.is_none() && disk.retry.is_some());
     assert!(disk.warning.is_some());
     assert!(disk.pending.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn interrupted_first_build_publishes_progress_and_resumes_in_place() {
+    use crate::modules::file_browser::ComputerDrive;
+    use std::fs;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    for name in ["a", "b", "c"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("item.txt"), "").unwrap();
+    }
+    let create = || {
+        let mut owner = Owner {
+            shared: Arc::<Shared>::default(),
+            cache: fixture.path().join("cache"),
+            disks: vec![],
+            next: 0,
+            budget: INDEX_BYTES,
+            readers: Readers::new(|| Some(())),
+        };
+        owner.reconcile(
+            vec![(
+                ComputerDrive {
+                    id: "D".into(),
+                    label: String::new(),
+                    root: root.clone(),
+                },
+                42,
+            )],
+            false,
+        );
+        owner.prepare(&|| false);
+        owner
+    };
+    {
+        let mut owner = create();
+        let disk = &mut owner.disks[0];
+        disk.refresh_next(&|| false).unwrap();
+        disk.refresh_next(&|| false).unwrap();
+        assert!(disk.busy());
+        disk.save_progress(&|| false);
+        assert!(disk.path.is_file() && !disk.save_failed);
+    }
+    fs::write(root.join("a/late.txt"), "").unwrap();
+    let mut owner = create();
+    assert_eq!(owner.shared.volumes.read()["D"].1.read().len(), 4);
+    assert!(owner.disks[0].staging.is_none());
+    let start = Instant::now();
+    while owner.step() {
+        assert!(start.elapsed() < Duration::from_secs(8));
+    }
+    assert_eq!(owner.shared.state.lock().indexed, 7);
+    assert_eq!(owner.disks[0].phase, FileIndexPhase::Ready);
+    drop(owner);
+    assert_eq!(create().shared.volumes.read()["D"].1.read().len(), 7);
+}
+
+#[cfg(test)]
+#[test]
+fn staged_rebuild_resumes_separately_and_retires_log_after_commit() {
+    use crate::modules::file_browser::ComputerDrive;
+    use std::fs;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("volume");
+    for branch in ["a", "b", "c"] {
+        fs::create_dir_all(root.join(branch)).unwrap();
+    }
+    let drives = || {
+        vec![(
+            ComputerDrive {
+                id: "D".into(),
+                label: String::new(),
+                root: root.clone(),
+            },
+            42,
+        )]
+    };
+    let create = || {
+        let mut owner = Owner {
+            shared: Arc::default(),
+            cache: fixture.path().join("cache"),
+            disks: vec![],
+            next: 0,
+            budget: INDEX_BYTES,
+            readers: Readers::new(|| Some(())),
+        };
+        owner.reconcile(drives(), false);
+        owner
+    };
+    let mut owner = create();
+    while owner.step() {}
+    let path = owner.disks[0].path.clone();
+    let prior = fs::read(&path).unwrap();
+    owner.reconcile(drives(), true);
+    owner.prepare(&|| false);
+    let disk = &mut owner.disks[0];
+    disk.refresh_next(&|| false).unwrap();
+    disk.refresh_next(&|| false).unwrap();
+    disk.save_progress(&|| false);
+    assert_eq!(disk.saved_directories, 2);
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    drop(owner);
+    fs::write(root.join("a/late.txt"), "").unwrap();
+    let mut resumed = create();
+    resumed.prepare(&|| false);
+    assert_eq!(
+        resumed.disks[0]
+            .staging
+            .as_ref()
+            .unwrap()
+            .read()
+            .directory_count(),
+        2
+    );
+    assert_eq!(
+        resumed.shared.volumes.read()["D"]
+            .1
+            .read()
+            .directory_count(),
+        4
+    );
+    assert!(resumed.shared.state.lock().volumes[0].rebuilding);
+    let start = Instant::now();
+    while resumed.step() {
+        assert!(start.elapsed() < Duration::from_secs(8));
+    }
+    assert_eq!(resumed.shared.state.lock().indexed, 4);
+    assert!(!path.with_extension("building").exists());
+    assert_eq!(
+        Index::new(root, resumed.cache, INDEX_BYTES)
+            .load(&path, "D-0000002a", &|| false)
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn sharing_violation_is_retried_without_rebuilding_the_drive() {
+    use crate::modules::file_browser::ComputerDrive;
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY};
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let child = root.join("busy");
+    fs::create_dir_all(&child).unwrap();
+    fs::write(child.join("later.txt"), "").unwrap();
+    fs::write(root.join("ready.txt"), "").unwrap();
+    let lock = fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY.0)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(&child)
+        .unwrap();
+    let mut owner = Owner {
+        shared: Arc::<Shared>::default(),
+        cache: fixture.path().join("cache"),
+        disks: vec![],
+        next: 0,
+        budget: INDEX_BYTES,
+        readers: Readers::new(|| Some(())),
+    };
+    owner.reconcile(
+        vec![(
+            ComputerDrive {
+                id: "D".into(),
+                label: String::new(),
+                root,
+            },
+            42,
+        )],
+        false,
+    );
+    let start = Instant::now();
+    let drain = |o: &mut Owner| {
+        while o.step() {
+            assert!(start.elapsed() < Duration::from_secs(8));
+        }
+    };
+    drain(&mut owner);
+    let initial = owner.shared.state.lock().clone();
+    assert_eq!((initial.indexed, initial.skipped), (2, 1));
+    assert_eq!(initial.volumes[0].phase, FileIndexPhase::Partial);
+    owner.disks[0].retry_missed_at = Instant::now();
+    drain(&mut owner);
+    assert!(!owner.disks[0].dirty);
+    drop(lock);
+    owner.disks[0].retry_missed_at = Instant::now();
+    drain(&mut owner);
+    let status = owner.shared.state.lock();
+    assert_eq!((status.indexed, status.skipped), (3, 0));
+    assert_eq!(status.volumes[0].phase, FileIndexPhase::Ready);
+    assert!(status.revision > initial.revision);
+    assert_eq!(
+        status.volumes[0].scanned_directories,
+        initial.volumes[0].scanned_directories
+    );
 }

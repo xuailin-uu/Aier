@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient, useQueries, useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Collapsible, Progress } from "radix-ui";
@@ -332,7 +332,7 @@ function DriveBranch(props: BranchProps) {
   );
 }
 
-export function FileSidebar(props: Navigation) {
+export function FileSidebar(props: Navigation & { children?: ReactNode }) {
   const { section, drives, currentPath, onSection, onOpen } = props;
   const roots = useMemo(
     () => [...drives.filter((d) => d.kind === "profile"), ...drives.filter((d) => d.kind === "disk" || d.kind === "wsl")],
@@ -382,6 +382,7 @@ export function FileSidebar(props: Navigation) {
       {roots.map((drive) => (
         <DriveBranch showHidden={props.showHidden} key={drive.id} drive={drive} currentPath={currentPath} onOpen={onOpen} />
       ))}
+      {props.children}
     </nav>
   );
 }

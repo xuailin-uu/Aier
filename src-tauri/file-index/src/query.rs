@@ -146,9 +146,9 @@ impl Query {
         if !matches.contains(&true) {
             return Ok(());
         }
-        for (key, rows) in &index.folders {
+        for (key, entry) in &index.folders {
             let mut parent = None;
-            for chunk in rows.chunks(2048) {
+            for chunk in entry.rows.chunks(2048) {
                 if stop() {
                     return Err(cancelled());
                 }

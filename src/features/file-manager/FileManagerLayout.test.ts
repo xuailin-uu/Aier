@@ -44,11 +44,15 @@ describe("file manager layout integration", () => {
     expect(searchResultsStart).toBeGreaterThan(searchPaneStart);
   });
 
-  it("uses the global status bar slots without a route-label placeholder", () => {
+  it("places the index under the drive list and keeps the global slots free", () => {
     expect(appShellSource).toContain('id="bottom-status-bar-left-slot"');
     expect(appShellSource).toContain('id="bottom-status-bar-right-slot"');
     expect(appShellSource).not.toContain("bottom-status-bar__route");
-    expect(fileManagerSource).toContain("createPortal(");
+    expect(fileManagerSource).not.toContain("useStatusBarTargets");
+    expect(fileManagerSource).not.toContain("createPortal(");
+    expect(fileManagerSource).toMatch(/<FileSidebar[^>]*>\s*<FileIndexPanel[\s\S]*?<\/FileSidebar>/);
+    const locations = readFileSync(new URL("./FileLocations.tsx", import.meta.url), "utf8");
+    expect(locations).toMatch(/此电脑[\s\S]*?roots\.map[\s\S]*?\{props.children\}\s*<\/nav>/);
     expect(fileManagerSource).not.toContain('className="file-manager-statusbar"');
   });
 

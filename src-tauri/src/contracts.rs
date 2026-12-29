@@ -760,6 +760,12 @@ pub struct FileIndexVolumeProgress {
     pub phase: FileIndexPhase,
     pub scanned_directories: u64,
     pub estimated_directories: Option<u64>,
+    pub rebuilding: bool,
+    pub pending_directories: u64,
+    pub catalog_directories: u64,
+    pub saved_directories: u64,
+    pub writing_directories: u64,
+    pub save_failed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
