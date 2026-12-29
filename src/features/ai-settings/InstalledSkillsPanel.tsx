@@ -3,6 +3,7 @@ import {
 } from "../../lib/workspace-resources";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { trimPageResults } from "../../lib/page-query-cache";
 import { BookOpenText, LoaderCircle, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 
@@ -43,9 +44,12 @@ export function InstalledSkillsPanel() {
   const skills = useQuery({
     enabled: visible,
     queryKey: ["ai", "settings-skills", "installed", groupId],
-    queryFn: () => commandData(commands.listAiSettingsSkills(groupId)),
+    queryFn: ({ client }) => {
+      trimPageResults(client, ["ai", "settings-skills", "installed"]);
+      return commandData(commands.listAiSettingsSkills(groupId));
+    },
     retry: false,
-    gcTime: 0,
+    gcTime: 60_000,
   });
   const term = search.trim().toLowerCase();
   const filtered = (skills.data ?? []).filter((skill) =>

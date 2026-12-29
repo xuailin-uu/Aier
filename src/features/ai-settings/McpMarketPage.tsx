@@ -1247,7 +1247,7 @@ export function McpMarketPage() {
           </div>
           <div className="mcp-market__results-scroll" ref={scrollRef} aria-busy={fetching}>
             {fallback && <p role="status">本地目录 · 约 {Math.ceil(fallback[1] / 60)} 分钟前更新
-              {livePage.error && <Button onClick={() => void livePage.refetch()}>更新失败，重试</Button>}
+              {livePage.error && <Button className="settings-action" size="small" onClick={() => void livePage.refetch()}>更新失败，重试</Button>}
             </p>}
             {fetching && !error && pageQuery.data === undefined && <MarketCardSkeletons columns={columns} />}
             {error && (

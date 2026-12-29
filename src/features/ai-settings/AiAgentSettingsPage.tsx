@@ -119,8 +119,8 @@ export function AiAgentSettingsPage() {
         )}
       </SettingsGroup>
       {settings.isError && <SettingsRow title="读取智能体配置失败" description={errorMessage(settings.error)}>
-        {canReset && <Button disabled={busy || settings.isFetching} onClick={() => setResetting(true)}>恢复默认</Button>}
-        <Button disabled={busy || settings.isFetching} onClick={() => void settings.refetch()}>重试</Button>
+        {canReset && <Button className="settings-action" size="small" disabled={busy || settings.isFetching} onClick={() => setResetting(true)}>恢复默认</Button>}
+        <Button className="settings-action" size="small" disabled={busy || settings.isFetching} onClick={() => void settings.refetch()}>重试</Button>
       </SettingsRow>}
       {canReset && <ConfirmDialog contentClassName="settings-confirm" open={resetting} title="恢复智能体默认配置？"
         description="将覆盖无法读取的配置，清空用户级指令、运行参数改动、环境变量和协作模型选择，并关闭自动使用交互式界面。执行权限和通用设置保持不变。"
@@ -134,7 +134,7 @@ export function AiAgentSettingsPage() {
         <SettingsGroup title="协作模型">
           <p className="agent-settings-hint">按任务类型、难度和工作量选择协作模型，未设置的级别沿用主模型。所选供应商会收到子任务内容。</p>
           {models.isError && <SettingsRow title="读取模型池失败" description={errorMessage(models.error)}>
-            <Button onClick={() => void models.refetch()}>重试</Button>
+            <Button className="settings-action" size="small" onClick={() => void models.refetch()}>重试</Button>
           </SettingsRow>}
           {tiers.map(([key, title, hint]) => {
             const missing = models.isSuccess && data[key] && !choices.some(model => model.id === data[key]);

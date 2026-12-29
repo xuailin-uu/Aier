@@ -237,7 +237,7 @@ export function AiGeneralSettingsPage() {
                     ? "当前桌面版本无法读取 AI 通用设置，请更新并重启工具箱。"
                     : "读取失败，" + errorMessage(settingsQuery.error)}
                 </span>
-                <Button disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
+                <Button className="settings-action" size="small" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
                   {settingsQuery.isFetching ? "正在读取…" : "重试"}
                 </Button>
               </>
@@ -250,7 +250,7 @@ export function AiGeneralSettingsPage() {
       <MemorySettings />
       <SettingsGroup title="Agent 执行环境">
         <SettingsRow title="WSL 工具检测" description="检查 Bash、Node.js、Python 和 WSL 沙盒依赖。">
-          <Button disabled={toolchain.isFetching} onClick={() => void toolchain.refetch()}>
+          <Button className="settings-action" size="small" disabled={toolchain.isFetching} onClick={() => void toolchain.refetch()}>
             {toolchain.isFetching ? "正在检测…" : "检测"}
           </Button>
         </SettingsRow>

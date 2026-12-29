@@ -132,7 +132,7 @@ export function CloudSyncSettingsPage() {
       ) : query.isError ? (
         <div className="settings-state settings-state--error" role="alert">
           {cloudErrorMessage(query.error)}
-          <Button onClick={() => void query.refetch()}>重试</Button>
+          <Button className="settings-action" size="small" onClick={() => void query.refetch()}>重试</Button>
         </div>
       ) : (
         <>

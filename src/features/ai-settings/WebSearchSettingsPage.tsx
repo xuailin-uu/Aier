@@ -378,7 +378,7 @@ export function WebSearchSettingsPage() {
       ) : settingsQuery.isError ? (
         <div className="settings-state settings-state--error">
           {errorMessage(settingsQuery.error)}
-          <Button disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
+          <Button className="settings-action" size="small" disabled={settingsQuery.isFetching} onClick={() => void settingsQuery.refetch()}>
             重新加载
           </Button>
         </div>

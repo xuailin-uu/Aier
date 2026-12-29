@@ -194,8 +194,8 @@ export default function DeveloperSettingsPage() {
             )}
             <SettingsFooter>
               <div className="developer-settings__pagination">
-                <Button onClick={() => before === null ? void query.refetch() : setBefore(null)} disabled={query.isFetching}>最新记录</Button>
-                <Button disabled={page.nextBefore === null} onClick={() => setBefore(page.nextBefore)}>较早记录</Button>
+                <Button className="settings-action" size="small" onClick={() => before === null ? void query.refetch() : setBefore(null)} disabled={query.isFetching}>最新记录</Button>
+                <Button className="settings-action" size="small" disabled={page.nextBefore === null} onClick={() => setBefore(page.nextBefore)}>较早记录</Button>
               </div>
             </SettingsFooter>
           </>

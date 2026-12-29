@@ -38,7 +38,8 @@ export default defineConfig(({ mode }) => ({
     },
   },
   test: {
-    exclude: [...configDefaults.exclude, "test/fixtures/agent-memory/*.test.mjs"],
+    exclude: [...configDefaults.exclude, "test/fixtures/agent-memory/*.test.mjs",
+      "scripts/desktop-residency/*.test.mjs", "agent-runtime/test/*.test.mjs"],
     setupFiles: ["./src/test/setup.ts"],
   },
   server: {

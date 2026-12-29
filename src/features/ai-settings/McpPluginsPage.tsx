@@ -8,6 +8,7 @@ import { useSettingsOperation } from "../../lib/settings-operation";
 import { InstalledSkillsPanel } from "./InstalledSkillsPanel";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { trimPageResults } from "../../lib/page-query-cache";
 import {
   BookOpenText,
   Boxes,
@@ -135,13 +136,16 @@ export function McpPluginsPage() {
   const listQuery = useQuery({
     queryKey: [...pluginQueryPrefix, "list", query.trim(), filter, page],
     enabled: visible && !showSkills,
-    gcTime: 0,
-    queryFn: () => commandData(commands.listMcpPlugins({
-      query: query.trim() || null,
-      filter,
-      page,
-      pageSize: AI_SETTINGS_PAGE_SIZE,
-    })),
+    gcTime: query.trim() ? 0 : 60_000,
+    queryFn: ({ client }) => {
+      trimPageResults(client, [...pluginQueryPrefix, "list"]);
+      return commandData(commands.listMcpPlugins({
+        query: query.trim() || null,
+        filter,
+        page,
+        pageSize: AI_SETTINGS_PAGE_SIZE,
+      }));
+    },
   });
   const detailQuery = useQuery({
     queryKey: [...pluginQueryPrefix, "detail", detailId],
