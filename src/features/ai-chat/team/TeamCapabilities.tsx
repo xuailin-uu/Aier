@@ -125,8 +125,8 @@ function CapabilityEditor({ field, initial, disabled, onConfirm }: {
             setGroupId(id === "local" ? null : id);
             setPage(1);
           }}>
-            <DropdownMenuRadioItem value="local" indicator="check">本机技能</DropdownMenuRadioItem>
-            {groups.data.map(group => <DropdownMenuRadioItem value={group.id} key={group.id} indicator="check">
+            <DropdownMenuRadioItem value="local">本机技能</DropdownMenuRadioItem>
+            {groups.data.map(group => <DropdownMenuRadioItem value={group.id} key={group.id}>
               本机与 {stripUserSkillPrefix(group.name)}
             </DropdownMenuRadioItem>)}
           </DropdownMenuRadioGroup>

@@ -1,0 +1,120 @@
+.team-task-layout { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.team-task-layout :is(.team-records, .team-record) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.team-task-search { gap: var(--space-2); padding: 17px 17px 0; }
+.team-task-search .search-field { flex: 1; min-width: 0; }
+.team-task-index { padding: 0 17px 17px; }
+.team-record-list { position: relative; }
+.team-task-category { padding: 13px 2px 9px; font-size: var(--text-sm); color: var(--muted-foreground); }
+.team-record-head > small, .team-task-category > span {
+  font-size: 11px;
+  border-radius: var(--radius-sm);
+  padding-inline: 6px;
+  line-height: 18px;
+  background: var(--split-pane-sidebar-background);
+  font-variant-numeric: tabular-nums;
+}
+.team-task-layout .team-task {
+  display: block;
+  width: 100%;
+  text-align: left;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  padding: 13px 12px 11px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle, var(--border));
+  margin-bottom: 9px;
+}
+.team-task-layout .team-task[data-done=true] {
+  margin: 0;
+  padding: 12px 5px;
+  border-radius: 0;
+  border-width: 0 0 1px;
+}
+.team-task-layout .team-task[data-done=true] b { font-weight: 500; }
+.team-task .team-row + .team-row { margin-top: 13px; }
+.team-task .team-faces { max-width: 42%; }
+.team-task .team-faces .team-avatar { box-shadow: none; }
+.team-task progress { appearance: none; width: 0; flex: 1; height: 5px; border: 0; border-radius: var(--radius-sm); overflow: hidden; }
+.team-task progress::-webkit-progress-bar { background: var(--border); }
+.team-task progress::-webkit-progress-value { background: var(--primary); border-radius: var(--radius-sm); }
+.team-task-layout .team-task :is(time, small) { font-size: 11px; }
+.team-task-layout .team-task:hover, .team-step > button:first-child:hover { background: var(--split-pane-item-hover); }
+.team-state-icon { color: var(--primary); }
+.team-state-icon[data-state=done] { color: var(--success); }
+.team-state-icon:is([data-state=paused], [data-state=pausing], [data-state=partial], [data-state=blocked]) { color: var(--warning); }
+.team-state-icon:is([data-state=failed], [data-state=interrupted]) { color: var(--destructive); }
+.team-state-icon:is([data-state=cancelled], [data-state=queued]) { color: var(--muted-foreground); }
+.team-record-head {
+  height: 48px;
+  flex: none;
+  padding: 0 var(--space-3);
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--border);
+}
+.team-record-head > strong { font-size: var(--text-base); }
+.team-record .team-record-content {
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 12px 14px 20px;
+  font-size: 13px;
+}
+.team-record .team-record-mode { gap: 3px; margin-bottom: var(--space-2); }
+.team-record .team-record-mode > small { white-space: nowrap; }
+.team-record .team-step > button:first-child {
+  color: var(--foreground);
+  padding: 10px 3px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  width: 100%;
+  font-size: 13px;
+  text-align: left;
+}
+.team-record .team-step > button:first-child .team-row { gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+.team-record .team-step > button:first-child small { font-size: 11px; }
+.team-record .team-step > button[aria-expanded=true] { border-bottom-color: transparent; }
+.team-record .team-step > button[aria-expanded=true] b { color: var(--primary); }
+.team-room-side .team-related { padding-block: var(--space-3); border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.team-room-side .team-related summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+.team-room-side .team-related > details { padding: var(--space-2) 0 0 var(--space-4); }
+.team-room-side .team-related summary::-webkit-details-marker { display: none; }
+.team-room-side .team-related summary svg { flex: none; }
+.team-room-side .team-related[open] > summary svg, .team-room-side .team-related details[open] > summary svg { transform: rotate(90deg); }
+.team-room-side .team-related .team-quote { padding: var(--space-2); margin-top: var(--space-2); width: 100%; }
+@container records (width >= 536px) {
+  .team-task-layout .team-records {
+    flex: 0 0 clamp(194px, 35%, 320px);
+    background: var(--split-pane-sidebar-background);
+    border-right: 1px solid var(--border-subtle, var(--border));
+  }
+  .team-records .team-task-search { padding: 12px 9px 0; gap: var(--space-1); }
+  .team-records .team-task-index { padding: 0 8px 16px; }
+  .team-records .team-task-index .team-task {
+    padding: 10px 8px;
+    margin-bottom: 4px;
+    border: 0;
+    border-radius: var(--radius-md);
+    font-size: var(--text-xs);
+  }
+  .team-records .team-task-index .team-task[data-active=true] { background: var(--split-pane-item-selected); }
+  .team-records .team-task[data-active=true] b { font-weight: 600; }
+  .team-records .team-task .team-row { gap: 6px; }
+  .team-records .team-task time, .team-task-layout .team-record .team-back { display: none; }
+}
+@container records (width < 536px) {
+  .team-task-layout[data-focus=false] .team-record, .team-task-layout[data-focus=true] .team-records { display: none; }
+}

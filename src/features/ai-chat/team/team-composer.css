@@ -1,0 +1,122 @@
+.team-chat .team-composer {
+  position: relative;
+  width: calc(100% - 56px);
+  max-width: var(--team-history-width);
+  margin: 8px auto 20px;
+  padding: 12px 13px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--team-composer-radius);
+  box-shadow: var(--team-composer-shadow);
+  background: var(--split-pane-content-background);
+}
+.team-chat .team-composer:focus-within {
+  border-color: color-mix(in srgb, var(--primary) 62%, var(--border));
+}
+.team-chat .team-composer textarea {
+  width: 100%;
+  height: 54px;
+  resize: none;
+  padding: 1px 4px;
+  background: transparent;
+  border: none;
+  font: inherit;
+  line-height: 1.55;
+  color: inherit;
+  display: block;
+  user-select: text;
+  outline: none;
+}
+.team-composer .team-bar { gap: 2px; }
+.team-composer .team-bar small { font-size: 11px; margin-right: 4px; }
+.team-composer .team-send {
+  display: grid;
+  place-items: center;
+  height: 31px;
+  width: 31px;
+  border-radius: var(--radius-lg);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.team-composer .team-send:enabled:hover { filter: brightness(.92); }
+.team-composer .team-chips {
+  display: flex;
+  flex-wrap: wrap;
+  max-height: 100px;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+.team-composer .team-chips > * {
+  background: var(--split-pane-sidebar-background);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  max-width: 100%;
+}
+.team-composer .team-chips button { color: var(--foreground); }
+.team-composer .team-chips button:hover { color: var(--primary); }
+.team-composer .team-chips button > svg { flex: none; }
+.team-composer .team-mention, .team-emojis {
+  padding: 5px;
+  color: var(--foreground);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-popover);
+}
+.team-emojis {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 20px;
+  z-index: var(--z-popover);
+  max-width: min(100vw, 23rem);
+}
+.team-composer .team-mention {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 10px;
+  max-height: min(300px, 42vh);
+  z-index: 4;
+  min-width: min(240px, 90%);
+  max-width: 95%;
+}
+.team-emojis button, .team-composer .team-mention button { border-radius: var(--radius-sm); padding: var(--space-2); }
+.team-composer .team-mention button {
+  width: 100%;
+  text-align: left;
+  line-height: 1.5;
+  padding: 8px 10px;
+  gap: 9px;
+  color: var(--foreground);
+}
+.team-emojis button:hover, .team-composer .team-mention button:is(:hover, [aria-selected=true]) { background: var(--split-pane-item-hover); }
+.team-emojis button:focus-visible { outline: var(--focus-ring-width) solid var(--ring); }
+.team-workroom .team-quote {
+  padding-inline: var(--space-2);
+  font-size: var(--text-xs);
+  background: var(--split-pane-sidebar-background);
+  color: var(--split-pane-muted-foreground);
+  border-left: 2px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.team-composer .team-quote { margin-bottom: var(--space-2); }
+.team-composer[data-dragging=true] { outline: 2px dashed var(--primary); }
+.team-composer[data-dragging=true]::after {
+  content: "松开放入对话框";
+  position: absolute;
+  inset: 3px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  border-radius: var(--team-bubble-radius);
+  background: var(--split-pane-content-background);
+  color: var(--primary);
+  font-weight: 600;
+}
+@container team-chat (width < 595px) {
+  .team-chat .team-composer { width: calc(100% - 32px); }
+}

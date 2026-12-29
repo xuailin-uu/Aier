@@ -1,183 +1,241 @@
-import { CheckCheck, ChevronRight, Circle, CircleCheck, CircleX, ClipboardList, LoaderCircle, X } from "lucide-react";
-import { useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { ChevronDown, ChevronLeft, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop, CircleX, Pause, Play, RotateCcw, SlidersHorizontal, Square } from "lucide-react";
+import { Collapsible } from "radix-ui";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
 
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../../../components/ui";
 import { SearchField } from "../../../components/ui/SearchField";
-import { MessageResponse } from "../../../components/ai-elements";
-import { ToggleGroup, ToggleGroupItem } from "../../../components/ui";
-import { TeamRunContext } from "../TeamRunContext";
-import { AgentFileChanges } from "../AgentDiffPopover";
-import { AgentExecution } from "../AgentThinking";
+import * as Tabs from "../../../components/ui/ResponsiveTabs";
 import { AgentQuestionPanel } from "../AgentQuestionPanel";
-import type { TeamJob, TeamTurn } from "./team-api";
-import { Portrait, type TeamControls } from "./TeamDirectory";
+import { memberLabel, Portrait, type TeamControls } from "./TeamDirectory";
+import { TeamFileCard } from "./TeamFiles";
+import { memberOption } from "./team-mentions";
+import { teamFileBelongsTo } from "./team-files";
+import { deduplicateRequests, TeamUsage } from "./TeamUsage";
+import type { TeamFile, TeamJob, TeamRoom, TeamTurn } from "./team-api";
+import { isActive, isExecuting, messageTime, type TeamDraft } from "./team-view";
+import "./team-tasks.css";
 
-type TurnControls = Pick<TeamControls, "act" | "pending"> & { turn: TeamTurn };
-type OpenPanel = (turnId: string, jobId?: string) => void;
-const modes: Record<string, string> = { dispatch: "主控协调", selected: "指定成员", discuss: "全员讨论" };
-const states: Record<string, string> = {
-  planning: "正在判断分工", queued: "等待执行", waiting: "待接单", running: "执行中", done: "已完成",
-  failed: "失败", cancelled: "已取消", cancelling: "取消中", blocked: "等待协调", clarify: "需要补充信息",
-  partial: "部分完成", summarizing: "正在汇总",
+const TeamExecution = lazy(() => import("./TeamExecution").then(m => ({ default: m.TeamExecution })));
+const labels: Record<string, string> = {
+  planning: "规划中", queued: "排队中", running: "执行中", inherited: "执行中", waiting: "等待中",
+  done: "已完成", failed: "失败", blocked: "受阻", partial: "部分完成", paused: "已暂停", pausing: "暂停中",
+  cancelled: "已停止", cancelling: "停止中", interrupted: "已中断", summarizing: "汇总中", superseded: "已修订",
 };
-export const isActive = (status: string) => ["planning", "queued", "waiting", "running", "summarizing", "cancelling"].includes(status);
+const categories = ["执行中", "等待中", "已暂停", "受阻", "部分完成", "失败", "已中断", "已停止", "已完成"];
 
-function jobLabel(job: TeamJob) {
-  return job.question ? "待确认" : states[job.status] ?? job.status;
+function category(turn: TeamTurn) {
+  if (isExecuting(turn)) return "执行中";
+  if (turn.jobs.some(j => j.question)) return "受阻";
+  if (turn.status === "paused") return "已暂停";
+  return isActive(turn.status) ? "等待中" : labels[turn.status] ?? "受阻";
 }
 
-function TaskList({ turn, onOpen }: { turn: TeamTurn; onOpen: OpenPanel }) {
-  const completed = turn.jobs.filter(j => j.status === "done").length;
-  return <div className="team-plan">
-    <button className="team-row" type="button" onClick={() => onOpen(turn.id)}>
-      <ClipboardList size={14} /><strong className="team-grow">{turn.mode === "discuss" ? "发言进度" : "任务进度"}</strong>
-      {completed} / {turn.jobs.length}<ChevronRight size={14} />
-    </button>
-    <progress max={turn.jobs.length} value={completed} aria-label="协作进度" />
-    {turn.jobs.map(job => {
-      const Icon = job.status === "done" ? CircleCheck : job.status === "failed" ? CircleX : job.status === "running" ? LoaderCircle : Circle;
-      return <button key={job.id} className="team-row" data-status={job.status} title={job.goal}
-        onClick={() => onOpen(turn.id, job.id)}>
-        <Icon size={14} className={job.status === "running" ? "is-spinning" : ""} />
-        <span className="team-grow team-ellipsis">{job.goal}</span>
-        <small>{turn.roster.find(member => member.id === job.memberId)?.name}</small>
-        <small>{jobLabel(job)}</small>
-      </button>;
-    })}
+export function taskList(turns: TeamTurn[], query: string, filter: string) {
+  const key = query.trim().toLocaleLowerCase();
+  return turns.filter(turn => (!filter || category(turn) === filter) &&
+    [turn.title, turn.text, ...turn.jobs.map(j => j.goal)].some(text => text.toLocaleLowerCase().includes(key)));
+}
+
+function Status({ status }: { status: string }) {
+  const Icon = status === "done" ? CircleCheck : status === "paused" || status === "pausing" ? CirclePause :
+    status === "cancelled" ? CircleStop : status === "failed" ? CircleX : status === "blocked" || status === "interrupted" || status === "partial" ?
+    CircleAlert : status === "queued" ? Circle : CircleDashed;
+  return <Icon className="team-state-icon" data-state={status} size={15} aria-label={labels[status] ?? "未完成"} />;
+}
+
+type Props = TeamControls & {
+  room: TeamRoom;
+  draft: TeamDraft;
+  turns: TeamTurn[];
+  tasks: TeamTurn[];
+  turnId: string | null;
+  onSelect: (id: string | null) => void;
+  onMessage: (id: string) => void;
+  onPreview: (file: TeamFile) => void;
+  onInsert: (file: TeamFile) => void;
+};
+
+function TasksIndex({ tasks, onSelect, draft, room, selected, refresh }: Pick<Props, "tasks" | "onSelect" | "draft" | "room"> & {
+  selected?: string | undefined;
+  refresh: () => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const rows = useMemo(() => categories.flatMap(name => {
+    const entries = tasks.filter(t => category(t) === name);
+    const records: (TeamTurn | { category: string; count: number })[] = entries;
+    return entries.length ? [{ category: name, count: entries.length }, ...records] : [];
+  }), [tasks]);
+  const virtual = useVirtualizer({
+    useAnimationFrameWithResizeObserver: true,
+    getScrollElement: () => list.current, count: rows.length, overscan: 4,
+    estimateSize: i => { const row = rows[i]; return !row || "category" in row ? 42 : row.status === "done" ? 46 : 78; },
+    getItemKey: i => { const row = rows[i]!; return "category" in row ? row.category : row.id; },
+  });
+  return <div className="team-records">
+    <div className="team-row team-task-search">
+      <SearchField aria-label="搜索任务" placeholder="搜索任务" value={draft.query ?? ""} onValueChange={v => { draft.query = v; refresh(); }} />
+      <DropdownMenu>
+        <DropdownMenuTrigger className="icon-button" title="筛选任务" aria-label="筛选任务" aria-pressed={!!draft.filter}><SlidersHorizontal size={16} /></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuRadioGroup value={draft.filter ?? ""} onValueChange={v => { draft.filter = v; refresh(); }}>
+            {["", ...categories].map(name => <DropdownMenuRadioItem key={name} value={name}>{name || "全部"}</DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+    <div className="team-scroll team-task-index" ref={list}>
+      {!rows.length && <p className="team-empty">{draft.query || draft.filter ? "没有匹配任务" : "暂无任务记录"}</p>}
+      <div className="team-record-list" style={{ height: virtual.getTotalSize() }}>
+        {virtual.getVirtualItems().map(item => {
+          const turn = rows[item.index]!;
+          const row = { position: "absolute" as const, transform: "translateY(" + item.start + "px)", width: "100%", top: 0 };
+          if ("category" in turn) return <div key={item.key} style={row} ref={virtual.measureElement} data-index={item.index}>
+            <div className="team-row team-task-category">{turn.category}<span>{turn.count}</span></div>
+          </div>;
+          const done = turn.jobs.filter(j => j.status === "done").length;
+          const members = turn.roster.filter(m => turn.jobs.some(j => j.memberId === m.id));
+          return <div key={item.key} ref={virtual.measureElement} data-index={item.index} style={row}>
+            <button className="team-task" type="button" data-active={selected === turn.id} data-done={turn.status === "done"}
+              aria-pressed={selected === turn.id} onClick={() => { draft.jobId = null; onSelect(turn.id); }}>
+              <span className="team-row"><Status status={turn.status} />
+                <b className="team-grow team-ellipsis">{turn.title || turn.text || turn.jobs[0]?.goal}</b>
+                <time dateTime={turn.createdAt}>{messageTime(turn.createdAt)}</time><ChevronRight size={14} />
+              </span>
+              {turn.status !== "done" && <span className="team-row">
+                <span className="team-faces">{members.map(m => <Portrait member={m} key={m.id} size={19} showName={room.showNames} />)}</span>
+                <progress max={turn.jobs.length} value={done} aria-label="任务进度" /><small>{done}/{turn.jobs.length}</small>
+              </span>}
+            </button>
+          </div>;
+        })}
+      </div>
+    </div>
   </div>;
 }
 
-function JobActions({ turn, job, pending, act }: TurnControls & { job: TeamJob }) {
-  const target = { turnId: turn.id, jobId: job.id };
-  if (job.question) return <>
-    <strong>{turn.roster.find(m => m.id === job.memberId)?.name} · {job.goal}</strong>
-    <AgentQuestionPanel batch={job.question} key={job.question.id}
-      onAnswer={action => act({ kind: "control", ...target, action })} />
-  </>;
-  const manual = job.status === "waiting";
-  if (!manual && !["failed", "cancelled"].includes(job.status)) return null;
-  return <button className="team-link" disabled={pending}
-    onClick={() => void act({ kind: manual ? "accept" : "retry", ...target }).catch(() => {})}>
-    {turn.roster.find(m => m.id === job.memberId)?.name} · {manual ? "接单" : "重试任务"}
-  </button>;
+export function jobUsage(turn: TeamTurn, job: TeamJob) {
+  const entries = deduplicateRequests(turn.usage.filter(u => job.runIds.includes(u.runId)));
+  if (!entries.length || entries.some(u => u.inputTokens == null || u.outputTokens == null)) return null;
+  return entries.reduce((sum, u) => sum + (u.inputTokens ?? 0) + (u.outputTokens ?? 0), 0);
 }
 
-export function TeamReceipt({ turn, onOpen, pending, act, onReply }: TurnControls & { onOpen: OpenPanel; onReply?: (turn: TeamTurn) => void }) {
-  const active = isActive(turn.status);
-  const recipients = turn.roster.filter(m => turn.jobs.some(j => j.memberId === m.id)).map(m => m.name);
-  const controls = { turn, pending, act };
-  return <article className="team-turn">
-    <div className="team-bubble">{turn.text}</div>
-    {turn.materials.map((material, i) => {
-      const split = material.indexOf("\n");
-      return <details key={i} className="team-material">
-        <summary>{split < 0 ? "附件" : material.slice(0, split)}</summary>
-        <pre>{material.slice(split + 1)}</pre>
-      </details>;
-    })}
-    <div className="team-row">
-      <small className="team-grow">{modes[turn.mode]} {states[turn.status] ?? turn.status}</small>
-      <time dateTime={turn.createdAt}>{new Date(turn.createdAt).toLocaleString("zh-CN", {dateStyle: "short", timeStyle: "short"})}</time>
-      {active && <button className="team-link" disabled={pending || turn.status === "cancelling"}
-        onClick={() => void act({ kind: "cancel", turnId: turn.id }).catch(() => {})}>停止</button>}
-      {!turn.jobs.length && ["failed", "cancelled"].includes(turn.status) && <button className="team-link" disabled={pending}
-        onClick={() => void act({ kind: "retry", turnId: turn.id, jobId: "" }).catch(() => {})}>重试分工</button>}
+function Record({ turn, ...props }: Props & { turn: TeamTurn }) {
+  const { data, draft, act, pending, onSelect, room, onPreview, onInsert, onMessage, turns } = props;
+  const [tab, setTab] = useState("execution");
+  const [chosen, setChosen] = useState(draft.jobId);
+  const [owner, setOwner] = useState("");
+  const done = turn.jobs.filter(j => j.status === "done").length;
+  const versions = turns.filter(t => t.roomId === room.id && t.generation === room.generation && t.projectId === room.projectId && t.taskId && t.taskId === turn.taskId);
+  const runIds = new Set(turn.jobs.flatMap(j => j.runIds));
+  const artifacts = data.files.filter(f => teamFileBelongsTo(room, f) &&
+    f.artifact && runIds.has(f.artifact.conversationId));
+  const related = data.messages.filter(m => m.roomId === room.id && m.generation === room.generation && turn.taskId && m.taskIds.includes(turn.taskId));
+  const members = turn.roster.filter(m => turn.jobs.some(j => j.memberId === m.id));
+  const current = chosen ?? turn.jobs.find(j => j.question || ["running", "failed", "paused"].includes(j.status))?.id;
+  const busy = isActive(turn.status);
+  const suspended = turn.status === "paused" || turn.status === "pausing";
+  const pauseText = suspended ? "继续任务" : "暂停任务";
+  const title = turn.title || turn.text || turn.jobs[0]?.goal;
+  return <section className="team-record" aria-label="执行记录">
+    <div className="team-row team-record-head">
+      <button className="icon-button team-back" title="返回任务列表" aria-label="返回任务列表" onClick={() => { onSelect(null); draft.jobId = null; }}><ChevronLeft size={17} /></button>
+      <strong className="team-grow team-ellipsis" title={title}>{title}</strong>
+      <small>{done}/{turn.jobs.length}</small>
+      {busy && !turn.legacy && <>
+        <button type="button" className="icon-button" title={pauseText} aria-label={pauseText}
+          disabled={pending || ["cancelling", "summarizing", "pausing"].includes(turn.status)}
+          onClick={() => void act({ kind: "pause", turnId: turn.id, paused: !suspended }).catch(() => {})}>
+          {suspended ? <Play size={15} /> : <Pause size={15} />}</button>
+        <button type="button" className="icon-button" title="停止任务" aria-label="停止任务" disabled={pending || turn.status === "cancelling"}
+          onClick={() => void act({ kind: "cancel", turnId: turn.id }).catch(() => {})}><Square size={15} /></button>
+      </>}
     </div>
-    {turn.reason && <details className="team-reason">
-      <summary>{recipients.join("、") || "识别依据"}</summary><p>{turn.reason}</p>
-    </details>}
-    {!!turn.jobs.length && <TaskList turn={turn} onOpen={onOpen} />}
-    {turn.jobs.map(job => {
-      const member = turn.roster.find(m => m.id === job.memberId);
-      return <div key={job.id}>
-        {turn.mode === "discuss" && member && job.status === "done" && job.report && <div className="team-speech">
-          <button className="team-row" onClick={() => onOpen(turn.id, job.id)}>
-            <Portrait member={member} /><strong>{member.name}</strong><ChevronRight size={14} />
-          </button>
-          <MessageResponse>{job.report}</MessageResponse>
-        </div>}
-        <JobActions {...controls} job={job} />
-      </div>;
-    })}
-    {turn.summary && <div className="team-summary"><MessageResponse>{turn.summary}</MessageResponse></div>}
-    {turn.status === "clarify" && onReply && <button className="team-link" type="button" disabled={pending}
-      onClick={() => onReply(turn)}>补充说明</button>}
-    {turn.unread && <button className="team-link" disabled={pending}
-      onClick={() => void act({ kind: "read", turnId: turn.id }).catch(() => {})}>
-      <CheckCheck size={14} />确认接收
-    </button>}
-  </article>;
-}
-
-function Execution({ turn, job }: { turn: TeamTurn; job: TeamJob }) {
-  const member = turn.roster.find(m => m.id === job.memberId);
-  return <section className="team-execution">
-    <div className="team-row">
-      {member && <Portrait member={member} />}<strong className="team-grow">{member?.name}</strong>
-      <small>{jobLabel(job)}</small>
-    </div>
-    <h3>{job.goal}</h3>
-    {job.acceptance && <p>验收条件 · {job.acceptance}</p>}
-    {!!job.dependsOn.length && <p>依赖 · {job.dependsOn.map(id => turn.jobs.find(j => j.id === id)?.goal).join("、")}</p>}
-    {job.report && <MessageResponse>{job.report}</MessageResponse>}
-    {job.proof && <p>依据 · {job.proof}</p>}
-    {job.attempts.map((message, i) => <section key={message.id}>
-      <strong>执行记录 · 第 {i + 1} 次</strong>
-      <div><small>{new Date(message.createdAt).toLocaleString("zh-CN")} · 输入 {message.usage.inputTokens ?? "未知"} / 输出 {message.usage.outputTokens ?? "未知"} token</small></div>
-      {message.agentFailureMessage && <p className="field-error">{message.agentFailureMessage}</p>}
-      <TeamRunContext.Provider value={true}>
-        <AgentExecution calls={message.toolCalls} content={message.content} status={message.status}
-          imageOwner={{ conversationId: message.conversationId, messageId: message.id }}
-          createdAt={message.createdAt} updatedAt={message.updatedAt} />
-        <AgentFileChanges conversationId={message.conversationId} messageId={message.id} calls={message.toolCalls} />
-      </TeamRunContext.Provider>
-      {!message.toolCalls.length && !message.content && <small>等待执行回执</small>}
-    </section>)}
+    <Tabs.Root value={tab} onValueChange={setTab} className="team-scroll team-record-content">
+      <div className="team-row team-record-mode">
+        <div className="team-grow">
+          <Tabs.List aria-label="任务视图">
+            <Tabs.Trigger value="execution">执行记录</Tabs.Trigger>
+            <Tabs.Trigger value="artifacts">产物</Tabs.Trigger>
+            <Tabs.Trigger value="usage">用量</Tabs.Trigger>
+          </Tabs.List>
+        </div>
+        <small>{turn.jobs.some(j => j.question) ? "待确认" : labels[turn.status]}</small>
+        {tab === "execution" && members.length > 1 && <DropdownMenu>
+          <DropdownMenuTrigger className="icon-button" title="按成员筛选" aria-label="按成员筛选" aria-pressed={!!owner}><SlidersHorizontal size={14} /></DropdownMenuTrigger>
+          <DropdownMenuContent align="end"><DropdownMenuRadioGroup value={owner} onValueChange={setOwner}>
+            <DropdownMenuRadioItem value="">所有成员</DropdownMenuRadioItem>
+            {members.map(m => <DropdownMenuRadioItem key={m.id} value={m.id} aria-label={memberOption(m, members, room.showNames)}>
+              <Portrait member={m} size={19} showName={room.showNames} />{memberLabel(m)}{room.showNames && " · " + m.name}
+            </DropdownMenuRadioItem>)}
+          </DropdownMenuRadioGroup></DropdownMenuContent>
+        </DropdownMenu>}
+      </div>
+      <Tabs.Content value="artifacts">{artifacts.length ? artifacts.map(file => <TeamFileCard key={file.id} room={room} file={file}
+        onPreview={() => onPreview(file)} onInsert={() => onInsert(file)} />)
+        : <p className="team-empty">暂无产物</p>}</Tabs.Content>
+      <Tabs.Content value="usage"><TeamUsage turns={versions} scope="task" room={room} /></Tabs.Content>
+      <Tabs.Content value="execution">
+        {turn.jobs.filter(j => !owner || j.memberId === owner).map(job => {
+          const member = turn.roster.find(m => m.id === job.memberId);
+          const expanded = job.id === current;
+          const tokens = jobUsage(turn, job);
+          return <div key={job.id} className="team-step">
+            <button className="team-row" aria-expanded={expanded} onClick={() => {
+              draft.jobId = expanded ? "" : job.id;
+              setChosen(draft.jobId);
+              if (props.turnId !== turn.id) onSelect(turn.id);
+            }}>
+              <Status status={job.status} />
+              <span className="team-grow"><b>{job.goal}</b><span className="team-row">
+                {member && <><Portrait member={member} size={18} showName={room.showNames} />
+                  <small>{memberLabel(member)}{room.showNames && " · " + member.name}</small></>}
+                {tokens !== null && <small>{tokens.toLocaleString()} tokens</small>}
+                {job.question && <small>待确认</small>}
+              </span></span>
+              {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </button>
+            {expanded && <>
+              {job.question && <AgentQuestionPanel key={job.question.id} batch={job.question} onAnswer={action =>
+                act({ kind: "control", turnId: turn.id, jobId: job.id, action })} />}
+              <Suspense fallback={<small>正在读取执行记录…</small>}><TeamExecution turn={turn} job={job} /></Suspense>
+              {!turn.legacy && ["failed", "cancelled"].includes(job.status) && <button className="team-link" disabled={pending || busy}
+                onClick={() => void act({ kind: "retry", turnId: turn.id, jobId: job.id }).catch(() => {})}><RotateCcw size={14} />重试此步骤</button>}
+            </>}
+          </div>;
+        })}
+        {turn.noteError && <p className="field-error">{turn.noteError}</p>}
+        <details className="team-related">
+          <summary><ChevronRight size={14} />变更记录</summary>
+          {versions.map(v => <details key={v.id}>
+            <summary><ChevronRight size={14} />版本 {v.planRevision} · {labels[v.status]} · {new Date(v.createdAt).toLocaleString("zh-CN")}</summary>
+            <p>{v.reason || v.title || v.text}</p>
+            {v.id !== turn.id && v.jobs.map(j => <Collapsible.Root key={j.id}>
+              <Collapsible.Trigger className="team-row team-link"><ChevronRight size={14} />{j.goal}</Collapsible.Trigger>
+              <Collapsible.Content>
+                <Suspense fallback={<small>正在读取记录…</small>}><TeamExecution turn={v} job={j} /></Suspense>
+              </Collapsible.Content>
+            </Collapsible.Root>)}
+          </details>)}
+        </details>
+        {related.length > 0 && <details className="team-related">
+          <summary><ChevronRight size={14} />关联消息</summary>
+          {related.map(m => <button key={m.id} className="team-quote team-ellipsis" onClick={() => onMessage(m.id)}>
+            {m.author ? memberLabel(m.author) : "我"}　{m.body || "附件"}</button>)}
+        </details>}
+      </Tabs.Content>
+    </Tabs.Root>
   </section>;
 }
 
-export function TeamTasks({ turns, turn, jobId, onOpen, onClose }: {
-  turns: TeamTurn[]; turn: TeamTurn; jobId: string | undefined; onOpen: OpenPanel; onClose: () => void;
-}) {
-  const [search, setSearch] = useState("");
-  const job = turn.jobs.find(j => j.id === jobId);
-  const keyword = search.trim().toLowerCase();
-  const filtered = turns.filter(t => [t.text, t.summary, ...t.jobs.map(j => j.goal)]
-    .some(field => field.toLowerCase().includes(keyword)));
-  return <aside className="team-float team-tasks" aria-label="任务记录">
-    <header className="team-row">
-      <strong className="team-grow">任务记录</strong>
-      <button className="icon-button" aria-label="关闭任务记录" onClick={onClose}><X size={16} /></button>
-    </header>
-    <div className="team-task-panes">
-      <section className="team-task-list">
-        <SearchField aria-label="搜索任务" placeholder="搜索任务" value={search} onValueChange={setSearch} />
-        <nav className="team-scroll" aria-label="历史任务">
-          {!filtered.length && <p className="team-empty">没有匹配项</p>}
-          {filtered.reverse().map(t => <button key={t.id} onClick={() => onOpen(t.id)} title={t.text} aria-current={t.id === turn.id}>
-            <span>{t.text}</span><small>{states[t.status] ?? t.status} · {t.jobs.length} 项</small>
-          </button>)}
-        </nav>
-      </section>
-      <div className="team-task-detail">
-        <ToggleGroup variant="plain" type="single" aria-label="任务详情" value={job ? "job:" + job.id : "all"}
-          onValueChange={id => { if (id) onOpen(turn.id, id === "all" ? undefined : id.slice(4)); }}>
-          <ToggleGroupItem value="all">任务面板</ToggleGroupItem>
-          {turn.jobs.map(j => {
-            const member = turn.roster.find(m => m.id === j.memberId);
-            return member && <ToggleGroupItem key={j.id} value={"job:" + j.id} title={j.goal}>
-              <Portrait member={member} />{member.name}
-            </ToggleGroupItem>;
-          })}
-        </ToggleGroup>
-        <div className="team-scroll" key={job?.id ?? turn.id}>
-          {job ? <Execution turn={turn} job={job} /> : <>
-            <p>{turn.text}</p>
-            <small>{modes[turn.mode]} {states[turn.status]} · {turn.reason}</small>
-            {!!turn.jobs.length && <TaskList turn={turn} onOpen={onOpen} />}
-            {turn.summary && <MessageResponse>{turn.summary}</MessageResponse>}
-          </>}
-        </div>
-      </div>
-    </div>
-  </aside>;
+export function TeamTasks(props: Props) {
+  const { tasks, turnId, onSelect, draft } = props;
+  const [, setRevision] = useState(0);
+  const list = useMemo(() => taskList(tasks, draft.query ?? "", draft.filter ?? ""), [tasks, draft.query, draft.filter]);
+  const explicit = list.find(t => t.id === turnId || t.taskId === turnId);
+  const selected = explicit ?? list[0];
+  return <div className="team-task-layout" data-focus={!!explicit}>
+    <TasksIndex tasks={list} selected={selected?.id} room={props.room} draft={draft} onSelect={onSelect} refresh={() => setRevision(n => n + 1)} />
+    {selected ? <Record key={selected.id} {...props} turn={selected} /> : <div className="team-record" />}
+  </div>;
 }

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TeamMember {
     pub id: String,
@@ -12,11 +12,36 @@ pub struct TeamMember {
     pub role: String,
     pub model_id: String,
     pub category: String,
-    pub manual: bool,
+    pub position: String,
+    pub avatar: String,
+    pub style: String,
+    pub custom_style: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub read_only: bool,
     pub skill_ids: Option<Vec<String>>,
     pub mcp_plugin_ids: Option<Vec<String>>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
+impl Default for TeamMember {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            role: String::new(),
+            model_id: String::new(),
+            category: String::new(),
+            read_only: false,
+            skill_ids: None,
+            mcp_plugin_ids: None,
+            position: String::new(),
+            avatar: String::new(),
+            style: "自然均衡".into(),
+            custom_style: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TeamRoom {
     pub id: String,
@@ -25,7 +50,32 @@ pub struct TeamRoom {
     pub leader_id: String,
     pub project_id: Option<String>,
     pub roles: HashMap<String, String>,
+    pub avatar: String,
+    pub about: String,
+    pub show_names: bool,
+    pub notice: String,
+    pub version: u32,
+    pub generation: u32,
 }
+impl Default for TeamRoom {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            member_ids: vec![],
+            leader_id: String::new(),
+            project_id: None,
+            roles: HashMap::new(),
+            avatar: String::new(),
+            about: String::new(),
+            show_names: true,
+            notice: "仅重要消息".into(),
+            version: 0,
+            generation: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamJob {
@@ -37,6 +87,7 @@ pub struct TeamJob {
     pub depends_on: Vec<String>,
     pub status: String,
     pub report: String,
+    pub reply: String,
     pub run_ids: Vec<String>,
     #[serde(skip_deserializing)]
     pub attempts: Vec<AiChatMessage>,
@@ -46,6 +97,12 @@ pub struct TeamJob {
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub planner_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub forward_file_id: Option<String>,
     pub id: String,
     pub room_id: String,
     pub text: String,
@@ -62,6 +119,39 @@ pub struct TeamTurn {
     pub leader_id: String,
     pub project_id: Option<String>,
     pub history: Vec<String>,
+    pub generation: u32,
+    pub source_id: String,
+    pub task_id: Option<String>,
+    pub plan_revision: u32,
+    pub file_ids: Vec<String>,
+    pub quote_id: Option<String>,
+    pub quote_file_id: Option<String>,
+    pub legacy: bool,
+    pub request_ids: Vec<String>,
+    pub title: String,
+    pub note_error: Option<String>,
+    pub context_ids: Vec<String>,
+    pub context_refs: Vec<String>,
+    pub usage: Vec<TeamRequestUsage>,
+    pub previous_id: Option<String>,
+    pub paused: bool,
+    #[serde(default)]
+    pub synthesize: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub exchanges: Vec<TeamExchange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub excluded_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub pending_usage: Vec<TeamUsageLookup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub indexed_artifact_runs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub consumed_notes: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -71,6 +161,19 @@ pub struct TeamState {
     pub categories: Vec<String>,
     pub turns: Vec<TeamTurn>,
     pub revision: u32,
+    pub messages: Vec<TeamMessage>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[specta(optional)]
+    pub message_watermarks: HashMap<String, u32>,
+    pub files: Vec<TeamFile>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[specta(optional)]
+    pub removed_artifacts: HashMap<String, HashSet<String>>,
+    pub schema_version: u32,
+    pub notes: Vec<TeamNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub rates: Vec<TeamRate>,
 }
 #[derive(Clone, Debug, Deserialize, Type)]
 #[serde(
@@ -80,6 +183,13 @@ pub struct TeamState {
     deny_unknown_fields
 )]
 pub enum TeamAction {
+    SetPrice {
+        room_id: String,
+        generation: u32,
+        key: String,
+        version: u32,
+        price: Option<TeamPrice>,
+    },
     SaveMember {
         member: TeamMember,
     },
@@ -102,18 +212,27 @@ pub enum TeamAction {
         text: String,
         mentions: Vec<String>,
         materials: Vec<String>,
+        file_ids: Vec<String>,
+        quote_id: Option<String>,
+        quote_file_id: Option<String>,
+        generation: u32,
     },
     Read {
+        room_id: String,
+        generation: u32,
+        message_ids: Vec<String>,
+    },
+    Note {
+        edit: TeamNoteEdit,
+    },
+    Pause {
         turn_id: String,
+        paused: bool,
     },
     Cancel {
         turn_id: String,
     },
     Retry {
-        turn_id: String,
-        job_id: String,
-    },
-    Accept {
         turn_id: String,
         job_id: String,
     },
@@ -135,7 +254,15 @@ fn valid_id(id: &str) -> bool {
 fn active(status: &str) -> bool {
     matches!(
         status,
-        "planning" | "queued" | "waiting" | "running" | "summarizing" | "cancelling"
+        "planning"
+            | "queued"
+            | "waiting"
+            | "running"
+            | "pausing"
+            | "paused"
+            | "inherited"
+            | "summarizing"
+            | "cancelling"
     )
 }
 impl TeamState {
@@ -156,6 +283,30 @@ impl TeamState {
         match action {
             SaveMember { mut member } => {
                 member.name = member.name.trim().into();
+                member.position = member.position.trim().into();
+                require(
+                    matches!(
+                        member.style.as_str(),
+                        "自然均衡"
+                            | "简短干练"
+                            | "耐心细致"
+                            | "严谨专业"
+                            | "轻松活泼"
+                            | "温和友善"
+                            | "直率务实"
+                            | "自定义"
+                    ) && (member.style != "自定义" || !member.custom_style.trim().is_empty()),
+                    "请选择有效的表达风格或填写自定义风格",
+                )?;
+                require(
+                    !member.position.is_empty()
+                        || self
+                            .members
+                            .iter()
+                            .any(|m| m.id == member.id && m.position.is_empty()),
+                    "请填写岗位或身份",
+                )?;
+                require(valid_avatar(&member.avatar), "头像标识无效")?;
                 require(
                     valid_id(&member.id)
                         && !member.name.is_empty()
@@ -185,6 +336,11 @@ impl TeamState {
             }
             SaveRoom { mut room } => {
                 room.name = room.name.trim().into();
+                require(
+                    valid_avatar(&room.avatar)
+                        && matches!(room.notice.as_str(), "仅重要消息" | "全部消息" | "免打扰"),
+                    "群头像或通知设置无效",
+                )?;
                 let ids: HashSet<_> = room.member_ids.iter().collect();
                 require(
                     valid_id(&room.id)
@@ -208,12 +364,21 @@ impl TeamState {
                             .iter()
                             .any(|t| t.room_id == room.id && active(&t.status))
                             || (r.project_id == room.project_id
-                                && r.member_ids == room.member_ids
-                                && r.leader_id == room.leader_id),
+                                && r.member_ids.iter().all(|id| ids.contains(id))),
                         "请先停止当前协作再调整成员或项目",
                     )?;
+                    require(
+                        r.version == room.version && r.generation == room.generation,
+                        "群资料已变更，请重新载入后再保存",
+                    )?;
+                    room.version = increment(r.version)?;
+                    if r.project_id != room.project_id {
+                        room.generation = increment(r.generation)?;
+                    }
                     *r = room
                 } else {
+                    require(room.version == 0 && room.generation == 0, "群资料已失效")?;
+                    room.version = 1;
                     self.rooms.push(room)
                 }
             }
@@ -234,6 +399,11 @@ impl TeamState {
                 )?;
                 self.rooms.retain(|r| r.id != room_id);
                 self.turns.retain(|t| t.room_id != room_id);
+                self.messages.retain(|m| m.room_id != room_id);
+                self.files.retain(|m| m.room_id != room_id);
+                self.removed_artifacts.remove(&room_id);
+                self.notes.retain(|m| m.room_id != room_id);
+                self.rates.retain(|m| m.room_id != room_id);
             }
             Category { from, to } => {
                 let to = to.trim().to_string();
@@ -259,13 +429,29 @@ impl TeamState {
                 text,
                 mentions,
                 materials,
+                file_ids,
+                generation,
+                quote_id,
+                quote_file_id,
             } => {
                 if let Some(t) = self.turns.iter().find(|t| t.id == id) {
+                    require(
+                        !t.legacy
+                            && self
+                                .rooms
+                                .iter()
+                                .any(|room| room.id == room_id && room.generation == generation),
+                        "消息所关联的项目已变更",
+                    )?;
                     require(
                         t.room_id == room_id
                             && t.text == text
                             && t.mentions == mentions
-                            && t.materials == materials,
+                            && t.materials == materials
+                            && t.file_ids == file_ids
+                            && t.generation == generation
+                            && t.quote_id == quote_id
+                            && t.quote_file_id == quote_file_id,
                         "消息标识重复",
                     )?;
                     return Ok(None);
@@ -275,9 +461,15 @@ impl TeamState {
                     .iter()
                     .find(|r| r.id == room_id)
                     .ok_or_else(|| invalid("群组不存在"))?;
+                require(generation == room.generation, "群项目已变更，请重新发送")?;
+                self.validate_files(room, &file_ids)?;
+                self.validate_quote(room, quote_id.as_deref(), quote_file_id.as_deref())?;
                 require(
                     valid_id(&id)
-                        && !text.trim().is_empty()
+                        && !self.messages.iter().any(|m| m.id == id)
+                        && (!text.trim().is_empty()
+                            || !file_ids.is_empty()
+                            || !materials.is_empty())
                         && mentions.iter().all(|m| room.member_ids.contains(m))
                         && mentions.iter().collect::<HashSet<_>>().len() == mentions.len(),
                     "消息或指定成员无效",
@@ -298,6 +490,11 @@ impl TeamState {
                 let mut turn = TeamTurn {
                     id: id.clone(),
                     room_id,
+                    source_id: id.clone(),
+                    file_ids,
+                    generation,
+                    quote_id,
+                    quote_file_id,
                     text,
                     mentions,
                     materials,
@@ -308,12 +505,40 @@ impl TeamState {
                     created_at: chrono::Utc::now().to_rfc3339(),
                     ..Default::default()
                 };
-                routing::planner_id(&turn)?;
-                turn.history = self.history(&turn);
+                turn.planner_id = Some(routing::planner_id(&turn)?.to_owned());
+                self.prepare_context(&mut turn);
+                self.append_user(&turn)?;
                 self.turns.push(turn);
                 return Ok(Some(id));
             }
-            Read { turn_id } => self.turn_mut(&turn_id)?.unread = false,
+            Read {
+                room_id,
+                generation,
+                message_ids,
+            } => self.mark_seen(&room_id, generation, &message_ids)?,
+            Note { edit } => self.revise_note(edit)?,
+            SetPrice {
+                room_id,
+                generation,
+                key,
+                version,
+                price,
+            } => self.set_price(room_id, generation, key, version, price)?,
+            Pause { turn_id, paused } => {
+                let turn = self.turn_mut(&turn_id)?;
+                require(
+                    !turn.legacy
+                        && active(&turn.status)
+                        && !matches!(
+                            turn.status.as_str(),
+                            "cancelling" | "summarizing" | "planning"
+                        )
+                        && turn.task_id.is_some(),
+                    "此任务不在可暂停的执行阶段",
+                )?;
+                turn.paused = paused;
+                turn.status = if paused { "pausing" } else { "running" }.into();
+            }
             Cancel { turn_id } => {
                 let t = self.turn_mut(&turn_id)?;
                 require(active(&t.status), "任务已结束")?;
@@ -329,13 +554,18 @@ impl TeamState {
             Retry {
                 ref turn_id,
                 ref job_id,
-            }
-            | Accept {
-                ref turn_id,
-                ref job_id,
             } => {
-                let manual = matches!(action, Accept { .. });
                 let old = self.turn(turn_id)?;
+                require(
+                    old.task_id.is_none()
+                        || !self.turns.iter().any(|t| {
+                            t.room_id == old.room_id
+                                && t.generation == old.generation
+                                && t.task_id == old.task_id
+                                && t.plan_revision > old.plan_revision
+                        }),
+                    "已有新计划，请在最新记录中继续",
+                )?;
                 require(
                     old.status != "summarizing",
                     "主控正在汇总，请待本轮汇总后重试",
@@ -344,15 +574,15 @@ impl TeamState {
                     self.rooms.iter().any(|r| {
                         r.id == old.room_id
                             && r.project_id == old.project_id
+                            && r.generation == old.generation
+                            && !old.legacy
                             && old.roster.iter().all(|m| r.member_ids.contains(&m.id))
                     }),
                     "项目或参与范围已改变，请重新发送",
                 )?;
-                let history = self.history(old);
+                self.refresh_context(turn_id)?;
                 let t = self.turn_mut(turn_id)?;
-                t.history = history;
                 if job_id.is_empty()
-                    && !manual
                     && t.jobs.is_empty()
                     && matches!(t.status.as_str(), "failed" | "cancelled")
                 {
@@ -364,11 +594,7 @@ impl TeamState {
                         .find(|j| j.id == *job_id)
                         .ok_or_else(|| invalid("任务不存在"))?;
                     require(
-                        if manual {
-                            job.status == "waiting"
-                        } else {
-                            matches!(job.status.as_str(), "failed" | "cancelled")
-                        },
+                        matches!(job.status.as_str(), "failed" | "cancelled"),
                         "当前任务状态已改变",
                     )?;
                     job.status = "queued".into();
@@ -387,28 +613,32 @@ impl TeamState {
         }
         Ok(None)
     }
-    fn history(&self, turn: &TeamTurn) -> Vec<String> {
-        self.turns
-            .iter()
-            .take_while(|t| t.id != turn.id)
-            .filter(|t| {
-                t.room_id == turn.room_id
-                    && t.project_id == turn.project_id
-                    && t.id != turn.id
-                    && !t.summary.is_empty()
-                    && (t.mode != "selected"
-                        || (!turn.mentions.is_empty()
-                            && turn
-                                .mentions
-                                .iter()
-                                .all(|id| t.jobs.iter().any(|j| j.member_id == *id))))
-                    && matches!(t.status.as_str(), "done" | "partial")
-            })
-            .map(|t| format!("{}\n{}", t.text, t.summary))
-            .collect()
-    }
 }
-
+mod billing;
+mod context;
+mod coordinator;
+pub use billing::{TeamPrice, TeamRate};
+mod cooperation;
+pub use cooperation::TeamExchange;
+mod delivery;
+mod notices;
+fn increment(value: u32) -> AppResult<u32> {
+    value
+        .checked_add(1)
+        .ok_or_else(|| invalid("数据版本已达到存储边界"))
+}
+fn valid_avatar(avatar: &str) -> bool {
+    avatar
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+mod files;
+pub use files::*;
+mod notes;
+pub use notes::*;
+mod legacy;
+mod messages;
+pub use messages::*;
 mod prompts;
 mod routing;
 mod scheduler;

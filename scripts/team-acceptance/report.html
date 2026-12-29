@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="color-scheme" content="light dark" />
+<title>智能体团队与群组协作 · 实现验收报告</title>
+<style>
+/*THEME*/
+* { box-sizing:border-box }
+html { scroll-padding-top:5rem; color-scheme:light; font-family:var(--font-sans); background:var(--background); color:var(--foreground) }
+html[data-theme=dark] { color-scheme:dark }
+body { margin:0; font-size:var(--text-base); line-height:1.7; font-variant-numeric:tabular-nums; --ink:color-mix(in srgb,var(--primary) 80%,var(--foreground)); --soft:color-mix(in srgb,var(--primary) 6%,var(--card)) }
+::-webkit-scrollbar { width:10px; height:10px }
+::-webkit-scrollbar-thumb { background:var(--border); border:2px solid var(--background); border-radius:var(--radius-full) }
+::-webkit-scrollbar-button { display:none }
+::-webkit-scrollbar-corner,::-webkit-scrollbar-track { background:var(--background) }
+button,select,input { background:var(--card); color:inherit; font:inherit; border-radius:var(--radius-md); border:1px solid var(--border); padding:var(--space-1) var(--space-3); min-height:34px; min-width:0 }
+button,select,summary { cursor:pointer; user-select:none }
+button:hover:not(:disabled), select:hover,summary:hover { background:var(--muted) }
+button:active:enabled { transform:translateY(1px) }
+:focus-visible { outline:2px solid var(--ring); outline-offset:2px }
+button:disabled { opacity:.5; cursor:default }
+a { color:var(--ink); text-decoration:none; text-underline-offset:4px; overflow-wrap:anywhere }
+a:hover,a:focus-visible { text-decoration:underline }
+h1,h2,h3,p,figure { margin:0 }
+h1 { font-size:clamp(1.6rem,3vw,2.65rem); line-height:1.35; letter-spacing:-.035em }
+h2 { font-size:1.45rem; letter-spacing:-.02em }
+h3 { font-size:1rem }
+p { max-width:80ch; overflow-wrap:anywhere }
+small,.sub,figcaption,.ink { color:var(--muted-foreground) }
+small,.small { font-size:var(--text-xs) }
+code,.index { font-family:var(--font-mono); font-size:.8rem }
+.wrap { width:min(1360px,94%); margin:auto }
+.row { display:flex; gap:var(--space-3); align-items:center; flex-wrap:wrap }
+.spread { justify-content:space-between }
+header { position:sticky; top:0; z-index:10; border-bottom:1px solid var(--border); background:var(--background) }
+header .wrap { min-height:58px; gap:var(--space-4) }
+.brand { display:flex; align-items:center; gap:var(--space-2); font-weight:650; color:inherit }
+.brand img { width:26px; height:26px }
+header nav { gap:var(--space-5); margin-inline:auto }
+nav a { color:var(--muted-foreground); line-height:56px; border-bottom:2px solid transparent; font-size:var(--text-sm) }
+nav a:hover, nav a[aria-current] { color:var(--ink); text-decoration:none; border-color:currentColor }
+#theme { font-size:var(--text-sm) }
+main { padding-bottom:var(--space-8) }
+.intro { display:grid; grid-template-columns:minmax(0,1fr) minmax(285px,33%); gap:var(--space-8); align-items:center; padding:clamp(24px,4vw,60px) 0 var(--space-8) }
+.intro h1 { margin:var(--space-2) 0 var(--space-3) }
+#summary { color:color-mix(in srgb,var(--foreground) 79%,var(--background)); font-size:.975rem; line-height:1.9 }
+.summary { border-inline-start:1px solid var(--border); padding-inline-start:var(--space-6) }
+.rollup { display:flex; height:7px; gap:3px; margin:var(--space-4) 0; overflow:hidden; border-radius:var(--radius-full) }
+.rollup i { background:var(--tone) }
+.tally { display:grid; grid-template-columns:repeat(3,1fr); gap:var(--space-2) }
+.tally a { display:flex; flex-direction:column; align-items:flex-start; color:var(--muted-foreground) }
+.tally b { color:var(--foreground); font-size:1.6rem; line-height:1.4 }
+[data-tone=pass] { --tone:var(--success) }
+[data-tone=fail] { --tone:var(--destructive) }
+[data-tone=open] { --tone:var(--warning) }
+.dot,.state { display:inline-flex; align-items:center; gap:var(--space-2); white-space:nowrap }
+.dot::before,.state::before { content:""; display:inline-block; background:var(--tone,var(--muted-foreground)); width:7px; height:7px; border-radius:50% }
+.state { font-size:var(--text-xs); border-radius:var(--radius-full); color:color-mix(in srgb,var(--tone,var(--muted-foreground)) 62%,var(--foreground)); background:color-mix(in srgb,var(--tone,var(--muted-foreground)) 11%,var(--card)); padding:3px 10px; font-weight:600 }
+.area { padding:var(--space-8) 0; border-top:1px solid var(--border) }
+.title { margin-bottom:var(--space-4) }
+.index { color:var(--ink); margin-right:var(--space-2) }
+.viewer { display:grid; grid-template-columns:minmax(0,1fr) 248px; grid-template-areas:"scene picker"; border-radius:var(--radius-lg); overflow:hidden; border:1px solid var(--border) }
+#picker { grid-area:picker; overflow:auto; position:relative; background:var(--muted); border-inline-start:1px solid var(--border) }
+#picker > div { position:absolute; inset:0; padding:var(--space-3) }
+#picker button { display:flex; align-items:center; width:100%; gap:var(--space-3); padding:10px; text-align:start; border:1px solid transparent; background:transparent }
+#picker button:hover { background:var(--accent) }
+#picker button[aria-pressed=true] { font-weight:600; color:var(--ink); background:var(--card); border-color:var(--border) }
+#picker button span { font-size:var(--text-xs); color:var(--muted-foreground); width:1.5em }
+#picker button::after, summary::after { content:""; display:inline-block; width:6px; height:6px; border-right:1.5px solid currentColor; border-top:1.5px solid currentColor; transform:rotate(45deg); margin-left:auto; flex:none }
+#picker button:not([aria-pressed=true])::after { visibility:hidden }
+figure { grid-area:scene; min-width:0 }
+.scene-bar, figcaption { padding:var(--space-3) var(--space-4); font-size:var(--text-sm) }
+.scene-bar { border-bottom:1px solid var(--border) }
+figcaption { border-top:1px solid var(--border) }
+figure a { font-size:var(--text-sm) }
+.segment { background:var(--muted); border-radius:var(--radius-md); display:inline-flex; padding:3px; gap:2px; flex-wrap:wrap }
+.segment button { min-height:29px; padding:2px var(--space-3); border:1px solid transparent; background:transparent; color:var(--muted-foreground); font-size:var(--text-sm) }
+.segment button:hover { color:var(--foreground) }
+.segment button[aria-pressed=true] { border-color:var(--border); background:var(--card); color:var(--foreground); font-weight:600 }
+#scene { position:relative; background:var(--muted); min-height:100px; --cursor:50%; isolation:isolate }
+#scene img { display:block; width:100%; height:auto }
+#scene #overlay { position:absolute; inset:0; clip-path:inset(0 calc(100% - var(--cursor)) 0 0) }
+#scene #rail { position:absolute; left:var(--cursor); inset-block:0; border-left:2px solid var(--primary); pointer-events:none }
+#rail:before { content:"‹  ›"; font-weight:bold; font-family:var(--font-mono); position:absolute; top:50%; transform:translate(-51%,-50%); width:35px; line-height:35px; border-radius:50%; background:var(--primary); color:var(--primary-foreground); text-align:center; box-shadow:var(--shadow-popover) }
+#slide { position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0; opacity:0; cursor:ew-resize }
+#scene:has(#slide:focus-visible){ outline:3px solid var(--ring); outline-offset:-3px }
+[hidden], #scene [hidden] { display:none!important }
+#navigator { display:none }
+dialog { background:var(--card); color:var(--foreground); max-width:96vw; max-height:96vh; padding:var(--space-4); border:1px solid var(--border); border-radius:var(--radius-lg) }
+dialog::backdrop { background:color-mix(in srgb,var(--foreground) 40%,transparent) }
+dialog img { margin-top:var(--space-3); max-width:90vw; max-height:80vh }
+dialog button { height:32px; min-height:32px; line-height:22px; min-width:80px; border-radius:6px; padding:4px 11px }
+.findings { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr)); gap:var(--space-5); margin-top:var(--space-4) }
+.findings article { padding:var(--space-4) 0; border-top:2px solid var(--tone,var(--border)); overflow-wrap:anywhere }
+.findings p { margin-top:var(--space-2); color:var(--muted-foreground) }
+.list { border-block-end:1px solid var(--border) }
+details { border-block-start:1px solid var(--border); padding-block:2px }
+summary { display:flex; align-items:center; list-style:none; gap:var(--space-3); padding:var(--space-3); border-radius:var(--radius-sm) }
+summary::-webkit-details-marker { display:none }
+summary::after { color:var(--muted-foreground); margin-right:var(--space-1); margin-left:var(--space-1) }
+details[open] > summary { background:var(--muted) }
+details[open] > summary::after { transform:rotate(135deg) }
+summary strong { flex:1; min-width:0 }
+summary > code { color:var(--muted-foreground); width:3em }
+details .body { grid-template-columns:minmax(0,1fr); padding:var(--space-4); display:grid; gap:var(--space-2); line-height:1.9 }
+details .body p { max-width:none }
+.field { display:grid; grid-template-columns:7em minmax(0,1fr); gap:var(--space-3) }
+.field b { color:var(--muted-foreground); font-weight:500 }
+.field p { white-space:pre-line }
+.proof { display:flex; gap:var(--space-1) var(--space-4); flex-wrap:wrap; font-size:var(--text-sm); padding-top:var(--space-2) }
+.proof a { text-decoration:underline; text-decoration-color:color-mix(in srgb,var(--ink) 34%,transparent) }
+#counter { font-size:var(--text-sm); color:var(--muted-foreground) }
+#query { width:240px }
+#filters { margin-block:var(--space-4) }
+#checks { margin-bottom:var(--space-6) }
+.grid-wrap { border:1px solid var(--border); border-radius:var(--radius-md); overflow:auto; margin-block:var(--space-3) var(--space-4) }
+table { width:100%; border-spacing:0; white-space:nowrap; font-size:var(--text-sm) }
+td,th { text-align:right; padding:10px var(--space-4); border-bottom:1px solid var(--border) }
+th { color:var(--muted-foreground); background:var(--muted); font-weight:500 }
+tr:last-child td { border:0 }
+tr:is(:hover,:focus-within) td { background:var(--soft) }
+td:first-child,th:first-child { text-align:left; position:sticky; left:0; background:var(--background); z-index:1 }
+th:first-child { background:var(--muted) }
+td code { font-size:var(--text-xs) }
+.grid-wrap .long-text { white-space:pre-line; text-align:left; min-width:14em; max-width:32em; overflow-wrap:anywhere; position:static }
+.delta { color:var(--destructive) }
+#raw { accent-color:var(--primary); min-height:0 }
+footer { padding-block:var(--space-5); border-top:1px solid var(--border); color:var(--muted-foreground); font-size:var(--text-sm) }
+#native { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(215px,100%),1fr)); gap:var(--space-4) }
+.native-title { margin:var(--space-6) 0 var(--space-3) }
+#native button { padding:0 0 var(--space-2); overflow:hidden; text-align:left; text-indent:var(--space-3); font-size:var(--text-sm) }
+#native button:hover { border-color:var(--primary) }
+#native img { display:block; width:100%; aspect-ratio:1.92; object-fit:contain; background:var(--muted); margin-bottom:var(--space-2); border-bottom:1px solid var(--border) }
+@media(max-width:970px) {
+ .viewer { grid-template-columns:minmax(0,1fr) 186px }
+ .intro { grid-template-columns:minmax(0,1fr) 275px }
+ nav a { line-height:42px }
+}
+@media(max-width:790px) {
+ .intro,.viewer { grid-template-columns:minmax(0,1fr) }
+ .viewer { grid-template-areas:"scene" }
+ #picker { display:none }
+ #navigator { display:block }
+ header nav { display:none!important }
+ .summary { border:0; padding:0 }
+ .intro { gap:var(--space-5) }
+ .tally a { flex-direction:row; gap:var(--space-2); align-items:center }
+ .field { grid-template-columns:minmax(0,1fr); gap:var(--space-1) }
+ summary { gap:var(--space-2) }
+ #query { width:100% }
+}
+@media print { header,button,select,dialog, #picker, #filters { display:none!important } .viewer{display:block} .area {break-inside:auto} article,details,tr {break-inside:avoid} .grid-wrap{overflow:visible} table{font-size:9px} td,th{padding:3px} }
+</style>
+</head>
+<body id="start">
+<header><div class="wrap row spread">
+<a href="#start" class="brand"><img alt="" src="/*BRAND*/">开发者工具箱</a>
+<nav class="row" aria-label="报告目录"><a href="#visual">界面对照</a><a href="#results">验收矩阵</a><a href="#plan">实施阶段</a><a href="#speed">性能与释放</a><a href="#evidence">回归证据</a></nav>
+<select id="theme" aria-label="报告主题"><option value="system">跟随系统</option><option value="light">浅色模式</option><option value="dark">深色模式</option></select>
+</div></header>
+<main class="wrap">
+<section class="intro">
+ <div><div class="row"><span id="verdict" class="state"></span><code id="version"></code></div>
+ <h1>智能体团队与群组协作</h1>
+ <p id="summary"></p></div>
+ <div class="summary"><div class="row spread"><strong>实现验收报告</strong><small id="date"></small></div><div id="rollup" class="rollup"></div><div class="tally" id="tally"></div></div>
+</section>
+<section class="area" id="visual">
+ <div class="row spread title"><h2><span class="index">01</span>界面对照</h2><select id="navigator" aria-label="选择界面"></select><div class="segment" id="modes" aria-label="截图版本"></div></div>
+ <div class="viewer"><div id="picker" aria-label="截图列表"><div></div></div>
+ <figure>
+  <div class="row spread scene-bar"><strong id="sceneTitle"></strong><div class="row"><a id="full" target="_blank" rel="noopener">原图</a><button id="zoom">放大</button></div></div>
+  <div id="scene"><img id="current" alt=""><img id="overlay" hidden alt=""><span id="rail" hidden></span><input id="slide" type="range" min="0" max="100" value="50" hidden aria-label="调整对照分界"></div>
+  <figcaption id="caption"></figcaption>
+ </figure></div>
+ <div id="highlights" class="findings"></div>
+ <h3 class="native-title">Windows 独立测试窗口</h3>
+ <div id="native" class="row" aria-label="桌面实测截图"></div>
+</section>
+<section class="area" id="results">
+ <div class="row spread title"><h2><span class="index">02</span>验收矩阵</h2><span id="counter" aria-live="polite"></span></div>
+ <p class="sub">按整条用例的必要条件判定。展开后可查看实测范围、缺少的证据和原始文件。</p>
+ <div class="row spread" id="filters"><div id="kinds" class="segment"></div><input id="query" type="search" aria-label="搜索用例" placeholder="搜索编号、功能或测试内容"><button id="toggle">展开可见用例</button></div>
+ <div class="list" id="cases"></div>
+</section>
+<section class="area" id="plan"><div class="row spread title"><h2><span class="index">03</span>实施阶段</h2><small id="planCount"></small></div><div id="phases"></div></section>
+<section class="area" id="speed">
+ <div class="row spread title"><h2><span class="index">04</span>性能与释放</h2><div class="row"><select id="workload" aria-label="测试负载"></select><label class="row"><input type="checkbox" id="raw">显示每轮原值</label></div></div>
+ <p class="sub">Windows 桌面耗时以毫秒计。首页目标 1,000，上限 1,500。功能页目标 500，上限 1,000。退出上限 3,000。另核对中位数与最慢轮次的回退。</p>
+ <div id="measures"></div><div id="throughputData"></div><div class="findings" id="resources"></div>
+</section>
+<section class="area" id="evidence">
+ <h2 class="title"><span class="index">05</span>回归与留证</h2>
+ <div id="checks"></div><h3>仍需关注</h3><div class="findings" id="issues"></div><div id="sources"></div>
+</section>
+</main>
+<footer><div class="wrap row spread"><span id="meta"></span><a href="#start">返回顶部</a></div></footer>
+<dialog id="large"><div class="row spread"><strong></strong><button id="close">关闭</button></div><img alt=""></dialog>
+<script>
+/*REPORT*/
+</script>
+</body>
+</html>

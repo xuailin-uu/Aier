@@ -5,7 +5,8 @@ import { TeamCapabilities, toggleCapability } from "./TeamCapabilities";
 import type { TeamMember } from "./team-api";
 
 const member: TeamMember = {
-  id: "test", name: "成员", role: "", category: "", manual: false, modelId: "model",
+  id: "test", name: "成员", role: "", category: "", modelId: "model",
+  position: "设计师", avatar: "Emma", style: "自然均衡", customStyle: "",
   skillIds: null, mcpPluginIds: null,
 };
 

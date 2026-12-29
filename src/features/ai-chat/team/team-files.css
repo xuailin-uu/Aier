@@ -1,0 +1,196 @@
+.team-file-picker {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--split-pane-content-background);
+  color: var(--foreground);
+}
+.team-file-picker > header > .search-field { flex: 1; min-width: 0; }
+.team-file-picker > [data-orientation] { min-width: 0; }
+.team-file-picker > .team-scroll { padding-inline-end: var(--ui-scrollbar-content-gap); }
+.team-file-location, .team-file-info { font-size: var(--text-sm); color: var(--muted-foreground); }
+.team-file-location > .team-link { white-space: nowrap; }
+.team-file-items { position: relative; }
+.team-file-item {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-1);
+  border-bottom: 1px solid var(--team-separator);
+}
+
+.team-file-item > .icon-button { flex: none; }
+.team-file-card {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.team-file-open, .team-file-project {
+  border: 0;
+  border-radius: var(--radius-lg);
+  color: var(--foreground);
+  background: var(--team-message-received);
+  text-align: start;
+  font-size: var(--text-sm);
+  padding: var(--space-3);
+  max-width: 100%;
+  overflow: hidden;
+}
+.team-file-project {
+  width: 100%;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-1);
+}
+.team-file-open > .vscode-file-icon, .team-file-project > .vscode-file-icon { flex: none; }
+.team-file-open > .team-grow > small { margin-top: var(--space-1); }
+.team-file-open > * { pointer-events: none; }
+.team-file-card[data-image="true"]:not([data-compact="true"]) > .team-file-open {
+  padding: 0;
+  background: transparent;
+}
+.team-file-card[data-compact="true"] > .team-file-open {
+  padding: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+.team-file-item > .team-file-open {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1) 0;
+  background: transparent;
+}
+.team-file-item > .team-file-open .file-content-preview--image {
+  width: var(--team-avatar-size);
+  height: var(--team-avatar-size);
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+.team-file-item > .team-file-open .team-file-media {
+  flex: none;
+  width: var(--team-avatar-size);
+  height: var(--team-avatar-size);
+  overflow: hidden;
+}
+.team-file-card .team-file-open:enabled { cursor: grab; }
+.team-file-card .team-file-open:enabled:active { cursor: grabbing; }
+.team-file-media {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--team-avatar-size);
+  min-height: var(--team-avatar-size);
+  overflow-wrap: anywhere;
+}
+.team-file-card .team-file-media { max-width: min(100%, 382px); }
+.team-file-card .team-file-media > .file-content-preview--image {
+  max-height: 240px;
+  max-width: 100%;
+  border-radius: var(--radius-lg);
+}
+.team-file-card[data-compact="true"] .team-file-media {
+  min-width: var(--space-5);
+  min-height: var(--space-5);
+  height: var(--control-height-sm);
+  width: var(--control-height-sm);
+  flex: none;
+}
+.team-file-card[data-compact="true"] .team-file-media > .file-content-preview--image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+.team-file-card > .team-file-insert {
+  position: absolute;
+  top: var(--space-2);
+  border: 1px solid var(--team-separator);
+  border-radius: var(--radius-md);
+  inset-inline-start: calc(100% + var(--space-1));
+  height: var(--control-height-sm);
+  width: var(--control-height-sm);
+  opacity: 0;
+  pointer-events: none;
+  background: var(--popover);
+  color: var(--muted-foreground);
+}
+.team-record-content .team-file-card:has(> .team-file-insert) {
+  max-width: calc(100% - var(--control-height-sm) - var(--space-1));
+}
+.team-file-card:has(> .team-file-insert)::after {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--space-1)) 0 auto;
+  width: var(--space-1);
+}
+[data-self="true"] .team-file-card > .team-file-insert {
+  top: 0;
+  inset-inline-start: auto;
+  inset-inline-end: calc(100% + var(--space-1));
+}
+[data-self="true"] .team-file-card:has(> .team-file-insert)::after {
+  inset-inline-end: auto;
+  inset-inline-start: calc(-1 * var(--space-1));
+}
+.team-file-card:is(:hover,:focus-within) > .team-file-insert { pointer-events: auto; opacity: 1; }
+.team-file-item:hover, .team-file-card > .team-file-open:enabled:hover,
+.team-file-card > .team-file-insert:enabled:hover { background: var(--split-pane-item-hover); }
+.team-file-item:has(button:enabled:active), .team-file-card > .team-file-open:enabled:active,
+.team-file-card > .team-file-insert:enabled:active { background: var(--split-pane-item-selected); }
+.team-file-preview.dialog-content {
+  width: min(86vw, 66rem);
+  height: 82vh;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.team-file-preview > .dialog-heading { display: flex; align-items: center; min-width: 0; }
+.team-file-info { display: grid; gap: var(--space-1); overflow-wrap: anywhere; }
+.team-file-body { display: flex; flex-direction: column; min-width: 0; }
+.team-file-body > .team-file-media { width: 100%; height: 100%; }
+.team-file-body > p { margin: auto; color: var(--muted-foreground); }
+.team-file-preview .icon-button:enabled:hover { background: var(--split-pane-button-hover); }
+.team-file-preview .icon-button:enabled:active { background: var(--split-pane-item-selected); }
+.team-file-preview .icon-button:disabled { opacity: var(--control-disabled-opacity); }
+:is(.team-file-preview, .team-file-picker, .team-file-card) button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+.team-file-picker > .team-file-pages {
+  justify-content: center;
+  min-width: 0;
+  border-top: 1px solid var(--team-separator);
+  padding-top: var(--space-2);
+}
+.team-file-context, .team-file-origin {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  gap: var(--space-2);
+  min-width: 0;
+  justify-items: start;
+  font-size: var(--text-sm);
+}
+.team-file-path {
+  width: 100%;
+  max-height: 6em;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.team-file-item[data-located="true"], .team-file-item[data-located="true"]:hover {
+  background: var(--split-pane-item-selected);
+}

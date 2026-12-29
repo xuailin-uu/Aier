@@ -1,0 +1,16 @@
+.team-note-head { padding: 17px 17px 0; }
+.team-note-head .search-field { flex: 1; min-width: 0; }
+.team-room-side .team-notes { padding-inline: 17px; }
+.team-note {
+  position: absolute;
+  inset: 0 0 auto;
+  padding: 12px 5px;
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  font-size: 13px;
+  text-align: left;
+}
+.team-note header { gap: var(--space-1); }
+.team-note p { margin: 5px 0 9px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.team-note .team-link { font-size: var(--text-xs); padding-inline: 0; }
+.team-note details.team-related { border-bottom: 0; padding-bottom: 0; }
+.team-note details.team-related > div { margin-top: var(--space-3); }
