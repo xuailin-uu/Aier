@@ -170,23 +170,6 @@ impl AppState {
             tasks.clone(),
             app_data,
         )?;
-        let ai_chat = AiChatService::new(
-            &persistence,
-            app_data,
-            tasks.clone(),
-            blocking_slots.clone(),
-            Some(mcp_plugins.clone()),
-        )
-        .with_mcp_catalog(mcp_market.clone())
-        .with_terminal_connections(terminal_connections.clone());
-        ai_chat.start_memory(ai.clone());
-        let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone());
-        let knowledge = KnowledgeService::new(
-            KnowledgeRepository::from_persistence(&persistence),
-            AiRepository::from_persistence(&persistence),
-            VectorDatabaseRepository::from_persistence(&persistence),
-            blocking_slots.clone(),
-        );
         let knowledge_documents =
             crate::modules::knowledge::document_service::KnowledgeDocumentService::new(
                 &persistence,
@@ -194,6 +177,25 @@ impl AppState {
                 tasks.clone(),
                 blocking_slots.clone(),
             )?;
+        let ai_chat = AiChatService::new(
+            &persistence,
+            app_data,
+            tasks.clone(),
+            blocking_slots.clone(),
+            Some(mcp_plugins.clone()),
+        )
+        .with_knowledge_documents(knowledge_documents.clone())
+        .with_mcp_catalog(mcp_market.clone())
+        .with_terminal_connections(terminal_connections.clone());
+        ai_chat.start_memory(ai.clone());
+        let ai_transient_chat = AiTransientChatService::new(tasks.clone(), blocking_slots.clone())
+            .with_knowledge_documents(knowledge_documents.clone());
+        let knowledge = KnowledgeService::new(
+            KnowledgeRepository::from_persistence(&persistence),
+            AiRepository::from_persistence(&persistence),
+            VectorDatabaseRepository::from_persistence(&persistence),
+            blocking_slots.clone(),
+        );
         let prompts = PromptService::new(PromptRepository::from_persistence(&persistence));
         let quick_drafts = QuickDraftService::new(
             QuickDraftRepository::from_persistence(&persistence),

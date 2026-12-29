@@ -55,6 +55,9 @@ pub struct AiTransientChatMessage {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartAiTransientChatRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeSelection>,
     pub session_id: String,
     pub model_config_id: Option<String>,
     pub messages: Vec<AiTransientChatMessage>,
@@ -99,6 +102,9 @@ pub struct AiTransientChatTask {
     rename_all_fields = "camelCase"
 )]
 pub enum AiTransientChatStreamPayload {
+    Knowledge {
+        receipt: crate::modules::knowledge::retrieval::KnowledgeReceipt,
+    },
     Started {
         task: AiTransientChatTask,
     },
@@ -143,6 +149,7 @@ pub struct AiTransientChatStreamEvent {
 
 #[derive(Clone)]
 pub struct AiTransientChatService {
+    knowledge_documents: Option<Arc<crate::modules::knowledge::document_service::KnowledgeDocumentService>>,
     inner: Arc<AiTransientChatInner>,
 }
 
@@ -157,6 +164,7 @@ struct AiTransientChatInner {
 
 #[derive(Clone)]
 struct ActiveTransientChatTask {
+    knowledge: Arc<Mutex<Option<crate::modules::knowledge::retrieval::KnowledgeReceipt>>>,
     task: AiTransientChatTask,
     cancellation: CancellationToken,
     abort_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
@@ -174,6 +182,7 @@ struct ActiveTransientChatTask {
 impl AiTransientChatService {
     pub fn new(tasks: TaskRegistry, blocking_slots: Arc<Semaphore>) -> Self {
         Self {
+            knowledge_documents: None,
             inner: Arc::new(AiTransientChatInner {
                 tasks,
                 active: Mutex::new(HashMap::new()),
@@ -181,6 +190,14 @@ impl AiTransientChatService {
                 blocking_slots,
             }),
         }
+    }
+
+    pub(crate) fn with_knowledge_documents(
+        mut self,
+        documents: Arc<crate::modules::knowledge::document_service::KnowledgeDocumentService>,
+    ) -> Self {
+        self.knowledge_documents = Some(documents);
+        self
     }
 
     pub fn shutdown(&self) {
@@ -256,6 +273,7 @@ impl AiTransientChatService {
             active.insert(
                 session_id.clone(),
                 ActiveTransientChatTask {
+                    knowledge: Arc::default(),
                     task,
                     cancellation: registration.cancellation.clone(),
                     abort_handle: Arc::new(Mutex::new(None)),
@@ -337,6 +355,9 @@ impl AiTransientChatService {
             &active,
             AiTransientChatStreamPayload::Started { task: task.clone() },
         );
+        if let Some(receipt) = active.knowledge.lock().clone() {
+            deliver(&active, AiTransientChatStreamPayload::Knowledge { receipt });
+        }
         let text = active.text.lock().clone();
         active.delivered_bytes.store(text.len(), Ordering::Release);
         deliver(
@@ -543,23 +564,64 @@ impl AiTransientChatService {
         request: StartAiTransientChatRequest,
     ) -> AppResult<(AiStreamResult, u32)> {
         let StartAiTransientChatRequest {
+            knowledge,
             model_config_id,
             messages,
             extra_body_selections,
             ..
         } = request;
+        let knowledge_query = knowledge.as_ref()
+            .and_then(|_| messages.last()).map(|m| m.content.clone());
+        let material = if let Some(selection) = knowledge {
+            let query = messages.last().map_or("", |m| m.content.trim());
+            let prepared = match self.knowledge_documents.as_ref() {
+                Some(documents) => documents.prepare_search(selection.clone()).await
+                    .map(|scope| (documents, scope)),
+                None => Err(super::chat::knowledge::unavailable()),
+            };
+            let (receipt, result) = match prepared {
+                Ok((documents, scope)) => super::chat::knowledge::retrieve(
+                    documents, &scope, query, &active.cancellation, &[],
+                ).await,
+                Err(error) => (
+                    crate::modules::knowledge::retrieval::KnowledgeReceipt::rejected(
+                        selection, query, &error,
+                    ),
+                    Err(error),
+                ),
+            };
+            send_active(active, AiTransientChatStreamPayload::Knowledge { receipt });
+            Some(result?)
+        } else {
+            None
+        };
         let mut messages = self
             .prepare_request_history(messages, &active.cancellation)
             .await?;
+        if let Some(material) = material {
+            super::chat::append_retrieval_material(&mut messages, material);
+        }
         // Hand the in-memory history to the exact same model resolution,
         // context trimming, retry and stream path as the main chat.
         let trim_active = active.clone();
         let delta_active = active.clone();
+        let knowledge_citations = super::chat::knowledge::citations(active.knowledge.lock().iter());
         stream_chat_history(
             ai,
             model_config_id.as_deref(),
             &mut messages,
             ChatHistoryStreamOptions {
+                knowledge_query: knowledge_query.as_deref(),
+                knowledge_citations,
+                restore_text: &|text| {
+                    let _guard = active.event_lock.lock();
+                    *active.text.lock() = text.to_owned();
+                    active.delivered_bytes.store(text.len(), Ordering::Release);
+                    active.display.lock().text(text, true);
+                    deliver(active, AiTransientChatStreamPayload::TextDelta {
+                        delta: text.to_owned(), snapshot: true,
+                    });
+                },
                 publish_usage: &|usage| {
                     send_active(&active, AiTransientChatStreamPayload::Usage { usage })
                 },
@@ -816,6 +878,9 @@ fn send_active(active: &ActiveTransientChatTask, payload: AiTransientChatStreamP
         return;
     }
     match &payload {
+        AiTransientChatStreamPayload::Knowledge { receipt } => {
+            *active.knowledge.lock() = Some(receipt.clone());
+        }
         AiTransientChatStreamPayload::ReasoningDelta { delta } => {
             active.display.lock().reason(delta)
         }
@@ -928,6 +993,7 @@ mod tests {
             .start(
                 ai,
                 StartAiTransientChatRequest {
+                    knowledge: None,
                     session_id: session_id.clone(),
                     model_config_id: Some(second.id),
                     messages: vec![message(AiChatRole::User, "plain benchmark fixture")],
@@ -1018,6 +1084,7 @@ mod tests {
     #[test]
     fn transient_chat_requires_a_final_user_message() {
         let request = StartAiTransientChatRequest {
+            knowledge: None,
             session_id: "chat-test".to_string(),
             model_config_id: None,
             messages: vec![message(AiChatRole::Assistant, "answer")],
@@ -1032,6 +1099,7 @@ mod tests {
     #[test]
     fn transient_chat_accepts_memory_only_text_history() {
         let request = StartAiTransientChatRequest {
+            knowledge: None,
             session_id: "chat-test".to_string(),
             model_config_id: None,
             messages: vec![
@@ -1048,6 +1116,7 @@ mod tests {
     #[test]
     fn transient_chat_rejects_persistent_style_empty_history() {
         let request = StartAiTransientChatRequest {
+            knowledge: None,
             session_id: "chat-test".to_string(),
             model_config_id: None,
             messages: Vec::new(),

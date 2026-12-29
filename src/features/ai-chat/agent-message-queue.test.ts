@@ -163,3 +163,18 @@ describe("消息队列交接", () => {
     expect(queue.claim("a")).toMatchObject({ command, modelConfigId: "image-model" });
   });
 });
+
+it("选库问题不能当作纯文字引导，在交接、编辑和新轮次派发后仍保留原配置", () => {
+  const queue = new AgentMessageQueue();
+  const knowledge = { scope: { kind: "selected" as const, ids: ["books", "policy"] },
+    options: { candidateCount: 10, topK: 3, rerank: false, threshold: 0 } };
+  queue.add({ ...message("同时看两份资料", "a", true), knowledge });
+  expect(queue.claim("a", null)).toBeUndefined();
+  const saved = queue.transfer({ a: { taskId: "previous" } })!;
+  expect(saved[0]?.knowledge).toEqual(knowledge);
+  const next = new AgentMessageQueue();
+  next.reclaim(saved);
+  next.update(saved[0]!.id, { content: "比较两份资料" });
+  expect(next.claim("a", null)).toBeUndefined();
+  expect(next.claim("a")).toMatchObject({ content: "比较两份资料", knowledge });
+});

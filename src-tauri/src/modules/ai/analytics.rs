@@ -2213,6 +2213,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_agent_calls_keep_unknown_usage_and_count_reported_tokens_once() {
+        let pool = setup_pool().await;
+        let target = NewModelCallLog {
+            model_name: "Test".into(),
+            ..Default::default()
+        };
+        for payload in [
+            serde_json::json!({"slot":0,"summary":false,"durationMs":35,"error":"ai.cancelled"}),
+            serde_json::json!({"slot":0,"summary":false,"durationMs":60,"error":"ai.cancelled",
+                "status":200,"input":1315,"output":44,"cacheRead":1024,"cacheCreation":0}),
+        ] {
+            let entry = target.agent_call(serde_json::from_value(payload).unwrap());
+            record_model_call_log(&pool, &entry).await.unwrap();
+        }
+        let usage = get_usage_analytics(&pool, AiUsageQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(usage.summary.agent_model_calls, 2);
+        assert_eq!(usage.summary.total_input_tokens, 1315.0);
+        assert_eq!(usage.summary.total_output_tokens, 44.0);
+        assert_eq!(usage.summary.total_cache_read_tokens, 1024.0);
+        let logs = list_usage_logs(&pool, AiUsageLogQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(logs.total, 2);
+        assert!(logs.items.iter().all(|row| row.outcome == "cancelled"));
+        let pending = logs
+            .items
+            .iter()
+            .find(|row| row.status_code.is_none())
+            .unwrap();
+        assert_eq!((pending.input_tokens, pending.output_tokens), (None, None));
+        let received = logs
+            .items
+            .iter()
+            .find(|row| row.status_code == Some(200))
+            .unwrap();
+        assert_eq!(
+            (received.input_tokens, received.output_tokens),
+            (Some(1315.0), Some(44.0))
+        );
+        assert_eq!(received.cache_creation_tokens, Some(0.0));
+    }
+
+    #[tokio::test]
     async fn older_http_records_expand_only_the_protocol_route_and_keep_measured_values() {
         let pool = setup_pool().await;
         record_model_call_log(

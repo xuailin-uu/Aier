@@ -10,6 +10,7 @@ export type QueuedMessage = {
   modelConfigId: string | null;
   mcpPluginIds: string[];
   commandPermission?: AgentCommandPermission;
+  knowledge?: StartAiChatGenerationRequest["knowledge"];
   extraBodySelections: ExtraBodySelection[];
   command?:
     | { kind: "generation"; options: Pick<StartAiChatGenerationRequest,
@@ -26,10 +27,10 @@ const maxQueuedTextBytes = maxQueuedMessages * 64 * 1024;
 const textEncoder = new TextEncoder();
 
 export function canSteerQueuedMessage(
-  item: Pick<QueuedMessage, "content" | "modelConfigId" | "command">,
+  item: Pick<QueuedMessage, "content" | "modelConfigId" | "command" | "knowledge">,
   activeModelConfigId: string | null,
 ) {
-  return !item.command && !isComposerSkillInvocation(item.content)
+  return !item.command && !item.knowledge && !isComposerSkillInvocation(item.content)
     && !detectThreadReferences(item.content).length
     && (item.modelConfigId === null || item.modelConfigId === activeModelConfigId);
 }
@@ -65,6 +66,7 @@ export class AgentMessageQueue {
         predecessor: active[item.conversationId]?.taskId ?? null, content: item.content,
         mcpPluginIds: item.mcpPluginIds, extraBodySelections: item.extraBodySelections,
         commandPermission: item.commandPermission ?? "askApproval",
+        ...(item.knowledge && { knowledge: item.knowledge }),
         immediate: item.immediate, draft: item.draft ?? null,
         status: item.status === "held" ? "held" : "waiting",
         command: command?.kind === "generation" ? {

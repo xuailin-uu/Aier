@@ -95,6 +95,7 @@ export const configuration = z.strictObject({
   hasConversationSummary: z.boolean().optional(),
   unavailableMcp,
   teamSource: z.boolean().optional(),
+  teamRead: z.boolean().optional(),
   desktopMemory: z.boolean().optional(),
   archiveAccess: z.boolean().optional(),
   threadReferences: z.array(z.strictObject({
@@ -111,6 +112,11 @@ export const configuration = z.strictObject({
   scheduledRun: z.boolean().optional(),
   delegationWebSearch: z.boolean().optional(),
   desktopWebSearch: z.boolean().optional(),
+  knowledgeSearch: z.boolean().optional(),
+  knowledgeTurn: z.strictObject({
+    question: z.string(),
+    citations: z.array(z.number().int().positive()),
+  }).optional(),
   renderUiEnabled: z.boolean().optional(),
   skillsEnabled: z.boolean().optional(),
   securityReviewPrompt: z.string().min(1).max(16_384).optional(),
@@ -479,7 +485,7 @@ export class RunControl {
     const sshReplyMs = (args.background === true ? 0 : sshTimeoutMs)
       + commandReturnGraceMs + commandApprovalGraceMs;
     const replyMs = type === "questionRequest" ? this.questionReplyMs : name === "manage_mcp" ? MCP_MANAGEMENT_REPLY_MS
-      : type === "mcpRequest" || name === "skills" || name === "lookup_mcp" ? undefined
+      : type === "mcpRequest" || name === "skills" || name === "lookup_mcp" || name === "knowledge_search" ? undefined
       : sshRun ? sshReplyMs
       : name === "project_git" ? PROJECT_GIT_REPLY_MS : command ? commandReplyMs : name === "search_web" ? 123_000 : 22000;
     const timer = replyMs === undefined ? undefined : setTimeout(() => {

@@ -84,7 +84,7 @@ pub enum AgentQuestionAnswer {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentQuestionBatch {
-    id: String,
+    pub(super) id: String,
     pub(super) questions: Vec<AgentQuestion>,
     answers: Vec<Option<AgentQuestionAnswer>>,
     expires_at_ms: i64,
@@ -248,6 +248,15 @@ impl QuestionSession {
             details,
             "以当前 Windows 用户权限执行。同一任务重复请求相同操作时沿用本次结果。",
             "跳过本次 Windows 命令。",
+        )
+    }
+
+    pub(crate) fn team_recheck(details: String) -> AppResult<Self> {
+        Self::operation(
+            "上次已执行相同命令。允许按当前权限再次运行以验证最新结果吗？".into(),
+            details,
+            "仅允许本次重新执行。命令可能再次修改文件或影响外部服务。",
+            "跳过本次命令，历史回执不作为新的验证结果。",
         )
     }
 

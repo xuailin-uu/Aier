@@ -5,7 +5,7 @@ use windows::{
     Data::Xml::Dom::XmlDocument,
     Foundation::TypedEventHandler,
     UI::Notifications::{
-        ToastFailedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
+        NotificationSetting, ToastFailedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
     },
     Win32::{
         Foundation::{ERROR_NOT_FOUND, PROPERTYKEY},
@@ -53,8 +53,15 @@ fn show<R: Runtime>(
     completion: TaskCompletion,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let notifier = registered_notifier(app)?;
+    let setting = notifier.Setting()?;
+    if setting != NotificationSetting::Enabled {
+        tracing::info!(setting = setting.0, "Windows notifications are disabled");
+        return Ok(());
+    }
     let (title, body) = match &completion.target {
         TaskCompletionTarget::Agent { .. } => ("Agent 任务已完成", "点击打开对应会话"),
+        TaskCompletionTarget::Team { task_id: Some(_), .. } => ("群组任务有新进展", "点击查看对应的执行记录"),
+        TaskCompletionTarget::Team { .. } => ("群组有新消息", "点击查看原消息"),
         TaskCompletionTarget::CloudDocuments => ("云文档同步已完成", "点击打开云文档"),
         TaskCompletionTarget::KnowledgeDocument { .. } => {
             ("知识库文档处理完成", "点击查看处理记录")

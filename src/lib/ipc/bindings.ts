@@ -221,6 +221,7 @@ export const commands = {
 	detachAiTransientChat: (request: DetachAiTransientChatRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("detach_ai_transient_chat", { request })),
 	closeAiTransientChat: (request: AiTransientChatIdentity) => typedError<null, AppErrorDto>(__TAURI_INVOKE("close_ai_transient_chat", { request })),
 	saveAiChatView: (id: string, revision: number, value: {
+	knowledge?: KnowledgeSelection_Deserialize | null,
 	version: number,
 	conversationId: string | null,
 	input: string,
@@ -232,7 +233,7 @@ export const commands = {
 	imageModelId: string | null,
 	imageOptions: { [key in string]: AiDraftImageOptions },
 	extraBody: { [key in string]: { [key in string]: string[] } },
-	teamDrafts: { [key in string]: AiTeamDraft },
+	teamDrafts: { [key in string]: AiTeamDraft_Deserialize },
 	teamPosition: AiTeamViewPosition | null,
 	creations: AiCreationViewPosition | null,
 	companionView: AiDraftCompanionView,
@@ -243,6 +244,7 @@ export const commands = {
 	acknowledgedFailures?: string[],
 } | null) => typedError<null, AppErrorDto>(__TAURI_INVOKE("save_ai_chat_view", { id, revision, value })),
 	readAiChatView: (id: string) => typedError<{
+	knowledge?: KnowledgeSelection_Serialize | null,
 	version: number,
 	conversationId: string | null,
 	input: string,
@@ -254,7 +256,7 @@ export const commands = {
 	imageModelId: string | null,
 	imageOptions: { [key in string]: AiDraftImageOptions },
 	extraBody: { [key in string]: { [key in string]: string[] } },
-	teamDrafts: { [key in string]: AiTeamDraft },
+	teamDrafts: { [key in string]: AiTeamDraft_Serialize },
 	teamPosition: AiTeamViewPosition | null,
 	creations: AiCreationViewPosition | null,
 	companionView: AiDraftCompanionView,
@@ -335,6 +337,8 @@ export const commands = {
 	unsubscribeAiTeam: (id: number) => typedError<null, AppErrorDto>(__TAURI_INVOKE("unsubscribe_ai_team", { id })),
 	getAiTeam: () => typedError<TeamState_Serialize, AppErrorDto>(__TAURI_INVOKE("get_ai_team")),
 	changeAiTeam: (action: TeamAction) => typedError<TeamState_Serialize, AppErrorDto>(__TAURI_INVOKE("change_ai_team", { action })),
+	readAiTeamMessages: (query: TeamMessageQuery) => typedError<TeamMessagePage, AppErrorDto>(__TAURI_INVOKE("read_ai_team_messages", { query })),
+	aiTeamFile: (request: TeamFileRequest) => typedError<TeamFileResult, AppErrorDto>(__TAURI_INVOKE("ai_team_file", { request })),
 	listAiRemoteProjectConnections: () => typedError<RemoteProjectConnection[], AppErrorDto>(__TAURI_INVOKE("list_ai_remote_project_connections")),
 	listAiRemoteProjectDirectories: (request: RemoteProjectDirectoriesRequest) => typedError<RemoteProjectDirectoryListing, AppErrorDto>(__TAURI_INVOKE("list_ai_remote_project_directories", { request })),
 	createAiChatGroup: (request: CreateAiChatGroupRequest) => typedError<AiChatGroup_Serialize, AppErrorDto>(__TAURI_INVOKE("create_ai_chat_group", { request })),
@@ -432,7 +436,7 @@ export const commands = {
 } | null, AppErrorDto>(__TAURI_INVOKE("update_ai_side_browser", { tabId, action })),
 	predictAiMessage: (request: PredictionRequest) => typedError<string | null, AppErrorDto>(__TAURI_INVOKE("predict_ai_message", { request })),
 	cancelAiPrediction: (requestId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_ai_prediction", { requestId })),
-	startAiTransientChat: (request: StartAiTransientChatRequest, onEvent: Channel<AiTransientChatStreamEvent_Deserialize>) => typedError<AiTransientChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_transient_chat", { request, onEvent })),
+	startAiTransientChat: (request: StartAiTransientChatRequest_Deserialize, onEvent: Channel<AiTransientChatStreamEvent_Deserialize>) => typedError<AiTransientChatTask, AppErrorDto>(__TAURI_INVOKE("start_ai_transient_chat", { request, onEvent })),
 	cancelAiTransientChat: (request: CancelAiTransientChatRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_ai_transient_chat", { request })),
 	listEnvironmentVariables: () => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("list_environment_variables")),
 	saveEnvironmentVariable: (request: SaveEnvironmentVariableRequest) => typedError<EnvironmentVariableSnapshot, AppErrorDto>(__TAURI_INVOKE("save_environment_variable", { request })),
@@ -593,6 +597,7 @@ export const commands = {
 	listKnowledgeDocuments: (request: KnowledgeBaseIdRequest) => typedError<KnowledgeDocument[], AppErrorDto>(__TAURI_INVOKE("list_knowledge_documents", { request })),
 	uploadKnowledgeDocument: (request: UploadKnowledgeDocumentRequest) => typedError<KnowledgeDocument, AppErrorDto>(__TAURI_INVOKE("upload_knowledge_document", { request })),
 	previewKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<KnowledgeDocumentPreview, AppErrorDto>(__TAURI_INVOKE("preview_knowledge_document", { request })),
+	readKnowledgeEvidence: (request: ReadKnowledgeEvidenceRequest) => typedError<KnowledgeDocumentPreview, AppErrorDto>(__TAURI_INVOKE("read_knowledge_evidence", { request })),
 	deleteKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("delete_knowledge_document", { request })),
 	cancelKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("cancel_knowledge_document", { request })),
 	retryKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("retry_knowledge_document", { request })),
@@ -871,6 +876,7 @@ export type AgentTodo = {
 export type AgentToolCall = AgentToolCall_Serialize | AgentToolCall_Deserialize;
 
 export type AgentToolCall_Deserialize = {
+	knowledge?: KnowledgeReceipt_Deserialize | null,
 	id: string,
 	name: string,
 	arguments: string,
@@ -890,6 +896,7 @@ export type AgentToolCall_Deserialize = {
 };
 
 export type AgentToolCall_Serialize = {
+	knowledge?: KnowledgeReceipt_Serialize | null,
 	id: string,
 	name: string,
 	arguments: string,
@@ -1175,6 +1182,7 @@ export type AiChatUsage_Serialize = {
 export type AiChatView = AiChatView_Serialize | AiChatView_Deserialize;
 
 export type AiChatView_Deserialize = {
+	knowledge?: KnowledgeSelection_Deserialize | null,
 	version: number,
 	conversationId: string | null,
 	input: string,
@@ -1186,7 +1194,7 @@ export type AiChatView_Deserialize = {
 	imageModelId: string | null,
 	imageOptions: { [key in string]: AiDraftImageOptions },
 	extraBody: { [key in string]: { [key in string]: string[] } },
-	teamDrafts: { [key in string]: AiTeamDraft },
+	teamDrafts: { [key in string]: AiTeamDraft_Deserialize },
 	teamPosition: AiTeamViewPosition | null,
 	creations: AiCreationViewPosition | null,
 	companionView: AiDraftCompanionView,
@@ -1198,6 +1206,7 @@ export type AiChatView_Deserialize = {
 };
 
 export type AiChatView_Serialize = {
+	knowledge?: KnowledgeSelection_Serialize | null,
 	version: number,
 	conversationId: string | null,
 	input: string,
@@ -1209,7 +1218,7 @@ export type AiChatView_Serialize = {
 	imageModelId: string | null,
 	imageOptions: { [key in string]: AiDraftImageOptions },
 	extraBody: { [key in string]: { [key in string]: string[] } },
-	teamDrafts: { [key in string]: AiTeamDraft },
+	teamDrafts: { [key in string]: AiTeamDraft_Serialize },
 	teamPosition: AiTeamViewPosition | null,
 	creations: AiCreationViewPosition | null,
 	companionView: AiDraftCompanionView,
@@ -1339,6 +1348,18 @@ export type AiImageGenerationOptions = {
 };
 
 export type AiImageGenerationQuality = "auto" | "low" | "medium" | "high";
+
+export type AiKnowledgeTab = AiKnowledgeTab_Serialize | AiKnowledgeTab_Deserialize;
+
+export type AiKnowledgeTab_Deserialize = {
+	receipts: KnowledgeReceipt_Deserialize[],
+	index: number,
+};
+
+export type AiKnowledgeTab_Serialize = {
+	receipts: KnowledgeReceipt_Serialize[],
+	index: number,
+};
 
 export type AiMemoryChange = { action: "configure"; recall: boolean; contribute: boolean } | { action: "edit"; id: string; revision: number; rule: string } | { action: "forget"; id: string; revision: number };
 
@@ -1524,6 +1545,7 @@ export type AiQueuedCommand_Serialize = ({ kind: "translation"; provider: Transl
 export type AiQueuedIntent = AiQueuedIntent_Serialize | AiQueuedIntent_Deserialize;
 
 export type AiQueuedIntent_Deserialize = {
+	knowledge?: KnowledgeSelection_Deserialize | null,
 	id: string,
 	conversationId: string,
 	predecessor: string | null,
@@ -1539,6 +1561,7 @@ export type AiQueuedIntent_Deserialize = {
 };
 
 export type AiQueuedIntent_Serialize = {
+	knowledge?: KnowledgeSelection_Serialize | null,
 	id: string,
 	conversationId: string,
 	predecessor: string | null,
@@ -1611,6 +1634,7 @@ export type AiSideAttachment = {
 export type AiSideMessage = AiSideMessage_Serialize | AiSideMessage_Deserialize;
 
 export type AiSideMessage_Deserialize = {
+	knowledge?: KnowledgeReceipt_Deserialize | null,
 	id: string,
 	role: AiChatRole,
 	status: AiSideStatus,
@@ -1622,6 +1646,7 @@ export type AiSideMessage_Deserialize = {
 };
 
 export type AiSideMessage_Serialize = {
+	knowledge?: KnowledgeReceipt_Serialize | null,
 	id: string,
 	role: AiChatRole,
 	status: AiSideStatus,
@@ -1635,6 +1660,7 @@ export type AiSideMessage_Serialize = {
 export type AiSideSession = AiSideSession_Serialize | AiSideSession_Deserialize;
 
 export type AiSideSession_Deserialize = {
+	knowledge?: KnowledgeSelection_Deserialize | null,
 	input: string,
 	selectedModelId: string | null,
 	extraBodySelections: { [key in string]: string[] },
@@ -1645,6 +1671,7 @@ export type AiSideSession_Deserialize = {
 };
 
 export type AiSideSession_Serialize = {
+	knowledge?: KnowledgeSelection_Serialize | null,
 	input: string,
 	selectedModelId: string | null,
 	extraBodySelections: { [key in string]: string[] },
@@ -1659,11 +1686,13 @@ export type AiSideStatus = "streaming" | "completed" | "cancelled" | "failed";
 export type AiSideTab = AiSideTab_Serialize | AiSideTab_Deserialize;
 
 export type AiSideTab_Deserialize = {
+	knowledge?: AiKnowledgeTab_Deserialize | null,
 	id: string,
 	session: AiSideSession_Deserialize | null,
 };
 
 export type AiSideTab_Serialize = {
+	knowledge?: AiKnowledgeTab_Serialize | null,
 	id: string,
 	session: AiSideSession_Serialize | null,
 };
@@ -1685,11 +1714,50 @@ export type AiSubagentRun = {
 
 export type AiSubagentState = "queued" | "running" | "cancelling" | "succeeded" | "failed" | "interrupted" | "paused";
 
-export type AiTeamDraft = {
+export type AiTeamDraft = AiTeamDraft_Serialize | AiTeamDraft_Deserialize;
+
+export type AiTeamDraft_Deserialize = {
 	id: string,
 	text: string,
 	mentions: string[],
+	mentionStarts?: number[] | null,
 	materials: string[],
+	generation?: number | null,
+	fileIds?: string[] | null,
+	quoteId?: string | null,
+	quoteFileId?: string | null,
+	panel?: string | null,
+	turnId?: string | null,
+	jobId?: string | null,
+	anchorId?: string | null,
+	anchorOffset?: number | null,
+	top?: number | null,
+	bottom?: boolean | null,
+	query?: string | null,
+	filter?: string | null,
+	expanded?: boolean | null,
+};
+
+export type AiTeamDraft_Serialize = {
+	id: string,
+	text: string,
+	mentions: string[],
+	mentionStarts?: number[] | null,
+	materials: string[],
+	generation?: number | null,
+	fileIds?: string[] | null,
+	quoteId?: string | null,
+	quoteFileId?: string | null,
+	panel?: string | null,
+	turnId?: string | null,
+	jobId?: string | null,
+	anchorId?: string | null,
+	anchorOffset?: number | null,
+	top?: number | null,
+	bottom?: boolean | null,
+	query?: string | null,
+	filter?: string | null,
+	expanded?: boolean | null,
 };
 
 export type AiTeamViewPosition = {
@@ -1737,9 +1805,9 @@ export type AiTransientChatStreamEvent_Serialize = {
 
 export type AiTransientChatStreamPayload = AiTransientChatStreamPayload_Serialize | AiTransientChatStreamPayload_Deserialize;
 
-export type AiTransientChatStreamPayload_Deserialize = ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; retryable?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Deserialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Deserialize }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never };
+export type AiTransientChatStreamPayload_Deserialize = ({ type: "knowledge"; receipt: KnowledgeReceipt_Deserialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; receipt?: never; retryable?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Deserialize }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Deserialize }) & { code?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; receipt?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never };
 
-export type AiTransientChatStreamPayload_Serialize = ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; retryable?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Serialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Serialize }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never };
+export type AiTransientChatStreamPayload_Serialize = ({ type: "knowledge"; receipt: KnowledgeReceipt_Serialize }) & { code?: never; content?: never; delta?: never; message?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "started"; task: AiTransientChatTask }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningDelta"; delta: string }) & { code?: never; content?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "reasoningSnapshot"; thought: AiReasoningSnapshot }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; turns?: never; usage?: never } | ({ type: "textDelta"; delta: string; snapshot: boolean }) & { code?: never; content?: never; message?: never; receipt?: never; retryable?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "contextTrimmed"; turns: number }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; usage?: never } | ({ type: "usage"; usage: AiChatUsage_Serialize }) & { code?: never; content?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "completed"; content: string; usage: AiChatUsage_Serialize }) & { code?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never } | ({ type: "cancelled"; content: string }) & { code?: never; delta?: never; message?: never; receipt?: never; retryable?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never } | ({ type: "failed"; code: string; message: string; retryable: boolean }) & { content?: never; delta?: never; receipt?: never; snapshot?: never; task?: never; thought?: never; turns?: never; usage?: never };
 
 export type AiTransientChatTask = {
 	replayable: boolean,
@@ -4113,6 +4181,60 @@ export type KnowledgeHandoff = {
 	documents: KnowledgeDocumentsHandoff | null,
 };
 
+export type KnowledgeHit = KnowledgeHit_Serialize | KnowledgeHit_Deserialize;
+
+export type KnowledgeHit_Deserialize = {
+	knowledgeBaseId: string,
+	documentId: string,
+	documentName: string,
+	version: string,
+	chunkIndex: number,
+	location: string,
+	score: number | null,
+	rank: number,
+	rerankScore?: number | null,
+	rerankRank?: number | null,
+	citation?: number | null,
+	text: string,
+	startOffset?: number | null,
+	endOffset?: number | null,
+};
+
+export type KnowledgeHit_Serialize = {
+	knowledgeBaseId: string,
+	documentId: string,
+	documentName: string,
+	version: string,
+	chunkIndex: number,
+	location: string,
+	score: number | null,
+	rank: number,
+	rerankScore?: number | null,
+	rerankRank?: number | null,
+	citation?: number | null,
+	text: string,
+	startOffset?: number | null,
+	endOffset?: number | null,
+};
+
+export type KnowledgeLibrarySnapshot = KnowledgeLibrarySnapshot_Serialize | KnowledgeLibrarySnapshot_Deserialize;
+
+export type KnowledgeLibrarySnapshot_Deserialize = {
+	id: string,
+	name: string,
+	embeddingModelId?: string | null,
+	embeddingDimensions?: number | null,
+	fetchedCount?: number | null,
+};
+
+export type KnowledgeLibrarySnapshot_Serialize = {
+	id: string,
+	name: string,
+	embeddingModelId?: string | null,
+	embeddingDimensions?: number | null,
+	fetchedCount?: number | null,
+};
+
 export type KnowledgeMinerUModelVersion = "auto" | "pipeline" | "vlm" | "MinerU-HTML";
 
 export type KnowledgeMinerUSettings = {
@@ -4142,6 +4264,92 @@ export type KnowledgeParserRule = {
 export type KnowledgeParsingSettings = {
 	rules: KnowledgeParserRule[],
 	minerU?: KnowledgeMinerUSettings,
+};
+
+export type KnowledgeReceipt = KnowledgeReceipt_Serialize | KnowledgeReceipt_Deserialize;
+
+export type KnowledgeReceipt_Deserialize = {
+	query: string,
+	selection: KnowledgeSelection_Deserialize,
+	libraries: KnowledgeLibrarySnapshot_Deserialize[],
+	effective: KnowledgeSearchOptions_Deserialize,
+	hits: KnowledgeHit_Deserialize[],
+	fetchedCount: number,
+	deduplicatedCount: number,
+	filteredCount?: number | null,
+	rerankedCount?: number | null,
+	evidenceCount?: number | null,
+	embeddingMs: number,
+	searchMs: number,
+	rerankMs: number,
+	elapsedMs: number,
+	warnings: string[],
+};
+
+export type KnowledgeReceipt_Serialize = {
+	query: string,
+	selection: KnowledgeSelection_Serialize,
+	libraries: KnowledgeLibrarySnapshot_Serialize[],
+	effective: KnowledgeSearchOptions_Serialize,
+	hits: KnowledgeHit_Serialize[],
+	fetchedCount: number,
+	deduplicatedCount: number,
+	filteredCount?: number | null,
+	rerankedCount?: number | null,
+	evidenceCount?: number | null,
+	embeddingMs: number,
+	searchMs: number,
+	rerankMs: number,
+	elapsedMs: number,
+	warnings: string[],
+};
+
+export type KnowledgeScope = { kind: "all" } | { kind: "selected"; ids: string[] };
+
+export type KnowledgeSearchMode = "vector" | "keyword" | "hybrid";
+
+export type KnowledgeSearchOptions = KnowledgeSearchOptions_Serialize | KnowledgeSearchOptions_Deserialize;
+
+export type KnowledgeSearchOptions_Deserialize = {
+	adaptive?: boolean | null,
+	candidateCount?: number | null,
+	topK?: number | null,
+	mode?: KnowledgeSearchMode | null,
+	vectorWeight?: number | null,
+	threshold?: number | null,
+	rerank?: boolean | null,
+	rerankModelId?: string | null,
+	rerankCount?: number | null,
+	rerankThreshold?: number | null,
+	deduplicate?: boolean | null,
+	neighborCount?: number | null,
+};
+
+export type KnowledgeSearchOptions_Serialize = {
+	adaptive?: boolean | null,
+	candidateCount?: number | null,
+	topK?: number | null,
+	mode?: KnowledgeSearchMode | null,
+	vectorWeight?: number | null,
+	threshold?: number | null,
+	rerank?: boolean | null,
+	rerankModelId?: string | null,
+	rerankCount?: number | null,
+	rerankThreshold?: number | null,
+	deduplicate?: boolean | null,
+	neighborCount?: number | null,
+};
+
+export type KnowledgeSelection = KnowledgeSelection_Serialize | KnowledgeSelection_Deserialize;
+
+export type KnowledgeSelection_Deserialize = {
+	scope: KnowledgeScope,
+	options: KnowledgeSearchOptions_Deserialize,
+};
+
+export type KnowledgeSelection_Serialize = {
+	scope: KnowledgeScope,
+	options: KnowledgeSearchOptions_Serialize,
 };
 
 export type KnowledgeSettings = {
@@ -5310,6 +5518,14 @@ export type ReadFilePreviewRequest = {
 	entryRef: string,
 };
 
+export type ReadKnowledgeEvidenceRequest = {
+	knowledgeBaseId: string,
+	documentId: string,
+	version: string,
+	startOffset?: number | null,
+	endOffset?: number | null,
+};
+
 export type ReadTextFileRequest = {
 	entryRef: string,
 };
@@ -5969,6 +6185,7 @@ export type StageCollectionSecretRequest = {
 export type StartAiChatGenerationRequest = StartAiChatGenerationRequest_Serialize | StartAiChatGenerationRequest_Deserialize;
 
 export type StartAiChatGenerationRequest_Deserialize = {
+	knowledge?: KnowledgeSelection_Deserialize | null,
 	conversationId: string,
 	modelConfigId?: string | null,
 	content: string,
@@ -5985,6 +6202,7 @@ export type StartAiChatGenerationRequest_Deserialize = {
 };
 
 export type StartAiChatGenerationRequest_Serialize = {
+	knowledge?: KnowledgeSelection_Serialize | null,
 	conversationId: string,
 	modelConfigId: string | null,
 	content: string,
@@ -6000,11 +6218,22 @@ export type StartAiChatGenerationRequest_Serialize = {
 	imageGenerationOptions: AiImageGenerationOptions | null,
 };
 
-export type StartAiTransientChatRequest = {
+export type StartAiTransientChatRequest = StartAiTransientChatRequest_Serialize | StartAiTransientChatRequest_Deserialize;
+
+export type StartAiTransientChatRequest_Deserialize = {
+	knowledge?: KnowledgeSelection_Deserialize | null,
 	sessionId: string,
 	modelConfigId: string | null,
 	messages: AiTransientChatMessage[],
 	extraBodySelections?: ExtraBodySelection[],
+};
+
+export type StartAiTransientChatRequest_Serialize = {
+	knowledge?: KnowledgeSelection_Serialize | null,
+	sessionId: string,
+	modelConfigId: string | null,
+	messages: AiTransientChatMessage[],
+	extraBodySelections: ExtraBodySelection[],
 };
 
 export type StartCollectionHttpRequest = {
@@ -6101,7 +6330,7 @@ export type TaskCompletion = {
 	target: TaskCompletionTarget,
 };
 
-export type TaskCompletionTarget = { kind: "agent"; conversationId: string } | { kind: "cloudDocuments" } | { kind: "knowledgeDocument"; knowledgeBaseId: string; documentId: string };
+export type TaskCompletionTarget = { kind: "agent"; conversationId: string } | { kind: "team"; roomId: string; generation: number; messageId: string; taskId: string | null } | { kind: "cloudDocuments" } | { kind: "knowledgeDocument"; knowledgeBaseId: string; documentId: string };
 
 export type TaskNotificationSettings = {
 	agent: boolean,
@@ -6109,7 +6338,66 @@ export type TaskNotificationSettings = {
 	knowledgeDocument: boolean,
 };
 
-export type TeamAction = { kind: "saveMember"; member: TeamMember } | { kind: "saveRoom"; room: TeamRoom } | { kind: "deleteMember"; memberId: string } | { kind: "deleteRoom"; roomId: string } | { kind: "category"; from: string; to: string } | { kind: "send"; id: string; roomId: string; text: string; mentions: string[]; materials: string[] } | { kind: "read"; turnId: string } | { kind: "cancel"; turnId: string } | { kind: "retry"; turnId: string; jobId: string } | { kind: "accept"; turnId: string; jobId: string } | { kind: "control"; turnId: string; jobId: string; action: AgentAction };
+export type TeamAction = { kind: "setPrice"; roomId: string; generation: number; key: string; version: number; price: TeamPrice | null } | { kind: "saveMember"; member: TeamMember } | { kind: "saveRoom"; room: TeamRoom } | { kind: "deleteMember"; memberId: string } | { kind: "deleteRoom"; roomId: string } | { kind: "category"; from: string; to: string } | { kind: "send"; id: string; roomId: string; text: string; mentions: string[]; materials: string[]; fileIds: string[]; quoteId: string | null; quoteFileId: string | null; generation: number } | { kind: "read"; roomId: string; generation: number; messageIds: string[] } | { kind: "note"; edit: TeamNoteEdit } | { kind: "pause"; turnId: string; paused: boolean } | { kind: "cancel"; turnId: string } | { kind: "retry"; turnId: string; jobId: string } | { kind: "control"; turnId: string; jobId: string; action: AgentAction };
+
+export type TeamExchange = {
+	kind: string,
+	fromJob: string,
+	toJob: string,
+	runId: string,
+	feedback: string,
+	basis: string,
+};
+
+export type TeamFile = {
+	id: string,
+	roomId: string,
+	generation: number,
+	name: string,
+	relativePath: string,
+	size: number,
+	mimeType: string,
+	version: number,
+	source: TeamFileSource,
+	createdAt: string,
+	preview: TeamFilePreview,
+	modelInput: TeamFileModelInput,
+	reason: string | null,
+	artifact: TeamFileArtifact | null,
+	sha256: string,
+	projectId: string | null,
+	sourceRevision: string | null,
+};
+
+export type TeamFileAction = { kind: "begin"; relativePath: string; size: number } | { kind: "append"; uploadId: string; offset: number; dataBase64: string } | { kind: "finish"; uploadId: string } | { kind: "cancel"; uploadId: string } | { kind: "listProject"; relativePath: string[]; after: string | null } | { kind: "project"; relativePath: string } | { kind: "artifact"; conversationId: string; messageId: string; callId: string; path: string } | { kind: "read"; fileId: string; offset: number } | { kind: "preview"; fileId: string } | { kind: "download"; fileId: string } | { kind: "remove"; fileId: string };
+
+export type TeamFileArtifact = {
+	conversationId: string,
+	messageId: string,
+	callId: string,
+	path: string,
+};
+
+export type TeamFileModelInput = "image" | "text" | "file" | "unavailable";
+
+export type TeamFilePreview = "image" | "audio" | "video" | "text" | "binary";
+
+export type TeamFileRequest = {
+	roomId: string,
+	generation: number,
+	action: TeamFileAction,
+};
+
+export type TeamFileResult = { kind: "entries"; entries: AiProjectFileEntry[]; nextAfter: string | null } | { kind: "upload"; uploadId: string; offset: number } | { kind: "file"; file: TeamFile } | { kind: "bytes"; dataBase64: string; nextOffset: number; done: boolean } | { kind: "preview"; text: string | null; reason: string | null } | { kind: "saved"; saved: boolean } | { kind: "done" };
+
+export type TeamFileSource = "upload" | "project" | "artifact";
+
+export type TeamIdentity = {
+	id: string,
+	name: string,
+	position: string,
+	avatar: string,
+};
 
 export type TeamJob = TeamJob_Serialize | TeamJob_Deserialize;
 
@@ -6122,6 +6410,7 @@ export type TeamJob_Deserialize = {
 	dependsOn: string[],
 	status: string,
 	report: string,
+	reply: string,
 	runIds: string[],
 };
 
@@ -6134,6 +6423,7 @@ export type TeamJob_Serialize = {
 	dependsOn: string[],
 	status: string,
 	report: string,
+	reply: string,
 	runIds: string[],
 	attempts: AiChatMessage_Serialize[],
 	question: AgentQuestionBatch_Serialize | null,
@@ -6145,9 +6435,185 @@ export type TeamMember = {
 	role: string,
 	modelId: string,
 	category: string,
-	manual: boolean,
+	position: string,
+	avatar: string,
+	style: string,
+	customStyle: string,
+	readOnly?: boolean,
 	skillIds: string[] | null,
 	mcpPluginIds: string[] | null,
+};
+
+export type TeamMessage = {
+	id: string,
+	roomId: string,
+	seq: number,
+	generation: number,
+	turnId: string,
+	runId: string | null,
+	author: TeamIdentity | null,
+	body: string,
+	createdAt: string,
+	quoteId: string | null,
+	quoteFileId: string | null,
+	mentions: string[],
+	fileIds: string[],
+	taskIds: string[],
+	targetIds: string[],
+	receipts: TeamReceipt[],
+	unread: boolean,
+	legacy: boolean,
+};
+
+export type TeamMessagePage = {
+	revision: number,
+	through: number,
+	more: boolean,
+	messages: TeamMessage[],
+};
+
+export type TeamMessageQuery = {
+	roomId: string,
+	generation: number,
+	after: number,
+	through: number | null,
+	messageId: string | null,
+};
+
+export type TeamNote = TeamNote_Serialize | TeamNote_Deserialize;
+
+export type TeamNoteEdit = {
+	id: string,
+	roomId: string,
+	generation: number,
+	version: number,
+	text: string,
+	tag: string,
+	pinned: boolean,
+	sourceId: string | null,
+	delete: boolean,
+};
+
+export type TeamNoteRevision = TeamNoteRevision_Serialize | TeamNoteRevision_Deserialize;
+
+export type TeamNoteRevision_Deserialize = {
+	version: number,
+	text: string,
+	tag: string,
+	pinned: boolean,
+	createdAt: string,
+	manual: boolean,
+	sourceId?: string | null,
+	conflictWith?: number | null,
+};
+
+export type TeamNoteRevision_Serialize = {
+	version: number,
+	text: string,
+	tag: string,
+	pinned: boolean,
+	createdAt: string,
+	manual: boolean,
+	sourceId?: string | null,
+	conflictWith?: number | null,
+};
+
+export type TeamNote_Deserialize = {
+	id: string,
+	roomId: string,
+	generation: number,
+	sourceId: string | null,
+	taskId: string | null,
+	sourceVersion: number,
+	history: TeamNoteRevision_Deserialize[],
+	deleted: boolean,
+	retiredSources?: string[],
+};
+
+export type TeamNote_Serialize = {
+	id: string,
+	roomId: string,
+	generation: number,
+	sourceId: string | null,
+	taskId: string | null,
+	sourceVersion: number,
+	history: TeamNoteRevision_Serialize[],
+	deleted: boolean,
+	retiredSources?: string[],
+};
+
+export type TeamPrice = {
+	currency: string,
+	unit: number,
+	input: number | null,
+	output: number | null,
+	cacheRead: number | null,
+	cacheCreation: number | null,
+};
+
+export type TeamRate = {
+	roomId: string,
+	generation: number,
+	key: string,
+	version: number,
+	effectiveAt: string,
+	price: TeamPrice | null,
+};
+
+export type TeamReceipt = {
+	memberId: string,
+	requestId: string,
+	at: string,
+};
+
+export type TeamRequestUsage = TeamRequestUsage_Serialize | TeamRequestUsage_Deserialize;
+
+export type TeamRequestUsage_Deserialize = {
+	provider?: string | null,
+	apiFormat?: string | null,
+	priceKey?: string | null,
+	priceBasis?: string | null,
+	priceVersion?: string | null,
+	parentCallId?: string | null,
+	cacheReadTokens?: number | null,
+	cacheCreationTokens?: number | null,
+	requestId: string,
+	sourceProof?: string | null,
+	runId: string,
+	memberId: string,
+	phase: string,
+	model: string,
+	inputTokens: number | null,
+	outputTokens: number | null,
+	cost: number | null,
+	currency: string | null,
+	createdAt: string,
+	elapsedMs: number | null,
+	status: string,
+};
+
+export type TeamRequestUsage_Serialize = {
+	provider?: string | null,
+	apiFormat?: string | null,
+	priceKey?: string | null,
+	priceBasis?: string | null,
+	priceVersion?: string | null,
+	parentCallId?: string | null,
+	cacheReadTokens?: number | null,
+	cacheCreationTokens?: number | null,
+	requestId: string,
+	sourceProof?: string | null,
+	runId: string,
+	memberId: string,
+	phase: string,
+	model: string,
+	inputTokens: number | null,
+	outputTokens: number | null,
+	cost: number | null,
+	currency: string | null,
+	createdAt: string,
+	elapsedMs: number | null,
+	status: string,
 };
 
 export type TeamRoom = {
@@ -6157,6 +6623,12 @@ export type TeamRoom = {
 	leaderId: string,
 	projectId: string | null,
 	roles: { [key in string]: string },
+	avatar: string,
+	about: string,
+	showNames: boolean,
+	notice: string,
+	version: number,
+	generation: number,
 };
 
 export type TeamState = TeamState_Serialize | TeamState_Deserialize;
@@ -6167,6 +6639,13 @@ export type TeamState_Deserialize = {
 	categories: string[],
 	turns: TeamTurn_Deserialize[],
 	revision: number,
+	messages: TeamMessage[],
+	messageWatermarks?: { [key in string]: number },
+	files: TeamFile[],
+	removedArtifacts?: { [key in string]: string[] },
+	schemaVersion: number,
+	notes: TeamNote_Deserialize[],
+	rates?: TeamRate[],
 };
 
 export type TeamState_Serialize = {
@@ -6175,11 +6654,20 @@ export type TeamState_Serialize = {
 	categories: string[],
 	turns: TeamTurn_Serialize[],
 	revision: number,
+	messages: TeamMessage[],
+	messageWatermarks?: { [key in string]: number },
+	files: TeamFile[],
+	removedArtifacts?: { [key in string]: string[] },
+	schemaVersion: number,
+	notes: TeamNote_Serialize[],
+	rates?: TeamRate[],
 };
 
 export type TeamTurn = TeamTurn_Serialize | TeamTurn_Deserialize;
 
 export type TeamTurn_Deserialize = {
+	plannerId?: string | null,
+	forwardFileId?: string | null,
 	id: string,
 	roomId: string,
 	text: string,
@@ -6196,9 +6684,33 @@ export type TeamTurn_Deserialize = {
 	leaderId: string,
 	projectId: string | null,
 	history: string[],
+	generation: number,
+	sourceId: string,
+	taskId: string | null,
+	planRevision: number,
+	fileIds: string[],
+	quoteId: string | null,
+	quoteFileId: string | null,
+	legacy: boolean,
+	requestIds: string[],
+	title: string,
+	noteError: string | null,
+	contextIds: string[],
+	contextRefs: string[],
+	usage: TeamRequestUsage_Deserialize[],
+	previousId: string | null,
+	paused: boolean,
+	synthesize?: boolean,
+	exchanges?: TeamExchange[],
+	excludedIds?: string[],
+	pendingUsage?: TeamUsageLookup[],
+	indexedArtifactRuns?: string[],
+	consumedNotes?: string[],
 };
 
 export type TeamTurn_Serialize = {
+	plannerId?: string | null,
+	forwardFileId?: string | null,
 	id: string,
 	roomId: string,
 	text: string,
@@ -6215,6 +6727,34 @@ export type TeamTurn_Serialize = {
 	leaderId: string,
 	projectId: string | null,
 	history: string[],
+	generation: number,
+	sourceId: string,
+	taskId: string | null,
+	planRevision: number,
+	fileIds: string[],
+	quoteId: string | null,
+	quoteFileId: string | null,
+	legacy: boolean,
+	requestIds: string[],
+	title: string,
+	noteError: string | null,
+	contextIds: string[],
+	contextRefs: string[],
+	usage: TeamRequestUsage_Serialize[],
+	previousId: string | null,
+	paused: boolean,
+	synthesize: boolean,
+	exchanges?: TeamExchange[],
+	excludedIds?: string[],
+	pendingUsage?: TeamUsageLookup[],
+	indexedArtifactRuns?: string[],
+	consumedNotes?: string[],
+};
+
+export type TeamUsageLookup = {
+	runId: string,
+	memberId: string,
+	phase: string,
 };
 
 export type TerminalAsset = {
@@ -6650,6 +7190,8 @@ export type UploadCloudDocumentsRequest = {
 };
 
 export type UploadKnowledgeDocumentRequest = {
+	/**  Only an explicit update may replace a completed document. */
+	expectedRevision?: string | null,
 	knowledgeBaseId: string,
 	documentId: string,
 	relativePath: string,

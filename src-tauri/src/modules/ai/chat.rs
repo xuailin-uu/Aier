@@ -48,6 +48,9 @@ use crate::tasks::{TaskRegistration, TaskRegistry, TaskState};
 mod subagents;
 pub use subagents::{AiSubagentOperation, AiSubagentReply};
 
+#[path = "chat_knowledge.rs"]
+pub(super) mod knowledge;
+
 #[path = "chat_queue.rs"]
 mod queue;
 pub(crate) use queue::QueueServices;
@@ -75,6 +78,10 @@ mod image_export;
 #[cfg(test)]
 #[path = "agent_tests.rs"]
 pub(crate) mod agent_tests;
+
+#[cfg(test)]
+#[path = "knowledge_eval.rs"]
+mod knowledge_eval;
 
 #[cfg(test)]
 #[path = "chat_branch_tests.rs"]
@@ -754,6 +761,9 @@ impl AgentCommandPermission {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StartAiChatGenerationRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeSelection>,
     pub conversation_id: String,
     #[serde(default)]
     pub model_config_id: Option<String>,
@@ -973,6 +983,7 @@ pub struct CancelAiChatTaskRequest {
 
 #[derive(Clone)]
 pub struct AiChatService {
+    knowledge_documents: Option<Arc<crate::modules::knowledge::document_service::KnowledgeDocumentService>>,
     terminal_connections: Option<crate::modules::terminal_connections::TerminalConnectionService>,
     mcp_catalog: Option<crate::modules::mcp_market::McpMarketService>,
     inner: Arc<AiChatInner>,
@@ -1066,6 +1077,8 @@ enum GenerationRoute {
 }
 
 pub(super) struct TeamRunScope {
+    previous_runs: Vec<String>,
+    read_slot: Mutex<Option<(String, tokio::sync::mpsc::OwnedPermit<TeamUpdate>)>>,
     changed: Notify,
     pub(super) skill_ids: Option<Arc<std::collections::BTreeSet<String>>>,
     pub(super) custom_mcp: bool,
@@ -1073,6 +1086,7 @@ pub(super) struct TeamRunScope {
 
 #[derive(Clone)]
 pub(crate) struct ActiveChatTask {
+    pub(super) knowledge: Option<Arc<knowledge::KnowledgeRun>>,
     // Keep the selected model stable even if the conversation default changes mid-run.
     tray_model: Option<Arc<TrayTaskModel>>,
     pub(super) team_run: Option<Arc<TeamRunScope>>,
@@ -1168,6 +1182,7 @@ impl ActiveChatTask {
         channel: Option<Channel<AiChatStreamEvent>>,
     ) -> Self {
         Self {
+            knowledge: None,
             tray_model: None,
             started_at: std::time::Instant::now(),
             scheduled: None,
@@ -1280,6 +1295,7 @@ impl AiChatService {
         mcp_plugins: Option<McpPluginService>,
     ) -> Self {
         Self {
+            knowledge_documents: None,
             terminal_connections: None,
             mcp_catalog: None,
             inner: Arc::new(AiChatInner {
@@ -1701,7 +1717,20 @@ impl AiChatService {
                         .await
                         .ok()
                         .map(|model| Arc::new(TrayTaskModel::from(&model)));
+                    let knowledge = match options.knowledge {
+                        Some(saved) => {
+                            let current = self.prepare_knowledge(saved.selection.clone()).await?;
+                            if current != saved {
+                                return Err(AppErrorDto::new(
+                                    "knowledge.scope_changed", "知识库或文档版本已改变，请重新发送问题",
+                                ));
+                            }
+                            Some(Arc::new(knowledge::KnowledgeRun::new(saved)))
+                        }
+                        None => None,
+                    };
                     let active = ActiveChatTask {
+                        knowledge,
                         tray_model,
                         agent_settings,
                         trace,
@@ -4048,6 +4077,16 @@ impl AiChatService {
         } else {
             None
         };
+        let knowledge = if let Some(selection) = &request.knowledge {
+            if request.generation_kind != AiChatGenerationKind::Chat || request.context_compression {
+                return Err(AppErrorDto::new(
+                    "knowledge.invalid_request", "知识库仅适用于文本问答",
+                ));
+            }
+            Some(cancellable_chat_start(&startup_cancellation, self.prepare_knowledge(selection.clone())).await?)
+        } else {
+            None
+        };
         let eligible = !read_only_command
             && !request.context_compression
             && request.regenerate_assistant_message_id.is_none()
@@ -4142,6 +4181,7 @@ impl AiChatService {
         if agent_mode && !request.context_compression {
             let journal = AgentJournal::new(self.pool()?, &task.conversation_id, &task.task_id);
             let options = RunOptions {
+                knowledge: knowledge.clone(),
                 scheduled: scheduled.clone(),
                 runtime_parameters: Some(agent_settings.parameters.clone()),
                 steering_closed: false,
@@ -4180,6 +4220,7 @@ impl AiChatService {
             started_at: std::time::Instant::now(),
             scheduled,
             memory_only: collect
+                && knowledge.is_none()
                 && attachments.is_empty()
                 && super::memory::pure_request(&user.content),
             command_permission,
@@ -4191,6 +4232,7 @@ impl AiChatService {
             } else {
                 Arc::new(request.mcp_plugin_ids)
             },
+            knowledge: knowledge.map(|scope| Arc::new(knowledge::KnowledgeRun::new(scope))),
             web_search_query,
             web_search_options: request.web_search_options,
             image_generation_options,
@@ -5807,7 +5849,7 @@ impl AiChatService {
                     );
                     self.publish_web_search(active, &search).await;
                     if let Some((material, _)) = material {
-                        append_web_search_material(&mut messages, material.clone());
+                        append_retrieval_material(&mut messages, material.clone());
                         retained_web_search_material = Some(material);
                     }
                     tracing::info!(
@@ -5833,7 +5875,7 @@ impl AiChatService {
                     let failed = failed_web_search(query, active.web_search_options);
                     self.publish_web_search(active, &failed).await;
                     if active.agent_mode {
-                        append_web_search_material(&mut messages,
+                        append_retrieval_material(&mut messages,
                             "本轮主动联网搜索没有得到可核验的来源。可以继续用已授权来源查证或完成独立部分，说明目前缺少的在线证据。".into());
                     }
                     tracing::warn!(
@@ -5863,12 +5905,20 @@ impl AiChatService {
                         return Err(chat_cancelled_error());
                     }
                     if active.agent_mode {
-                        append_web_search_material(&mut messages,
+                        append_retrieval_material(&mut messages,
                             "本轮主动联网搜索未取得结果。使用其他已授权的证据来源并继续独立步骤，说明目前无法核验的在线信息。".into());
                     }
                 }
             }
         }
+        let (knowledge_query, knowledge_material) = if let Some(run) = &active.knowledge {
+            let user = self.message(&active.task.user_message_id).await?;
+            let material = self.knowledge_first_search(active, run, user.content.trim()).await?;
+            append_retrieval_material(&mut messages, material.clone());
+            (Some(user.content), Some(material))
+        } else {
+            (None, None)
+        };
         if active.agent_mode {
             let delta_active = active.clone();
             let event_active = active.clone();
@@ -5910,7 +5960,7 @@ impl AiChatService {
                             self.pool()?,
                             &active.task.conversation_id,
                             &active.task.task_id,
-                        ),
+                        ).with_team_priors(active.team_run.as_ref().map(|team|team.previous_runs.as_slice()).unwrap_or_default()),
                         resume: active.resume,
                         command_permission: active.command_permission,
                         security_review: review.is_some(),
@@ -6167,11 +6217,16 @@ impl AiChatService {
                     },
                 );
             }
+            let knowledge_citations = knowledge::citations(active.tool_calls.lock().iter()
+                .filter_map(|call| call.knowledge.as_ref()));
             let result = stream_chat_history(
                 ai,
                 Some(model_id),
                 &mut messages,
                 ChatHistoryStreamOptions {
+                    knowledge_query: knowledge_query.as_deref(),
+                    knowledge_citations,
+                    restore_text: &|text| restore_generated_text(active, text),
                     publish_usage: &|usage| {
                         send_active(active, AiChatStreamPayload::Usage { usage })
                     },
@@ -6256,7 +6311,10 @@ impl AiChatService {
                         .request_history(&active.task.conversation_id, history_end)
                         .await?;
                     if let Some(material) = retained_web_search_material.as_ref() {
-                        append_web_search_material(&mut messages, material.clone());
+                        append_retrieval_material(&mut messages, material.clone());
+                    }
+                    if let Some(material) = &knowledge_material {
+                        append_retrieval_material(&mut messages, material.clone());
                     }
                 }
                 Err(error) if error.code == "ai.context_compression_nothing_to_do" => {
@@ -7557,7 +7615,8 @@ fn render_tool_history(
     // task report belongs in the next model request (including summary input).
     let legacy_delegation = calls.iter().any(|call| call.name == "task");
     calls.retain(|call| {
-        call.parent_call_id.is_none()
+        call.name != "knowledge_search"
+            && call.parent_call_id.is_none()
             && !(legacy_delegation
                 && call
                     .id
@@ -7638,6 +7697,10 @@ pub(super) struct RequestHistoryMessage {
 }
 
 pub(super) struct ChatHistoryStreamOptions<'a> {
+    // Only the author's request can trigger an interview, never retrieved passages.
+    pub(super) knowledge_query: Option<&'a str>,
+    pub(super) knowledge_citations: std::collections::BTreeSet<u32>,
+    pub(super) restore_text: &'a (dyn Fn(&str) + Sync),
     pub(super) publish_usage: &'a (dyn Fn(AiChatUsage) + Sync),
     pub(super) extra_body_selections: &'a [ExtraBodySelection],
     pub(super) allow_trimming: bool,
@@ -8251,7 +8314,16 @@ fn render_web_search_material(
     (output, included_urls)
 }
 
-fn append_web_search_material(messages: &mut [RequestHistoryMessage], material: String) {
+fn restore_generated_text(active: &ActiveChatTask, text: &str) {
+    let _guard = active.event_lock.lock();
+    *active.text.lock() = text.to_owned();
+    active.delivered_bytes.store(text.len(), Ordering::Release);
+    send_active_unlocked(active, AiChatStreamPayload::TextDelta {
+        delta: text.to_owned(), snapshot: true,
+    });
+}
+
+pub(super) fn append_retrieval_material(messages: &mut [RequestHistoryMessage], material: String) {
     let Some(message) = messages.iter_mut().rev().find(|message| message.is_user) else {
         return;
     };
@@ -8303,29 +8375,34 @@ where
     let mut retries = 0;
     let mut output_started = false;
     let mut preface = String::new();
+    let mut citation_review: Option<(String, String, AiStreamUsage)> = None;
     let question_task = options.stored_task.map(|(active, _)| active)
         .filter(|active| active.team_run.is_none());
     let mut observer = Some({
-        let prompt = messages
-            .iter()
-            .rev()
-            .find(|m| m.is_user)
-            .map(|m| {
-                m.request
-                    .parts
-                    .iter()
-                    .filter_map(AiChatRequestPart::text)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
+        let prompt = options.knowledge_query.map(str::to_owned).unwrap_or_else(|| {
+            messages.iter().rev().find(|m| m.is_user)
+                .map(|m| m.request.parts.iter().filter_map(AiChatRequestPart::text)
+                    .collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        });
         let mut stream = super::chat_activity::ChatStreamObserver::new(&prompt, question_task, options.publish_reasoning);
-        stream.team_planner = options.stored_task.is_some() && question_task.is_none();
+        stream.team = options.stored_task.and_then(|(active, _)| active.team_run.as_deref());
+        stream.questions.knowledge_lookup = options.knowledge_query.is_some();
+        stream.questions.ambiguous_subject = stream.questions.knowledge_lookup
+            && question_task.and_then(|task| task.knowledge.as_ref()).is_some_and(|run| run.ambiguous_subject());
         stream
     });
     loop {
-        let request_messages: Vec<AiChatRequestMessage> =
+        let mut request_messages: Vec<AiChatRequestMessage> =
             messages.iter().map(|value| value.request.clone()).collect();
+        if let Some((draft, instruction, _)) = &citation_review {
+            request_messages.push(AiChatRequestMessage {
+                role: "assistant", parts: vec![AiChatRequestPart::Text(draft.clone())],
+            });
+            request_messages.push(AiChatRequestMessage {
+                role: "user", parts: vec![AiChatRequestPart::Text(instruction.clone())],
+            });
+        }
         let result = ai
             .stream_chat(
                 Some(&model.id),
@@ -8373,18 +8450,7 @@ where
                     && q.needs_repair(&result.text)
                 {
                     if !q.force {
-                        let _guard = active.event_lock.lock();
-                        active.text.lock().clone_from(&preface);
-                        active
-                            .delivered_bytes
-                            .store(preface.len(), Ordering::Release);
-                        send_active_unlocked(
-                            active,
-                            AiChatStreamPayload::TextDelta {
-                                delta: preface.clone(),
-                                snapshot: true,
-                            },
-                        );
+                        restore_generated_text(active, &preface);
                     }
                     q.correct(result.text);
                     continue;
@@ -8416,11 +8482,31 @@ where
                     q.resume(answers)?;
                     continue;
                 }
+                if options.knowledge_query.is_some() && citation_review.is_none()
+                    && preface.is_empty() && !matches!(result.finish_reason.as_deref(), Some("length" | "max_tokens"))
+                    && let Some(instruction) = knowledge::review_instruction(&options.knowledge_citations, &result.text)
+                        .or_else(|| {
+                            let part = messages.iter().rev().find(|m| m.is_user)?.request.parts.last()?.text()?;
+                            knowledge::source_review(&options.knowledge_citations, &result.text, part)
+                        })
+                {
+                    fill_missing_usage(&mut result.usage, messages, &result.text);
+                    citation_review = Some((result.text, instruction, result.usage));
+                    (options.restore_text)("");
+                    continue;
+                }
                 if !preface.is_empty() {
                     preface.push_str(&result.text);
                     result.text = preface;
                 }
                 fill_missing_usage(&mut result.usage, messages, &result.text);
+                if let Some((_, _, draft)) = citation_review {
+                    let total = |first: Option<u32>, last: Option<u32>| {
+                        first.zip(last).map(|(a, b)| a.saturating_add(b))
+                    };
+                    result.usage.input_tokens = total(draft.input_tokens, result.usage.input_tokens);
+                    result.usage.output_tokens = total(draft.output_tokens, result.usage.output_tokens);
+                }
                 return Ok((result, trimmed));
             }
             Err(error) => return Err(error),
@@ -9259,6 +9345,7 @@ mod tests {
     #[test]
     fn agent_tool_updates_keep_the_original_text_position() {
         let running = AgentToolCall {
+            knowledge: None,
             change_summary: None,
             mcp_tool: None,
             parent_call_id: None,
@@ -9679,6 +9766,7 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
+                    knowledge: None,
                     model_config_id: Some(selected.id.clone()),
                     conversation_id: conversation.id,
                     content: "三只苹果".into(),
@@ -9797,6 +9885,7 @@ mod tests {
             .await
             .expect("create conversation");
         let request = StartAiChatGenerationRequest {
+            knowledge: None,
             model_config_id: None,
             conversation_id: conversation.id.clone(),
             content: "蓝色机械鸟".into(),
@@ -10809,6 +10898,7 @@ mod tests {
             .expect("upload attachment");
         let selected = service
             .validate_staged_selection(&StartAiChatGenerationRequest {
+                knowledge: None,
                 model_config_id: None,
                 conversation_id: conversation.id.clone(),
                 content: "read it".into(),
@@ -10828,6 +10918,7 @@ mod tests {
         service
             .create_generation_messages(
                 &StartAiChatGenerationRequest {
+                    knowledge: None,
                     model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "read it".into(),
@@ -10913,6 +11004,7 @@ mod tests {
             .await
             .expect("upload image");
         let request = StartAiChatGenerationRequest {
+            knowledge: None,
             model_config_id: None,
             conversation_id: conversation.id,
             content: "describe it".into(),
@@ -10997,6 +11089,7 @@ mod tests {
         let (_, compression) = service
             .create_generation_messages(
                 &StartAiChatGenerationRequest {
+                    knowledge: None,
                     model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "/压缩".into(),
@@ -11121,6 +11214,7 @@ mod tests {
             .await
             .unwrap();
         let request = StartAiChatGenerationRequest {
+            knowledge: None,
             conversation_id: conversation.id,
             model_config_id: None,
             content: "The same question".into(),
@@ -11508,6 +11602,7 @@ mod tests {
             status: AiChatTaskStatus::Running,
         };
         let active = ActiveChatTask {
+            knowledge: None,
             tray_model: None,
             started_at: std::time::Instant::now(),
             scheduled: None,
@@ -11770,6 +11865,7 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
+                    knowledge: None,
                     model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "你好".into(),
@@ -11914,6 +12010,7 @@ mod tests {
                 ai,
                 None,
                 StartAiChatGenerationRequest {
+                    knowledge: None,
                     model_config_id: None,
                     conversation_id: conversation.id.clone(),
                     content: "你好".into(),

@@ -879,6 +879,7 @@ mod tests {
             trace.tool_content(
                 step,
                 &AgentToolCall {
+                    knowledge: None,
                     change_summary: None,
                     mcp_tool: None,
                     parent_call_id: None,

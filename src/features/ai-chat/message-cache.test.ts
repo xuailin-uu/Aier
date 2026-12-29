@@ -42,6 +42,18 @@ function message(id: string, sequence: number, content = id): AiChatMessage {
 }
 
 describe("AI chat message cache", () => {
+  it("切换会话时裁剪历史不延长新鲜期，也不丢弃后台的失效通知", async () => {
+    const client = new QueryClient();
+    const key = messageQueryKey("conversation");
+    const page = { items: [message("one", 0)], nextBeforeSequence: null, hasMore: false };
+    client.setQueryData<MessagePages>(key, { pages: [page, page], pageParams: [1, null] }, { updatedAt: 123 });
+    await client.invalidateQueries({ queryKey: key });
+    trimCachedMessagePages(client, "conversation", 1);
+    expect(client.getQueryState(key)).toMatchObject({ dataUpdatedAt: 123, isInvalidated: true });
+    expect(client.getQueryData<MessagePages>(key)?.pageParams).toEqual([null]);
+    client.clear();
+  });
+
   it("重新生成按原请求区分 Agent 与独立命令，已完成的旧回复不会自动变成继续", () => {
     const reply = message("reply", 2);
     const prompt = { ...message("input", 1, "普通任务"), role: "user" as const };

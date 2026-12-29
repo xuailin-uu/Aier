@@ -117,6 +117,32 @@ pub async fn upload_knowledge_document(
 ) -> AppResult<KnowledgeDocument> {
     state.knowledge_documents.upload(request).await
 }
+#[derive(serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadKnowledgeEvidenceRequest {
+    knowledge_base_id: String,
+    document_id: String,
+    version: String,
+    #[serde(default)]
+    #[specta(optional)]
+    start_offset: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    end_offset: Option<u32>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_knowledge_evidence(
+    state: State<'_, AppState>,
+    request: ReadKnowledgeEvidenceRequest,
+) -> AppResult<KnowledgeDocumentPreview> {
+    state.knowledge_documents.read_evidence_at(
+        &request.knowledge_base_id, &request.document_id, &request.version,
+        request.start_offset, request.end_offset,
+    ).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn preview_knowledge_document(
@@ -175,6 +201,7 @@ mod permission_tests {
             "list-knowledge-documents",
             "upload-knowledge-document",
             "preview-knowledge-document",
+            "read-knowledge-evidence",
             "delete-knowledge-document",
             "cancel-knowledge-document",
             "retry-knowledge-document",

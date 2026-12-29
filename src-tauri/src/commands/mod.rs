@@ -2,6 +2,7 @@ pub mod ai;
 pub mod ai_analytics;
 pub mod ai_chat;
 pub mod ai_team_evidence;
+pub mod ai_team_files;
 pub mod appearance_package;
 pub mod api_capture;
 pub mod settings_operations;

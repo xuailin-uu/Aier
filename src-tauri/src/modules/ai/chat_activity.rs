@@ -83,7 +83,9 @@ impl ThinkingPrefix {
 }
 
 pub(super) struct ChatStreamObserver<'a> {
-    pub team_planner: bool,
+    pub team: Option<&'a super::chat::TeamRunScope>,
+    pub team_source_proof: Option<String>,
+    pub team_read_reported: bool,
     pub terminal_seen: bool,
     pub questions: ChatQuestions,
     pub call: Option<(std::time::Instant, super::analytics::NewModelCallLog)>,
@@ -101,7 +103,9 @@ impl<'a> ChatStreamObserver<'a> {
     ) -> Self {
         Self {
             call: None,
-            team_planner: false,
+            team: None,
+            team_source_proof: None,
+            team_read_reported: false,
             terminal_seen: false,
             questions: if task.is_some() {
                 ChatQuestions::new(prompt)
@@ -131,6 +135,7 @@ impl<'a> ChatStreamObserver<'a> {
             reason,
             result.as_ref().err(),
         );
+        call.attach_team_proof(self.team_source_proof.take().as_deref());
         Some(call)
     }
 

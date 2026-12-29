@@ -22,6 +22,8 @@ pub(crate) use subagents::subagent_ui;
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::PreparedKnowledgeSearch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<crate::modules::ai::domain::GenerationDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_parameters: Option<std::collections::BTreeMap<String, u32>>,
@@ -54,10 +56,13 @@ pub(crate) struct RunDirectories {
 
 #[derive(Clone)]
 pub(crate) struct AgentJournal {
+    team_priors: Vec<String>,
     pool: SqlitePool,
     pub task: String,
     pub thread: String,
 }
+
+mod team_receipts;
 
 type Packed = (String, String);
 
@@ -147,6 +152,7 @@ impl AgentJournal {
 
     pub fn new(pool: &SqlitePool, thread: &str, task: &str) -> Self {
         Self {
+            team_priors: Vec::new(),
             pool: pool.clone(),
             task: task.into(),
             thread: thread.into(),
@@ -1149,8 +1155,15 @@ impl AgentJournal {
             .fetch_optional(&mut *tx)
             .await
             .app_error("ai.chat_read_failed", "无法核对旧轮次回执")?;
-            if let Some(row) = prior {
-                let receipt = row.get::<Option<String>, _>("receipt");
+            let previous = if prior.is_none() && !self.team_priors.is_empty() {
+                self.team_operation_receipt(&mut tx, name, &args).await?
+            } else { None };
+            let team_replay = previous.is_some();
+            if let Some(row) = prior.or(previous) {
+                let mut receipt = row.get::<Option<String>, _>("receipt");
+                if team_replay {
+                    receipt = receipt.map(|data| team_receipts::replay(name, data)).transpose()?;
+                }
                 if block_unresolved_in_task && receipt.is_none() {
                     tx.rollback()
                         .await

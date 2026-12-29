@@ -157,6 +157,7 @@ fn command_permission_defaults_to_confirmation_and_is_restored_from_run_options(
 
 pub(super) fn request(conversation_id: &str, content: &str) -> StartAiChatGenerationRequest {
     StartAiChatGenerationRequest {
+        knowledge: None,
         model_config_id: None,
         conversation_id: conversation_id.into(),
         content: content.into(),
@@ -4287,6 +4288,7 @@ async fn steering_preserves_turn_order_and_serializes_final_admission() {
         &uuid::Uuid::new_v4().to_string(),
     );
     let options = RunOptions {
+        knowledge: None,
         scheduled: None,
         runtime_parameters: None,
         model: model.id,
@@ -4481,6 +4483,7 @@ async fn journal_scopes_receipts_pending_writes_and_valid_plans_to_the_attempt()
     };
     let journal = next();
     let options = RunOptions {
+        knowledge: None,
         scheduled: None,
         runtime_parameters: None,
         steering_closed: false,

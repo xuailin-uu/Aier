@@ -14,31 +14,34 @@ export function ChatArtifactsButton({ conversationId, pageSize, latestPage, mess
   pageSize: number;
   latestPage: AiChatMessagePage | null | undefined;
   messages: readonly AiChatMessage[];
-  onOpenItem: (target: SummaryTarget) => boolean;
+  onOpenItem: (target: SummaryTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const latest = latestPage?.items.at(-1);
+  // Keep ordinary history paging independent of the summary when switching workspaces.
+  const source = open ? conversationId : undefined;
+  const latest = source ? latestPage?.items.at(-1) : undefined;
+  const prepareSummary = () => {
+    if (conversationId) void loadSummary().catch(() => {});
+  };
   const query = useInfiniteQuery({
-    queryKey: ["chat-artifacts", conversationId, latest?.id, latest?.status],
+    queryKey: ["chat-artifacts", source, latest?.id, latest?.status],
     // Wait for the shared first page. On a history error, let the summary retry independently.
     initialPageParam: null as number | null,
-    queryFn: conversationId && latestPage !== undefined
-      ? ({ pageParam, signal }) => artifactPage(conversationId, pageSize, pageParam, signal,
+    queryFn: source && latestPage !== undefined
+      ? ({ pageParam, signal }) => artifactPage(source, pageSize, pageParam, signal,
         pageParam === null ? latestPage ?? undefined : undefined)
       : skipToken,
     getNextPageParam: page => page.next, gcTime: 0, retry: false, refetchOnWindowFocus: false,
   });
   const { hasNextPage, isFetching, error, fetchNextPage, data } = query;
   useEffect(() => {
-    if (conversationId) void loadSummary().catch(() => {});
-  }, [conversationId]);
-  useEffect(() => {
-    if (hasNextPage && !isFetching && !error) void fetchNextPage();
-  }, [hasNextPage, isFetching, error, fetchNextPage, data]);
+    if (source && hasNextPage && !isFetching && !error) void fetchNextPage();
+  }, [source, hasNextPage, isFetching, error, fetchNextPage, data]);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <button type="button" className="icon-button ai-chat-companion-action" ref={trigger}
+        onPointerEnter={prepareSummary} onFocus={prepareSummary}
         title="会话摘要" aria-label="会话摘要" aria-pressed={open} disabled={!conversationId}>
         <Layers size={16} aria-hidden="true" />
       </button>
@@ -49,7 +52,8 @@ export function ChatArtifactsButton({ conversationId, pageSize, latestPage, mess
         <ChatArtifacts pages={data?.pages} pending={query.isPending || isFetching || (hasNextPage && !error)}
           failed={!!error} retry={() => void query.refetch()} messages={messages}
           onOpenItem={target => {
-            if (onOpenItem(target)) setOpen(false);
+            onOpenItem(target);
+            setOpen(false);
           }} />
       </Suspense>
     </PopoverContent>}

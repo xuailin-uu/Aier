@@ -26,12 +26,12 @@ function FileComparison({ reference, file }: { reference: AgentDiffReference; fi
   const binary = !hasText && file.kind === "created";
   const preview = useQuery({
     queryKey: [evidence.key("ai-agent-diff-preview"), conversationId, messageId, callId, file.path],
-    queryFn: () => commandData(evidence.preview(conversationId, messageId, callId, file.path)),
+    queryFn: context => evidence.read(context, () => evidence.preview(conversationId, messageId, callId, file.path)),
     enabled: binary, gcTime: 0, staleTime: Infinity, retry: false,
   });
   const comparison = useQuery({
     queryKey: [evidence.key("ai-agent-file-diff"), conversationId, messageId, callId, file.path],
-    queryFn: () => commandData(evidence.text(conversationId, messageId, callId, file.path)),
+    queryFn: context => evidence.read(context, () => evidence.text(conversationId, messageId, callId, file.path)),
     enabled: hasText,
     gcTime: 0,
     staleTime: Infinity,
@@ -79,7 +79,7 @@ export default function AgentFileDiff(reference: AgentDiffReference) {
   const [expandedFile, setExpandedFile] = useState("");
   const pages = useInfiniteQuery({
     queryKey: [evidence.key("ai-agent-diff-files"), conversationId, messageId, callId],
-    queryFn: ({ pageParam }) => commandData(evidence.files(conversationId, messageId, callId, pageParam)),
+    queryFn: context => evidence.read(context, () => evidence.files(conversationId, messageId, callId, context.pageParam)),
     initialPageParam: 0,
     getNextPageParam: (page) => page.nextOffset ?? undefined,
     gcTime: 0,

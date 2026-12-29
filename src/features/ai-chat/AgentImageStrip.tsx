@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, ImageOff, LoaderCircle } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { MessageAction } from "../../components/ai-elements";
-import { commandData, errorMessage } from "../local-terminal/ipc";
+import { errorMessage } from "../local-terminal/ipc";
 import type { ToolStageModel } from "./agent-execution-model";
 import { observeElementNearViewport } from "./image-lazy-visibility";
 
@@ -67,10 +67,10 @@ function Picture({ item, owner, active, onResource }: {
   const image = useQuery({
     queryKey: [evidence.key("agent-image"), owner?.conversationId, owner?.messageId, id],
     enabled: !!owner && visible && !item.url,
-    queryFn: async () => {
+    queryFn: async context => {
       if (!owner) return null;
       const { conversationId, messageId } = owner;
-      const preview = await commandData(evidence.image(conversationId, messageId, id));
+      const preview = await evidence.read(context, () => evidence.image(conversationId, messageId, id));
       return preview?.kind === "image" ? preview.dataUrl : null;
     },
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,

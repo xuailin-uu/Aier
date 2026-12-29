@@ -134,6 +134,9 @@ pub struct AgentMcpToolName {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentToolCall {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeReceipt>,
     pub id: String,
     pub name: String,
     pub arguments: String,
@@ -163,6 +166,7 @@ pub struct AgentToolCall {
 impl AgentToolCall {
     pub(super) fn activity(name: &str, status: AgentToolStatus) -> Self {
         Self {
+            knowledge: None,
             id: format!("activity:{}", uuid::Uuid::new_v4()),
             name: name.into(),
             arguments: "{}".into(),
@@ -369,6 +373,11 @@ pub(crate) enum AgentEvent {
         data: String,
         #[serde(rename = "requestId", default)]
         request_id: Option<uuid::Uuid>,
+    },
+    TeamRead {
+        proof: String,
+        #[serde(rename = "startedAtMs")]
+        started_at_ms: i64,
     },
     ModelCall {
         report: super::call_log::ModelCallReport,
@@ -993,6 +1002,7 @@ impl ForkResources {
 }
 
 struct ActiveCall {
+    knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeReceipt>,
     scope: BranchScope,
     name: String,
     parent: Option<String>,
@@ -1167,17 +1177,24 @@ fn begin_tool(
         return Err(invalid_tool_order());
     }
     let subagent_role = if subagent {
+        let invalid_assignment =
+            || AppErrorDto::new("ai.agent_tool_arguments_invalid", "子智能体委派参数无效");
         let assignment: SubagentAssignment =
-            serde_json::from_str(&call.arguments).map_err(|_| invalid_tool_order())?;
+            serde_json::from_str(&call.arguments).map_err(|_| invalid_assignment())?;
+        if assignment.description.len() > 6000 {
+            return Err(AppErrorDto::new(
+                "ai.agent_tool_arguments_too_large",
+                "子智能体任务说明超过 6000 字节",
+            ));
+        }
         if assignment.description.trim().is_empty()
-            || assignment.description.len() > 6000
             || assignment.name.is_some() != assignment.summary.is_some()
             || assignment.name.is_some_and(|name| name.trim().is_empty())
             || assignment
                 .summary
                 .is_some_and(|summary| summary.trim().is_empty())
         {
-            return Err(invalid_tool_order());
+            return Err(invalid_assignment());
         }
         Some(assignment.subagent_type)
     } else {
@@ -1197,6 +1214,7 @@ fn begin_tool(
     tools.insert(
         call.id.clone(),
         ActiveCall {
+            knowledge: None,
             scope,
             name: call.name.clone(),
             parent: call.parent_call_id.clone(),
@@ -1449,6 +1467,7 @@ where
             )
             .await?;
     }
+    let mut pending_team_read = None;
     let mut provider_calls = super::chat_activity::ProviderCalls::default();
     let mut last_context = None;
     let mut reported_memory =
@@ -1714,6 +1733,20 @@ where
                         saved?;
                     }
                 }
+                AgentEvent::TeamRead {
+                    proof,
+                    started_at_ms,
+                } => {
+                    if journal.is_some()
+                        && !cancellation.is_cancelled()
+                        && let Some(team) = &chat.1.team_run
+                    {
+                        let id = uuid::Uuid::new_v4().to_string();
+                        if team.confirm_read(&proof, &id) {
+                            pending_team_read = Some((started_at_ms, proof, id));
+                        }
+                    }
+                }
                 AgentEvent::ModelCall { report } => {
                     tracing::info!(target: "ai_agent::diagnostics", %execution_id, step = report.step,
                         first_token_ms = report.first_token_ms,
@@ -1722,7 +1755,13 @@ where
                         first_tool_args_ms = report.first_tool_args_ms,
                         duration_ms = report.duration_ms, "Agent model stream timing");
                     if let (Some(store), Some(target)) = (journal, call_targets.get(report.slot)) {
+                        let read_id = pending_team_read
+                            .take_if(|(start, proof, _)| report.confirms_team_read(*start, proof));
                         let mut call = target.agent_call(report);
+                        if let Some((_, _, id)) = read_id {
+                            call.id = id.clone();
+                            call.request_id = Some(id);
+                        }
                         call.agent_task_id = Some(store.task.clone());
                         if let Err(error) = chat.0.record_call(chat.1, call).await {
                             tracing::warn!(code = %error.code, "agent usage log unavailable");
@@ -2422,6 +2461,7 @@ where
                             || name == "create_scheduled_task"
                             || name == "read_evidence"
                             || name == "read_thread_reference" && !security_review
+                            || name == "knowledge_search" && chat.1.knowledge.is_some()
                             || name == "search_web" && (desktop_web_search.is_some() || delegation_web_search.is_some())
                             || name == "extract_archive" && !security_review
                             || name == "render_ui" && render_ui
@@ -2802,6 +2842,40 @@ where
                         send_sandbox_reply(&mut input, id, result).await?;
                         continue;
                     }
+                    if name == "knowledge_search" {
+                        #[derive(Deserialize)]
+                        #[serde(deny_unknown_fields)]
+                        struct Lookup { query: String }
+                        if active.scope != BranchScope::Main || active.requests != 1
+                            || chat.1.knowledge.is_none() || security_review || plan_mode
+                        {
+                            return Err(invalid_tool_order());
+                        }
+                        let Ok(Lookup { query }) = serde_json::from_value(arguments) else {
+                            send_sandbox_reply(&mut input, id, Err(AppErrorDto::new(
+                                "ai.agent_tool_arguments_invalid", "知识库检索只接收查询文本",
+                            ))).await?;
+                            continue;
+                        };
+                        if query.trim().is_empty() {
+                            send_sandbox_reply(&mut input, id, Err(AppErrorDto::new(
+                                "ai.agent_tool_arguments_invalid", "检索内容不能为空",
+                            ))).await?;
+                            continue;
+                        }
+                        let (mut receipt, mut output) = chat.0.knowledge_tool(chat.1, query.trim()).await?;
+                        if output.as_ref().is_ok_and(|text| text.len() > MAX_TOOL_RESULT_BYTES) {
+                            let error = AppErrorDto::new("ai.agent_tool_result_too_large",
+                                "检索结果超过工具传输预算，请缩小检索范围");
+                            receipt.warnings.push(error.message.clone());
+                            receipt.evidence_count = Some(0);
+                            for hit in &mut receipt.hits { hit.citation = None; }
+                            output = Err(error);
+                        }
+                        active.knowledge = Some(receipt);
+                        send_sandbox_reply(&mut input, id, output.map(serde_json::Value::String)).await?;
+                        continue;
+                    }
                     if name == "search_web" {
                         let main = active.scope.inherits_tools();
                         let search = if active.name != "search_web" || active.requests != 1
@@ -3081,6 +3155,30 @@ where
                         && arguments["operation"] == "run"
                         && active.parent.is_none() && !security_review && !plan_mode
                         && params.max_subagents != 0 && !sandbox.is_staging();
+                    let fresh;
+                    let scope = if scope.store.has_team_priors()
+                        && matches!(name.as_str(), "execute" | "run_script" | "project_edit")
+                    {
+                        managing.store(true, std::sync::atomic::Ordering::Release);
+                        let decision = Box::pin(super::sandbox::team_command_retry(
+                            scope.store, &name, &call_id, &arguments, &branch_cancel, &mut on_event,
+                        )).await;
+                        managing.store(false, std::sync::atomic::Ordering::Release);
+                        idle = tokio::time::Instant::now() + idle_window;
+                        match decision {
+                            Ok(Some(journal)) => {
+                                fresh = journal;
+                                super::sandbox::Scope { store: &fresh, ..scope }
+                            }
+                            Ok(None) => scope,
+                            Err(error) => {
+                                send_sandbox_reply(&mut input, id, Err(error)).await?;
+                                continue;
+                            }
+                        }
+                    } else {
+                        scope
+                    };
                     #[cfg(windows)]
                     let attempted_bash = name == "execute" && arguments["operation"] == "run";
                     if auto_background {
@@ -3619,6 +3717,23 @@ where
                 }
                 mut event @ AgentEvent::Tool { .. } => {
                     if let AgentEvent::Tool { call, .. } = &mut event {
+                        // Knowledge receipts are host-generated. Never trust a runtime projection.
+                        call.knowledge = None;
+                        if call.name == "knowledge_search" {
+                            if chat.1.knowledge.is_none() || call.parent_call_id.is_some() {
+                                return Err(AppErrorDto::new("ai.agent_tool_not_allowed", "本轮未授权知识库检索"));
+                            }
+                            call.output = None;
+                            if call.status != AgentToolStatus::Running {
+                                let lookup = active_tools.get_mut(&call.id)
+                                    .filter(|tool| tool.name == call.name && tool.scope == BranchScope::Main)
+                                    .ok_or_else(invalid_tool_order)?;
+                                call.knowledge = lookup.knowledge.take();
+                                if call.status == AgentToolStatus::Completed && call.knowledge.is_none() {
+                                    return Err(invalid_tool_order());
+                                }
+                            }
+                        }
                         call.output_ref = None;
                         call.change_summary = None;
                         call.mcp_tool =
@@ -4166,6 +4281,27 @@ mod runtime_path_tests {
                 super::begin_tool(&mut tools, &call, true, (false, false), (1, 0), None).is_err()
             );
         }
+    }
+
+    #[test]
+    fn subagent_assignment_validates_bytes_separately_from_concurrency() {
+        let mut tools = HashMap::new();
+        let mut task = AgentToolCall::activity("task", AgentToolStatus::Running);
+        task.id = format!("subagent:{}", "b".repeat(64));
+        let args = |description: String| {
+            serde_json::json!({"subagent_type":"context-reader", "description":description})
+                .to_string()
+        };
+        task.arguments = args("文".repeat(2000) + "a");
+        let error =
+            super::begin_tool(&mut tools, &task, true, (false, true), (2, 2), None).unwrap_err();
+        assert_eq!(error.code, "ai.agent_tool_arguments_too_large");
+        assert!(tools.is_empty());
+        task.arguments = args("文".repeat(2000));
+        super::begin_tool(&mut tools, &task, true, (false, true), (2, 2), None).unwrap();
+        let duplicate =
+            super::begin_tool(&mut tools, &task, true, (false, true), (2, 2), None).unwrap_err();
+        assert_eq!(duplicate.code, "ai.agent_protocol_error");
     }
 
     #[test]

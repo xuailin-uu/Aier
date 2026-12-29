@@ -54,6 +54,8 @@ struct Call {
 #[derive(Default)]
 pub(super) struct ChatQuestions {
     pub force: bool,
+    pub knowledge_lookup: bool,
+    pub ambiguous_subject: bool,
     deliverable: bool,
     repair: Option<String>,
     format: Option<AiApiFormat>,
@@ -96,7 +98,13 @@ impl ChatQuestions {
 
     pub fn configure(&mut self, format: AiApiFormat, body: &mut Value) -> AppResult<()> {
         self.format = Some(format);
-        let instruction = &POLICY.instruction;
+        let instruction = if self.ambiguous_subject && !self.force {
+            "本次检索发现同一简称对应不同对象。用户未指明且答案不同时，调用 ask_user_question 让用户选择对象，问题只问用户指哪个对象，选项使用资料中的不同完整名称，不得使用数值、答案或结论当选项。不要复述原题或让用户回答事实问题。如果用户要求比较或已指明对象，直接用 [K编号] 引证作答。"
+        } else if self.knowledge_lookup && !self.force {
+            "你负责根据已检索的资料直接回答用户。每条事实以原文对应的 [K编号] 开头。资料缺少依据时明确说明无法核实。只有缺少用户才能确定的对象、版本或偏好且会改变答案时，才提出一句明确的澄清问题。禁止把用户的事实问题转成测验让用户作答，禁止要求用户确认资料中已有的答案。不得索取秘密或授权。用户要求比较时列出各项依据。"
+        } else {
+            &POLICY.instruction
+        };
         let key = if format == AiApiFormat::Responses {
             "input"
         } else {
@@ -127,6 +135,16 @@ impl ChatQuestions {
                 }
                 _ => return Err(invalid()),
             }
+        }
+        // Some models recast a factual lookup as a quiz when the sole
+        // available tool asks the user. A draft clarification takes the
+        // normal repair path, which explicitly requests the native form.
+        if self.knowledge_lookup
+            && !self.ambiguous_subject
+            && !self.force
+            && self.history.is_empty()
+        {
+            return Ok(());
         }
         let function = json!({"name":NAME, "description":instruction, "parameters":POLICY.schema});
         let (tool, choice) = match format {
@@ -310,7 +328,8 @@ impl ChatQuestions {
             .trim_end_matches(['*', '_']);
         POLICY.reply_directions.iter().any(|w| reply.contains(w))
             || last.ends_with(['?', '？'])
-                && POLICY.reply_questions.iter().any(|w| last.contains(w))
+                && (POLICY.reply_questions.iter().any(|w| last.contains(w))
+                    || self.knowledge_lookup && last.contains("你指的是"))
     }
 
     pub fn correct(&mut self, draft: String) {
@@ -324,6 +343,7 @@ impl ChatQuestions {
     pub fn record(&self, session: &QuestionSession) -> AppResult<super::agent::AgentToolCall> {
         let form = session.snapshot().ok_or_else(invalid)?;
         Ok(super::agent::AgentToolCall {
+            knowledge: None,
             id: self.call.id.clone(),
             name: NAME.into(),
             arguments: json!({"questions":form.questions}).to_string(),
@@ -490,6 +510,48 @@ mod tests {
             assert!(items.last().unwrap().to_string().contains("abc"));
             assert!(items.last().unwrap().to_string().contains("应用"));
         }
+    }
+
+    #[test]
+    fn selected_knowledge_distinguishes_lookup_from_an_interview() {
+        for (prompt, forced) in [("清单保存到哪里？", false), ("向我提出三个问题", true)]
+        {
+            let mut q = ChatQuestions::new(prompt);
+            q.knowledge_lookup = true;
+            let mut body = json!({"messages":[]});
+            q.configure(AiApiFormat::ChatCompletions, &mut body)
+                .unwrap();
+            assert_eq!(body.get("tools").is_some(), forced);
+            assert_eq!(body.get("tool_choice").is_some(), forced);
+            assert_eq!(body["messages"][0]["content"] == POLICY.instruction, forced);
+            if !forced {
+                let clarification = "请问你指的是桌面端还是网页端？";
+                assert!(q.needs_repair(clarification));
+                q.correct(clarification.into());
+                let mut next = json!({"messages":[]});
+                q.configure(AiApiFormat::ChatCompletions, &mut next)
+                    .unwrap();
+                assert_eq!(next["tool_choice"]["function"]["name"], NAME);
+            }
+        }
+    }
+
+    #[test]
+    fn knowledge_ambiguity_exposes_a_choice_without_forcing_an_interview() {
+        let mut q = ChatQuestions::new("这项服务的手续费是多少？");
+        q.knowledge_lookup = true;
+        q.ambiguous_subject = true;
+        let mut body = json!({"messages":[]});
+        q.configure(AiApiFormat::ChatCompletions, &mut body)
+            .unwrap();
+        assert_eq!(body["tools"][0]["function"]["name"], NAME);
+        assert!(!q.force);
+        assert!(
+            body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("完整名称")
+        );
     }
 
     #[test]

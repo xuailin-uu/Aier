@@ -922,8 +922,73 @@ pub async fn change_ai_schedule(
     state.ai_chat.change_schedule(&state.ai, change).await
 }
 
-fn project_team_outputs(mut data: crate::modules::ai::team::TeamState) -> crate::modules::ai::team::TeamState {
-    for message in data.turns.iter_mut().flat_map(|turn| &mut turn.jobs).flat_map(|job| &mut job.attempts) {
+pub struct TeamInput<T>(AppResult<T>);
+
+impl<T: specta::Type> specta::Type for TeamInput<T> {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        T::definition(types)
+    }
+}
+impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for TeamInput<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(T::deserialize(deserializer).map_err(|_| {
+            crate::error::AppErrorDto::new(
+                "ai.team_invalid",
+                "群组请求格式无效，请检查必填项和字段类型",
+            )
+        })))
+    }
+}
+impl<T> TeamInput<T> {
+    pub(super) fn validate(self) -> AppResult<T> {
+        self.0
+    }
+}
+
+fn project_team_outputs(
+    mut data: crate::modules::ai::team::TeamState,
+) -> crate::modules::ai::team::TeamState {
+    let grants: std::collections::HashMap<_, _> = data
+        .rooms
+        .iter()
+        .map(|r| (r.id.as_str(), r.generation))
+        .collect();
+    let visible = |id: &str, generation: u32| grants.get(id) == Some(&generation);
+    let projects: std::collections::HashMap<_, _> = data
+        .rooms
+        .iter()
+        .map(|r| (r.id.as_str(), &r.project_id))
+        .collect();
+    data.turns.retain(|t| {
+        visible(&t.room_id, t.generation)
+            && projects.get(t.room_id.as_str()) == Some(&&t.project_id)
+    });
+    data.messages.retain(|m| visible(&m.room_id, m.generation));
+    data.message_watermarks.clear();
+    for message in &data.messages {
+        data.message_watermarks
+            .insert(message.room_id.clone(), message.seq);
+    }
+    data.files.retain(|f| {
+        visible(&f.room_id, f.generation)
+            && projects.get(f.room_id.as_str()) == Some(&&f.project_id)
+    });
+    data.removed_artifacts.clear();
+    data.notes
+        .retain(|n| !n.deleted && visible(&n.room_id, n.generation));
+    data.rates.retain(|r| visible(&r.room_id, r.generation));
+    for turn in &mut data.turns {
+        turn.history.clear();
+        turn.consumed_notes.clear();
+        turn.pending_usage.clear();
+        turn.indexed_artifact_runs.clear();
+    }
+    for message in data
+        .turns
+        .iter_mut()
+        .flat_map(|turn| &mut turn.jobs)
+        .flat_map(|job| &mut job.attempts)
+    {
         for call in &mut message.tool_calls {
             call.project_output(&message.conversation_id, &message.id);
         }
@@ -933,33 +998,100 @@ fn project_team_outputs(mut data: crate::modules::ai::team::TeamState) -> crate:
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_ai_team(
+pub async fn read_ai_team_messages<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     state: State<'_, AppState>,
- ) -> AppResult<crate::modules::ai::team::TeamState> {
+    query: TeamInput<crate::modules::ai::team::TeamMessageQuery>,
+) -> AppResult<crate::modules::ai::team::TeamMessagePage> {
+    ensure_project_browser_window(window.label())?;
+    state.ai_team.messages(query.validate()?).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ai_team<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::modules::ai::team::TeamState> {
+    ensure_project_browser_window(window.label())?;
     state.ai_team.snapshot(None).await.map(project_team_outputs)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn subscribe_ai_team(
+pub async fn subscribe_ai_team<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     state: State<'_, AppState>,
     channel: Channel<u32>,
 ) -> AppResult<crate::modules::ai::team::TeamState> {
-    state.ai_team.snapshot(Some(channel)).await.map(project_team_outputs)
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_team
+        .snapshot(Some(channel))
+        .await
+        .map(project_team_outputs)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn unsubscribe_ai_team(state: State<'_, AppState>, id: u32) -> AppResult<()> {
+pub async fn unsubscribe_ai_team<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    id: u32,
+) -> AppResult<()> {
+    ensure_project_browser_window(window.label())?;
     state.ai_team.unsubscribe(id).await;
     Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn change_ai_team(
+pub async fn change_ai_team<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     state: State<'_, AppState>,
-    action: crate::modules::ai::team::TeamAction,
+    action: TeamInput<crate::modules::ai::team::TeamAction>,
 ) -> AppResult<crate::modules::ai::team::TeamState> {
-    state.ai_team.change(action).await.map(project_team_outputs)
+    ensure_project_browser_window(window.label())?;
+    state
+        .ai_team
+        .change(action.validate()?)
+        .await
+        .map(project_team_outputs)
+}
+
+#[cfg(test)]
+mod team_input_tests {
+    use super::TeamInput;
+    use crate::modules::ai::team::TeamAction;
+    use serde_json::json;
+
+    #[test]
+    fn team_input_normalizes_missing_outer_payload() {
+        use serde::Deserialize;
+        let mut missing = serde_json::Deserializer::from_str("");
+        let input = TeamInput::<TeamAction>::deserialize(&mut missing).unwrap();
+        let Err(error) = input.validate() else {
+            panic!("missing payload was accepted")
+        };
+        assert_eq!(error.code, "ai.team_invalid");
+        assert!(!error.request_id.is_empty());
+    }
+
+    #[test]
+    fn team_input_rejects_unknown_fields_with_typed_redacted_error() {
+        for value in [
+            json!({"kind":"send","roomId":"room","id":"message","text":"private marker","mentions":[],"materials":[],"unexpected":true}),
+            json!({"kind":"saveMember","member":{"name":"private marker","unexpected":"value"}}),
+            json!(null),
+        ] {
+            let input = serde_json::from_value::<TeamInput<TeamAction>>(value).unwrap();
+            let Err(error) = input.validate() else {
+                panic!("unknown fields were accepted")
+            };
+            assert_eq!(error.code, "ai.team_invalid");
+            let body = serde_json::to_value(error).unwrap();
+            assert!(!body.to_string().contains("private marker"));
+            assert!(body["requestId"].as_str().is_some_and(|r| !r.is_empty()));
+        }
+    }
 }

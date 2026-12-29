@@ -1798,6 +1798,9 @@ impl AiInvocationService {
                 configuration["modelTimeoutMs"] = json!(self.agent_model_timeout.as_millis());
             }
         }
+        if team {
+            configuration["teamRead"] = json!(true);
+        }
         if team && !read_only_command {
             configuration["teamSource"] = json!(journal.has_team_source().await?);
         }
@@ -1824,6 +1827,14 @@ impl AiInvocationService {
             if image_chat.1.agent_settings.render_ui_enabled {
                 configuration["renderUiEnabled"] = json!(true);
             }
+        }
+        if !read_only_command && image_chat.1.knowledge.is_some() {
+            configuration["knowledgeSearch"] = json!(true);
+            // Preserve the typed request separately from all appended untrusted content.
+            let ids = super::chat::knowledge::citations(
+                tool_calls.lock().iter().filter_map(|call| call.knowledge.as_ref()),
+            );
+            configuration["knowledgeTurn"] = json!({"question":user_message, "citations":ids});
         }
         if desktop_web_search.is_some() {
             configuration["desktopWebSearch"] = json!(true);
@@ -2090,7 +2101,7 @@ impl AiInvocationService {
         request_reasoning_summary(&mut body, &credentials.provider);
         if let Some(q) = observer.as_deref_mut() {
             q.begin(&model.model_id);
-            if q.team_planner && let Some(fields) = body.as_object_mut() {
+            if q.team.is_some() && let Some(fields) = body.as_object_mut() {
                 for field in ["tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"] {
                     fields.remove(field);
                 }
@@ -2352,6 +2363,9 @@ impl AiInvocationService {
         if let Some(stream) = observer.as_deref_mut() {
             // A model test deliberately stops on first evidence. Other streams
             // must have a provider finish reason or a terminal SSE marker.
+            if stream.team.is_some() {
+                stream.team_source_proof = super::call_log::team_request_proof(&prepared.body);
+            }
             stream.terminal_seen = completion_policy == StreamCompletionPolicy::FirstEvidence;
             stream.call = Some((
                 Instant::now(),
@@ -3794,6 +3808,10 @@ where
         .flatten()
         .filter(|value| !value.is_empty()),
     };
+    let processed = observer.as_ref().is_some_and(|s| {
+        s.team.is_some() && !s.team_read_reported && s.team_source_proof.is_some()
+    }) && (delta.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || reasoning_delta.is_some_and(|s| !s.trim().is_empty()));
     let mut evidence = reasoning_delta.map(|_| AiProviderTestEvidence::Reasoning);
     if let Some(delta) = delta.filter(|value| !value.is_empty()) {
         if output.len().saturating_add(delta.len()) > MAX_REPLAYABLE_CHAT_BYTES {
@@ -3807,6 +3825,16 @@ where
             on_delta(&delta)?;
         }
         evidence = Some(AiProviderTestEvidence::Text);
+    }
+    if processed
+        && let Some(stream) = observer.as_deref_mut()
+        && let (Some(team), Some(proof), Some((_, call))) = (
+            stream.team,
+            stream.team_source_proof.as_deref(),
+            stream.call.as_ref(),
+        )
+    {
+        stream.team_read_reported = team.confirm_read(proof, &call.id);
     }
     let current = usage_from_json(format, &value);
     let has_usage = current.input_tokens.is_some() || current.output_tokens.is_some();

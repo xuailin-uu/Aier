@@ -653,6 +653,7 @@ async fn t09_pages_obey_thread_ownership_byte_boundaries_and_replay() {
                 &u.id,
                 &a.id,
                 &RunOptions {
+                    knowledge: None,
                     scheduled: None,
                     runtime_parameters: None,
                     steering_closed: false,

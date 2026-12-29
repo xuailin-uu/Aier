@@ -1,6 +1,6 @@
 import { ListX } from "lucide-react";
 import { fileBase64 } from "./prepare-chat-files";
-import { showAiTextGenerationFailureToast } from "./generation-failure-toast";
+import { showAiTextGenerationFailureToast, showStartFailure } from "./generation-failure-toast";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { composerDropHandlers, type DroppedFiles } from "../../lib/chat-drag";
@@ -21,7 +21,6 @@ import {
   Code2,
   Globe2,
   LoaderCircle,
-  Paperclip,
   SendHorizontal,
   Square,
 } from "lucide-react";
@@ -46,6 +45,8 @@ import {
   Attachments,
   Message,
   MessageContent,
+  MessageActions,
+  MessageToolbar,
   MessageResponse,
   Shimmer,
   type AttachmentData,
@@ -59,6 +60,8 @@ import {
   type AiTransientChatStreamEvent,
   type AiTransientChatTask,
   type AiSideAttachment,
+  type KnowledgeSelection,
+  type KnowledgeReceipt,
 } from "../../lib/ipc/bindings";
 import { AgentModelSelector } from "../ai-settings/chat";
 import { commandData, errorMessage } from "../local-terminal/ipc";
@@ -68,6 +71,9 @@ import {
   inferAttachmentMediaType,
   pastedAttachmentFiles,
 } from "./attachment-media-type";
+import { ChatAttachmentMenu, KnowledgeSelectionBar } from "./ChatKnowledgeMenu";
+import { knowledgeRenderer, type OpenKnowledge } from "./KnowledgeEvidence";
+import { KnowledgeInfo } from "./KnowledgeInfo";
 import { ComposerParameterControls } from "./ComposerParameterControls";
 import { isSendKey, useComposerPreferences } from "./composer-preferences";
 import { ContextUsagePopup } from "./ContextUsagePopup";
@@ -98,6 +104,7 @@ type DraftAttachment = LocalAttachment & {
 };
 
 type TransientMessage = {
+  knowledge?: KnowledgeReceipt | null;
   thought?: ReasoningStream | undefined;
   gpt?: boolean;
   id: string;
@@ -162,6 +169,7 @@ export function AiTransientSideChat({
   sideSessions,
   active,
   draftRequest,
+  onOpenKnowledge,
   ...replyContextActions
 }: ReplyContextActions & {
   models: AiModel[];
@@ -169,10 +177,12 @@ export function AiTransientSideChat({
   sideSessions: SideSessions;
   active: boolean;
   draftRequest: ChatDraftRequest | undefined;
+  onOpenKnowledge: OpenKnowledge;
 }) {
   const initial = sideSessions.session(sessionId);
   const [messages, setMessages] = useState<TransientMessage[]>([]);
   const [input, setInput] = useState(initial?.input ?? "");
+  const [knowledge, setKnowledge] = useState<KnowledgeSelection | undefined>(initial?.knowledge ?? undefined);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const appliedDraftRef = useRef<string | null>(null);
   useEffect(() => {
@@ -267,6 +277,7 @@ export function AiTransientSideChat({
         ({ id, fileName, mediaType, byteSize, dataBase64 });
       return {
         input, selectedModelId, extraBodySelections,
+        ...(knowledge && { knowledge }),
         taskId: retainedId.current, assistantMessageId: assistantMessageIdRef.current,
         attachments: attachments.map(saveFile),
         messages: messages.map(message => ({
@@ -332,6 +343,10 @@ export function AiTransientSideChat({
     if (payload.type === "started") {
       retainedId.current = activeTaskIdRef.current = payload.task.taskId;
       setReplayable(payload.task.replayable);
+      return;
+    }
+    if (payload.type === "knowledge") {
+      updateAssistant(message => ({ ...message, knowledge: payload.receipt }));
       return;
     }
     if (payload.type === "reasoningSnapshot") {
@@ -505,6 +520,10 @@ export function AiTransientSideChat({
       toast.warning("此二进制文件需要 Agent 工具读取，请拖入主对话或移除附件。");
       return;
     }
+    if (knowledge && !content) {
+      toast.warning("请先输入需要检索的问题。");
+      return;
+    }
     const userMessage: TransientMessage = {
       id: crypto.randomUUID(),
       role: "user",
@@ -554,6 +573,7 @@ export function AiTransientSideChat({
         sessionId,
         modelConfigId: model.id,
         messages: requestHistory,
+        ...(knowledge && { knowledge }),
         extraBodySelections: buildExtraBodySelections(controls, extraBodySelections),
       }, channel));
       const task = await pendingStart.current;
@@ -564,7 +584,7 @@ export function AiTransientSideChat({
     } catch (error) {
       if (!mountedRef.current) return;
       updateAssistant((message) => ({ ...message, status: "failed" }));
-      toast.error(errorMessage(error));
+      showStartFailure(error);
       activeTaskIdRef.current = null;
       assistantMessageIdRef.current = null;
       setSending(false);
@@ -603,7 +623,8 @@ export function AiTransientSideChat({
             <span>此标签默认为空，关闭后不会保存聊天内容。</span>
           </div>
         ) : messages.map((message, index) => (
-          <Message from={message.role} key={message.id}>
+          <Message from={message.role} key={message.id}
+            knowledgeCitation={message.knowledge ? knowledgeRenderer([message.knowledge], onOpenKnowledge) : undefined}>
             {message.attachments.length > 0 && (
               <Attachments variant="grid">
                 {message.attachments.map((attachment) => (
@@ -647,6 +668,11 @@ export function AiTransientSideChat({
                 )}
               </MessageContent>
             </ReplyContextMenu>
+            {message.knowledge && message.status !== "streaming" && (
+              <MessageToolbar><MessageActions>
+                <KnowledgeInfo content={message.content} usage={message.usage} receipts={[message.knowledge]} />
+              </MessageActions></MessageToolbar>
+            )}
           </Message>
         ))}
       </div>
@@ -661,6 +687,7 @@ export function AiTransientSideChat({
           } catch (error) { toast.warning(errorMessage(error)); }
         }, !sending && !isUploading)}
       >
+        {knowledge && <KnowledgeSelectionBar selection={knowledge} onChange={setKnowledge} />}
         {attachments.length > 0 && (
           <div className="ai-chat-composer__attachments">
             <Attachments variant="grid">
@@ -710,16 +737,8 @@ export function AiTransientSideChat({
         </div>
         <footer>
           <div className="ai-chat-composer__tools">
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => selectFiles(fileInputRef.current)}
-              disabled={sending || isUploading}
-              aria-label={preparing ? "正在处理附件" : "添加附件"}
-              aria-busy={preparing}
-            >
-              {preparing ? <LoaderCircle className="is-spinning" size={16} /> : <Paperclip size={16} />}
-            </button>
+            <ChatAttachmentMenu selection={knowledge} onChange={setKnowledge} onAttach={() => selectFiles(fileInputRef.current)}
+              preparing={preparing} disabled={sending || isUploading} />
             <input
               ref={fileInputRef}
               type="file"
@@ -783,6 +802,7 @@ export function AiTransientSideChat({
               <button
                 className="ai-chat-send"
                 type="submit"
+                aria-label="发送侧边消息"
                 disabled={
                   !model
                   || (!input.trim() && attachments.length === 0)

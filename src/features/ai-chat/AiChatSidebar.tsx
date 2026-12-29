@@ -158,6 +158,7 @@ export type TeamView = "projects" | "rooms" | "members";
 
 export type AiChatSidebarProps = {
   teamView: TeamView;
+  onTeamSearch?: (query: string) => void;
   onTeamView: (view: TeamView) => void;
   teamMount: (node: HTMLDivElement | null) => void;
   groups: AiChatGroup[];
@@ -260,7 +261,7 @@ function groupNameError(name: string, groups: readonly AiChatGroup[], excludedId
 }
 
 export function AiChatSidebar({
-  teamView, onTeamView, teamMount,
+  teamView, onTeamView, teamMount, onTeamSearch,
   groups,
   conversations,
   models,
@@ -269,7 +270,7 @@ export function AiChatSidebar({
   awaitingInputConversationIds,
   creatingConversation,
   hasMoreConversations,
-  loadingConversations,
+  loadingConversations: refreshingConversations,
   loadingMoreConversations,
   onSelect,
   onLoadMoreConversations,
@@ -292,6 +293,7 @@ export function AiChatSidebar({
   creationsActive,
   onError,
 }: AiChatSidebarProps) {
+  const loadingConversations = refreshingConversations && conversations.length === 0;
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
@@ -314,6 +316,9 @@ export function AiChatSidebar({
   useChatOwner(!!groupDialog || !!renameTarget || !!deleteTarget || dialogBusy || !!draggedId || dropBusy || !!search);
   const visible = useWorkspaceVisible();
   const debouncedSearch = useDebouncedValue(search.trim(), 180);
+  useEffect(() => {
+    onTeamSearch?.(searchOpen && teamView !== "projects" ? search.trim() : "");
+  }, [onTeamSearch, search, searchOpen, teamView]);
   const collapsed = useAiChatSidebarStore((state) => state.collapsed);
   const setCollapsed = useAiChatSidebarStore((state) => state.setCollapsed);
   useEffect(() => {
@@ -339,7 +344,7 @@ export function AiChatSidebar({
   const removeGroupMetadata = useAiChatSidebarStore((state) => state.removeGroup);
   const backendSearch = useQuery({
     queryKey: ["ai", "chat", "search", debouncedSearch],
-    enabled: visible && debouncedSearch.length >= 2,
+    enabled: visible && teamView === "projects" && debouncedSearch.length >= 2,
     queryFn: () =>
       commandData(commands.searchAiChatConversations({ query: debouncedSearch, limit: 200 })),
     staleTime: 0,
@@ -521,7 +526,7 @@ export function AiChatSidebar({
   const handleConversationScroll = (event: UIEvent<HTMLDivElement>) => {
     if (
       searchMode ||
-      loadingConversations ||
+      refreshingConversations ||
       loadingMoreConversations ||
       !hasMoreConversations
     ) return;
@@ -815,7 +820,7 @@ export function AiChatSidebar({
           <button className="icon-button" type="button" onClick={() => void onCreateConversation(null)} disabled={creatingConversation} aria-label="新建会话" title="新建会话">
             {creatingConversation ? <LoaderCircle className="is-spinning" size={16} aria-hidden="true" /> : <MessageSquarePlus size={17} aria-hidden="true" />}
           </button>
-          <button className="icon-button" type="button" onClick={() => { onTeamView("projects"); focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
+          <button className="icon-button" type="button" onClick={() => { focusSearchOnExpandRef.current = true; setSearchOpen(true); setCollapsed(false); }} aria-label="展开并搜索会话" title="搜索会话">
             <Search size={16} aria-hidden="true" />
           </button>
           {schedulesButton}
@@ -863,7 +868,7 @@ export function AiChatSidebar({
           <button
             aria-hidden={searchOpen}
             className="ai-chat-sidebar-action ai-chat-sidebar__search-trigger"
-            onClick={() => { onTeamView("projects"); setSearchOpen(true); }}
+            onClick={() => setSearchOpen(true)}
             ref={searchTriggerRef}
             tabIndex={searchOpen ? -1 : undefined}
             type="button"
@@ -880,7 +885,7 @@ export function AiChatSidebar({
             }}
           >
             <Search size={16} aria-hidden="true" />
-            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索会话" aria-label="搜索会话标题、项目、模型和消息正文" tabIndex={searchOpen ? undefined : -1} />
+            <input ref={searchInputRef} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={teamView === "projects" ? "搜索会话" : "搜索群组和群消息"} aria-label={teamView === "projects" ? "搜索会话标题、项目、模型和消息正文" : "搜索群组和群消息"} tabIndex={searchOpen ? undefined : -1} />
             <button type="button" className="icon-button" onClick={closeSearch} aria-label="关闭会话搜索" title="关闭会话搜索" tabIndex={searchOpen ? undefined : -1}><X size={13} /></button>
             {backendSearch.isFetching && <LoaderCircle className="is-spinning" size={13} aria-label="正在搜索消息正文" />}
           </label>
@@ -888,6 +893,7 @@ export function AiChatSidebar({
         {schedulesButton}
         {teamButton}
         <GeneratedImageSidebarSection
+          compact={teamView !== "projects"}
           active={creationsActive}
           onOpen={onOpenCreations}
           onOpenConversation={onSelect}
@@ -895,7 +901,7 @@ export function AiChatSidebar({
       </div>
       <ToggleGroup type="single" className="team-tabs" aria-label="会话分类" value={teamView === "projects" ? "projects" : "rooms"}
         onValueChange={value => {
-          if (value === "rooms" || value === "projects") { closeSearch(); onTeamView(value); }
+          if (value === "rooms" || value === "projects") onTeamView(value);
         }}>
         <ToggleGroupItem value="projects">项目</ToggleGroupItem>
         <ToggleGroupItem value="rooms">群组</ToggleGroupItem>
@@ -903,7 +909,7 @@ export function AiChatSidebar({
       {teamView !== "projects" && <div className="team-navigation" ref={teamMount} />}
       <DragDropContext collisionDetection={sidebarCollisionDetection} onDragStart={handleDragStart} onDragCancel={() => setDraggedId(null)} onDragEnd={(event) => void handleDragEnd(event)}>
         <div
-          aria-busy={loadingConversations || loadingMoreConversations}
+          aria-busy={refreshingConversations || loadingMoreConversations}
           className="ai-chat-sidebar__scroll"
           hidden={teamView !== "projects"}
           ref={scrollRef}

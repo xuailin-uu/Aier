@@ -58,6 +58,9 @@ impl TrayActivation {
                             TaskCompletionTarget::Agent { conversation_id } => {
                                 conversation_id.capacity()
                             }
+                            TaskCompletionTarget::Team { room_id, message_id, task_id, .. } => {
+                                room_id.capacity() + message_id.capacity() + task_id.as_ref().map_or(0, String::capacity)
+                            }
                             TaskCompletionTarget::CloudDocuments => 0,
                             TaskCompletionTarget::KnowledgeDocument {
                                 knowledge_base_id,

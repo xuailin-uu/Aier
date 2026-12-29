@@ -291,15 +291,18 @@ function GeneratedImagePreview({
 
 export function GeneratedImageSidebarSection({
   active,
+  compact = false,
   onOpen,
   onOpenConversation,
 }: {
+  compact?: boolean;
   active: boolean;
   onOpen: () => void;
   onOpenConversation: (conversation: AiChatConversation) => void;
 }) {
   const query = useQuery({
     queryKey: [...generatedImageHistoryQueryKey, "sidebar"],
+    enabled: !compact,
     queryFn: () => commandData(commands.listAiGeneratedImages({
       page: 1,
       pageSize: 3,
@@ -309,7 +312,6 @@ export function GeneratedImageSidebarSection({
       outputFormat: null,
       quality: null,
     })),
-    refetchOnMount: "always",
   });
   const images = query.data?.items ?? [];
 
@@ -329,7 +331,7 @@ export function GeneratedImageSidebarSection({
           <ChevronRight aria-hidden="true" size={15} />
         )}
       </button>
-      {images.length > 0 ? (
+      {compact ? null : images.length > 0 ? (
         <div className="ai-chat-sidebar__creation-grid">
           {images.map((image) => (
             <button

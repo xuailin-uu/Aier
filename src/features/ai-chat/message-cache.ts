@@ -1,6 +1,6 @@
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 
-import type { AiChatMessage, AiChatMessagePage } from "../../lib/ipc/bindings";
+import type { AiChatConversation, AiChatMessage, AiChatMessagePage } from "../../lib/ipc/bindings";
 import { planModeInput, securityReviewScope } from "./composer-commands";
 import { detectThreadReferences } from "./thread-references";
 
@@ -8,6 +8,24 @@ export type MessagePages = InfiniteData<AiChatMessagePage, number | null>;
 
 export function messageQueryKey(conversationId: string) {
   return ["ai", "chat", "messages", conversationId] as const;
+}
+
+// A schedule or a detached task may change a conversation while the page
+// has no subscriber. A missing row is not proof that the thread was deleted.
+export function reconcileMessageCache(
+  client: QueryClient,
+  previous: AiChatConversation[] | undefined,
+  next: AiChatConversation[],
+) {
+  if (!previous) return;
+  for (const old of previous) {
+    const current = next.find(row => row.id === old.id);
+    if (current?.updatedAt === old.updatedAt && current.messageCount === old.messageCount) continue;
+    const queryKey = messageQueryKey(old.id);
+    if (client.getQueryState(queryKey)?.fetchStatus === "idle") {
+      void client.invalidateQueries({ queryKey });
+    }
+  }
 }
 
 export function isAgentWebSearch(input: string, remoteProject: boolean) {
@@ -191,11 +209,14 @@ export function trimCachedMessagePages(
   conversationId: string,
   maximumPages: number,
 ): void {
-  queryClient.setQueryData<MessagePages>(messageQueryKey(conversationId), (current) => {
-    if (!current || current.pages.length <= maximumPages) return current;
-    return {
-      pages: current.pages.slice(-maximumPages),
-      pageParams: current.pageParams.slice(-maximumPages),
-    };
+  const query = queryClient.getQueryCache().find<MessagePages>({
+    queryKey: messageQueryKey(conversationId), exact: true,
   });
+  const current = query?.state.data;
+  if (!query || !current || current.pages.length <= maximumPages) return;
+  // Trimming is local housekeeping, not a successful read from the host.
+  query.setState({ data: {
+    pages: current.pages.slice(-maximumPages),
+    pageParams: current.pageParams.slice(-maximumPages),
+  } });
 }

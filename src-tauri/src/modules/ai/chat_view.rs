@@ -28,7 +28,52 @@ pub struct AiTeamDraft {
     id: String,
     text: String,
     mentions: Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    mention_starts: Option<Vec<u32>>,
     materials: Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    generation: Option<u32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    file_ids: Option<Vec<String>>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    quote_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    quote_file_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    panel: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    turn_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    job_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    anchor_id: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    anchor_offset: Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    top: Option<f64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    bottom: Option<bool>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    query: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    filter: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[specta(optional)]
+    expanded: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize, Type)]
@@ -75,6 +120,9 @@ pub enum AiSideStatus {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiSideMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeReceipt>,
     id: String,
     role: AiChatRole,
     status: AiSideStatus,
@@ -88,6 +136,9 @@ pub struct AiSideMessage {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiSideSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeSelection>,
     input: String,
     selected_model_id: Option<String>,
     extra_body_selections: BTreeMap<String, Vec<String>>,
@@ -107,7 +158,17 @@ pub enum AiDraftCompanionView {
 
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AiKnowledgeTab {
+    receipts: Vec<crate::modules::knowledge::retrieval::KnowledgeReceipt>,
+    index: u32,
+}
+
+#[derive(Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiSideTab {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    knowledge: Option<AiKnowledgeTab>,
     id: String,
     session: Option<AiSideSession>,
 }
@@ -139,6 +200,9 @@ pub struct AiCreationViewPosition {
 #[derive(Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiChatView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeSelection>,
     version: u8,
     conversation_id: Option<String>,
     input: String,
@@ -340,7 +404,12 @@ impl HeldView {
                 || view
                     .team_drafts
                     .iter()
-                    .any(|(key, draft)| !key.split('/').all(uuid) || !uuid(&draft.id))
+                    .any(|(key, draft)| !key.split('/').all(uuid) || !uuid(&draft.id)
+                        || draft.file_ids.as_ref().is_some_and(|files|files.iter().any(|id|!uuid(id)))
+                        || [&draft.quote_id,&draft.quote_file_id,&draft.turn_id,&draft.anchor_id].into_iter().flatten().any(|id|!uuid(id))
+                        || draft.top.is_some_and(|v|!v.is_finite() || v<0.0)
+                        || draft.anchor_offset.is_some_and(|v|!v.is_finite() || v<0.0)
+                        || draft.panel.as_deref().is_some_and(|p|!matches!(p,"tasks"|"info"|"notes"|"files"|"closed"|"usage")))
             {
                 return Err(invalid());
             }

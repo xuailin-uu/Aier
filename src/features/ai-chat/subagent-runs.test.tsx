@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { AgentToolCall, AiSubagentRun } from "../../lib/ipc/bindings";
 import { AgentExecution, SubagentExecution } from "./AgentThinking";
 import { buildAgentExecutionLayout, delegationAssignment, subagentToolRows } from "./agent-execution-model";
@@ -56,21 +56,27 @@ it("only associates receipts for the selected conversation and round", () => {
   expect(subagentToolRows(messages, "a", call.id, [receipt])).toHaveLength(1);
 });
 
-it("reopens the latest result, with escaped title, state and appropriate controls", () => {
+it.each([
+  ["failed", "失败"],
+  ["running", "执行中"],
+  ["paused", "待确认继续"],
+] as const)("shows the latest %s round with read-only navigation", (state, label) => {
   const client = new QueryClient();
-  client.setQueryData(branchQueryKey("a"), [follow, other, first]);
-  const wake = vi.fn();
+  const latest = { ...follow, state, result: state === "failed" ? follow.result : null };
+  client.setQueryData(branchQueryKey("a"), [latest, other, first]);
   const html = renderToStaticMarkup(<QueryClientProvider client={client}>
-    <SubagentExecution calls={[call]} callId={call.id} conversationId="a" status="completed" messages={[]} wakeSubagent={wake} />
+    <SubagentExecution calls={[call]} callId={call.id} conversationId="a" status="completed" messages={[]} />
   </QueryClientProvider>);
   expect(html).toContain("核对 &lt;进程&gt; 来源");
   expect(html).toContain("继承上下文");
   expect(html).toContain("第 2 轮 / 共 2 轮");
-  expect(html).toContain("检查失败 补充");
-  expect(html).toContain("追加任务");
-  expect(html).toMatch(/disabled=""[^>]*>补充消息/);
+  expect(html).toContain(label);
+  if (state === "failed") expect(html).toContain("检查失败 补充");
+  expect(html).toContain('aria-label="上一轮"');
+  expect(html).toContain('aria-label="下一轮"');
+  expect(html).toContain('aria-label="刷新执行记录"');
+  expect(html).not.toMatch(/补充消息|追加任务|中断本轮/);
   expect(html).not.toMatch(/OLD_REPORT|OTHER|\$user\/|FULL_ASSIGNMENT/);
-  expect(wake).not.toHaveBeenCalled();
   client.clear();
 });
 

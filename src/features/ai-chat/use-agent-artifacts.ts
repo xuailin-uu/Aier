@@ -1,7 +1,6 @@
 import { useRunEvidence } from "./TeamRunContext";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type AgentToolCall } from "../../lib/ipc/bindings";
-import { commandData } from "../local-terminal/ipc";
 import { latestAgentFileChange } from "./agent-execution-model";
 
 // Older tool receipts included images and non-project files. Resolve those totals from the same
@@ -14,7 +13,7 @@ export function useAgentArtifacts(conversationId: string, messageId: string, cal
   const query = useQuery({
     queryKey: [evidence.key("ai-agent-artifacts"), conversationId, messageId, callId],
     enabled: !!callId && historical,
-    queryFn: callId ? () => commandData(evidence.artifacts(conversationId, messageId, callId)) : skipToken,
+    queryFn: callId ? context => evidence.read(context, () => evidence.artifacts(conversationId, messageId, callId)) : skipToken,
     gcTime: 0, staleTime: Infinity, retry: false, refetchOnWindowFocus: false,
   });
   if (!change || (historical && !query.data)) return null;

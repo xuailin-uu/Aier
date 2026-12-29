@@ -2,6 +2,7 @@ import { toast } from "sonner";
 
 import { severeToastClassName } from "../../components/ui/Sonner";
 import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
+import { AppCommandError, errorMessage } from "../local-terminal/ipc";
 
 export type AiTextGenerationFailure = {
   code: string;
@@ -119,10 +120,24 @@ const failureTitles: Readonly<Record<string, string>> = {
   "ai.response_too_large": "模型回复超出大小限制",
   "ai.stream_timeout": "生成响应超时",
   "ai.timeout": "生成请求超时",
+  "knowledge.unavailable": "知识库服务不可用",
+  "knowledge.document.search_scope": "所选知识库不可用",
+  "knowledge.document.search_empty": "缺少知识库查询内容",
+  "knowledge.document.search_count": "知识库召回数量设置冲突",
+  "knowledge.document.search_weight": "混合检索权重无效",
+  "knowledge.document.search_threshold": "知识库筛选阈值无效",
+  "knowledge.document.embedding_required": "知识库缺少向量模型",
+  "knowledge.document.rerank_required": "需要指定重排模型",
+  "knowledge.document.rerank_count": "重排数量设置冲突",
+  "knowledge.document.rerank_unreachable": "无法连接重排模型",
+  "knowledge.document.rerank_response": "重排模型返回结果无效",
+  "knowledge.document.evidence_stale": "知识库证据已失效",
+  "knowledge.document.evidence_too_large": "知识库原文过大",
   "web_search.unavailable": "联网搜索不可用",
 };
 
 function fallbackFailureTitle(code: string): string {
+  if (code.startsWith("knowledge.")) return "知识库检索失败";
   if (code.startsWith("mcp_plugin.")) return "MCP 服务调用失败";
   if (code.startsWith("web_search.")) return "联网搜索失败";
   if (code.includes("context_compression")) return "对话上下文处理失败";
@@ -157,6 +172,12 @@ export function aiTextGenerationFailurePresentation(
     title: failureTitles[failure.code] ?? fallbackFailureTitle(failure.code),
     tone: failure.retryable ? "warning" : "error",
   };
+}
+
+export function showStartFailure(error: unknown) {
+  if (error instanceof AppCommandError && error.detail.code === "ai.cancelled") return;
+  showAiTextGenerationFailureToast(error instanceof AppCommandError
+    ? error.detail : { code: "ipc.unexpected_error", message: errorMessage(error), retryable: false });
 }
 
 export function showAiTextGenerationFailureToast(failure: AiTextGenerationFailure) {

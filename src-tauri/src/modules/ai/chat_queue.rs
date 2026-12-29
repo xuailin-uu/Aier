@@ -60,6 +60,9 @@ pub enum AiQueuedCommand {
 #[derive(Clone, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AiQueuedIntent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub knowledge: Option<crate::modules::knowledge::retrieval::KnowledgeSelection>,
     id: String,
     conversation_id: String,
     predecessor: Option<String>,
@@ -320,6 +323,7 @@ impl AiChatService {
         scope: Option<McpPluginService>,
     ) -> AppResult<Option<String>> {
         let mut request = StartAiChatGenerationRequest {
+            knowledge: row.knowledge,
             conversation_id: row.conversation_id,
             model_config_id: row.model_config_id,
             content: row.content,
@@ -396,6 +400,7 @@ mod tests {
 
     fn item(id: &str, model: &str) -> AiQueuedIntent {
         AiQueuedIntent {
+            knowledge: None,
             id: uuid::Uuid::new_v4().to_string(),
             conversation_id: id.to_owned(),
             predecessor: None,

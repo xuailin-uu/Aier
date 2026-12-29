@@ -7,11 +7,11 @@ import {
   commitBrowserAddress,
   createCompanionTab,
   emptyCompanionTab,
-  maxCompanionTabs,
   removeCompanionTab,
   moveBrowserHistory,
   normalizeBrowserAddress,
   type BrowserCompanionTab,
+  type CompanionTabs,
 } from "./companion-panel-model";
 
 describe("文本对话辅助面板模型", () => {
@@ -71,15 +71,26 @@ describe("文本对话辅助面板模型", () => {
 it("首个内容填充空白标签，后续新内容保留原标签和导航记录", () => {
   const first = addCompanionTab({ tabs: [emptyCompanionTab("first")], activeTabId: "first" },
     id => commitBrowserAddress(createCompanionTab("browser", id) as BrowserCompanionTab, "one.test"),
-    () => "unused")!;
+    () => "unused");
   expect(first.tabs.map(tab => tab.id)).toEqual(["first"]);
-  const second = addCompanionTab(first, id => createCompanionTab("browser", id), () => "second")!;
+  const second = addCompanionTab(first, id => createCompanionTab("browser", id), () => "second");
   expect(second.activeTabId).toBe("second");
   expect(second.tabs[0]).toEqual(first.tabs[0]);
   expect(removeCompanionTab(second, "second", () => "blank")).toEqual(first);
   expect(removeCompanionTab(first, "first", () => "blank").tabs[0]).toEqual(emptyCompanionTab("blank"));
-  const full = { tabs: Array.from({ length: maxCompanionTabs }, (_, index) => createCompanionTab("chat", String(index))), activeTabId: "0" };
-  expect(addCompanionTab(full, id => createCompanionTab("chat", id), () => "extra")).toBeNull();
+});
+
+it("连续打开大量侧栏标签后可选中末项、填充空白页并关闭，不替换之前的内容", () => {
+  let state: CompanionTabs = { tabs: [emptyCompanionTab("0")], activeTabId: "0" };
+  for (let index = 0; index < 100; index++) {
+    state = addCompanionTab(state, id => createCompanionTab(index % 2 ? "chat" : "browser", id), () => String(index));
+  }
+  expect(state.tabs.map(tab => tab.id)).toEqual(Array.from({ length: 100 }, (_, index) => String(index)));
+  expect(state.activeTabId).toBe("99");
+  const blank = addCompanionTab(state, emptyCompanionTab, () => "blank", false);
+  const filled = addCompanionTab(blank, id => createCompanionTab("projectFiles", id), () => "unused");
+  expect(filled.tabs.at(-1)).toMatchObject({ id: "blank", kind: "projectFiles" });
+  expect(removeCompanionTab(filled, "blank", () => "unused")).toEqual(state);
 });
 
 it("只接受对应导航版本的站点地址，旧重定向不会覆盖新标签地址", () => {

@@ -15,6 +15,12 @@ pub enum TaskCompletionTarget {
     Agent {
         conversation_id: String,
     },
+    Team {
+        room_id: String,
+        generation: u32,
+        message_id: String,
+        task_id: Option<String>,
+    },
     CloudDocuments,
     KnowledgeDocument {
         knowledge_base_id: String,
@@ -54,7 +60,7 @@ impl Default for TaskNotificationSettings {
 impl TaskNotificationSettings {
     pub(crate) fn enabled(self, target: &TaskCompletionTarget) -> bool {
         match target {
-            TaskCompletionTarget::Agent { .. } => self.agent,
+            TaskCompletionTarget::Agent { .. } | TaskCompletionTarget::Team { .. } => self.agent,
             TaskCompletionTarget::CloudDocuments => self.cloud_documents,
             TaskCompletionTarget::KnowledgeDocument { .. } => self.knowledge_document,
         }
@@ -220,10 +226,14 @@ impl TaskRegistry {
             }
         };
         if let Some(completion) = completion {
-            let sink = self.completion_sink.read().clone();
-            if let Some(sink) = sink {
-                sink(completion);
-            }
+            self.publish_completion(completion);
+        }
+    }
+
+    pub(crate) fn publish_completion(&self, completion: TaskCompletion) {
+        let sink = self.completion_sink.read().clone();
+        if let Some(sink) = sink {
+            sink(completion);
         }
     }
 

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-team-file"
+description = "Enables the ai_team_file command without any pre-configured scope."
+commands.allow = ["ai_team_file"]
+
+[[permission]]
+identifier = "deny-ai-team-file"
+description = "Denies the ai_team_file command without any pre-configured scope."
+commands.deny = ["ai_team_file"]

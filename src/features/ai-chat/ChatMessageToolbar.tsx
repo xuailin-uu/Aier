@@ -1,3 +1,5 @@
+import { knowledgeReceipts } from "./KnowledgeEvidence";
+import { KnowledgeInfo } from "./KnowledgeInfo";
 import { WebSearchCitationLinks, type Citation } from "./WebSearchSources";
 import { Check, Copy, FileDiff, GitBranch, Info, RotateCcw } from "lucide-react";
 import { Collapsible } from "radix-ui";
@@ -87,6 +89,10 @@ export function ChatMessageToolbar({ message, prompt, remoteProject, onOpenSourc
               <RotateCcw className={retranslating ? "is-spinning" : undefined} size={14} />
             </MessageAction>
           )}
+          {finishedAssistant && <KnowledgeInfo content={message.content} usage={message.usage}
+            receipts={knowledgeReceipts(message)} errors={message.toolCalls.flatMap(call =>
+              call.name === "knowledge_search" && call.status === "failed" && !call.knowledge?.warnings.length
+                ? [call.output || "知识库检索失败"] : [])} />}
           {showDiff && (
             <Collapsible.Trigger asChild>
               <MessageAction tooltip="代码差异" className="ai-chat-message__diff-action">

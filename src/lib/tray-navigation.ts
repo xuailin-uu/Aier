@@ -128,6 +128,11 @@ export function commitTrayRoute(key: string, path: string) {
   settleTrayRoute();
 }
 
+export function isPendingTrayRoute(state: unknown, key: string) {
+  return !!route && route.key === key && !!state && typeof state === "object"
+    && "trayActivation" in state && route.id === state.trayActivation;
+}
+
 export function claimTrayNewChat(state: unknown) {
   // A MemoryRouter history entry can outlive the lazy chat page. An old
   // native action must never create another chat after a remount or Back.

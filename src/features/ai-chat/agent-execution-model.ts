@@ -227,6 +227,7 @@ const activities: Readonly<Record<string, readonly [AgentActivityIconName, strin
   remember_repair: ["memory", "保存已验证的替代方法"], update_memory: ["memory", "更新记忆"],
   read_memory: ["memory", "读取记忆"], use_memory: ["memory", "使用记忆"],
   search_memory: ["memory", "检索记忆"], write_memory: ["memory", "写入记忆"],
+  knowledge_search: ["search-files", "检索知识库"],
   web_preview: ["web-search", "网页预览"],
   web_search: ["web-search", "搜索网页"], web_search_call: ["web-search", "搜索网页"],
   extract_archive: ["read-file", "解压附件"],

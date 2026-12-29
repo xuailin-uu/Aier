@@ -575,6 +575,7 @@ impl AiChatService {
             }
         };
         let request = StartAiChatGenerationRequest {
+            knowledge: None,
             conversation_id,
             model_config_id: Some(input.model_config_id.clone()),
             content: input.prompt.clone(),

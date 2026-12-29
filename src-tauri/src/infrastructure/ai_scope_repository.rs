@@ -11,6 +11,13 @@ pub(crate) struct BoundDirectory {
     pub identity: Option<String>,
 }
 
+#[derive(sqlx::FromRow)]
+pub(crate) struct LegacyMemberCall {
+    pub input: String,
+    pub request_id: String,
+    pub at: String,
+}
+
 pub(crate) struct AiScopeRepository<'a>(pub &'a SqlitePool);
 
 impl AiScopeRepository<'_> {
@@ -292,6 +299,32 @@ impl AiScopeRepository<'_> {
             .bind(id).bind(content).execute(self.0).await
             .app_error("ai.team_write_failed", "团队资料转存失败")?;
         Ok(())
+    }
+
+    pub(crate) async fn legacy_member_call(
+        &self,
+        run: &str,
+        reply: &str,
+    ) -> AppResult<Option<LegacyMemberCall>> {
+        sqlx::query_as(
+            "SELECT u.content AS input, c.id AS request_id, c.created_at AS at
+             FROM ai_chat_messages a
+             JOIN ai_chat_messages u ON u.conversation_id=a.conversation_id
+                AND u.sequence=0 AND u.role='user' AND u.status='completed'
+             JOIN ai_model_call_logs c ON c.conversation_id=a.conversation_id
+                AND c.message_id=a.id AND c.agent_task_id=a.agent_task_id
+             WHERE a.conversation_id=? AND a.id=? AND a.sequence=1 AND a.role='assistant'
+                AND a.status='completed' AND a.agent_failure_code IS NULL
+                AND c.source='agent' AND c.outcome='completed'
+                AND CASE WHEN json_valid(c.response_body)
+                    THEN json_extract(c.response_body,'$.parentCallId') IS NULL ELSE 0 END
+             ORDER BY c.created_at, c.rowid LIMIT 1",
+        )
+        .bind(run)
+        .bind(reply)
+        .fetch_optional(self.0)
+        .await
+        .app_error("ai.chat_read_failed", "无法核对历史团队请求")
     }
 
     pub(crate) async fn team_reply_id(&self, run: &str) -> AppResult<Option<String>> {

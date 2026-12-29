@@ -251,6 +251,30 @@ export function SourceIcon({ url, size = 16 }: { url: string; size?: number }) {
     : <Globe2 size={size} aria-hidden="true" />;
 }
 
+function sidebarSourceText(source: Omit<Citation, "index">) {
+  const url = URL.canParse(source.url) ? new URL(source.url) : null;
+  const address = stripUserSkillPrefix(source.url.trim());
+  const host = url?.hostname.replace(/^www\./u, "") || address;
+  const site = url && !url.username && !url.password && /^https?:$/u.test(url.protocol) ? address : host;
+
+  function distinctText(value: string) {
+    const text = stripUserSkillPrefix(value).trim();
+    if (!text || text === address || text === host) return "";
+    if (!url) return text;
+
+    const bare = text.replace(/^www\./iu, "");
+    const domain = url.host.replace(/^www\./u, "");
+    if (bare.replace(/\/$/u, "").toLowerCase() === domain) return "";
+    if (bare === domain + url.pathname + url.search + url.hash) return "";
+    if (URL.canParse(text) && new URL(text).href === url.href) return "";
+    return text;
+  }
+
+  const title = distinctText(source.title);
+  const snippet = distinctText(source.snippet);
+  return { site: title ? host : site, title, snippet: snippet === title ? "" : snippet };
+}
+
 export function WebSourceList({ sources, onOpen, layout = "compact" }: {
   layout?: "compact" | "sidebar";
   sources: readonly Omit<Citation, "index">[];
@@ -260,9 +284,7 @@ export function WebSourceList({ sources, onOpen, layout = "compact" }: {
   if (layout === "sidebar") {
     return <div className="chat-artifacts__list web-source-list" role="list" aria-label="网页来源列表" data-reply-preview-boundary>
       {sources.map(source => {
-        const host = stripUserSkillPrefix(sourceHost(source.url));
-        const title = stripUserSkillPrefix(source.title.trim()) || host;
-        const snippet = stripUserSkillPrefix(source.snippet.trim());
+        const { site, title, snippet } = sidebarSourceText(source);
         return <div className="chat-artifacts__row" key={source.url} role="listitem">
           <ReplyLink href={source.url} source={source} label={title}>
             <a className="chat-artifacts__open" href={source.url} target="_blank" rel="noopener noreferrer"
@@ -272,9 +294,9 @@ export function WebSourceList({ sources, onOpen, layout = "compact" }: {
               })}>
               <span className="web-source__site">
                 <SourceIcon url={source.url} />
-                <bdi>{host}</bdi>
+                <bdi>{site}</bdi>
               </span>
-              <span className="web-source__title" dir="auto">{title}</span>
+              {title && <span className="web-source__title" dir="auto">{title}</span>}
               {snippet && <span className="web-source__snippet" dir="auto">{snippet}</span>}
             </a>
           </ReplyLink>

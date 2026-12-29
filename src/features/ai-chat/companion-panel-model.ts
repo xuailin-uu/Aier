@@ -1,4 +1,4 @@
-import type { AiChatMessage, SideBrowserLocation } from "../../lib/ipc/bindings";
+import type { AiChatMessage, AiKnowledgeTab, SideBrowserLocation } from "../../lib/ipc/bindings";
 import type { ChatArtifact } from "./chat-artifacts";
 import type { Citation } from "./WebSearchSources";
 import { replyLinkUrl } from "./message-context-actions";
@@ -33,6 +33,7 @@ export type ChatCompanionTab = {
 
 export type EmptyCompanionTab = { id: string; kind: "new"; title: string };
 export type SourcesCompanionTab = { id: string; kind: "sources"; title: string; sources: readonly Citation[] };
+export type KnowledgeCompanionTab = { id: string; kind: "knowledge"; title: string; knowledge: AiKnowledgeTab };
 export type CompanionProject = { id: string; directory: string };
 type ProjectCompanionTab = {
   id: string;
@@ -63,7 +64,7 @@ type SubagentCompanionTab = {
 export type SummaryTarget = Omit<ArtifactTab, "id"> | Omit<SubagentCompanionTab, "id"> | { kind: "browser"; url: string };
 
 export type CompanionTab = ArtifactTab | EmptyCompanionTab | BrowserCompanionTab | ChatCompanionTab
-  | ProjectCompanionTab | ReplyFileTab | SubagentCompanionTab | SourcesCompanionTab;
+  | ProjectCompanionTab | ReplyFileTab | SubagentCompanionTab | SourcesCompanionTab | KnowledgeCompanionTab;
 
 export type CompanionTabs = { tabs: CompanionTab[]; activeTabId: string };
 
@@ -76,9 +77,8 @@ export function addCompanionTab(
   create: (id: string) => CompanionTab,
   newId: () => string,
   fillEmpty = true,
-): CompanionTabs | null {
+): CompanionTabs {
   const empty = fillEmpty && state.tabs.find(tab => tab.kind === "new" && tab.id === state.activeTabId);
-  if (!empty && state.tabs.length >= maxCompanionTabs) return null;
   const id = empty ? empty.id : newId();
   const tab = create(id);
   return { tabs: empty ? state.tabs.map(item => item.id === id ? tab : item) : [...state.tabs, tab], activeTabId: id };
@@ -95,7 +95,6 @@ export function removeCompanionTab(state: CompanionTabs, id: string, newId: () =
   return { tabs, activeTabId: state.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]!.id : state.activeTabId };
 }
 
-export const maxCompanionTabs = 8;
 export const browserHistoryLimit = 50;
 
 export function createCompanionTab(kind: CompanionTabKind, id: string, project?: CompanionProject): CompanionTab {

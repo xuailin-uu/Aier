@@ -53,6 +53,19 @@ describe("AI 文本生成失败 Toast", () => {
     expect(messageFailureReason("ai.unknown_fixture_code", null)).toBe("本轮回复已中断");
   });
 
+  it("知识库配置、模型失败和失效证据分别提示原因，保留宿主给出的可重试状态", () => {
+    for (const [code, title] of [
+      ["knowledge.document.search_scope", "所选知识库不可用"],
+      ["knowledge.document.rerank_required", "需要指定重排模型"],
+      ["knowledge.document.rerank_unreachable", "无法连接重排模型"],
+      ["knowledge.document.evidence_stale", "知识库证据已失效"],
+      ["knowledge.document.search_failed", "知识库检索失败"],
+    ] as const) {
+      expect(aiTextGenerationFailurePresentation({ code, message: "", retryable: false })).toEqual({ title, tone: "error" });
+      expect(aiTextGenerationFailurePresentation({ code, message: "", retryable: true })).toEqual({ title, tone: "warning" });
+    }
+  });
+
   it("按可恢复原因显示不同的警告用语", () => {
     expect(aiTextGenerationFailurePresentation({
       code: "ai.rate_limited",

@@ -107,3 +107,13 @@ it("keeps a team editor out of the chat handoff without retaining unrelated prom
     releasePrompt();
   }
 });
+
+it("证据侧栏只交接本轮来源与当前编号，恢复时不新建侧聊", () => {
+  const knowledge = { index: 3, receipts: [] };
+  const sessions = new SideSessions({ ...view, activeTabId: "evidence",
+    tabs: [{ id: "evidence", session: null, knowledge }] });
+  const restored = sessions.restore()!;
+  expect(restored.activeTabId).toBe("evidence");
+  expect(restored.tabs[0]).toMatchObject({ kind: "knowledge", knowledge });
+  expect(sessions.snapshot(restored.tabs)).toEqual([{ id: "evidence", session: null, knowledge }]);
+});

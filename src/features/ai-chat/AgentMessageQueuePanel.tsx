@@ -16,7 +16,9 @@ function QueueRow({ item, activeModelConfigId }: { item: QueuedMessage; activeMo
   const prefix = command?.kind === "translation" ? "/翻译 "
     : command?.options.webSearchEnabled ? "/搜索 "
     : command?.options.generationKind === "imageGeneration" ? "/生图 " : "";
-  const visibleContent = prefix + stripUserSkillPrefix(item.content);
+  const scope = item.knowledge?.scope;
+  const library = scope?.kind === "all" ? "全部知识库 · " : scope ? `${scope.ids.length} 个知识库 · ` : "";
+  const visibleContent = library + prefix + stripUserSkillPrefix(item.content);
   const skillPrefix = item.draft?.trimStart().startsWith("$user/") ? "$user/" : "";
   const sortable = useSortableDrag({
     id: item.id,

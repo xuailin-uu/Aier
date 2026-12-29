@@ -5,6 +5,49 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 
+pub(super) fn team_digest(id: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(id)
+            .chain_update(b"\n")
+            .chain_update(text)
+            .finalize()
+    )
+}
+
+pub(super) fn team_request_proof(body: &serde_json::Value) -> Option<String> {
+    let list = ["messages", "input", "contents"]
+        .into_iter()
+        .find_map(|key| body[key].as_array())
+        .or_else(|| body["request"]["contents"].as_array())?;
+    for m in list.iter().rev().filter(|m| m["role"] == "user") {
+        let content = m.get("content").unwrap_or(&m["parts"]);
+        let texts = content.as_str().into_iter().chain(
+            content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["text"].as_str()),
+        );
+        for text in texts {
+            for line in text
+                .lines()
+                .filter(|line| line.contains("\"teamSourceId\""))
+            {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+                    && let (Some(id), Some(request)) =
+                        (value["teamSourceId"].as_str(), value["request"].as_str())
+                {
+                    return Some(team_digest(id, request));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn protocol_endpoint(format: AiApiFormat) -> &'static str {
     match format {
         AiApiFormat::Responses => "/v1/responses",
@@ -30,6 +73,9 @@ pub(super) fn upstream_endpoint(format: AiApiFormat, oauth: Option<OAuthService>
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModelCallReport {
     pub slot: usize,
+    team_source_proof: Option<String>,
+    parent_call_id: Option<String>,
+    started_at_ms: Option<i64>,
     summary: bool,
     status: Option<u16>,
     pub(super) step: Option<u32>,
@@ -45,6 +91,15 @@ pub(crate) struct ModelCallReport {
     reason: Option<String>,
     error: Option<String>,
     terminal: Option<ResponseTerminal>,
+}
+
+impl ModelCallReport {
+    pub(super) fn confirms_team_read(&self, start: i64, proof: &str) -> bool {
+        !self.summary
+            && self.parent_call_id.is_none()
+            && self.started_at_ms == Some(start)
+            && self.team_source_proof.as_deref() == Some(proof)
+    }
 }
 
 #[derive(Deserialize)]
@@ -91,8 +146,13 @@ impl NewModelCallLog {
         let mut entry = self.clone();
         entry.id = uuid::Uuid::new_v4().to_string();
         entry.request_id = Some(entry.id.clone());
-        entry.created_at =
-            (Utc::now() - chrono::Duration::milliseconds(report.duration_ms.into())).to_rfc3339();
+        let now = Utc::now();
+        entry.created_at = report
+            .started_at_ms
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .filter(|time| *time <= now && time.timestamp() >= 0)
+            .unwrap_or_else(|| now - chrono::Duration::milliseconds(report.duration_ms.into()))
+            .to_rfc3339();
         entry.source = if report.summary { "summary" } else { "agent" };
         entry.status_code = report.status.filter(|code| (100..=599).contains(code));
         entry.first_token_ms = report
@@ -111,7 +171,37 @@ impl NewModelCallLog {
             error.as_ref(),
             report.terminal.as_ref(),
         );
+        if !report.summary && report.parent_call_id.is_none() {
+            entry.attach_team_proof(report.team_source_proof.as_deref());
+        }
+        if let Some(parent) = report.parent_call_id.filter(|v| {
+            uuid::Uuid::parse_str(v).is_ok()
+                || v.strip_prefix("subagent:")
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        }) && let Some(Ok(mut body)) = entry
+            .response_body
+            .as_deref()
+            .map(serde_json::from_str::<serde_json::Value>)
+            && let Some(object) = body.as_object_mut()
+        {
+            object.insert("parentCallId".into(), json!(parent));
+            entry.response_body = Some(body.to_string());
+        }
         entry
+    }
+
+    pub(super) fn attach_team_proof(&mut self, proof: Option<&str>) {
+        if let Some(proof) =
+            proof.filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            && let Some(Ok(mut body)) = self
+                .response_body
+                .as_deref()
+                .map(serde_json::from_str::<serde_json::Value>)
+            && let Some(object) = body.as_object_mut()
+        {
+            object.insert("teamSourceProof".into(), json!(proof));
+            self.response_body = Some(body.to_string());
+        }
     }
 
     pub(super) fn finish(
@@ -225,6 +315,18 @@ mod tests {
     }
 
     #[test]
+    fn team_delayed_telemetry_does_not_move_a_request_into_a_new_price_period() {
+        let report = serde_json::from_value(json!({
+            "slot":0,"summary":false,"durationMs":1000,"startedAtMs":1609459200000_i64,
+            "status":200, "parentCallId":"subagent:abc"
+        }))
+        .unwrap();
+        let entry = NewModelCallLog::default().agent_call(report);
+        assert_eq!(entry.created_at, "2021-01-01T00:00:00+00:00");
+        assert!(entry.response_body.unwrap().contains("subagent:abc"));
+    }
+
+    #[test]
     fn non_success_or_interrupted_stream_never_counts_as_completed() {
         for (status, reason, code) in [
             (503, "completed", "ai.provider_unavailable"),
@@ -253,6 +355,26 @@ mod tests {
         assert_eq!(entry.outcome, "cancelled");
         assert_eq!(entry.status_code, Some(200));
         assert_eq!(entry.error_code.as_deref(), Some("ai.cancelled"));
+        assert_eq!((entry.input_tokens, entry.output_tokens), (None, None));
+        let body: serde_json::Value = serde_json::from_str(&entry.response_body.unwrap()).unwrap();
+        assert_eq!(body["usage"]["input_tokens"], serde_json::Value::Null);
+        assert_eq!(body["usage"]["output_tokens"], serde_json::Value::Null);
+
+        let report = serde_json::from_value(json!({
+            "slot": 0, "summary": false, "status": 200, "durationMs": 35, "error": "ai.cancelled",
+            "reason": "missing_end", "input": 1315, "output": 44, "cacheCreation": 0, "cacheRead": 1024
+        }))
+        .unwrap();
+        let entry = NewModelCallLog::default().agent_call(report);
+        assert_eq!(entry.outcome, "cancelled");
+        assert_eq!(
+            (entry.input_tokens, entry.output_tokens),
+            (Some(1315), Some(44))
+        );
+        assert_eq!(
+            (entry.cache_creation_tokens, entry.cache_read_tokens),
+            (Some(0), Some(1024))
+        );
     }
 
     #[test]

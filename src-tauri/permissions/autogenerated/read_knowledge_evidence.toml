@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-knowledge-evidence"
+description = "Enables the read_knowledge_evidence command without any pre-configured scope."
+commands.allow = ["read_knowledge_evidence"]
+
+[[permission]]
+identifier = "deny-read-knowledge-evidence"
+description = "Denies the read_knowledge_evidence command without any pre-configured scope."
+commands.deny = ["read_knowledge_evidence"]

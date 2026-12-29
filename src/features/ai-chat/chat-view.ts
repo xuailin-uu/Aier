@@ -30,7 +30,9 @@ export class SideSessions {
   restore(): CompanionTabs | null {
     if (!this.initial) return null;
     return { activeTabId: this.initial.activeTabId,
-      tabs: this.initial.tabs.map(tab => tab.session ? createCompanionTab("chat", tab.id) : emptyCompanionTab(tab.id)) };
+      tabs: this.initial.tabs.map(tab => tab.knowledge
+        ? { kind: "knowledge", id: tab.id, title: "知识库证据", knowledge: tab.knowledge }
+        : tab.session ? createCompanionTab("chat", tab.id) : emptyCompanionTab(tab.id)) };
   }
 
   attach(id: string, owner: SideOwner) {
@@ -42,6 +44,7 @@ export class SideSessions {
     const saved: AiSideTab[] = [];
     for (const tab of tabs) {
       if (tab.kind === "new") saved.push({ id: tab.id, session: null });
+      else if (tab.kind === "knowledge") saved.push({ id: tab.id, session: null, knowledge: tab.knowledge });
       else if (tab.kind === "chat") {
         const session = this.active.get(tab.id)?.snapshot();
         if (!session) return null;

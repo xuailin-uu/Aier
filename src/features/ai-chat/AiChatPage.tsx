@@ -1,3 +1,4 @@
+import { invalidateUsage } from "../ai-usage/usage-cache";
 import { storedFile } from "./chat-drop-files";
 import { detectThreadReferences } from "./thread-references";
 import { ListX } from "lucide-react";
@@ -19,7 +20,6 @@ import {
   LoaderCircle,
   PanelRightClose,
   PanelRightOpen,
-  Paperclip,
   Play,
   SendHorizontal,
   Sparkles,
@@ -43,8 +43,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { claimTrayNewChat, settleTrayRoute } from "../../lib/tray-navigation";
-import { notificationConversationParam } from "../../lib/task-completion-navigation";
+import { claimTrayNewChat, isPendingTrayRoute, settleTrayRoute } from "../../lib/tray-navigation";
+import { notificationConversationParam, notificationTeamParam } from "../../lib/task-completion-navigation";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 
@@ -103,13 +103,16 @@ import {
   AiChatCompanionPanel,
   useAiChatCompanionTabs,
 } from "./AiChatCompanionPanel";
-import { maxCompanionTabs, type CompanionTabKind } from "./companion-panel-model";
+import type { CompanionTabKind } from "./companion-panel-model";
 import { ComposerCommandIcon, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { GeneratedImageGallery } from "./GeneratedImageGallery";
 import {
   GeneratedImageHistory,
   generatedImageHistoryQueryKey,
 } from "./GeneratedImageHistory";
+import { ChatAttachmentMenu, KnowledgeSelectionBar } from "./ChatKnowledgeMenu";
+import { knowledgeSelectionOf } from "./knowledge-selection";
+import { knowledgeReceipts, knowledgeRenderer, type OpenKnowledge } from "./KnowledgeEvidence";
 import { messageSources, WebSearchSources } from "./WebSearchSources";
 import {
   keepConversationAtBottomAfterSend,
@@ -138,6 +141,7 @@ import { observeElementNearViewport } from "./image-lazy-visibility";
 import {
   appendCachedMessages,
   conversationDisplayOrder,
+  reconcileMessageCache,
   emptyMessagePages,
   isAgentChatReply,
   isAgentWebSearch,
@@ -190,7 +194,7 @@ import {
   appendTranslationExchange,
   resolveTranslationRegenerationConfig,
 } from "./translation-conversation";
-import { isAgentStartInterruption, messageFailureReason, showAiTextGenerationFailureToast } from "./generation-failure-toast";
+import { isAgentStartInterruption, messageFailureReason, showAiTextGenerationFailureToast, showStartFailure } from "./generation-failure-toast";
 import { AppCommandError, commandData, errorMessage } from "../local-terminal/ipc";
 import {
   commands,
@@ -208,6 +212,7 @@ import {
   type AiChatTask,
   type StartAiChatGenerationRequest,
   type AiChatView,
+  type KnowledgeSelection,
   type AgentQuestionBatch,
   type PromptEntry,
   type TranslationProviderKind,
@@ -268,6 +273,11 @@ const webPreviewUrl = (url: string) => /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/[a-
 
 const messagePageSize = 30;
 const conversationPageSize = 50;
+const conversationPreviewKey = ["ai", "chat", "conversation-preview"] as const;
+const groupOptions = {
+  queryKey: ["ai", "settings-skills", "projects"] as const,
+  queryFn: () => commandData(commands.listAiChatGroups()),
+};
 const messageCacheTimeMs = 10 * 60 * 1_000;
 const maxCachedConversations = 5;
 const maxCachedPagesPerConversation = 5;
@@ -471,11 +481,6 @@ function renderContextCompressionStatus(message?: AiChatMessage) {
   );
 }
 
-function showStartFailure(error: unknown) {
-  showAiTextGenerationFailureToast(error instanceof AppCommandError
-    ? error.detail : { code: "ipc.unexpected_error", message: errorMessage(error), retryable: false });
-}
-
 function isCancellationError(error: unknown): boolean {
   return error instanceof AppCommandError && error.detail.code === "ai.cancelled";
 }
@@ -492,7 +497,23 @@ function AiChatDivider({ label, disabled }: { label: string; disabled?: boolean 
   );
 }
 
-const TeamSpace = lazy(() => import("./team/TeamSpace"));
+const loadTeamSpace = () => import("./team/TeamSpace");
+const RetryTeamSpace = lazy(loadTeamSpace);
+const loadingTeam = <div className="team-loading" role="status">正在加载智能体团队…</div>;
+
+function useTeamSpace(active: boolean) {
+  const [module, setModule] = useState<Awaited<ReturnType<typeof loadTeamSpace>> | "retry">();
+  useEffect(() => {
+    if (!active || module) return;
+    let disposed = false;
+    void loadTeamSpace().then(
+      value => { if (!disposed) setModule(value); },
+      () => { if (!disposed) setModule("retry"); },
+    );
+    return () => { disposed = true; };
+  }, [active, module]);
+  return module === "retry" ? RetryTeamSpace : module?.default;
+}
 
 function AiChatWorkspace({ sidebar, children, saving }: {
   saving: boolean;
@@ -556,8 +577,13 @@ function AiChatContent({ initial, residency }: {
   const { pathname, search, key: locationKey, state: routeState } = useLocation();
   const [projectEntry] = useState(() => new ProjectEntry());
   const projectIntent = useRef(0);
-  const [groups, setGroups] = useState<AiChatGroup[]>([]);
-  const [sessions, setSessions] = useState<AiChatConversation[]>([]);
+  // Share the project list with settings. The conversation preview is display
+  // data only. Queue ownership and active tasks always come from the host.
+  const { data: groups = [] } = useQuery({ ...groupOptions, enabled: false });
+  const setGroups = (update: (current: AiChatGroup[]) => AiChatGroup[]) =>
+    queryClient.setQueryData<AiChatGroup[]>(groupOptions.queryKey, current => update(current ?? []));
+  const [sessions, setSessions] = useState(() =>
+    queryClient.getQueryData<AiChatConversation[]>(conversationPreviewKey) ?? []);
   const [conversationNextCursor, setConversationNextCursor] =
     useState<AiChatConversationCursor | null>(null);
   const [conversationHasMore, setConversationHasMore] = useState(false);
@@ -566,11 +592,16 @@ function AiChatContent({ initial, residency }: {
   const [selectedId, setSelectedId] = usePageValue<string | null>("/ai/chat", "conversationId", initial?.conversationId ?? null);
   const [teamDrafts] = useState(() => new Map<string, TeamDraft>(Object.entries(initial?.teamDrafts ?? {})));
   const [teamView, setTeamView] = usePageValue<TeamView>("/ai/chat", "teamView", "projects");
+  const TeamSpace = useTeamSpace(teamView !== "projects");
+  const [teamSearch, setTeamSearch] = useState("");
   const [teamMount, setTeamMount] = useState<HTMLDivElement | null>(null);
   const [workspaceView, setWorkspaceView] = usePageValue<"conversation" | "creations" | "schedules">(
     "/ai/chat", "workspaceView", "conversation",
   );
   const [input, setInput] = useState(initial?.input ?? "");
+  const [knowledge, setKnowledge] = useState<KnowledgeSelection | undefined>(
+    initial?.conversationId === selectedId ? initial?.knowledge ?? undefined : undefined,
+  );
   const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(initial?.command ?? null);
   const [translationMode, setTranslationMode] = useState(initial?.translationMode ?? false);
   const [translationProvider, setTranslationProvider] =
@@ -642,7 +673,7 @@ function AiChatContent({ initial, residency }: {
     openTab: openCompanionTab,
     previewFile,
     openSummaryItem,
-    showSources,
+    showSources, showKnowledge,
     setActiveTabId: setActiveCompanionTabId,
     tabs: companionTabs,
     updateTab: updateCompanionTab,
@@ -654,7 +685,8 @@ function AiChatContent({ initial, residency }: {
   const [companionView, setCompanionView] = useState<"closed" | "split" | "expanded">(initial?.companionView ?? "closed");
   const companionOpen = companionView !== "closed";
   const [stoppedStarts] = useState(() => new Map<string, StoppedStart>());
-  const drawingChat = visible && workspaceView === "conversation";
+  const showingConversation = teamView === "projects" && workspaceView === "conversation";
+  const drawingChat = visible && showingConversation;
   useChatMcpPage(visible || queuedMessages.length > 0 || startingIds.size > 0);
   const companionSplit = companionView === "split";
   const companionExpanded = companionView === "expanded";
@@ -701,7 +733,9 @@ function AiChatContent({ initial, residency }: {
   const activeTasksRef = useRef<Record<string, LiveChatTask>>({});
   const conversationPageLoadingRef = useRef(false);
   const pendingTextUpdatesRef = useRef<Map<string, PendingTextUpdate>>(new Map());
-  const recentConversationIdsRef = useRef<string[]>([]);
+  const [recentConversationIdsRef] = useState(() =>
+    readPageMetadata("/ai/chat", "recentMessages", { current: [] as string[] }));
+  usePageMetadata("/ai/chat", "recentMessages", recentConversationIdsRef);
   const streamRenderFrameRef = useRef<number | null>(null);
   const selectedIdRef = useRef<string | null>(selectedId);
   const mountedRef = useRef(true);
@@ -766,11 +800,13 @@ function AiChatContent({ initial, residency }: {
     queryKey: messageQueryKey(selectedId ?? "none"),
     enabled: drawingChat && Boolean(selectedId),
     initialPageParam: null as number | null,
-    queryFn: async ({ pageParam }): Promise<AiChatMessagePage> =>
+    queryFn: async ({ pageParam, direction }): Promise<AiChatMessagePage> =>
       commandData(
         commands.listAiChatMessages({
           conversationId: selectedId ?? "",
-          beforeSequence: pageParam,
+          // Refetch starts at the oldest stored pageParam. Only an explicit
+          // backward pagination request should use that cursor.
+          beforeSequence: direction === "backward" ? pageParam : null,
           limit: messagePageSize,
         }),
       ),
@@ -778,7 +814,6 @@ function AiChatContent({ initial, residency }: {
       firstPage.hasMore ? firstPage.nextBeforeSequence ?? undefined : undefined,
     getNextPageParam: () => undefined,
     staleTime: 5 * 60 * 1_000,
-    refetchOnMount: "always",
     gcTime: messageCacheTimeMs,
   });
   const selectedMessages = useMemo(
@@ -834,6 +869,7 @@ function AiChatContent({ initial, residency }: {
     ? activeCommandId === "planMode" ? input.trim() : planModeInput(input)
     : null;
   const isImageCommand = activeCommand?.generationKind === "imageGeneration";
+  const supportsKnowledge = !translationMode && !isImageCommand && activeCommandId !== "contextCompression";
   const pickerModel = isImageCommand ? imageModel : model;
   const pickerModels = isImageCommand ? imageModels : chatModels;
   const commandQuery = activeCommand || translationMode ? null : composerCommandQuery(input);
@@ -880,7 +916,7 @@ function AiChatContent({ initial, residency }: {
   const steerOnSubmit = deliveryMode === "immediate"
     && !standaloneCommand
     && canSteerQueuedMessage(
-      { content: input, modelConfigId: queuedModelId },
+      { content: input, modelConfigId: queuedModelId, knowledge },
       activeAgentModelId === undefined ? queuedModelId : activeAgentModelId,
     );
   const searchSettings = useQuery({
@@ -995,7 +1031,7 @@ function AiChatContent({ initial, residency }: {
     for (const conversationId of evicted) {
       queryClient.removeQueries({ queryKey: messageQueryKey(conversationId), exact: true });
     }
-  }, [queryClient, selectedId]);
+  }, [queryClient, recentConversationIdsRef, selectedId]);
 
   useEffect(() => {
     if (!commandMenuOpen) {
@@ -1130,6 +1166,7 @@ function AiChatContent({ initial, residency }: {
   }, [markStarting]);
 
   const rememberFinishedTask = useCallback((taskId: string) => {
+    invalidateUsage(queryClient);
     streamSequence.finish(taskId);
     directChannels.current.delete(taskId);
     const finished = stoppedTaskIdsRef.current;
@@ -1138,7 +1175,7 @@ function AiChatContent({ initial, residency }: {
       const oldest = finished.values().next().value;
       if (oldest) finished.delete(oldest);
     }
-  }, [streamSequence]);
+  }, [queryClient, streamSequence]);
 
   const settleCancelledTask = useCallback((
     conversationId: string,
@@ -1433,8 +1470,8 @@ function AiChatContent({ initial, residency }: {
           if (call.name !== "web_preview" || !call.output) continue;
           try {
             const result = JSON.parse(call.output) as { status?: unknown; url?: unknown };
-            if (result.status === "ready" && typeof result.url === "string" && webPreviewUrl(result.url)
-                && previewBrowser.current.openCompanionTab("browser", result.url)) {
+            if (result.status === "ready" && typeof result.url === "string" && webPreviewUrl(result.url)) {
+              previewBrowser.current.openCompanionTab("browser", result.url);
               setCompanionView(view => view === "closed" ? "split" : view);
             }
           } catch {
@@ -1598,7 +1635,7 @@ function AiChatContent({ initial, residency }: {
   useEffect(() => {
     let cancelled = false;
     void Promise.all([
-      commandData(commands.listAiChatGroups()),
+      queryClient.fetchQuery(groupOptions),
       commandData(
         commands.listAiChatConversations({
           cursor: null,
@@ -1627,7 +1664,8 @@ function AiChatContent({ initial, residency }: {
           held.forEach(id => agentMessageQueue.hold(id));
         }
         setActiveTasks({ ...activeTasksRef.current });
-        setGroups(nextGroups);
+        reconcileMessageCache(queryClient, queryClient.getQueryData(conversationPreviewKey), nextSessions);
+        queryClient.setQueryData(conversationPreviewKey, nextSessions);
         setSessions(nextSessions);
         setConversationNextCursor(conversationPage.nextCursor);
         setConversationHasMore(conversationPage.hasMore);
@@ -1641,6 +1679,7 @@ function AiChatContent({ initial, residency }: {
         const restoredProjectId = nextSessions.find(session => session.id === restored)?.groupId;
         const project = nextGroups.find(group => group.id === restoredProjectId);
         if (!current && project && restoreProjectOnLoad(project, restored)) return;
+        if (restored !== current) setKnowledge(undefined);
         selectedIdRef.current = restored;
         setSelectedId(restored);
         setLastActiveConversationId(restored);
@@ -1657,7 +1696,7 @@ function AiChatContent({ initial, residency }: {
     return () => {
       cancelled = true;
     };
-  }, [setLastActiveConversationId]);
+  }, [queryClient, setLastActiveConversationId]);
 
   // Bind subscriptions to the turn as well as the conversation. A direct
   // start may replace the channel without changing the selected conversation.
@@ -1695,6 +1734,10 @@ function AiChatContent({ initial, residency }: {
         if (reason instanceof AppCommandError && reason.detail.code === "ai.chat_subscription_replaced") return;
         if (disposed || activeTasksRef.current[conversationId]?.taskId !== previous
           || (!previous && pendingRef.current[conversationId])) return;
+        if (!previous && reason instanceof AppCommandError && reason.detail.code === "ai.chat_task_not_found") {
+          const cached = queryClient.getQueryData<MessagePages>(messageQueryKey(conversationId));
+          if (!cached?.pages.some(page => page.items.some(item => item.status === "streaming"))) return;
+        }
         if (previous) {
           // A final event may have raced the subscription request. Inspect
           // only the exact assistant row, never assume that absence is success.
@@ -1775,6 +1818,7 @@ function AiChatContent({ initial, residency }: {
       setSessions((current) => [session, ...current.filter(item => item.id !== session.id)]);
       if (projectIntent.current !== intent) return null;
       clearDraftAttachments(true);
+      setKnowledge(undefined);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
       setLastActiveConversationId(session.id, session.groupId ?? ungroupedContainerId);
@@ -1803,6 +1847,7 @@ function AiChatContent({ initial, residency }: {
         ? current
         : [conversation, ...current],
     );
+    setKnowledge(undefined);
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
     setLastActiveConversationId(conversationId, conversation.groupId ?? ungroupedContainerId);
@@ -1830,6 +1875,15 @@ function AiChatContent({ initial, residency }: {
     openedTrayRequest.current = locationKey;
     void openTrayChat().finally(() => settleTrayRoute(locationKey));
   }, [pathname, search, locationKey, routeState, loadingConversations]);
+
+  const revealTeamNotification = useEffectEvent(() => {
+    setWorkspaceView("conversation");
+    setTeamView("rooms");
+  });
+  useEffect(() => {
+    if (pathname === "/ai/chat" && isPendingTrayRoute(routeState, locationKey)
+        && new URLSearchParams(search).has(notificationTeamParam)) revealTeamNotification();
+  }, [pathname, search, locationKey, routeState]);
 
   const revealNotificationConversation = useEffectEvent((conversation: AiChatConversation) => {
     selectSession(conversation);
@@ -1938,6 +1992,7 @@ function AiChatContent({ initial, residency }: {
     setSessions((current) => current.filter((item) => item.id !== session.id));
     if (selectedIdRef.current === session.id) {
       const fallback = restoreConversationId(remaining, null);
+      setKnowledge(undefined);
       selectedIdRef.current = fallback;
       setSelectedId(fallback);
       setLastActiveConversationId(fallback);
@@ -2214,9 +2269,11 @@ function AiChatContent({ initial, residency }: {
       (generationKind === "chat" ? !model : !imageModel)
     ) return;
     if (pendingRef.current[selected.id] || activeTasksRef.current[selected.id]) return;
+    const previousKnowledge = knowledgeSelectionOf(message);
     try {
       await startMessage({
         conversationId: selected.id,
+        ...(previousKnowledge && { knowledge: previousKnowledge }),
         content: "",
         attachmentIds: [],
         regenerateAssistantMessageId: message.id,
@@ -2579,6 +2636,7 @@ function AiChatContent({ initial, residency }: {
           modelConfigId: item.modelConfigId,
           generationKind: "chat", mcpPluginIds: item.mcpPluginIds, extraBodySelections: item.extraBodySelections,
           commandPermission: item.commandPermission ?? "askApproval",
+          ...(item.knowledge && { knowledge: item.knowledge }),
           ...item.command?.options,
         }, [], agent);
       }
@@ -2638,6 +2696,7 @@ function AiChatContent({ initial, residency }: {
       try {
         agentMessageQueue.add({
           conversationId: selected.id, content: input, immediate: steerOnSubmit,
+          ...(knowledge && { knowledge }),
           modelConfigId: queuedModelId, commandPermission,
           mcpPluginIds: [...selectedMcpPluginIds],
           extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
@@ -2760,7 +2819,14 @@ function AiChatContent({ initial, residency }: {
     const agentExecution = generationKind === "chat" && !contextCompression
       && !securityReview && !planning
       && (!webSearchEnabled || isAgentWebSearch(content, remoteProject));
+    const requestKnowledge = continuing ? knowledgeSelectionOf(lastMessage?.sourceReply ?? lastMessage)
+      : !contextCompression && supportsKnowledge ? knowledge : undefined;
+    if (requestKnowledge && !content) {
+      toast.warning("请先输入需要检索的问题。");
+      return;
+    }
     const request: StartAiChatGenerationRequest = {
+      ...(requestKnowledge && { knowledge: requestKnowledge }),
       conversationId: selected.id, content,
       modelConfigId: generationKind === "imageGeneration" ? imageModel?.id ?? null : agentExecution ? queuedModelId : null,
       attachmentIds: remoteAttachments.map(attachment => attachment.id), regenerateAssistantMessageId: null,
@@ -2783,6 +2849,7 @@ function AiChatContent({ initial, residency }: {
         agentMessageQueue.add({
           conversationId: selected.id, content, immediate: false, modelConfigId: request.modelConfigId ?? null,
           commandPermission, mcpPluginIds: [], extraBodySelections: request.extraBodySelections ?? [],
+          ...(request.knowledge && { knowledge: request.knowledge }),
           command: { kind: "generation", options: {
             generationKind, contextCompression, webSearchEnabled,
             ...(request.webSearchOptions && { webSearchOptions: request.webSearchOptions }),
@@ -2809,14 +2876,16 @@ function AiChatContent({ initial, residency }: {
     }
   };
 
+  const openKnowledge = useCallback<OpenKnowledge>(tab => {
+    showKnowledge(tab);
+    setCompanionView(view => view === "closed" ? "split" : view);
+  }, [showKnowledge]);
+
   const showCompanionTab = (kind: CompanionTabKind | "new") => {
     setModelMenuSurface(null);
     setCommandMenuDismissed(true);
     setPromptPickerOpen(false);
-    if (!openCompanionTab(kind, undefined, activeProject ? selectedGroup : undefined)) {
-      toast.warning(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
-      return;
-    }
+    openCompanionTab(kind, undefined, activeProject ? selectedGroup : undefined);
     setCompanionView((view) => view === "closed" ? "split" : view);
   };
 
@@ -2836,16 +2905,12 @@ function AiChatContent({ initial, residency }: {
     setCommandMenuDismissed(true);
     setPromptPickerOpen(false);
     setMcpPickerOpen(false);
-    if (!openCompanionTab(kind, content)) {
-      throw new Error(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
-    }
+    openCompanionTab(kind, content);
     setCompanionView((view) => view === "closed" ? "split" : view);
   };
 
   const previewReplyFile = useCallback((conversationId: string, path: string) => {
-    if (!previewFile(conversationId, path)) {
-      throw new Error(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
-    }
+    previewFile(conversationId, path);
     setCompanionView(view => view === "closed" ? "split" : view);
   }, [previewFile]);
 
@@ -2966,6 +3031,8 @@ function AiChatContent({ initial, residency }: {
   useLayoutEffect(() => {
     if (!drawingChat || !scroll || !conversationViewport) return;
     const node = conversationViewport;
+    // On remount the history sentinel can intersect before StickToBottom's first frame.
+    if (scroll.bottom) node.scrollTop = node.scrollHeight;
     let restoring = !scroll.bottom;
     const stop = () => { restoring = false; observer.disconnect(); };
     const capture = () => {
@@ -3044,7 +3111,7 @@ function AiChatContent({ initial, residency }: {
     && !isUploading && !creatingSession && !translating && !regeneratingTranslationMessageId
     && !selectingChatModel && !replyDraft.dirty && !projectDraft.dirty
     && !stoppedStarts.size && !startingIds.size && !queuedMessages.some(item => item.dragging || item.status === "sending")
-    && !companionTabs.some(tab => tab.kind !== "new" && tab.kind !== "chat")
+    && !companionTabs.some(tab => tab.kind !== "new" && tab.kind !== "chat" && tab.kind !== "knowledge")
     && engine === "default" && limitDraft === null;
   const prepareView = useEffectEvent(() => {
     if (!residency.owner || sentView.current || chatBlocked()) return;
@@ -3053,8 +3120,13 @@ function AiChatContent({ initial, residency }: {
     const queue = agentMessageQueue.transfer(activeTasksRef.current);
     if (!queue) return;
     sentView.current = true;
+    if (selectedId) trimCachedMessagePages(queryClient, selectedId, maxCachedPagesPerConversation);
+    const preview = sessions.slice(0, conversationPageSize);
+    if (selected && !preview.includes(selected)) preview.push(selected);
+    queryClient.setQueryData(conversationPreviewKey, preview);
     void residency.transfer({
       version: 1, conversationId: selectedId, command: activeCommandId, input,
+      ...(knowledge && { knowledge }),
       attachments: attachments.flatMap(item => item.remote ? [item.remote] : []),
       translationMode, translationProvider, translationTargetLanguage,
       imageModelId, imageOptions: imageOptionsByModel, extraBody: extraBodySelectionsByScope,
@@ -3105,6 +3177,7 @@ function AiChatContent({ initial, residency }: {
           } catch (error) { toast.warning(errorMessage(error)); }
         }, !isGenerating && !isUploading && !translating)}
       >
+        {supportsKnowledge && knowledge && <KnowledgeSelectionBar selection={knowledge} onChange={setKnowledge} />}
         {threadReferences.length > 0 && (
           <div className="ai-chat-composer__attachments text-muted-foreground text-xs" role="status">
             已识别 {threadReferences.length} 个会话引用{runningAgent ? "，将在新一轮读取" : ""}
@@ -3236,22 +3309,10 @@ function AiChatContent({ initial, residency }: {
         </ComposerCommandMenu>
         <footer>
           <div className="ai-chat-composer__tools">
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => selectFiles(surfaceFileInputRef.current)}
-              disabled={
-                activeCommand?.allowsAttachments === false ||
-                reviewScope !== null ||
-                isGenerating ||
-                translating ||
-                isUploading || translationMode
-              }
-              aria-label={preparing ? "正在处理附件" : "添加附件"}
-              aria-busy={preparing}
-            >
-              {preparing ? <LoaderCircle className="is-spinning" size={16} /> : <Paperclip size={16} />}
-            </button>
+            <ChatAttachmentMenu selection={knowledge} onChange={setKnowledge} onAttach={() => selectFiles(surfaceFileInputRef.current)}
+              preparing={preparing} disabled={translating || isUploading || translationMode || (isGenerating && !runningAgent)}
+              fileDisabled={activeCommand?.allowsAttachments === false || reviewScope !== null || isGenerating}
+              knowledgeDisabled={!supportsKnowledge} />
             <input
               ref={surfaceFileInputRef}
               type="file"
@@ -3545,7 +3606,11 @@ function AiChatContent({ initial, residency }: {
     <AiChatSidebar
       teamView={teamView}
       teamMount={setTeamMount}
-      onTeamView={setTeamView}
+      onTeamSearch={setTeamSearch}
+      onTeamView={view => {
+        setTeamView(view);
+        if (view !== "projects") setWorkspaceView("conversation");
+      }}
       groups={groups}
       conversations={sessions}
       models={chatModels}
@@ -3617,20 +3682,21 @@ function AiChatContent({ initial, residency }: {
   );
 
   return (
-    <AiChatWorkspace sidebar={sidebar} saving={saving}>
-      {activeTask?.agentExecution && statusTarget && createPortal(
+    <AiChatWorkspace sidebar={sidebar} saving={saving || (loadingConversations && sessions.length > 0)}>
+      {teamView === "projects" && activeTask?.agentExecution && statusTarget && createPortal(
         <span className="ai-chat-agent-status" role="status" aria-live="polite">
           {activeTask.status === "paused" ? "Agent 已暂停" : activeTask.status === "pausing" ? "Agent 正在暂停，等待当前步骤结束" : activeTask.status === "cancelling" ? "Agent 正在取消" : "Agent 正在运行"}
         </span>, statusTarget,
       )}
       <main className="ai-chat-main" ref={chatViewportRef}>
         {teamView !== "projects" && (
-          <Suspense fallback={<div className="team-loading" role="status">正在加载智能体团队…</div>}>
-            <TeamSpace positions={sideSessions.positions} drafts={teamDrafts} view={teamView} onView={setTeamView} mount={teamMount} models={chatModels} projects={groups}
-              messages={workspaceView === "conversation" ? storedMessages : []} />
+          <Suspense fallback={loadingTeam}>
+            {TeamSpace ? (
+              <TeamSpace query={teamSearch} positions={sideSessions.positions} drafts={teamDrafts} view={teamView} onView={setTeamView} mount={teamMount} models={chatModels} projects={groups} />
+            ) : loadingTeam}
           </Suspense>
         )}
-        {workspaceView === "schedules" ? (
+        {teamView !== "projects" ? null : workspaceView === "schedules" ? (
           <AiSchedules onClose={showConversationWorkspace} schedules={schedules} models={chatModels} model={model} parameters={extraBodySelectionState}
             onOpen={async id => {
               try {
@@ -3651,11 +3717,11 @@ function AiChatContent({ initial, residency }: {
           />
         ) : null}
         <ResizablePanelGroup
-          hidden={workspaceView !== "conversation"}
+          hidden={!showingConversation}
           className="ai-chat-main__panels"
           data-view={companionView}
           style={{ minWidth: companionSplit ? `calc(${chatPaneMinSize} * 2 + 1px)` : undefined,
-            ...(workspaceView === "conversation" ? {} : { display: "none" }) }}
+            ...(showingConversation ? {} : { display: "none" }) }}
           orientation="horizontal"
         >
           <ResizablePanel defaultSize="62%" minSize={companionSplit ? chatPaneMinSize : 0} hidden={companionExpanded} disabled={!companionSplit}>
@@ -3670,12 +3736,8 @@ function AiChatContent({ initial, residency }: {
                       pageSize={messagePageSize} messages={storedMessages}
                       latestPage={messagesQuery.data?.pages.at(-1) ?? (messagesQuery.isError ? null : undefined)}
                       onOpenItem={target => {
-                        if (!openSummaryItem(target)) {
-                          toast.warning("辅助区域标签页已满。");
-                          return false;
-                        }
+                        openSummaryItem(target);
                         setCompanionView(view => view === "closed" ? "split" : view);
-                        return true;
                       }} />
                   )}
                   {!companionOpen && sidebarToggle}
@@ -3741,8 +3803,11 @@ function AiChatContent({ initial, residency }: {
                   );
                   if (message.beforeSteering && !message.content.trim() && !message.replySurfaces?.length
                     && !message.toolCalls.some(isVisibleAgentTool)) return null;
+                  const knowledgeCitation = message.role === "assistant"
+                    ? knowledgeRenderer(knowledgeReceipts(message.sourceReply ?? message), openKnowledge) : undefined;
                   if (message.beforeSteering) return (
-                    <Message from="assistant" sources={messageSources(message)} id={messageAnchorId(message.id)} key={message.id}>
+                    <Message from="assistant" sources={messageSources(message)} knowledgeCitation={knowledgeCitation}
+                      id={messageAnchorId(message.id)} key={message.id}>
                       <ReplyContextMenu {...replyContextActions} enabled>
                         <MessageContent>
                           <AgentExecution imageOwner={{ conversationId: message.conversationId, messageId: message.sourceReply?.id ?? message.id }}
@@ -3789,7 +3854,8 @@ function AiChatContent({ initial, residency }: {
                     : undefined;
                   const scanningImage = inputMessage?.role === "user" && inputMessage.attachments.some(item => item.kind === "image");
                   return (
-                    <Message from={message.role} sources={messageSources(message)} id={messageAnchorId(message.id)} key={message.id}>
+                    <Message from={message.role} sources={messageSources(message)} knowledgeCitation={knowledgeCitation}
+                      id={messageAnchorId(message.id)} key={message.id}>
                       {otherAttachments.length > 0 && (
                         <Attachments variant="grid">
                           {otherAttachments.map((attachment) => (
@@ -3876,10 +3942,7 @@ function AiChatContent({ initial, residency }: {
                         && renderContextCompressionStatus()}
                       <ChatMessageToolbar
                         onOpenSources={sources => {
-                          if (!showSources(sources)) {
-                            toast.warning(`辅助区域最多同时打开 ${maxCompanionTabs} 个标签页。`);
-                            return;
-                          }
+                          showSources(sources);
                           setCompanionView(view => view === "closed" ? "split" : view);
                         }}
                         message={source}
@@ -3958,18 +4021,8 @@ function AiChatContent({ initial, residency }: {
                 <AiChatCompanionPanel
                   {...replyContextActions}
                   visible={drawingChat && companionOpen}
+                  onOpenKnowledge={openKnowledge}
                   sideSessions={sideSessions}
-                  wakeSubagent={(conversationId, id, runId) => {
-                    if (!selected || selected.id !== conversationId || !selected.agentMode || selectedIdRef.current !== conversationId) {
-                      throw new Error("请回到原智能体会话继续执行已排队任务。");
-                    }
-                    agentMessageQueue.add({
-                      conversationId, immediate: false, modelConfigId: queuedModelId, commandPermission,
-                      mcpPluginIds: [...selectedMcpPluginIds],
-                      extraBodySelections: buildExtraBodySelections(extraBodyControls, extraBodySelectionState),
-                      content: `请收取子智能体 ${id} 已排队的任务结果（轮次 ID ${runId}）。该轮已创建，请勿重复追加任务。`,
-                    });
-                  }}
                   expanded={companionExpanded}
                   project={activeProject ? selectedGroup : undefined}
                   onExpandForFile={() => setCompanionView("expanded")}

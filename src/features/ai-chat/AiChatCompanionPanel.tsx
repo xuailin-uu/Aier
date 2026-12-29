@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ArrowRight,
   Bot,
+  BookOpen,
   FileText,
   Folders,
   FolderTree,
@@ -51,6 +52,7 @@ import { toast } from "sonner";
 import { errorMessage } from "../local-terminal/ipc";
 import type { ReplyContextActions } from "./ReplyContextMenu";
 import { AiTransientSideChat } from "./AiTransientSideChat";
+import { KnowledgeEvidencePanel, type OpenKnowledge } from "./KnowledgeEvidence";
 import { stripUserSkillPrefix } from "../../lib/agent/skill-display";
 import { SourceIcon, WebSourceList, type Citation } from "./WebSearchSources";
 import { useSideBrowser } from "./use-side-browser";
@@ -79,7 +81,7 @@ const ProjectTerminalTab = lazy(() => import("./ProjectTerminalTab").then((modul
 const ReplyFilePreview = lazy(() => import("./ReplyFilePreview"));
 const ArtifactPreview = lazy(() => import("./ChatArtifacts").then(module => ({ default: module.ArtifactPreview })));
 const SubagentExecution = lazy(() => import("./AgentThinking").then(module => ({ default: module.SubagentExecution })));
-const tabIcons = { artifact: FileText, new: Plus, sources: List, subagent: Bot, replyFile: FileText, browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
+const tabIcons = { knowledge: BookOpen, artifact: FileText, new: Plus, sources: List, subagent: Bot, replyFile: FileText, browser: Globe2, chat: MessageSquareText, projectFiles: FolderTree, projectTerminal: Terminal };
 const tabOptions = [
   { kind: "projectTerminal", label: "终端", Icon: SquareTerminal },
   { kind: "chat", label: "侧边聊天", Icon: MessageCirclePlus },
@@ -104,10 +106,7 @@ export function useAiChatCompanionTabs(sideSessions: SideSessions) {
     setState(next);
   }, []);
   const add = useCallback((create: (id: string) => CompanionTab, fillEmpty = true) => {
-    const next = addCompanionTab(current.current, create, newTabId, fillEmpty);
-    if (!next) return false;
-    update(next);
-    return true;
+    update(addCompanionTab(current.current, create, newTabId, fillEmpty));
   }, [update]);
 
   const openTab = useCallback((kind: CompanionTabKind | "new", content?: string, project?: AiChatGroup) => {
@@ -127,6 +126,14 @@ export function useAiChatCompanionTabs(sideSessions: SideSessions) {
     target.kind === "browser" ? openTab("browser", target.url) : add(id => ({ ...target, id })), [add, openTab]);
   const showSources = useCallback((sources: readonly Citation[]) =>
     add(id => ({ kind: "sources", id, title: "网页来源", sources })), [add]);
+  const showKnowledge = useCallback<OpenKnowledge>(knowledge => {
+    const existing = current.current.tabs.find(tab => tab.kind === "knowledge");
+    if (!existing) return add(id => ({ kind: "knowledge", id, title: "知识库证据", knowledge }));
+    update({
+      tabs: current.current.tabs.map(tab => tab.id === existing.id ? { ...existing, knowledge } : tab),
+      activeTabId: existing.id,
+    });
+  }, [add, update]);
   const closeTab = useCallback((tabId: string) => update(removeCompanionTab(current.current, tabId, newTabId)), [update]);
   const setActiveTabId = useCallback((tabId: string) => update({ ...current.current, activeTabId: tabId }), [update]);
   const updateTab = useCallback((updated: CompanionTab) => {
@@ -153,7 +160,7 @@ export function useAiChatCompanionTabs(sideSessions: SideSessions) {
   }, [updateTab]);
 
   return { ...state, replyDraft, projectDraft, closeTab, openTab, previewFile, openSummaryItem,
-    showSources, setActiveTabId, updateTab };
+    showSources, showKnowledge, setActiveTabId, updateTab };
 }
 
 type AiChatCompanionPanelProps = ReplyContextActions & {
@@ -162,11 +169,11 @@ type AiChatCompanionPanelProps = ReplyContextActions & {
   projectDraft: FileDraftSlot;
   activeTabId: string;
   messages: readonly AiChatMessage[];
-  wakeSubagent: (conversationId: string, id: string, runId: string) => void;
   visible: boolean;
   expanded: boolean;
   onToggleExpanded: () => void;
   onExpandForFile: () => void;
+  onOpenKnowledge: OpenKnowledge;
   project: AiChatGroup | undefined;
   sidebarToggle: ReactNode;
   models: AiModel[];
@@ -182,11 +189,11 @@ export function AiChatCompanionPanel({
   replyDraft, projectDraft,
   activeTabId,
   messages,
-  wakeSubagent,
   visible,
   expanded,
   onToggleExpanded,
   onExpandForFile,
+  onOpenKnowledge,
   project,
   sidebarToggle,
   models,
@@ -311,6 +318,8 @@ export function AiChatCompanionPanel({
 
       <div className="ai-chat-companion__content">
         {tabs.map((tab) => {
+          // Empty launchers have no drafts or running sessions to keep mounted.
+          if (tab.kind === "new" && tab.id !== activeTabId) return null;
           const subagentMessage = tab.kind === "subagent"
             ? messages.find(message => message.id === tab.message.id && message.conversationId === tab.message.conversationId) ?? tab.message
             : undefined;
@@ -334,6 +343,9 @@ export function AiChatCompanionPanel({
                   ))}
                 </div>
               </section>
+            ) : tab.kind === "knowledge" ? (
+              visible && tab.id === activeTabId && <KnowledgeEvidencePanel knowledge={tab.knowledge}
+                onChange={knowledge => onUpdateTab({ ...tab, knowledge })} />
             ) : tab.kind === "sources" ? (
               visible && tab.id === activeTabId && <div className="ai-chat-companion__sources">
                 <WebSourceList layout="sidebar" sources={tab.sources} onOpen={url => {
@@ -344,6 +356,7 @@ export function AiChatCompanionPanel({
               <BrowserTab active={visible && tab.id === activeTabId} tab={tab} onChange={onUpdateTab} />
             ) : tab.kind === "chat" ? (
               <AiTransientSideChat models={models} sessionId={tab.id} sideSessions={sideSessions}
+                onOpenKnowledge={onOpenKnowledge}
                 active={visible && tab.id === activeTabId}
                 draftRequest={tab.draftRequest}
                 fileConversationId={fileConversationId}
@@ -357,7 +370,7 @@ export function AiChatCompanionPanel({
                   <SubagentExecution key={tab.callId} calls={subagentMessage.toolCalls}
                     status={subagentMessage.status} callId={tab.callId}
                     conversationId={subagentMessage.conversationId} messages={messages}
-                    archived={tab.receipts ?? []} wakeSubagent={wakeSubagent} />
+                    archived={tab.receipts ?? []} />
                 </Suspense>
               )
             ) : tab.kind === "artifact" ? (

@@ -20,11 +20,13 @@ import {
   useState,
   type ComponentProps,
   type HTMLAttributes,
+  type ReactNode,
 } from "react";
 
 import { FileCode2 } from "lucide-react";
 import { Table } from "../ui/Table";
 import { languageIcon } from "./language-icon";
+import { knowledgeCitationExtension } from "./knowledge-citation";
 import { codeLineTone } from "../../lib/code-line";
 import { ReplyLink, ReplySources, type LinkSource } from "./reply-link";
 import { readReplyFileFragment, replyFileFragment, replyFilePath } from "../markdown/reply-file";
@@ -43,12 +45,15 @@ const latexOptions = {
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   sources?: readonly LinkSource[] | undefined;
+  knowledgeCitation?: ((index: number, withWeb: boolean) => ReactNode) | undefined;
   from: "user" | "assistant" | "system";
 };
 
 const noSources: readonly LinkSource[] = [];
 
-export function Message({ className, from, sources, children, ...props }: MessageProps) {
+const KnowledgeCitation = createContext<MessageProps["knowledgeCitation"]>(undefined);
+
+export function Message({ className, from, sources, knowledgeCitation, children, ...props }: MessageProps) {
   return (
     <div
       className={clsx(
@@ -60,7 +65,9 @@ export function Message({ className, from, sources, children, ...props }: Messag
       {...props}
     >
       <ReplySources.Provider value={from === "assistant" ? sources ?? noSources : null}>
-        {children}
+        <KnowledgeCitation.Provider value={from === "assistant" ? knowledgeCitation : undefined}>
+          {children}
+        </KnowledgeCitation.Provider>
       </ReplySources.Provider>
     </div>
   );
@@ -139,6 +146,15 @@ const citationConfig: NonNullable<XMarkdownProps["config"]> = {
       return '<a href="#source-number">' + token.raw + '</a>';
     },
   }],
+};
+
+const knowledgeConfig: NonNullable<XMarkdownProps["config"]> = {
+  ...replyMarkdownConfig,
+  extensions: [...Latex(latexOptions), knowledgeCitationExtension],
+};
+const combinedCitationConfig: NonNullable<XMarkdownProps["config"]> = {
+  ...citationConfig,
+  extensions: [...(citationConfig.extensions ?? []), knowledgeCitationExtension],
 };
 
 const promptMarkdownConfig: NonNullable<XMarkdownProps["config"]> = {
@@ -313,6 +329,7 @@ function MarkdownLink({
   ...rawProps
 }: XMarkdownComponentProps) {
   const sources = useContext(ReplySources);
+  const knowledge = useContext(KnowledgeCitation);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
   const href = typeof rawProps.href === "string" ? rawProps.href : undefined;
   const title = typeof rawProps.title === "string" ? stripUserSkillPrefix(rawProps.title) : undefined;
@@ -323,6 +340,10 @@ function MarkdownLink({
   const path = fileContext && href ? readReplyFileFragment(href) ?? replyFilePath(href) : null;
   const openFile = useReplyFile(path);
   const label = Array.isArray(children) ? children.join("") : String(children);
+  if (href === "#knowledge-number") {
+    const index = /^\[K([1-9]\d*)\]$/u.exec(label)?.[1];
+    return (index && knowledge?.(Number(index), !!sources?.length)) ?? <span>{children}</span>;
+  }
   const numbers = href === "#source-number" ? label.slice(1, -1).split(/[,，、]/u)
     : /^\[?\d+\]?$/u.test(label) ? [label.replace(/\D/gu, "")] : [];
   if (numbers.length && sources?.length) {
@@ -414,11 +435,14 @@ export const MessageResponse = memo(
     const openFile = useContext(ReplyFileContext);
     const sources = useContext(ReplySources);
     const assistant = sources !== null;
+    const knowledge = useContext(KnowledgeCitation);
+    const config = knowledge ? (sources?.length ? combinedCitationConfig : knowledgeConfig)
+      : sources?.length ? citationConfig : openFile ? replyMarkdownConfig : markdownConfig;
     return (
       <XMarkdown
         className={clsx("ai-element-message__response", className)}
         components={assistant ? replyComponents : markdownComponents}
-        config={promptStyles ? promptMarkdownConfig : sources?.length ? citationConfig : openFile ? replyMarkdownConfig : markdownConfig}
+        config={promptStyles ? promptMarkdownConfig : config}
         disableDefaultStyles={disabledDefaultStyles}
         {...(promptStyles ? { dompurifyConfig: promptStyleDomPurifyConfig } : {})}
         streaming={isAnimating ? streamingEnabled : streamingComplete}
