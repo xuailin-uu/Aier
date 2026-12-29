@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CaptureHistoryEntry, CollectionRequestHistoryEntry } from "../../lib/ipc/bindings";
-import { historyPositionTab, restoreHistory, emptyHistoryWorkspace, historyDate, historyRows, historyTab, historyTabLimit, historyWorkspaceReducer } from "./history-model";
+import { historyPositionTab, restoreHistory, emptyHistoryWorkspace, historyDate, historyRows, historyTab, historyWorkspaceReducer } from "./history-model";
 const today = new Date(2026, 2, 4, 12).toISOString();
 const old = new Date(2026, 1, 15, 12).toISOString();
 const debug = (id: string, startedAt = today): CaptureHistoryEntry => ({ id, startedAt, name: id, count: 3 });
@@ -56,12 +56,16 @@ describe("history workspace tabs", () => {
     expect(state.tabs[1]).toMatchObject({ kind: "api", value: { entry: { name: "a" } } });
     expect(state.selected).toBe("api:a");
   });
-  it("bounds open tab metadata and still lets existing tabs be selected", () => {
+  it("restores more than 32 history tabs and reselects an existing tab without duplication", () => {
     let state = emptyHistoryWorkspace;
-    for (let index = 0; index < historyTabLimit; index++) state = historyWorkspaceReducer(state, { type: "open", tab: historyTab(debug(String(index))) });
-    expect(historyWorkspaceReducer(state, { type: "open", tab: historyTab(api("overflow")) })).toBe(state);
-    const selected = historyWorkspaceReducer(state, { type: "open", tab: historyTab(debug("0")) });
-    expect(selected.tabs).toHaveLength(historyTabLimit); expect(selected.selected).toBe("debug:0");
+    for (let index = 0; index < 64; index++) state = historyWorkspaceReducer(state, { type: "open", tab: historyTab(debug(String(index))) });
+    state = historyWorkspaceReducer(state, { type: "open", tab: historyTab(api("last")) });
+    expect(state.selected).toBe("api:last");
+    const restored = restoreHistory({ tabs: state.tabs.map(historyPositionTab), selected: state.selected, collapsed: [], offset: 0, record: null });
+    expect(restored.tabs.map(tab => tab.key)).toEqual(state.tabs.map(tab => tab.key));
+    const selected = historyWorkspaceReducer(restored, { type: "open", tab: historyTab(debug("0")) });
+    expect(selected.tabs).toHaveLength(65);
+    expect(selected.selected).toBe("debug:0");
   });
 });
 

@@ -494,6 +494,9 @@ async fn search_paginates_without_duplicates_and_mutation_log_is_bounded() {
         .map(|path| &path.node.id)
         .collect();
     assert_eq!(ids.len(), 55);
+    repo.release_secrets(ids.into_iter().cloned().collect())
+        .await
+        .unwrap();
     let mut node = root;
     for index in 0..260 {
         node = repo

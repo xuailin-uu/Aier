@@ -103,7 +103,7 @@ export function normalizeWorkspace(
   if (value.schemaVersion !== WORKSPACE_SCHEMA_VERSION) {
     return createWorkspace(fallbackShell);
   }
-  const tabs = value.tabs.slice(0, 64).map((tab) => {
+  const tabs = value.tabs.map((tab) => {
     const panes = [...tab.panes];
     if (panes.length === 0) panes.push(createPane(fallbackShell));
     const firstPane = panes[0]!;
@@ -154,7 +154,6 @@ export function reduceWorkspace(
         };
       });
     case "addTab": {
-      if (workspace.tabs.length >= 64) return workspace;
       const tab = createTab(action.shellKind, action.cwd, action.terminalAssetId);
       tab.panes[0]!.localAssetId = action.localAssetId ?? null;
       if (action.title?.trim()) { tab.title = action.title.trim().slice(0, 80); tab.customTitle = true; }

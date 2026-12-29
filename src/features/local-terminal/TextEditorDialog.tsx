@@ -73,8 +73,6 @@ type TextEditorDialogProps = {
   onSaved: (entry: DirectoryEntry, response: SaveTextFileResponse) => void;
 };
 
-const MAX_OPEN_TEXT_FILES = 12;
-
 const editorTabKey = (entryRef: string, remoteSessionId?: string) =>
   remoteSessionId ? `ssh:${remoteSessionId}:${entryRef}` : `local:${entryRef}`;
 
@@ -254,10 +252,6 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
     const existing = tabsRef.current.find((tab) => tab.key === tabKey);
     if (existing) {
       setActiveEntryRef(existing.key);
-      return;
-    }
-    if (tabsRef.current.length >= MAX_OPEN_TEXT_FILES) {
-      setMessage(`最多同时打开 ${MAX_OPEN_TEXT_FILES} 个文本文件`);
       return;
     }
     const entry = request.entry;

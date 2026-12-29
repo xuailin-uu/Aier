@@ -646,12 +646,6 @@ fn validate_workspace(snapshot: &TerminalWorkspaceSnapshot) -> AppResult<()> {
             "终端工作台版本不受支持",
         ));
     }
-    if snapshot.tabs.len() > 64 {
-        return Err(AppErrorDto::new(
-            "terminal.too_many_tabs",
-            "终端标签数量超过限制",
-        ));
-    }
     for tab in &snapshot.tabs {
         if tab.id.len() > 80
             || tab.title.chars().count() > 80
@@ -812,7 +806,7 @@ mod tests {
         .await;
         assert!(persistence.is_available());
 
-        let snapshot = TerminalWorkspaceSnapshot {
+        let mut snapshot = TerminalWorkspaceSnapshot {
             schema_version: 1,
             active_tab_id: "tab-1".into(),
             file_tree_width: 320,
@@ -833,6 +827,14 @@ mod tests {
                 }],
             }],
         };
+        for index in 2..=70 {
+            let mut tab = snapshot.tabs[0].clone();
+            tab.id = format!("tab-{index}");
+            tab.active_pane_id = format!("extra-pane-{index}");
+            tab.panes[0].id = tab.active_pane_id.clone();
+            snapshot.tabs.push(tab);
+        }
+        snapshot.active_tab_id = "tab-70".into();
         persistence
             .save_workspace(&snapshot)
             .await
@@ -842,7 +844,9 @@ mod tests {
             .await
             .expect("restore workspace")
             .expect("workspace exists");
-        assert_eq!(restored.active_tab_id, "tab-1");
+        assert_eq!(restored.active_tab_id, "tab-70");
+        assert_eq!(restored.tabs.len(), 70);
+        assert_eq!(restored.tabs[69].id, restored.active_tab_id);
 
         let mut mixed = restored;
         let tab = &mut mixed.tabs[0];

@@ -156,11 +156,10 @@ describe("本地终端分割线与滚动条样式", () => {
     );
   });
 
-  it("移除新建标签按钮，并将超出空间或数量的标签放入下拉列表", () => {
+  it("移除新建标签按钮，并将超出空间的标签放入下拉列表", () => {
     expect(localTerminalPageSource).not.toContain("terminal-tabs__new");
     expect(localTerminalPageSource).not.toContain("NewSessionDialog");
-    expect(localTerminalPageSource).toContain("const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;");
-    expect(localTerminalPageSource).toContain("tab => tab.id, TERMINAL_TAB_OVERFLOW_THRESHOLD");
+    expect(localTerminalPageSource).toContain("overviewOpen ? null : workspace.activeTabId, tab => tab.id);");
     expect(localTerminalPageSource).toContain('<MoreTabs tabs={hidden} getKey={tab => tab.id} label="更多终端标签"');
     expect(appStyles).not.toContain(".terminal-tabs__new");
   });

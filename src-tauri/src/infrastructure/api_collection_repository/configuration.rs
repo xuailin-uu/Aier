@@ -68,9 +68,6 @@ impl ApiCollectionRepository {
 
     pub async fn release_secrets(&self, ids: Vec<String>) -> AppResult<()> {
         let _operation = self.admit()?;
-        if ids.len() > 32 {
-            return Err(error("tab_limit", "一次最多释放 32 个标签的敏感值草稿"));
-        }
         for id in &ids {
             validate_id(id)?;
         }

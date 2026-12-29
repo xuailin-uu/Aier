@@ -15,7 +15,7 @@ import { commands, type CaptureHistoryEntry, type CaptureHistoryPosition, type H
 import { CaptureInspector } from "./CaptureInspector";
 import { captureData, captureError } from "./api";
 import { captureColumns, filterCaptures, initialFilters, stateLabels } from "./model";
-import { historyPositionTab, restoreHistory, historyTab, historyTabLimit, historyWorkspaceReducer, historyRows } from "./history-model";
+import { historyPositionTab, restoreHistory, historyTab, historyWorkspaceReducer, historyRows } from "./history-model";
 import "../api-collections/collections.css";
 import { captureSearchPattern, renderCaptureCells } from "./capture-cells";
 import "./history.css";
@@ -83,7 +83,6 @@ export function ApiHistoryWorkspace({ kind, sidebarSlot, active, onKindChange, r
   }, [kind]);
   function open(value: CaptureHistoryEntry | CollectionRequestHistoryEntry) {
     const tab = historyTab(value);
-    if (workspace.tabs.length >= historyTabLimit && !workspace.tabs.some(item => item.key === tab.key)) { toast.warning(`最多打开 ${historyTabLimit} 个历史标签，请先关闭部分标签。`); return; }
     dispatch({ type: "open", tab });
   }
   function selectTab(key: string) {

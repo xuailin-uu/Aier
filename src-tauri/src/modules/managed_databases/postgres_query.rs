@@ -66,7 +66,7 @@ pub(super) async fn open_session(
     if sessions.len() >= super::super::postgres::MAX_POSTGRES_SESSIONS
         || sessions.len() + mysql_count >= MAX_QUERY_SESSIONS
     {
-        return Err(pg_limit("查询 Tab 已达到全应用 8 个上限"));
+        return Err(pg_limit("活动查询会话已达上限，请稍后重试"));
     }
     let physical = service
         .0

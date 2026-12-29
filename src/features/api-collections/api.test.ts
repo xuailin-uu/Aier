@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { commands } from "../../lib/ipc/bindings";
 import type { CollectionDefinition, CollectionNavigationResult, CollectionNode, CollectionNodePath } from "../../lib/ipc/bindings";
-import { collectionDraftsFit, collectionSensitiveKey, isCollectionDirty, listCollectionPage, refreshCollectionTabs } from "./api";
+import { collectionDraftsFit, collectionSensitiveKey, getCollectionTabPaths, isCollectionDirty, listCollectionPage, refreshCollectionTabs } from "./api";
 
-vi.mock("../../lib/ipc/bindings", () => ({ commands: { listApiCollectionNodes: vi.fn() } }));
+vi.mock("../../lib/ipc/bindings", () => ({ commands: { listApiCollectionNodes: vi.fn(), getApiCollectionPaths: vi.fn() } }));
 
 const node: CollectionNode = { id: "node", collectionId: "root", parentId: "folder", kind: "http", name: "旧名称", method: "GET", position: 0, revision: 3, childCount: 0 };
 const ancestor: CollectionNode = { ...node, id: "folder", parentId: "root", kind: "folder", name: "旧目录", method: null };
@@ -12,6 +12,16 @@ const changed: CollectionNodePath = { node: { ...node, name: "新名称", revisi
 const result: CollectionNavigationResult = { node: changed.node, previousRevision: 3, deletedCount: 0, deletedTabs: [] };
 
 describe("collection editor metadata synchronization", () => {
+  it("refreshes all open tabs across host batches in order and propagates later failures", async () => {
+    const ids = Array.from({ length: 75 }, (_, i) => String(i));
+    const read = vi.mocked(commands.getApiCollectionPaths).mockImplementation(async batch => ({
+      status: "ok", data: batch.map(id => ({ ...changed, node: { ...node, id } })),
+    }));
+    expect((await getCollectionTabPaths(ids)).map(path => path.node.id)).toEqual(ids);
+    expect(read.mock.calls.map(([batch]) => batch.length)).toEqual([32, 32, 11]);
+    read.mockResolvedValueOnce({ status: "ok", data: [] }).mockRejectedValueOnce(new Error("second batch"));
+    await expect(getCollectionTabPaths(ids)).rejects.toThrow("second batch");
+  });
   it("updates title and breadcrumb after our move/rename while preserving body drafts", () => {
     const draft = { ...definition, url: "https://localhost/unsaved" };
     const [tab] = refreshCollectionTabs([{ saved: definition, draft }], [changed], result);

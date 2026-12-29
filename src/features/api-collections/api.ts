@@ -12,6 +12,16 @@ export function collectionError(error: unknown): string {
   return "集合操作失败，请保留修改后重试";
 }
 
+// The host bounds a single path lookup to 32 IDs. Refresh every batch in order.
+export async function getCollectionTabPaths(ids: string[]) {
+  const batchSize = 32;
+  const paths: CollectionNodePath[] = [];
+  for (let start = 0; start < ids.length; start += batchSize) {
+    paths.push(...await collectionData(commands.getApiCollectionPaths(ids.slice(start, start + batchSize))));
+  }
+  return paths;
+}
+
 export const collectionKeys = {
   all: ["api-collections"] as const,
   page: (parentId: string | null, offset: number) => ["api-collections", "nodes", parentId, offset] as const,

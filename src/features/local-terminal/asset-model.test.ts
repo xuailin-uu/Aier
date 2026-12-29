@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TerminalAsset, TerminalAssetTarget } from "../../lib/ipc/bindings";
 import { assetAncestors, assetDescendants, canMoveAsset, compareAssets, filteredTreeAssets, maskAssetValue, matchesAsset } from "./asset-model";
 import { navigationGroups } from "../../lib/workspace-navigation";
-import { createWorkspace, reduceWorkspace } from "./workspace-model";
+import { createWorkspace, normalizeWorkspace, reduceWorkspace } from "./workspace-model";
 
 function asset(id: string, name: string, parentId: string | null = null, target: TerminalAssetTarget = { kind: "directory" }): TerminalAsset {
   return { id, createdAt: "2026-09-05T00:00:00Z", updatedAt: "2026-09-05T00:00:00Z", input: { parentId, name, notes: "", expiresAt: null, target } };
@@ -67,9 +67,12 @@ describe("资产与现有终端兼容", () => {
     expect(next.tabs[1]).toMatchObject({ title: "开发终端", customTitle: true, panes: [{ shellKind: "powerShell7", lastKnownCwd: "C:\\work" }] });
     expect(next.tabs[1]?.id).not.toBe(before.activeTabId);
   });
-  it("大量重复打开不会超过现有标签持久化上限", () => {
+  it("超过 64 个标签时仍能恢复所有终端及其选中位置", () => {
     let workspace = createWorkspace("cmd");
     for (let index = 0; index < 70; index += 1) workspace = reduceWorkspace(workspace, { type: "addTab", shellKind: "cmd", title: `终端 ${index}` });
-    expect(workspace.tabs).toHaveLength(64);
+    expect(workspace.tabs).toHaveLength(71);
+    const restored = normalizeWorkspace(workspace, "cmd");
+    expect(restored.tabs.map(tab => tab.id)).toEqual(workspace.tabs.map(tab => tab.id));
+    expect(restored.activeTabId).toBe(workspace.tabs.at(-1)?.id);
   });
 });

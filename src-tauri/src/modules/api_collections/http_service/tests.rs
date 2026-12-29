@@ -783,7 +783,10 @@ async fn parent_delete_awaits_descendant_release_and_replays_after_removal() {
         action: CollectionNavigationAction::Delete {
             expected_count: preview.count,
         },
-        watched_ids: vec![request.node_id.clone()],
+        watched_ids: (0..32)
+            .map(|_| uuid::Uuid::new_v4().to_string())
+            .chain([request.node_id.clone()])
+            .collect(),
     };
     let result = fixture
         .service

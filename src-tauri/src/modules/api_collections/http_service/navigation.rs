@@ -7,9 +7,6 @@ impl CollectionHttpService {
     ) -> AppResult<CollectionNavigationResult> {
         validate_id(&request.mutation_id)?;
         validate_id(&request.node_id)?;
-        if request.watched_ids.len() > 32 {
-            return Err(error("tab_limit", "最多关联 32 个打开的标签"));
-        }
         for id in &request.watched_ids {
             validate_id(id)?;
         }

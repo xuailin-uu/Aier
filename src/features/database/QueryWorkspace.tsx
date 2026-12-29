@@ -135,7 +135,6 @@ export const QueryWorkspace = forwardRef<QueryWorkspaceHandle, Props>(function Q
   function openCommandLine(connectionId: string, database: string | null) {
     const connection = connections.find((value) => value.id === connectionId);
     if (!connection) return;
-    if (commandLineTabsRef.current.length >= 8) { toast.warning("数据库命令行最多同时打开 8 个标签，请先关闭已有标签。"); return; }
     const item: CommandLineTab = { id: crypto.randomUUID(), title: `${connection.config.name} · 命令行${database ? ` · ${database}` : ""}`, connectionId, database, commandLine: true };
     const next = [...commandLineTabsRef.current, item]; commandLineTabsRef.current = next; setCommandLineTabs(next);
     setSelected(item.id); setMetrics(null);

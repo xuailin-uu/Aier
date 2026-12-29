@@ -24,7 +24,6 @@ export type HistoryTab =
     url?: string;
   } };
 export type HistoryWorkspaceState = { tabs: HistoryTab[]; selected: string };
-export const historyTabLimit = 32;
 export const emptyHistoryWorkspace: HistoryWorkspaceState = { tabs: [], selected: "" };
 export function historyTab(value: CaptureHistoryEntry | CollectionRequestHistoryEntry): HistoryTab {
   return "entry" in value ? { kind: "api", key: `api:${value.entry.id}`, value } : { kind: "debug", key: `debug:${value.id}`, value };
@@ -50,7 +49,6 @@ export type HistoryWorkspaceAction = { type: "open"; tab: HistoryTab } | { type:
 export function historyWorkspaceReducer(state: HistoryWorkspaceState, action: HistoryWorkspaceAction): HistoryWorkspaceState {
   if (action.type === "open") {
     if (state.tabs.some(tab => tab.key === action.tab.key)) return { ...state, selected: action.tab.key };
-    if (state.tabs.length >= historyTabLimit) return state;
     return { tabs: [...state.tabs, action.tab], selected: action.tab.key };
   }
   if (action.type === "select") return state.tabs.some(tab => tab.key === action.key) ? { ...state, selected: action.key } : state;

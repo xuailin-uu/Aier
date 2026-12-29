@@ -103,9 +103,8 @@ pub struct CaptureHistoryPosition {
 
 impl CaptureHistoryPosition {
     fn valid(&self) -> bool {
-        // Same limit as the existing history tab strip. No records, request
-        // bodies, credentials or target URLs are copied into the handoff.
-        if self.tabs.len() > 32 || !self.offset.is_finite() || self.offset < 0.0 {
+        // Only tab metadata is handed off, never request bodies, credentials or URLs.
+        if !self.offset.is_finite() || self.offset < 0.0 {
             return false;
         }
         let valid_id = |id: &str| uuid::Uuid::parse_str(id).is_ok();
@@ -169,14 +168,14 @@ impl CaptureViewHandoff {
             .as_ref()
             .is_none_or(CaptureHistoryPosition::valid)
             && self.collections.as_ref().is_none_or(|view| {
+                let nodes: std::collections::HashSet<_> = view.nodes.iter().collect();
                 valid_id(&view.owner_id)
                     && valid_id(&view.observer_id)
-                    && view.nodes.len() <= 32
                     && view.nodes.iter().all(|node| valid_id(node))
                     && view.expanded.len() <= 32
                     && view.expanded.iter().all(|id| valid_id(id))
                     && view.sections.iter().all(|(id, name)| {
-                        view.nodes.contains(id)
+                        nodes.contains(id)
                             && matches!(
                                 name.as_str(),
                                 "message"
@@ -188,8 +187,8 @@ impl CaptureViewHandoff {
                                     | "settings"
                             )
                     })
-                    && view.revisions.keys().all(|id| view.nodes.contains(id))
-                    && (view.selected.is_empty() || view.nodes.contains(&view.selected))
+                    && view.revisions.keys().all(|id| nodes.contains(id))
+                    && (view.selected.is_empty() || nodes.contains(&view.selected))
                     && view.socket.as_ref().is_none_or(|socket| {
                         valid_id(&socket.session_id)
                             && socket.offset.is_finite()
@@ -357,8 +356,31 @@ mod color_tests {
 
 #[cfg(test)]
 mod handoff_tests {
-    use super::CaptureHistoryPosition;
+    use super::{CaptureHistoryPosition, CaptureViewHandoff};
     use serde_json::json;
+
+    #[test]
+    fn collection_handoff_validates_tabs_beyond_the_first_path_batch() {
+        let nodes: Vec<_> = (0..65).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let filters = json!({
+            "search":"", "transport":"", "protocol":"", "content":"", "status":"",
+            "methods":[], "statuses":[], "servers":[], "applications":[], "resources":[]
+        });
+        let mut view: CaptureViewHandoff = serde_json::from_value(json!({
+            "collections":{
+                "ownerId":uuid::Uuid::new_v4().to_string(), "observerId":uuid::Uuid::new_v4().to_string(),
+                "nodes":nodes, "selected":nodes[64], "search":"",
+                "sections":{(nodes[64].clone()):"headers"}, "revisions":{(nodes[64].clone()):1}
+            },
+            "page":"collections", "historyKind":"debug", "ip":"", "port":"",
+            "systemProxy":false, "searchOpen":false, "debugFilters":filters, "favoriteFilters":filters,
+            "checked":[], "widths":{}, "offset":0
+        }))
+        .unwrap();
+        assert!(view.valid());
+        view.collections.as_mut().unwrap().nodes.pop();
+        assert!(!view.valid());
+    }
 
     #[test]
     fn history_handoff_requires_matching_records_and_carries_no_request() {
@@ -373,6 +395,10 @@ mod handoff_tests {
         let valid = |value: &serde_json::Value| {
             serde_json::from_value::<CaptureHistoryPosition>(value.clone()).is_ok_and(|x| x.valid())
         };
+        let tabs = value["tabs"].as_array_mut().unwrap();
+        for _ in 0..40 {
+            tabs.push(json!({"kind":"debug","id":uuid::Uuid::new_v4().to_string(),"name":"历史"}));
+        }
         assert!(valid(&value));
         let mut other = value.clone();
         other["tabs"][1]["url"] = json!("unused");

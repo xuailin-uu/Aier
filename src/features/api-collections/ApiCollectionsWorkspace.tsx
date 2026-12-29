@@ -16,7 +16,7 @@ import { commands, type CaptureStatus, type CollectionViewPosition, type Collect
 import { CollectionSidebar } from "./CollectionSidebar";
 import { CollectionConfigurationPanel } from "./CollectionConfigurationPanel";
 import { CollectionSecretDialog, type CollectionSecretEntry } from "./CollectionSecretDialog";
-import { collectionData, collectionDraftsFit, collectionError, collectionKeys, collectionNodeLabel, isCollectionDirty, refreshCollectionTabs, type CollectionEditorTab } from "./api";
+import { collectionData, collectionDraftsFit, collectionError, collectionKeys, collectionNodeLabel, getCollectionTabPaths, isCollectionDirty, refreshCollectionTabs, type CollectionEditorTab } from "./api";
 import { useCollectionHttp } from "./useCollectionHttp";
 import { CollectionUrlInput } from "./CollectionUrlInput";
 import { CollectionHistoryDialog } from "./CollectionHistoryDialog";
@@ -145,7 +145,6 @@ export function ApiCollectionsWorkspace({ restored, onPosition, active, sidebarS
     if (loadingTabs) return;
     if (currentTabs.current.some(tab => tab.saved.node.id === node.id)) { setSelected(node.id); return; }
     if (pendingOpen.current.has(node.id)) return;
-    if (currentTabs.current.length + pendingOpen.current.size >= 32) { toast.warning("最多打开 32 个标签页，请先关闭部分标签。"); return; }
     pendingOpen.current.add(node.id);
     const release = acquireWorkspaceLease("/api", "pending");
     try {
@@ -203,7 +202,7 @@ export function ApiCollectionsWorkspace({ restored, onPosition, active, sidebarS
       setTabs(value => value.map(item => item.saved.node.id !== saved.node.id ? item : { ...item, saved, draft: item.draft === snapshot ? saved : { ...item.draft, node: { ...item.draft.node, revision: saved.node.revision } } }));
       await queryClient.invalidateQueries({ queryKey: collectionKeys.all });
       showSaveSuccessToast("接口配置已保存");
-      const paths = await collectionData(commands.getApiCollectionPaths(currentTabs.current.map(item => item.saved.node.id)));
+      const paths = await getCollectionTabPaths(currentTabs.current.map(item => item.saved.node.id));
       if (alive.current) setTabs(value => refreshCollectionTabs(value, paths));
       return true;
     } catch (error) { toast.error(collectionError(error)); return false; }
@@ -223,7 +222,7 @@ export function ApiCollectionsWorkspace({ restored, onPosition, active, sidebarS
       setSelected(value => result.deletedTabs.includes(value) ? remaining.at(-1)?.saved.node.id ?? "" : value);
       setRenaming(null); setDeleting(null);
       try {
-        const paths = await collectionData(commands.getApiCollectionPaths(remaining.map(item => item.saved.node.id)));
+        const paths = await getCollectionTabPaths(remaining.map(item => item.saved.node.id));
         if (alive.current) setTabs(value => refreshCollectionTabs(value, paths, result));
       } catch { toast.warning("目录已更新，标签路径暂未刷新，请重新打开受影响标签。"); }
       await queryClient.invalidateQueries({ queryKey: collectionKeys.all });

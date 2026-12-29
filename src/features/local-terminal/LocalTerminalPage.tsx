@@ -64,7 +64,6 @@ import { shellLabel, type WorkspaceAction } from "./workspace-model";
 import { TerminalAssets } from "./TerminalAssets";
 
 import { menuColorOptions } from "../../lib/menu-colors";
-const TERMINAL_TAB_OVERFLOW_THRESHOLD = 5;
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 const TextEditorDialog = lazy(async () => {
   const module = await import("./TextEditorDialog");
@@ -129,7 +128,7 @@ export function LocalTerminalPage() {
   const profiles = profilesQuery.data ?? [];
   const fallbackShell = useMemo(() => preferredShell(profiles), [profiles]);
   const { strip, visible, hidden } = useTabOverflow(workspace.tabs,
-    overviewOpen ? null : workspace.activeTabId, tab => tab.id, TERMINAL_TAB_OVERFLOW_THRESHOLD);
+    overviewOpen ? null : workspace.activeTabId, tab => tab.id);
   const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? workspace.tabs[0];
   const activePane = activeTab?.panes.find((pane) => pane.id === activeTab.activePaneId) ?? activeTab?.panes[0];
   const currentSession = activePane ? sessions.get(activePane.id) ?? null : null;
@@ -298,7 +297,6 @@ export function LocalTerminalPage() {
 
   const openAsset = (asset: TerminalAsset) => {
     const target = asset.input.target;
-    if (workspace.tabs.length >= 64) return "终端标签最多 64 个，请先关闭部分标签。";
     if (target.kind === "directory") return null;
     if (target.kind === "localTerminal") {
       if (!profiles.some((profile) => profile.kind === target.shellKind && profile.available)) return "该资产的 Shell 当前不可用，请编辑资产并选择本机可用的 Shell。";
@@ -470,7 +468,6 @@ export function LocalTerminalPage() {
                   if (session) setTransfer({ paneId: pane.id, sessionId: session.sessionId, observer: new TransferObserver() });
                 }}
                 historyTarget={historyTarget}
-                canCreateTerminal={workspace.tabs.length < 64}
                 onSessionReady={onSessionReady}
                 onCwdChange={onPaneCwdChange}
               />
@@ -707,7 +704,6 @@ type TerminalTabViewProps = {
   visible: boolean;
   dispatch: (action: WorkspaceAction) => void;
   historyTarget: HTMLDivElement | null;
-  canCreateTerminal: boolean;
   onSessionReady: (
     paneId: string,
     sessionId: string | null,
@@ -721,7 +717,6 @@ const TerminalTabView = memo(function TerminalTabView({
   visible,
   dispatch,
   historyTarget,
-  canCreateTerminal,
   onSessionReady,
   onCwdChange,
 }: TerminalTabViewProps) {
@@ -759,7 +754,7 @@ const TerminalTabView = memo(function TerminalTabView({
             active={visible && pane.id === tab.activePaneId}
             visible={visible}
             historyTarget={historyTarget}
-            canCreateTerminal={canCreateTerminal}
+            canCreateTerminal
             registerInput={registerInput}
             onSplitRight={() => onSplit(tab, pane, false)}
             onSplitDown={() => onSplit(tab, pane, true)}
