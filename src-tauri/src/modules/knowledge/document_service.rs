@@ -3,7 +3,6 @@ use super::{
     document_trace::{DocumentTrace, detail},
     documents::*,
     domain::{KnowledgeBaseIdRequest, validate_id},
-    settings::KnowledgeChunkSettings,
 };
 use crate::{
     contracts::EmptyResponse,
@@ -33,21 +32,25 @@ use std::{
 use tokio::sync::{Mutex, OnceCell, RwLock, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
+mod revision;
+
 struct ActiveDocument {
     cancellation: CancellationToken,
     done: watch::Receiver<bool>,
 }
 pub struct KnowledgeDocumentService {
-    repository: KnowledgeDocumentRepository,
-    bases: KnowledgeRepository,
-    models: AiRepository,
-    storage: VectorDatabaseRepository,
+    pub(super) repository: KnowledgeDocumentRepository,
+    pub(super) bases: KnowledgeRepository,
+    pub(super) models: AiRepository,
+    pub(super) storage: VectorDatabaseRepository,
     parsers: ParserEngineRepository,
     mineru_batches: Arc<super::document_parser::MinerUBatchCoordinator>,
     tasks: TaskRegistry,
-    blocking: Arc<Semaphore>,
-    processing: Semaphore,
-    preview_slots: Semaphore,
+    pub(super) blocking: Arc<Semaphore>,
+    processing: Arc<Semaphore>,
+    pub(super) retrieval_slots: Semaphore,
+    pub(super) retrieval_shutdown: CancellationToken,
+    pub(super) preview_slots: Semaphore,
     #[cfg(feature = "desktop")]
     dialog_app: parking_lot::Mutex<Option<tauri::AppHandle>>,
     #[cfg(feature = "desktop")]
@@ -59,7 +62,7 @@ pub struct KnowledgeDocumentService {
     initialized: OnceCell<()>,
     closing: AtomicBool,
     app_data: PathBuf,
-    client: Client,
+    pub(super) client: Client,
 }
 impl KnowledgeDocumentService {
     pub fn new(
@@ -84,7 +87,9 @@ impl KnowledgeDocumentService {
             mineru_batches: Arc::new(super::document_parser::MinerUBatchCoordinator::new()),
             tasks,
             blocking,
-            processing: Semaphore::new(2),
+            processing: Arc::new(Semaphore::new(2)),
+            retrieval_slots: Semaphore::new(super::retrieval::DOCUMENT_PARALLELISM),
+            retrieval_shutdown: CancellationToken::new(),
             preview_slots: Semaphore::new(1),
             #[cfg(feature = "desktop")]
             dialog_app: parking_lot::Mutex::new(None),
@@ -200,7 +205,7 @@ impl KnowledgeDocumentService {
             "当前环境不支持文件保存窗口",
         ))
     }
-    async fn ready(&self) -> AppResult<()> {
+    pub(super) async fn ready(&self) -> AppResult<()> {
         if self.closing.load(Ordering::Acquire) {
             return Err(document_error("shutdown", "应用正在退出"));
         }
@@ -230,6 +235,8 @@ impl KnowledgeDocumentService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| document_error("busy", "后台文件操作繁忙，请稍后重试"))?;
+        let mut request = request;
+        let expected_revision = request.expected_revision.take();
         let request = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             validate_upload(request)
@@ -244,6 +251,31 @@ impl KnowledgeDocumentService {
                 "处理队列已满（64 项），请稍后重试",
             ));
         }
+        if let Some(expected) = expected_revision {
+            let current = self
+                .repository
+                .get(&request.knowledge_base_id, &request.document_id)
+                .await?;
+            if current.status != KnowledgeDocumentStatus::Completed
+                || current.updated_at != expected
+                || current.relative_path != request.relative_path
+            {
+                return Err(revision_conflict());
+            }
+            let (reply, result) = tokio::sync::oneshot::channel();
+            let permit = self
+                .processing
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| document_error("busy", "文档仍在处理中，请稍后更新"))?;
+            self.begin(&current, Some(((request, permit), reply)))
+                .await?;
+            drop(_guard);
+            drop(_base_guard);
+            return result
+                .await
+                .map_err(|_| document_error("interrupted", "文档更新中断，请重新检查文档版本"))?;
+        }
         let doc = self.repository.upload(request).await?;
         if doc.status == KnowledgeDocumentStatus::Waiting {
             self.enqueue(&doc).await?;
@@ -251,11 +283,21 @@ impl KnowledgeDocumentService {
         Ok(doc)
     }
     async fn enqueue(self: &Arc<Self>, doc: &KnowledgeDocument) -> AppResult<()> {
+        self.begin(doc, None).await
+    }
+    async fn begin(
+        self: &Arc<Self>,
+        doc: &KnowledgeDocument,
+        update: Option<revision::Change>,
+    ) -> AppResult<()> {
         let mut active = self.active.lock().await;
         if self.closing.load(Ordering::Acquire) {
             return Err(document_error("shutdown", "应用正在退出"));
         }
         if active.contains_key(&doc.id) {
+            if update.is_some() {
+                return Err(document_error("busy", "文档仍在处理中"));
+            }
             return Ok(());
         }
         if active.len() >= 64 {
@@ -286,68 +328,86 @@ impl KnowledgeDocumentService {
         let service = self.clone();
         let doc = doc.clone();
         tauri::async_runtime::spawn(async move {
+            let (change, reply) = update.unzip();
             let mut started = false;
             let result = async {
-                let permit = tokio::select! { _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")), permit = service.processing.acquire() => permit.map_err(|_| document_error("shutdown", "应用正在退出"))? };
+                let (change, permit) = if let Some((request, permit)) = change {
+                    (Some(request), permit)
+                } else {
+                    let permit = tokio::select! {
+                        _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")),
+                        permit = service.processing.clone().acquire_owned() => permit.map_err(|_| document_error("shutdown", "应用正在退出"))?
+                    };
+                    (None, permit)
+                };
                 service.tasks.set_state(&registration.id, TaskState::Running);
                 service.queue.lock().start();
                 started = true;
                 trace.start().await?;
-                let pipeline = service.process(&doc, &cancellation, &mut trace); tokio::pin!(pipeline);
+                let pipeline = async {
+                    if let Some(request) = change {
+                        service.revise(&doc, request, &cancellation, &mut trace).await.map(Some)
+                    } else {
+                        service.process(&doc, &cancellation, &mut trace).await.map(|_| None)
+                    }
+                };
+                tokio::pin!(pipeline);
                 let result = tokio::select! { result = &mut pipeline => result, _ = tokio::time::sleep(Duration::from_secs(600)) => { cancellation.cancel(); pipeline.await } };
                 drop(permit); result
             }.await;
-            let (mut status, mut error) = match result {
-                Ok(()) => (KnowledgeDocumentStatus::Completed, None),
+            let (mut status, mut error) = match &result {
+                Ok(_) => (KnowledgeDocumentStatus::Completed, None),
                 Err(error)
                     if cancellation.is_cancelled()
                         || error.code == "knowledge.document.cancelled" =>
                 {
-                    (KnowledgeDocumentStatus::Cancelled, Some(error))
+                    (KnowledgeDocumentStatus::Cancelled, Some(error.clone()))
                 }
-                Err(error) => (KnowledgeDocumentStatus::Failed, Some(error)),
+                Err(error) => (KnowledgeDocumentStatus::Failed, Some(error.clone())),
             };
-            if status != KnowledgeDocumentStatus::Completed {
-                // Keep a target on cleanup failure; deletion/retry must remove those vectors first.
-                if let Err(error) = trace
-                    .step(
-                        KnowledgeTraceStage::Cleanup,
-                        vec![],
-                        service.clear_index(&doc.knowledge_base_id, &doc.id),
-                    )
-                    .await
-                {
-                    tracing::warn!(code = error.code, "document index cleanup failed");
+            if reply.is_none() {
+                if status != KnowledgeDocumentStatus::Completed {
+                    // Keep a target on cleanup failure; deletion/retry must remove those vectors first.
+                    if let Err(error) = trace
+                        .step(
+                            KnowledgeTraceStage::Cleanup,
+                            vec![],
+                            service.clear_index(&doc.knowledge_base_id, &doc.id),
+                        )
+                        .await
+                    {
+                        tracing::warn!(code = error.code, "document index cleanup failed");
+                    }
                 }
-            }
-            let persisted = trace
-                .step(
-                    KnowledgeTraceStage::Finalize,
-                    vec![],
-                    service.transition(
-                        &doc,
-                        status,
-                        if status == KnowledgeDocumentStatus::Completed {
-                            "completed"
-                        } else if status == KnowledgeDocumentStatus::Cancelled {
-                            "cancelled"
-                        } else {
-                            "failed"
-                        },
-                        error.clone(),
-                        None,
-                    ),
-                )
-                .await;
-            if let Err(save_error) = persisted {
-                if error.is_none() {
-                    status = KnowledgeDocumentStatus::Failed;
-                    error = Some(save_error);
-                } else {
-                    tracing::warn!(
-                        code = save_error.code,
-                        "document final state persistence failed"
-                    );
+                let persisted = trace
+                    .step(
+                        KnowledgeTraceStage::Finalize,
+                        vec![],
+                        service.transition(
+                            &doc,
+                            status,
+                            if status == KnowledgeDocumentStatus::Completed {
+                                "completed"
+                            } else if status == KnowledgeDocumentStatus::Cancelled {
+                                "cancelled"
+                            } else {
+                                "failed"
+                            },
+                            error.clone(),
+                            None,
+                        ),
+                    )
+                    .await;
+                if let Err(save_error) = persisted {
+                    if error.is_none() {
+                        status = KnowledgeDocumentStatus::Failed;
+                        error = Some(save_error);
+                    } else {
+                        tracing::warn!(
+                            code = save_error.code,
+                            "document final state persistence failed"
+                        );
+                    }
                 }
             }
             if let Err(error) = trace.finish(status, error.as_ref()).await {
@@ -365,6 +425,9 @@ impl KnowledgeDocumentService {
             service.tasks.remove(&registration.id);
             service.active.lock().await.remove(&doc.id);
             let _ = done_tx.send(true);
+            if let Some(reply) = reply {
+                let _ = reply.send(result.and_then(|doc| doc.ok_or_else(revision_conflict)));
+            }
         });
         Ok(())
     }
@@ -412,10 +475,10 @@ impl KnowledgeDocumentService {
                 async {
                     let settings = self.bases.get_settings(&doc.knowledge_base_id).await?;
                     settings.validate()?;
-                    if settings.chunking.generate_questions || settings.chunking.parent_child {
+                    if settings.chunking.generate_questions {
                         return Err(document_error(
                             "chunking_adapter_unavailable",
-                            "文档入库暂不支持父子分块或 AI 问题生成，请关闭后重试",
+                            "文档入库暂不支持 AI 问题生成，请关闭后重试",
                         ));
                     }
                     self.clear_index(&doc.knowledge_base_id, &doc.id).await?;
@@ -465,11 +528,17 @@ impl KnowledgeDocumentService {
             .acquire_owned()
             .await
             .map_err(|_| document_error("shutdown", "应用正在退出"))?;
-        let chunks = trace
+        let (chunks, offsets, parents) = trace
             .step(KnowledgeTraceStage::Chunking, vec![], async {
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    chunk_document(&text, &options)
+                    let super::chunks::ChunkPlan { offsets, parents } =
+                        super::chunks::index_plan(&text, &options)?;
+                    let chunks = offsets
+                        .iter()
+                        .map(|r| text[r.clone()].to_owned())
+                        .collect::<Vec<_>>();
+                    Ok::<_, crate::error::AppErrorDto>((chunks, offsets, parents))
                 })
                 .await
                 .map_err(|_| document_error("chunking_failed", "文档分块失败"))?
@@ -480,9 +549,15 @@ impl KnowledgeDocumentService {
         }
         let target = trace.step(KnowledgeTraceStage::Storage,
             vec![detail("存储类型", format!("{:?}",settings.storage.engine)), detail("向量维度",settings.models.embedding_dimensions.unwrap_or(0))], async {
-                let target=document_index::resolve_target(&self.storage,&settings,&doc.id).await?;
-                self.repository.save_target(&doc.knowledge_base_id,&doc.id,Some(&target)).await?;
+                let mut target=document_index::resolve_target(&self.storage,&settings,&doc.id).await?;
                 let dimensions=settings.models.embedding_dimensions.ok_or_else(||document_error("embedding_required","请配置向量维度"))?;
+                let model_id = settings.models.embedding_model_id.as_deref().ok_or_else(|| document_error("embedding_required", "请先配置 Embedding 模型"))?;
+                let model_revision = document_index::model_revision(&self.models, model_id, crate::modules::ai::domain::AiModelPurpose::Embedding).await?;
+                target.index = Some(document_index::IndexRevision { model_revision, dimensions, offsets, parents, publication: document_index::Publication {
+                    preprocessing: document_index::preprocessing(&settings)?,
+                    ..Default::default()
+                } });
+                self.repository.save_target(&doc.knowledge_base_id,&doc.id,Some(&target)).await?;
                 tokio::select!{_ = cancellation.cancelled()=>return Err(document_error("cancelled","文档处理已取消")), result=document_index::create(&self.client,&self.storage,&target,dimensions)=>result?};
                 Ok(target)
             }).await?;
@@ -497,14 +572,18 @@ impl KnowledgeDocumentService {
         let batch_size = (settings.models.embedding_batch_size as usize).clamp(1, 16);
         let dimensions = settings.models.embedding_dimensions.unwrap_or(1) as usize;
         let batch_size = batch_size.min((262144 / dimensions).max(1));
+        let revision = target
+            .index
+            .as_ref()
+            .ok_or_else(|| document_error("index_missing", "文档索引版本缺失"))?;
         for (batch_index, batch) in chunks.chunks(batch_size).enumerate() {
-            let vectors = tokio::select! { _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")), result = trace.step(KnowledgeTraceStage::Embedding, vec![detail("模型", settings.models.embedding_model_id.as_deref().unwrap_or_default()), detail("批次", batch_index+1), detail("批次分块数", batch.len()), detail("向量维度", dimensions)], document_index::embed(&self.client, &self.models, &settings, batch)) => result? };
+            let vectors = tokio::select! { _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")), result = trace.step(KnowledgeTraceStage::Embedding, vec![detail("模型", settings.models.embedding_model_id.as_deref().unwrap_or_default()), detail("批次", batch_index+1), detail("批次分块数", batch.len()), detail("向量维度", dimensions)], document_index::embed(&self.client, &self.models, &settings, batch, &revision.model_revision)) => result? };
             tokio::select! { _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")), result = trace.step(KnowledgeTraceStage::Write, vec![detail("批次", batch_index+1), detail("写入向量数", vectors.len())], document_index::write(&self.client, &self.storage, &target, doc, batch_index * batch_size, batch, &vectors)) => result? };
         }
         Ok(())
     }
     async fn clear_index(&self, base: &str, id: &str) -> AppResult<()> {
-        if let Some(target) = self.repository.target(base, id).await? {
+        if let Some(target) = self.clear_pending(base, id).await? {
             tokio::time::timeout(
                 Duration::from_secs(2),
                 document_index::delete(&self.client, &self.storage, &target),
@@ -780,6 +859,9 @@ impl KnowledgeDocumentService {
         })
         .await?;
         let _guard = self.mutations.lock().await;
+        if self.active.lock().await.contains_key(&id) {
+            return Err(document_error("busy", "文档仍在处理中，请稍后重试"));
+        }
         self.clear_index(&base, &id).await?;
         self.repository.delete(&base, &id).await?;
         Ok(EmptyResponse { ok: true })
@@ -898,6 +980,7 @@ impl KnowledgeDocumentService {
     }
     pub fn shutdown(&self) {
         self.closing.store(true, Ordering::Release);
+        self.retrieval_shutdown.cancel();
     }
     pub async fn wait_for_shutdown(&self) {
         let receivers: Vec<_> = {
@@ -920,49 +1003,15 @@ impl KnowledgeDocumentService {
     }
 }
 
-pub fn chunk_document(text: &str, settings: &KnowledgeChunkSettings) -> AppResult<Vec<String>> {
-    let chars: Vec<char> = text.chars().collect();
-    let size = settings.chunk_size as usize;
-    let overlap = settings.overlap as usize;
-    if size == 0 || overlap >= size {
-        return Err(document_error("invalid_chunks", "分块大小与重叠无效"));
-    }
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    while start < chars.len() {
-        let mut end = (start + size).min(chars.len());
-        if end < chars.len() && settings.strategy != super::settings::KnowledgeChunkStrategy::Length
-        {
-            let segment: String = chars[start..end].iter().collect();
-            for separator in &settings.separators {
-                if let Some(index) = segment.rfind(separator) {
-                    let boundary = segment[..index + separator.len()].chars().count();
-                    if boundary > size / 2 && boundary > overlap {
-                        end = start + boundary;
-                        break;
-                    }
-                }
-            }
-        }
-        let chunk: String = chars[start..end].iter().collect();
-        if !chunk.trim().is_empty() {
-            chunks.push(chunk);
-        }
-        if chunks.len() > 1024 {
-            return Err(document_error(
-                "chunk_limit",
-                "单份文档最多 1024 个分块，请增加分块大小",
-            ));
-        }
-        if end == chars.len() {
-            break;
-        }
-        start = end - overlap;
-    }
-    if chunks.is_empty() {
-        return Err(document_error("empty_document", "文档没有可向量化的内容"));
-    }
-    Ok(chunks)
+#[cfg(test)]
+use super::settings::KnowledgeChunkSettings;
+
+#[cfg(test)]
+fn chunk_document(text: &str, settings: &KnowledgeChunkSettings) -> AppResult<Vec<String>> {
+    Ok(super::chunks::split(text, settings, true)?
+        .into_iter()
+        .map(|r| text[r].to_owned())
+        .collect())
 }
 
 #[cfg(test)]
@@ -1083,6 +1132,7 @@ mod pipeline_tests {
         for base in [&first, &second] {
             service
                 .upload(UploadKnowledgeDocumentRequest {
+                    expected_revision: None,
                     knowledge_base_id: base.clone(),
                     document_id: uuid::Uuid::new_v4().to_string(),
                     relative_path: "new.txt".into(),
@@ -1117,6 +1167,7 @@ mod pipeline_tests {
         let id = uuid::Uuid::new_v4().to_string();
         service
             .upload(UploadKnowledgeDocumentRequest {
+                expected_revision: None,
                 knowledge_base_id: first.clone(),
                 document_id: id.clone(),
                 relative_path: "cancel.txt".into(),
@@ -1404,12 +1455,184 @@ mod pipeline_tests {
     }
 
     #[tokio::test]
+    async fn keyword_scope_is_frozen_and_neighbor_windows_match_utf16_source_after_a_restart() {
+        use super::super::retrieval::{
+            KnowledgeScope, KnowledgeSearchMode, KnowledgeSearchOptions, KnowledgeSelection,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let db =
+            Persistence::for_test(&root.path().join("scope.sqlite"), Arc::new(Protector)).await;
+        let service = KnowledgeDocumentService::new(
+            &db,
+            root.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        )
+        .unwrap();
+        service.ready().await.unwrap();
+        let scope = KnowledgeSelection {
+            scope: KnowledgeScope::All {},
+            options: KnowledgeSearchOptions {
+                mode: Some(KnowledgeSearchMode::Keyword),
+                neighbor_count: Some(1),
+                top_k: Some(1),
+                ..Default::default()
+            },
+        };
+        let contents = ["🚆起点\n", "邻段甲\n", "核对 RV367\n", "邻段乙\n", "终点\n"];
+        let full = contents.concat();
+        let mut keys = vec![];
+        let mut frozen = None;
+        for label in ["选中的库", "稍后新增的库"] {
+            let base = uuid::Uuid::new_v4().to_string();
+            let doc_id = uuid::Uuid::new_v4().to_string();
+            service
+                .bases
+                .create(
+                    validate_input(SaveKnowledgeBaseRequest {
+                        knowledge_base_id: base.clone(),
+                        name: label.into(),
+                        description: String::new(),
+                        cover: None,
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let mut doc = service
+                .repository
+                .upload(ValidatedDocumentUpload {
+                    knowledge_base_id: base.clone(),
+                    document_id: doc_id.clone(),
+                    relative_path: "同名.md".into(),
+                    tags: vec![],
+                    engine: ParserEngineKind::MarkItDown,
+                    bytes: full.as_bytes().to_owned(),
+                })
+                .await
+                .unwrap();
+            let mut offset = 0;
+            let offsets = contents
+                .iter()
+                .map(|chunk| {
+                    let start = offset;
+                    offset += chunk.len();
+                    start..offset
+                })
+                .collect();
+            let target = document_index::DocumentIndexTarget {
+                url: String::new(),
+                collection: String::new(),
+                connection: None,
+                index: Some(document_index::IndexRevision {
+                    model_revision: "unused".into(),
+                    parents: Vec::new(),
+                    publication: Default::default(),
+                    dimensions: 3,
+                    offsets,
+                }),
+            };
+            service
+                .repository
+                .save_parsed(&base, &doc_id, &full)
+                .await
+                .unwrap();
+            service
+                .repository
+                .save_target(&base, &doc_id, Some(&target))
+                .await
+                .unwrap();
+            doc.status = KnowledgeDocumentStatus::Completed;
+            doc.chunk_count = contents.len() as u32;
+            service.repository.save(&doc).await.unwrap();
+            if frozen.is_none() {
+                frozen = Some(service.prepare_search(scope.clone()).await.unwrap());
+            }
+            keys.push((base, doc_id));
+        }
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        let service = KnowledgeDocumentService::new(
+            &db,
+            root.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        )
+        .unwrap();
+        let cancel = CancellationToken::new();
+        let saved = serde_json::to_vec(&frozen.unwrap()).unwrap();
+        let original = serde_json::from_slice(&saved).unwrap();
+        let result = service.search(&original, "RV367", &cancel).await.unwrap();
+        assert_eq!(result.libraries.len(), 1);
+        assert_eq!(result.hits.len(), 1);
+        let hit = &result.hits[0];
+        assert_eq!(hit.document_id, keys[0].1);
+        assert_eq!(hit.chunk_index, 2);
+        assert_eq!(hit.text, contents[1..4].concat());
+        let source = service
+            .read_evidence(&keys[0].0, &keys[0].1, &hit.version)
+            .await
+            .unwrap();
+        let source = source.content.encode_utf16().collect::<Vec<u16>>();
+        let selected =
+            &source[hit.start_offset.unwrap() as usize..hit.end_offset.unwrap() as usize];
+        assert_eq!(String::from_utf16(selected).unwrap(), hit.text);
+        assert!(
+            service
+                .read_evidence(&keys[1].0, &keys[0].1, &hit.version)
+                .await
+                .is_err()
+        );
+        let all = service.prepare_search(scope.clone()).await.unwrap();
+        let result = service.search(&all, "RV367", &cancel).await.unwrap();
+        assert_eq!(result.fetched_count, 2);
+        assert_eq!(result.hits.len(), 2);
+        assert_eq!(result.deduplicated_count, 1);
+        let only_second = service
+            .prepare_search(KnowledgeSelection {
+                scope: KnowledgeScope::Selected {
+                    ids: vec![keys[1].0.clone()],
+                },
+                ..scope
+            })
+            .await
+            .unwrap();
+        let result = service
+            .search(&only_second, "RV367", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(result.hits[0].document_id, keys[1].1);
+        let mut changed = service
+            .repository
+            .get(&keys[0].0, &keys[0].1)
+            .await
+            .unwrap();
+        changed.updated_at = Utc::now().to_rfc3339();
+        service.repository.save(&changed).await.unwrap();
+        assert_eq!(
+            service
+                .search(&original, "RV367", &cancel)
+                .await
+                .unwrap_err()
+                .code,
+            "knowledge.document.evidence_stale"
+        );
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn confirmed_upload_embeds_previews_and_deletes_with_local_fake_services() {
+        use super::super::retrieval::{
+            KnowledgeScope, KnowledgeSearchMode, KnowledgeSearchOptions, KnowledgeSelection,
+            PreparedKnowledgeSearch,
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let fake = tokio::spawn(async move {
             let mut paths = Vec::new();
-            for _ in 0..4 {
+            for _ in 0..7 {
                 let (mut socket, _) =
                     tokio::time::timeout(Duration::from_secs(8), listener.accept())
                         .await
@@ -1445,6 +1668,22 @@ mod pipeline_tests {
                     assert!(request.contains("embedding-test"));
                     assert!(!request.contains("dimensions"));
                     json!({"data":[{"index":0,"embedding":[0.25,0.5,0.75]}]})
+                } else if path.contains("/points/query") {
+                    let body: serde_json::Value =
+                        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                    assert_eq!(body["query"], json!([0.25, 0.5, 0.75]));
+                    assert_eq!(body["filter"]["must"][0]["key"], "knowledgeBaseId");
+                    assert_eq!(body["filter"]["must"][1]["key"], "documentId");
+                    assert_eq!(body["with_payload"], false);
+                    json!({"result":{"points":[{"id":0,"score":0.92}]}})
+                } else if path.starts_with("POST /v1/rerank") {
+                    let body: serde_json::Value =
+                        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                    assert_eq!(body["model"], "rerank-test");
+                    assert_eq!(body["query"], "完整处理链");
+                    assert_eq!(body["documents"], json!(["用于验证完整处理链的文档"]));
+                    assert_eq!(body["top_n"], 1);
+                    json!({"results":[{"index":0,"relevance_score":0.88}]})
                 } else {
                     json!({"status":"ok","result":true})
                 }
@@ -1565,6 +1804,7 @@ mod pipeline_tests {
         let id = uuid::Uuid::new_v4().to_string();
         service
             .upload(UploadKnowledgeDocumentRequest {
+                expected_revision: None,
                 knowledge_base_id: base.clone(),
                 document_id: id.clone(),
                 relative_path: "文档/说明.txt".into(),
@@ -1633,6 +1873,115 @@ mod pipeline_tests {
                 KnowledgeTraceStatus::Completed
             );
         }
+        let selection = KnowledgeSelection {
+            scope: KnowledgeScope::All {},
+            options: KnowledgeSearchOptions {
+                mode: Some(KnowledgeSearchMode::Keyword),
+                candidate_count: Some(1),
+                neighbor_count: Some(1),
+                rerank: Some(false),
+                ..Default::default()
+            },
+        };
+        let keyword = service.prepare_search(selection.clone()).await.unwrap();
+        assert_eq!(
+            keyword.selection.scope,
+            KnowledgeScope::Selected {
+                ids: vec![base.clone()]
+            }
+        );
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            service
+                .search(&keyword, "完整处理链", &cancelled)
+                .await
+                .unwrap_err()
+                .code,
+            "knowledge.document.cancelled"
+        );
+        let cancel = CancellationToken::new();
+        let none = service
+            .search(&keyword, "no-such-identifier", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(none.evidence_count, Some(0));
+        let matched = service
+            .search(&keyword, "完整处理链", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(matched.evidence_count, Some(1));
+        assert_eq!(matched.hits[0].text, "用于验证完整处理链的文档");
+        let ranker = service
+            .models
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                api_key_id: None,
+                model_id: "rerank-test",
+                display_name: "Reranker",
+                icon: None,
+                category: AiModelCategory::Reranker,
+                is_default: false,
+                config: &AiModelConfig::default(),
+            })
+            .await
+            .unwrap();
+        let selected = service
+            .prepare_search(KnowledgeSelection {
+                scope: KnowledgeScope::Selected {
+                    ids: vec![base.clone()],
+                },
+                options: KnowledgeSearchOptions {
+                    mode: Some(KnowledgeSearchMode::Vector),
+                    candidate_count: Some(1),
+                    rerank: Some(true),
+                    rerank_model_id: Some(ranker.id),
+                    rerank_threshold: Some(0.5),
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        let json = serde_json::to_string(&selected).unwrap();
+        assert!(!json.contains("isolated-test-key"));
+        assert!(!json.contains("用于验证完整处理链的文档"));
+        let restored: PreparedKnowledgeSearch = serde_json::from_str(&json).unwrap();
+        let receipt = service
+            .search(&restored, "完整处理链", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(receipt.libraries[0].fetched_count, Some(1));
+        assert_eq!(receipt.hits[0].score, 0.92);
+        assert_eq!(receipt.hits[0].rerank_score, Some(0.88));
+        assert_eq!(receipt.hits[0].rerank_rank, Some(1));
+        assert_eq!(receipt.hits[0].citation, Some(1));
+        let source = service
+            .read_evidence(&base, &id, &doc.updated_at)
+            .await
+            .unwrap();
+        assert_eq!(source.content, receipt.hits[0].text);
+        assert!(!source.truncated);
+        assert!(
+            service
+                .read_evidence(&base, &id, "wrong-version")
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .read_evidence(&uuid::Uuid::new_v4().to_string(), &id, &doc.updated_at)
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .prepare_search(KnowledgeSelection {
+                    scope: KnowledgeScope::Selected { ids: vec![] },
+                    ..selection
+                })
+                .await
+                .is_err()
+        );
         service
             .move_document(MoveKnowledgeDocumentRequest {
                 knowledge_base_id: base.clone(),
@@ -1679,11 +2028,20 @@ mod pipeline_tests {
             .await
             .unwrap();
         assert!(service.repository.list(&base).await.unwrap().is_empty());
+        assert!(
+            service
+                .search(&keyword, "完整处理链", &cancel)
+                .await
+                .is_err()
+        );
         let paths = fake.await.unwrap();
         assert!(paths[0].starts_with("PUT /collections/"));
         assert!(paths[1].starts_with("POST /v1/embeddings"));
         assert!(paths[2].contains("/points?wait=true"));
-        assert!(paths[3].starts_with("DELETE /collections/"));
+        assert!(paths[3].starts_with("POST /v1/embeddings"));
+        assert!(paths[4].contains("/points/query"));
+        assert!(paths[5].starts_with("POST /v1/rerank"));
+        assert!(paths[6].starts_with("DELETE /collections/"));
         service.shutdown();
         service.wait_for_shutdown().await;
         assert!(service.active.lock().await.is_empty());

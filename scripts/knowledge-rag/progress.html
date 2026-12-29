@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>实时进度 · RAG 验收报告</title>
+<style>/*RAG_STYLE*/
+.wrap{max-width:1220px}
+section{margin:var(--space-6) 0}
+.lane{display:grid;grid-template-columns:132px minmax(90px,1fr) 94px 220px;gap:var(--space-4);align-items:center;margin-top:var(--space-4)}
+.lane strong{text-align:right}
+.lane b,.lane strong{font-weight:500}
+.lane .faint{font-size:13px}
+progress{height:10px;appearance:none;display:block;width:100%;border:0;border-radius:var(--radius-md);overflow:hidden;background:var(--muted);accent-color:var(--primary)}
+progress::-webkit-progress-bar{background:var(--muted)}
+progress::-webkit-progress-value{background:var(--primary);border-radius:var(--radius-md)}
+progress::-moz-progress-bar{background:var(--primary)}
+.open{font-weight:500;color:var(--info);text-decoration:none}
+.open:hover{text-decoration:underline}
+.note{margin-top:var(--space-4)}.note+h3{margin-top:var(--space-6)}
+.brand .blue{font-weight:600}
+#state{font-size:13px}
+@media(max-width:860px){.lane{grid-template-columns:110px auto 80px}.lane span{display:none}.summary{grid-template-columns:repeat(2,1fr);row-gap:var(--space-4)}.wrap{width:calc(100% - 28px)}.brand .sep,.brand .blue{display:none}}
+</style>
+</head>
+<body>
+<header><div class="bar wrap">
+ <div class="brand"><span class="blue">知识库问答</span><span class="sep">/</span><strong>RAG 验收报告</strong></div>
+ <div class="controls"><span class="faint" id="state" role="status"></span><button id="toggle" type="button">暂停更新</button><button type="button" id="reload">刷新</button></div>
+</div></header>
+<main class="wrap" id="live">__LIVE__</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const media=window.matchMedia("(prefers-color-scheme:dark)");
+function theme(){document.documentElement.dataset.theme=media.matches?"dark":"light"}
+media.addEventListener("change",theme);theme();
+let final=__FINAL__,paused=false,busy=false;
+const local=location.protocol==="file:";
+function status(){
+ $("toggle").disabled=final;
+ $("toggle").textContent=paused?"恢复更新":"暂停更新";
+ $("state").textContent=final?"已封存":paused?"已暂停":"每 10 秒刷新 · "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+}
+async function refresh(manual=false){
+ if(busy||(!manual&&(final||paused||document.hidden||String(getSelection()))))return;
+ if(local){location.reload();return}
+ busy=true;
+ try{
+   const r=await fetch("./progress.html",{cache:"no-store",signal:AbortSignal.timeout(5000)});
+   if(!r.ok)throw Error("无法读取");
+   const html=await r.text();
+   const page=new DOMParser().parseFromString(html,"text/html");
+   const replacement=page.getElementById("live");
+   if(!replacement)throw Error("无进度");
+   if(manual||!paused){
+     if($("live").innerHTML!==replacement.innerHTML)$("live").replaceChildren(...replacement.childNodes);
+     final=html.includes("let final="+"true,paused=");
+     status();if(final)stop();
+   }
+ }catch{$("state").textContent="连接中断 · 保留上次数据"}
+ finally{busy=false}
+}
+$("toggle").onclick=()=>{paused=!paused;status();if(!paused)refresh()};
+$("reload").onclick=()=>refresh(true);
+let timer, clockTick;
+function updateSeconds(){
+ const stamp=Number($("pending")?.dataset.time);
+ if(!paused && !final && stamp && $("wait"))$("wait").textContent=Math.max(0,Math.floor((Date.now()-stamp)/1000))+" 秒";
+}
+function stop(){clearInterval(timer);clearInterval(clockTick)}
+function start(){stop();if(!final){timer=setInterval(refresh,10000);clockTick=setInterval(updateSeconds,1000)}}
+window.addEventListener("pagehide",stop);
+window.addEventListener("pageshow",start);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&!local)refresh()});
+status();start();
+</script>
+</body></html>

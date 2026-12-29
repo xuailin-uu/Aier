@@ -21,6 +21,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod revision;
+pub(super) use revision::{Publication, preprocessing, read_reusable};
+mod search;
+pub(super) use search::score_chunks;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentIndexTarget {
@@ -30,6 +35,21 @@ pub struct DocumentIndexTarget {
     /// Missing on older Qdrant documents, which retain their original URL and collection.
     #[serde(default)]
     pub connection: Option<VectorDatabaseConnection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<IndexRevision>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexRevision {
+    pub model_revision: String,
+    pub dimensions: u32,
+    pub offsets: Vec<std::ops::Range<usize>>,
+    /// Source ranges keyed by child ordinal. Empty for ordinary and pre-hierarchy documents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<std::ops::Range<usize>>,
+    #[serde(default)]
+    pub publication: Publication,
 }
 impl DocumentIndexTarget {
     fn engine(&self) -> VectorDatabaseEngine {
@@ -107,7 +127,7 @@ fn resource_name(prefix: &str, id: &str, uppercase: bool) -> String {
         id.replace('-', "")
     )
 }
-fn target_from_connection(
+pub(super) fn target_from_connection(
     connection: VectorDatabaseConnection,
     id: &str,
 ) -> AppResult<DocumentIndexTarget> {
@@ -165,6 +185,7 @@ fn target_from_connection(
         url,
         collection,
         connection: Some(connection),
+        index: None,
     })
 }
 
@@ -177,6 +198,9 @@ async fn http(
     body: Option<Value>,
     ndjson: Option<String>,
 ) -> AppResult<Value> {
+    let read_batch = target.engine() == VectorDatabaseEngine::Qdrant
+        && method == Method::POST
+        && path.ends_with("/points");
     let deleting = method == Method::DELETE;
     let mut request = client.request(
         method,
@@ -218,7 +242,15 @@ async fn http(
             "向量存储拒绝了该操作，请检查凭据及创建、写入、删除权限",
         ));
     }
-    let value = bounded_json(response, 256 * 1024).await?;
+    let value = bounded_json(
+        response,
+        if read_batch {
+            16 * 1024 * 1024
+        } else {
+            256 * 1024
+        },
+    )
+    .await?;
     if target.engine() == VectorDatabaseEngine::Milvus
         && value.get("code").and_then(Value::as_i64) != Some(0)
     {
@@ -580,11 +612,42 @@ pub async fn delete(
     }
     Ok(())
 }
+pub(super) async fn model_revision(
+    models: &AiRepository,
+    id: &str,
+    purpose: AiModelPurpose,
+) -> AppResult<String> {
+    let model = models.get_model(id).await?;
+    if model.purpose != purpose {
+        return Err(document_error(
+            "model_category_mismatch",
+            "所选模型不支持此检索用途",
+        ));
+    }
+    let provider = models.get_provider(&model.provider_id).await?;
+    Ok(revision(&provider, &model.model_id))
+}
+
+// A label or credential change does not invalidate vectors, an endpoint or model change does.
+pub(super) fn revision(
+    provider: &crate::modules::ai::domain::AiProvider,
+    model_id: &str,
+) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "{}\n{}\n{}",
+            provider.id, provider.base_url, model_id
+        ))
+    )
+}
+
 pub async fn embed(
     client: &Client,
     models: &AiRepository,
     settings: &KnowledgeSettings,
     texts: &[String],
+    expected_revision: &str,
 ) -> AppResult<Vec<Vec<f32>>> {
     let model_id = settings.models.embedding_model_id.as_ref().ok_or_else(|| {
         document_error("embedding_required", "请先配置知识库 Embedding 模型与维度")
@@ -601,6 +664,12 @@ pub async fn embed(
     let credentials = models
         .provider_credentials_for_key(&model.provider_id, model.api_key_id.as_deref())
         .await?;
+    if revision(&credentials.provider, &model.model_id) != expected_revision {
+        return Err(document_error(
+            "model_changed",
+            "向量模型已改变，请重新选择并检查文档索引",
+        ));
+    }
     let request = client
         .post(format!(
             "{}/embeddings",
@@ -884,12 +953,17 @@ mod tests {
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
+            let doc = document();
+            let document_id = doc.id.clone();
+            let resource = target_from_connection(connection(engine, address), &doc.id)
+                .unwrap()
+                .collection;
             let fake = tokio::spawn(async move {
                 let mut requests = Vec::new();
                 let count = if engine == VectorDatabaseEngine::Milvus {
-                    4
+                    5
                 } else {
-                    3
+                    4
                 };
                 for index in 0..count {
                     let (mut socket, _) =
@@ -902,7 +976,22 @@ mod tests {
                         (VectorDatabaseEngine::Milvus, 1) => {
                             json!({"code":0,"data":{"upsertCount":2}})
                         }
-                        (VectorDatabaseEngine::Milvus, 2) => json!({"code":0,"data":{"has":true}}),
+                        (VectorDatabaseEngine::Qdrant, 2) => {
+                            json!({"result":{"points":[{"id":1,"score":0.5},{"id":0,"score":-0.25}]}})
+                        }
+                        (VectorDatabaseEngine::Milvus, 2) => {
+                            json!({"code":0,"data":[{"id":"1","distance":0.5},{"id":"0","distance":-0.25}]})
+                        }
+                        (VectorDatabaseEngine::Weaviate, 2) => {
+                            json!({"data":{"Get":{(resource.clone()):[
+                                {"_additional":{"id":object_id(&document_id,1),"distance":0.5}},
+                                {"_additional":{"id":object_id(&document_id,0),"distance":1.25}}
+                            ]}}})
+                        }
+                        (VectorDatabaseEngine::Elasticsearch, 2) => {
+                            json!({"timed_out":false,"_shards":{"failed":0},"hits":{"hits":[{"_id":"1","_score":1.5},{"_id":"0","_score":0.75}]}})
+                        }
+                        (VectorDatabaseEngine::Milvus, 3) => json!({"code":0,"data":{"has":true}}),
                         (VectorDatabaseEngine::Milvus, _) => json!({"code":0,"data":{}}),
                         (VectorDatabaseEngine::Weaviate, 1) => {
                             json!([{"result":{"status":"SUCCESS"}},{"result":{"status":"SUCCESS"}}])
@@ -925,7 +1014,6 @@ mod tests {
             .await;
             let connection = connection(engine, address);
             let storage = repository(&persistence, &connection).await;
-            let doc = document();
             let mut settings = KnowledgeSettings::default();
             settings.storage.engine = Some(engine);
             // Nonfatal connection-test warnings and an older knowledge binding must not block use.
@@ -944,10 +1032,25 @@ mod tests {
             )
             .await
             .unwrap();
+            let scores = score_chunks(
+                &client,
+                &storage,
+                &target,
+                &doc.knowledge_base_id,
+                &doc.id,
+                2,
+                &[0.25, 0.5, 0.75],
+            )
+            .await
+            .unwrap();
+            assert_eq!(scores, [-0.25, 0.5]);
             delete(&client, &storage, &target).await.unwrap();
             let requests = fake.await.unwrap();
             let first = requests[0].lines().next().unwrap();
             let batch = &requests[1];
+            let search = &requests[2];
+            assert!(search.contains("0.25,0.5,0.75"));
+            assert!(!search.contains("第一段"));
             assert!(
                 batch.contains("第一段") && batch.contains("第二段") && batch.contains(&doc.id)
             );
@@ -955,14 +1058,24 @@ mod tests {
                 VectorDatabaseEngine::Qdrant => {
                     assert!(first.starts_with("PUT /collections/"));
                     assert!(batch.contains("/points?wait=true"));
+                    assert!(
+                        search.contains("/points/query")
+                            && search.contains(&doc.knowledge_base_id)
+                            && search.contains(&doc.id)
+                    );
                     assert!(batch.to_ascii_lowercase().contains("api-key: isolated-key"));
                 }
                 VectorDatabaseEngine::Milvus => {
                     assert!(first.starts_with("POST /v2/vectordb/collections/create"));
                     assert!(batch.starts_with("POST /v2/vectordb/entities/upsert"));
                     assert!(batch.contains("\"dbName\":\"documents\""));
-                    assert!(requests[2].contains("/collections/has"));
-                    assert!(requests[3].contains("/collections/drop"));
+                    assert!(
+                        search.contains("/entities/search")
+                            && search.contains(&doc.id)
+                            && search.contains(&doc.knowledge_base_id)
+                    );
+                    assert!(requests[3].contains("/collections/has"));
+                    assert!(requests[4].contains("/collections/drop"));
                     assert!(batch.contains("Bearer root:isolated-key"));
                 }
                 VectorDatabaseEngine::Weaviate => {
@@ -970,18 +1083,93 @@ mod tests {
                     assert!(batch.starts_with("POST /v1/batch/objects"));
                     assert!(batch.contains("Bearer isolated-key"));
                     assert!(target.collection.starts_with("Dt"));
+                    assert!(
+                        search.contains("/v1/graphql")
+                            && search.contains("nearVector")
+                            && search.contains(&target.collection)
+                    );
                 }
                 VectorDatabaseEngine::Elasticsearch => {
                     assert!(first.starts_with("PUT /dt"));
                     assert!(batch.starts_with("POST /_bulk?refresh=wait_for"));
                     assert!(batch.to_ascii_lowercase().contains("application/x-ndjson"));
                     assert!(batch.contains("Basic "));
+                    assert!(
+                        search.contains("/_search?")
+                            && search.contains("cosineSimilarity")
+                            && search.contains(&doc.knowledge_base_id)
+                            && search.contains(&doc.id)
+                    );
                     assert!(batch.ends_with('\n'));
                 }
                 _ => unreachable!(),
             }
             persistence.close().await;
         }
+    }
+    #[tokio::test]
+    #[ignore = "requires an isolated, disposable loopback vector server in KNOWLEDGE_HTTP_TEST_ENGINE and KNOWLEDGE_HTTP_TEST_PORT"]
+    async fn roundtrip_scores_on_an_isolated_vector_server() {
+        let engine = match std::env::var("KNOWLEDGE_HTTP_TEST_ENGINE")
+            .unwrap()
+            .as_str()
+        {
+            "qdrant" => VectorDatabaseEngine::Qdrant,
+            "weaviate" => VectorDatabaseEngine::Weaviate,
+            "milvus" => VectorDatabaseEngine::Milvus,
+            "elasticsearch" => VectorDatabaseEngine::Elasticsearch,
+            _ => panic!("unsupported test engine"),
+        };
+        let port: u16 = std::env::var("KNOWLEDGE_HTTP_TEST_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut config = connection(engine, ([127, 0, 0, 1], port).into());
+        if let VectorDatabaseConnection::Milvus { database, .. } = &mut config {
+            *database = "default".into();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let database =
+            Persistence::for_test(&dir.path().join("vector.db"), Arc::new(Protector)).await;
+        let storage = VectorDatabaseRepository::from_persistence(&database);
+        let doc = document();
+        let target = target_from_connection(config, &doc.id).unwrap();
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        create(&client, &storage, &target, 3).await.unwrap();
+        let result = async {
+            write(
+                &client,
+                &storage,
+                &target,
+                &doc,
+                0,
+                &["相反".to_owned(), "相同".to_owned()],
+                &[vec![-0.25, -0.5, -0.75], vec![0.25, 0.5, 0.75]],
+            )
+            .await?;
+            score_chunks(
+                &client,
+                &storage,
+                &target,
+                &doc.knowledge_base_id,
+                &doc.id,
+                2,
+                &[0.25, 0.5, 0.75],
+            )
+            .await
+        }
+        .await;
+        delete(&client, &storage, &target).await.unwrap();
+        database.close().await;
+        let scores = result.unwrap();
+        assert!(
+            (scores[0] + 1.0).abs() < 1e-5 && (scores[1] - 1.0).abs() < 1e-5,
+            "{scores:?}"
+        );
     }
     #[tokio::test]
     async fn http_success_with_failed_items_is_not_a_completed_batch() {

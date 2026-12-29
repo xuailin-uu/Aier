@@ -59,7 +59,7 @@ export function KnowledgeLibraryPage() {
   const query = useQuery({
     queryKey: knowledgeQueryKey,
     enabled: active && !dirty && !configPending && !creating,
-    gcTime: 0,
+    gcTime: 60_000,
     queryFn: () => commandData(commands.listKnowledgeBases()),
   });
   const bases = query.data ?? emptyBases;
@@ -94,6 +94,7 @@ export function KnowledgeLibraryPage() {
         setDeleteTarget(null);
         if (selectedId === action.id) { setSelectedId(null); setDirty(false); }
         client.removeQueries({ queryKey: ["knowledge", "cover", action.id] });
+        void client.invalidateQueries({ queryKey: ["knowledge", "documents", action.id, "evidence"] });
       }
       if (action.kind === "create" || action.kind === "update" || action.kind === "duplicate") {
         showSaveSuccessToast(action.kind === "create" ? "知识库已创建" : action.kind === "duplicate" ? "副本已创建" : "知识库已保存");

@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, ConfirmDialog, ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, PathBreadcrumb, PathBreadcrumbs, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, ToggleGroup, ToggleGroupItem, showSaveSuccessToast } from "../../components/ui";
 import { commands, type KnowledgeDocument, type MoveKnowledgeDocumentRequest, type MoveKnowledgeDocumentsRequest } from "../../lib/ipc/bindings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
-import { documentStages, documentStatuses, emptyDocumentFilters, documentPageSizes, documentUploadAccept, uploadDocumentExtensions, filterDocuments, folderContents, formatDocumentSize, prepareDocuments, type DocumentFilters, type PendingDocument } from "./document-model";
+import { documentStages, documentStatuses, emptyDocumentFilters, documentPageSizes, documentUploadAccept, uploadDocumentExtensions, filterDocuments, folderContents, formatDocumentSize, prepareDocuments, prepareRevision, documentExtension, type DocumentFilters, type PendingDocument } from "./document-model";
 import { DocumentUploadDialog } from "./DocumentUploadDialog";
 import { DocumentPreviewDrawer } from "./DocumentPreviewDrawer";
 import { DocumentTraceDialog } from "./DocumentTraceDialog";
@@ -101,6 +101,8 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
   const [newTag, setNewTag] = useState("");
   const [tagSearch, setTagSearch] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const revisionInput = useRef<HTMLInputElement>(null);
+  const revisionTarget = useRef<KnowledgeDocument | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const tags = useMemo(() => [...new Set(documents.flatMap((doc) => doc.tags))].sort(), [documents]);
   const filtered = useMemo(() => filterDocuments(documents, { ...filters, search }), [documents, filters, search]);
@@ -172,12 +174,28 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
   }
   function addTag() { const tag = newTag.trim(); if (tag && tag.length <= 40 && draftTags.length < 32) { setDraftTags((previous) => previous.includes(tag) ? previous : [...previous, tag]); setNewTag(""); } }
   function chooseFiles(files: FileList | null) { if (!files?.length) return; try { setUploadFiles(prepareDocuments(files)); } catch (error) { toast.warning("无法上传所选文件", { description: knowledgeErrorMessage(error) }); } }
+  function chooseRevision(input: HTMLInputElement) {
+    const doc = revisionTarget.current;
+    revisionTarget.current = null;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || !doc || doc.knowledgeBaseId !== id) return;
+    try { setUploadFiles([prepareRevision(file, doc)]); }
+    catch (error) { toast.warning("无法更新文档", { description: knowledgeErrorMessage(error) }); }
+  }
   function actions(doc: KnowledgeDocument) {
     const busy = doc.status === "waiting" || doc.status === "processing";
     return <div className="knowledge-document-actions">
       <button type="button" className="knowledge-document-action knowledge-document-action--primary" aria-label={`重建知识：${doc.name}`} title={busy ? "请等待处理完成或先取消处理" : "重建知识"} disabled={pending || busy} onClick={() => mutation.mutate({ kind: "retry", ids: [doc.id] })}><span><RefreshCw size={15} aria-hidden="true" /></span></button>
       <button type="button" className="knowledge-document-action" aria-label={`下载：${doc.name}`} title="下载" disabled={pending} onClick={() => downloadMutation.mutate([doc.id])}><span><Download size={15} aria-hidden="true" /></span></button>
       <DropdownMenu><DropdownMenuTrigger type="button" className="knowledge-document-action" aria-label={`更多操作：${doc.name}`} title="更多操作" disabled={pending}><span><MoreHorizontal size={17} aria-hidden="true" /></span></DropdownMenuTrigger><DropdownMenuContent align="end">
+      {doc.status === "completed" && <DropdownMenuItem disabled={pending || selecting} onSelect={() => {
+        const input = revisionInput.current;
+        if (!input) return;
+        revisionTarget.current = doc;
+        input.accept = "." + documentExtension(doc.relativePath);
+        selectFiles(input);
+      }}><Upload size={15} />更新文档版本</DropdownMenuItem>}
       <DropdownMenuItem onSelect={() => setTraceId(doc.id)}><ChartNoAxesColumn size={15} />查看 Trace</DropdownMenuItem>
       {busy && <DropdownMenuItem onSelect={() => mutation.mutate({ kind: "cancel", ids: [doc.id] })}><Ban size={15} />取消处理</DropdownMenuItem>}
       <DocumentMoveMenu baseId={id} documents={documents} other={false} disabled={pending || busy} onMove={(destination) => move([doc.id], destination)} />
@@ -199,6 +217,7 @@ export function KnowledgeDocuments({ id, onPendingChange }: { id: string; onPend
     />
 
 
+      <input hidden ref={revisionInput} type="file" onChange={(event) => chooseRevision(event.currentTarget)} />
       <input hidden ref={fileInput} type="file" multiple accept={documentUploadAccept} onChange={(event) => { chooseFiles(event.target.files); event.target.value = ""; }} /><input hidden ref={(element) => { folderInput.current = element; element?.setAttribute("webkitdirectory", ""); }} type="file" multiple onChange={(event) => { chooseFiles(event.target.files); event.target.value = ""; }} />
     <div className="knowledge-document-filters"><FilterSelect label="标签" value={filters.tag} values={tags.map((tag) => ({ value: `tag:${tag}`, label: tag }))} onChange={(value) => updateFilter("tag", value)} /><FilterSelect label="类型" value={filters.type} values={uploadDocumentExtensions.map((type) => ({ value: type, label: type }))} onChange={(value) => updateFilter("type", value)} /><FilterSelect label="状态" value={filters.status} values={Object.entries(documentStatuses).map(([value, label]) => ({ value, label }))} onChange={(value) => updateFilter("status", value)} /><div className="knowledge-document-dates"><input type="date" aria-label="更新开始日期" value={filters.start} max={filters.end || undefined} onChange={(event) => updateFilter("start", event.target.value)} /><span>—</span><input type="date" aria-label="更新结束日期" value={filters.end} min={filters.start || undefined} onChange={(event) => updateFilter("end", event.target.value)} /></div><Button className="settings-action" onClick={() => { setFilters(emptyDocumentFilters); setPage(0); }}>重置</Button></div>      <DropdownMenu><DropdownMenuTrigger type="button" className="el-button settings-action settings-action--primary" disabled={query.isError || query.isPending}><span><Upload size={15} aria-hidden="true" />上传<ChevronDown size={14} aria-hidden="true" /></span></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem onSelect={() => selectFiles(fileInput.current)}><Upload size={15} />上传文件</DropdownMenuItem><DropdownMenuItem onSelect={() => selectFiles(folderInput.current)}><FolderUp size={15} />上传文件夹</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div>
     {dateInvalid && <p className="knowledge-error" role="alert">开始日期不能晚于结束日期</p>}

@@ -1,0 +1,12 @@
+single|柳巷短语卡把等候某人或某物写成哪个短语？|写作 wait for。|wait for|4:柳巷短语卡用 wait for 表示等候某人或某物|
+single|晨河行李故事里，和 light 意思相反的单词是什么？|是 heavy。|heavy|6:行李故事中与 light 相反的词是 heavy|
+single|石榴街便条课用什么短语表示顺便来访？|用 drop by。|drop by|9:石榴街便条里“顺便来访”用 drop by 表达|come over
+paraphrase|按柳巷的会面卡片，用英语说“在图书馆门口”要怎么说？|at the library gate。|at the library gate|5:柳巷卡片把“在图书馆门口”写成 at the library gate~5@2:We met at the library gate|
+paraphrase|石榴街那张留言里，想让对方替自己拿包裹，用的是哪几个英文词？|用 pick up my parcel。|pick up my parcel|10:石榴街便条把“代我取件”写成 pick up my parcel|
+multi|组合柳巷两张短语卡，把“请在图书馆门口等我”译成英文。|Please wait for me at the library gate.|wait for me;at the library gate|4:Please wait for me at the gate;5:柳巷卡片把“在图书馆门口”写成 at the library gate|
+multi|按晨河行李故事的含义解释 light，再给出河卡-A7 上的英文短语。|指重量轻，短语是 a light bag。|轻;a light bag|6:在晨河阅读小组的行李故事中，light 指重量轻;8:"序号": "河卡-A7", "情境": "行李故事", "短语": "a light bag"|
+table|晨河河卡-B9 上的英文短语和中文释义是什么？|soft light，柔和的光。|soft light;柔和的光|8:"序号": "河卡-B9", "情境": "科学实验", "短语": "soft light", "中文": "柔和的光"|
+version|梨园英文广播新旧两版的开场欢迎语分别是什么？|新版是 Good to have you here. 旧版是 Welcome to our show.|Good to have you here;Welcome to our show|2:梨园新版广播的欢迎语改为 Good to have you here;1:梨园旧版广播的欢迎语是 Welcome to our show|
+noise|暮港口语角老师最后怎样表达“刚好赶上末班车”？|just in time for the last bus。|just in time for the last bus|3:表达是 just in time for the last bus~3@2:We got there just in time for the last bus|
+clarify|晨河课上的 light 该怎么译？|请确认是行李故事还是科学课的语境？|行李故事;科学课|6:在晨河阅读小组的行李故事中，light 指重量轻;7:晨河科学课的 light 指光|
+unanswerable|旧版梨园英文广播的首位主持人名叫什么？|这份旧讲义没有给出主持人姓名。||1:|Tom;李明

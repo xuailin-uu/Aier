@@ -1,0 +1,92 @@
+<nav class="wrap" aria-label="报告章节">
+    <a href="#overview">测评总览</a><a href="#quality">分阶段指标</a><a href="#cases">逐题对照</a>
+    <a href="#additional">专项验证</a><a href="#perf">耗时与资源</a><a href="#baseline">历史 Agent</a><a href="#method">测评口径</a>
+  </nav>
+</header>
+<main class="wrap">
+  <section id="overview">
+    <div class="topline">
+      <div><span class="eyebrow" id="env"></span><h1>知识库检索与问答</h1></div>
+      <div class="controls">
+        <label>实验<select id="group"></select></label>
+        <label>题集<select id="split"><option value="holdout">留出集</option><option value="dev">开发集</option><option value="all">全部题目</option></select></label>
+        <label>题型<select id="kind"></select></label>
+        <label>查看阶段<select id="phase"></select></label>
+      </div>
+    </div>
+    <p id="headline" class="lead" role="status"></p>
+    <div id="cards" class="summary panel"></div>
+    <div class="two">
+      <article class="panel"><div class="topline"><h3>检索表现</h3><select id="curve" aria-label="检索趋势指标"></select></div><div id="chart" class="output"></div></article>
+      <article class="panel"><div class="topline"><h3 id="right-title">普通聊天</h3><select id="other" aria-label="对照趋势指标"></select></div><div id="trend" class="output"></div></article>
+    </div>
+    <div id="paired" class="panel"></div>
+  </section>
+  <section id="quality">
+    <div class="topline"><h2>分阶段指标</h2><span class="faint">单元格旁标明有效样本数，缺测留空</span></div>
+    <div id="quality-tables"></div>
+    <div id="breakdown" class="panel"></div>
+  </section>
+  <section id="cases">
+    <div class="topline"><h2>逐题对照</h2>
+      <div class="controls">
+        <label>路径<select id="path"></select></label>
+        <label>比较对象<select id="reference"></select></label>
+        <label>结果<select id="outcome"><option value="">全部结果</option><option value="win">改善</option><option value="loss">退化</option><option value="same">持平</option><option value="missing">缺测</option><option value="failed">执行失败</option><option value="miss">未通过</option></select></label>
+        <button id="reset" type="button">清除筛选</button>
+      </div>
+    </div>
+    <div class="panel no-pad">
+      <div class="searchbar">
+        <input type="search" id="search" placeholder="搜索题号、问题、回答或文档" aria-label="搜索题号、问题、回答或文档">
+        <div class="controls" id="paging" aria-live="polite"></div>
+      </div>
+      <div id="questions"></div>
+    </div>
+    <p class="note">点击问题，查看两版的实际回答、命中片段、引用编号和模型请求。上方导出按钮保存这里筛选出的同题对照。</p>
+  </section>
+  <section id="additional">
+    <h2>专项验证</h2>
+    <article class="panel" id="supplement"></article>
+    <article class="panel" id="update"></article>
+    <article class="panel" id="windows"></article>
+    <article class="panel" id="focused"></article>
+    <article class="panel" id="scale"></article>
+  </section>
+  <section id="perf">
+    <h2>耗时与资源</h2>
+    <div class="panel" id="latency"></div>
+    <article class="panel"><h3>宿主与回环服务采样</h3><div id="resource"></div>
+      <p class="note">资源按阶段全程采样，独立于上方筛选。RSS 是 WSL 进程驻留集。服务列取同次采样的服务合计峰值，可能含共享页。CPU 秒累计所有宿主线程。末次采样可能早于进程实际退出。Windows 前台耗时、私有工作集与托盘恢复未在此测量。</p>
+    </article>
+  </section>
+  <section id="baseline">
+    <div class="topline"><h2>历史 Agent 测评</h2><a href="../../RAG-01a2b579/report.html">打开原始离线报告 ↗</a></div>
+    <article class="panel"><p>历史主试验走桌面 Agent，包含工具、补查和不同并发负载。当前测评走普通聊天，每阶段的问答样本另行抽取。两次试验单独统计，仅历史表跟随题集切换，不参与本次增减计算。</p><div id="history"></div></article>
+  </section>
+  <section id="method">
+    <h2>测评口径与证据</h2>
+    <article class="panel" id="protocol"></article>
+    <article class="panel">
+      <div id="review" hidden><h3>末版仍未通过的 3 题</h3>
+      <p>Q004 给出了正确错误码，同时混入另一套系统的编号。Q034 先答出跳题编码，又解释了漏填编码，触发禁答项，规则对这类对照说明很严格。Q047 同时列出平面和立体坐标，没有先让用户确认对象。可在逐题对照中按题号查看原文与回答。</p>
+      <p>本次 100 道有依据题从基线起已能找齐材料。12 道无依据题到最后仍全部送入片段，3 道抽样无答案问答均得到拒答。拒答与检索空结果需分开解读。生成回合为单次实测，不能由此断言每次都会通过。</p>
+      </div><h3>怎么用，何时开启</h3>
+      <p>在知识库文档菜单选择「更新文档版本」，选取同格式文件。宿主校验打开时的版本，保留原路径。库设置里的「父子分块」对新建索引生效。已有文档可在保存配置后通过更新入口重新处理。对话的「知识库检索配置」中可独立开启「自适应检索」。</p>
+      <p>自适应开启后，问题可以写成「标签是“手册”的资料中，如何归档？」或用「作者：“林声” 日期：“2025-02-17”」开头。筛选限于已授权文档。日期要求精确到日。作者、日期、业务版本可来自文首元数据，文档修订号由宿主管理。未启用时继续使用原检索方式。</p>
+      <div class="scroller"><table>
+        <thead><tr><th>选择</th><th>难度</th><th>资源</th><th>验收与限制</th></tr></thead>
+        <tbody>
+          <tr><td>证据引用、核对</td><td>中</td><td>沿用对话模型</td><td class="wraptext">检查编号和明显的数量错配。按需调用原模型。仍可能漏掉条件冲突。</td></tr>
+          <tr><td>版本冲突、增量</td><td>高</td><td>原存储和嵌入模型</td><td class="wraptext">Qdrant 按输入复用向量。其他后端变更重建未做实机验证。冲突保护针对过期写入，语义冲突由模型核对。</td></tr>
+          <tr><td>层级分块、相邻窗口</td><td>中</td><td>建库时需要嵌入</td><td class="wraptext">普通重叠与相邻片段沿用已有配置。自动补全依赖标点和指代线索，长表按行取回，不能保证每次指代完整。</td></tr>
+          <tr><td>中文混合、全库选择</td><td>高</td><td>宿主计算，沿用向量模型</td><td class="wraptext">按查询构建稀疏倒排表，中文单字、相邻双字及标识符分词。全部库参考库名排序，保留授权库。仍需扫描原文，无独立词典和路由模型。</td></tr>
+          <tr><td>多问补查、重排</td><td>中</td><td>可能新增嵌入请求</td><td class="wraptext">对未覆盖的分问合并补查。重排按显式配置使用已有模型。重排专项只有 8 道检索题，未测生成效果。</td></tr>
+          <tr><td>暂缓全量生成假设问题</td><td>中</td><td>额外生成、嵌入与存储</td><td class="wraptext">原始选定库有依据题已找齐证据，优先处理条件判断和误召回。</td></tr>
+          <tr><td>暂缓 HNSW 调优、IVF、PQ</td><td>高</td><td>索引构建与存储</td><td class="wraptext">后续需用更大真实规模对照精确排序、构建时间、内存和尾延迟。</td></tr>
+        </tbody>
+      </table></div>
+    </article>
+    <details class="panel"><summary>阶段说明与文件指纹</summary><div id="fingerprints"></div></details>
+  </section>
+</main>

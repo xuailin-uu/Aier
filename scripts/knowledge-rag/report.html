@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>知识库问答 · RAG 验收报告</title>
+  <style>/*RAG_STYLE*/</style>
+</head>
+<body>
+<header>
+  <div class="bar wrap">
+    <div class="brand">
+      <svg viewBox="0 0 28 28" width="26" height="26" fill="none" aria-hidden="true">
+        <rect width="28" height="28" rx="7" fill="currentColor"/><path d="M7 19v-4m5 4V9m5 10v-6m4 6V6" stroke="var(--primary-foreground)" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
+      <strong>知识库问答</strong><span class="sep">/</span><span>RAG 验收报告</span>
+    </div>
+    <div class="controls">
+      <span id="made" class="faint"></span>
+      <label>主题 <select id="theme"><option value="auto">系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+      <button type="button" id="save" class="primary">导出筛选结果</button>
+    </div>
+  </div>
+  <nav class="wrap" aria-label="报告章节">
+    <a href="#overview">结论</a><a href="#quality">检索与回答</a><a href="#cases">逐题核对</a><a href="#ingest">来源与入库</a><a href="#pdf">MinerU 专项</a><a href="#perf">延迟与成本</a><a href="#assurance">功能验收</a><a href="#method">复现说明</a>
+  </nav>
+</header>
+<main class="wrap">
+  <section id="overview">
+    <div class="topline"><div><span class="eyebrow" id="env"></span><h1>自动化验收结果</h1></div>
+      <div class="controls">
+        <label>入库范围<select id="phase"></select></label>
+        <label>题集<select id="split"><option value="holdout">留出集</option><option value="dev">开发集</option><option value="all">全部题目</option></select></label>
+      </div>
+    </div>
+    <p id="headline" class="lead" aria-live="polite"></p>
+    <div id="cards" class="summary panel"></div>
+    <div class="two">
+      <article class="panel"><h2>同题对照</h2><div id="outcomes"></div></article>
+      <article class="panel"><h2>来源格式与待复核项</h2><div id="format"></div></article>
+    </div>
+  </section>
+  <section id="quality">
+    <div class="topline"><h2>检索与回答质量</h2><span class="faint" id="selected-count"></span></div>
+    <article class="panel" id="preflight-review" hidden></article>
+    <div class="filters" id="filters"></div>
+    <div class="two">
+      <article class="panel"><div class="topline"><h3>检索质量随 K 的变化</h3><select id="curve" aria-label="切换检索指标"><option value="recall">Recall</option><option value="precision">Precision</option><option value="returnedPrecision">实际返回精度</option><option value="ndcg">nDCG</option><option value="rr">MRR</option></select></div><div id="chart"></div></article>
+      <article class="panel"><h3>候选与入模证据</h3><div id="retrieval"></div></article>
+    </div>
+    <article class="panel"><h3>生成质量与引文核验</h3><div id="generation"></div></article>
+    <article class="panel"><h3>不同问题的表现</h3><div id="robustness"></div></article>
+    <article class="panel"><h3>人工满意度</h3><div id="feedback" role="status"></div></article>
+  </section>
+  <section id="cases">
+    <div class="topline"><h2>逐题核对</h2><button type="button" id="reset">清除筛选</button></div>
+    <div class="panel no-pad">
+      <div class="searchbar">
+        <input type="search" id="search" placeholder="搜索题号、问题、来源或回答" aria-label="搜索题号、问题、来源或回答">
+        <div class="controls" id="paging"></div>
+      </div>
+      <div id="questions"></div>
+    </div>
+    <p class="note">点击题目查看标准答案、实际输出、证据原文、候选与重排名次、分段耗时和评分依据。</p>
+  </section>
+  <section id="ingest"><h2>来源与入库</h2>
+    <div class="two"><article class="panel"><h3>100 份独立来源</h3><div id="corpus"></div></article>
+    <article class="panel"><h3>文档、片段与向量核对</h3><div id="funnel"></div></article></div>
+    <details class="panel"><summary>逐文件查看解析、分块与写入结果</summary><div id="source-list"></div></details>
+  </section>
+  <section id="pdf"><h2>MinerU 专项</h2><div id="pdf-summary" class="panel"></div></section>
+  <section id="perf"><h2>延迟、资源与成本</h2>
+    <div class="panel" id="latency"></div>
+    <details class="panel" open><summary>重复测量与资源采样</summary><div id="resource"></div></details>
+  </section>
+  <section id="assurance"><h2>功能验收与环境边界</h2><div class="panel" id="checks"></div></section>
+  <section id="method"><h2>复现说明与判定口径</h2><div class="panel" id="protocol"></div></section>
+</main>
+<footer class="wrap"><span>本地生成 · 所有图表及数据已内嵌</span><a href="#overview">回到顶部 ↑</a></footer>
+<dialog id="viewer" aria-labelledby="dialog-title">
+  <div class="dialog-head"><h2 id="dialog-title">逐题核对</h2><button type="button" id="dismiss" aria-label="关闭详情">关闭</button></div>
+  <div id="details" class="dialog-body"></div>
+</dialog>
+<noscript>请在支持 JavaScript 的浏览器打开本地文件。此报告无需联网。</noscript>
+<script type="application/json" id="evidence">__BUNDLE__</script>
+<script>/*RAG_SCRIPT*/</script>
+</body></html>

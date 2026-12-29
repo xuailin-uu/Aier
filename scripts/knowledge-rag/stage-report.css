@@ -1,0 +1,33 @@
+.panel h3 + h3, .panel .scroller + h3, #protocol p + h3 {margin-top:var(--space-5)}
+.panel p + p, #protocol h3 + p, #fingerprints p {margin-top:var(--space-2)}
+#paired .pairs {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,475px),1fr));gap:var(--space-4)}
+#paired .inline {flex-wrap:wrap; gap:var(--space-5)}
+#paired .inline + .inline {margin-top:var(--space-2)}
+#paired strong {min-width:120px}
+#headline {margin-bottom:var(--space-3)}
+#chart button, #trend button {font-size:13px}
+#chart .track, #trend .track {height:10px}
+#chart .selected, #trend .selected {font-weight:650;color:var(--info)}
+#chart>div, #trend>div {grid-template-columns:130px minmax(64px,1fr) 80px}
+#cards .stat small {line-height:1.8}
+#cards strong {font-size:26px}
+#cards .stat strong small {display:inline-block;margin-left:var(--space-3);font-size:12px;font-weight:400;letter-spacing:0}
+#quality-tables small.n, #latency small.n {display:block}
+#quality-tables .selected {background:color-mix(in srgb,var(--primary) 8%,var(--card))}
+th:not(:first-child), td:not(:first-child){text-align:right}
+#questions :is(th,td):nth-child(2), #questions .wraptext {text-align:left}
+#questions button.link {line-height:1.55}
+#questions .wraptext {max-width:none}
+#details .panel {overflow-wrap:anywhere}
+#details .two {align-items:start}
+#details .block {margin:var(--space-3) 0}
+#details .sources .pre{line-height:1.8}
+#details small {color:var(--muted-foreground)}
+#details summary {overflow-wrap:anywhere}
+#fingerprints code {overflow-wrap:anywhere}
+#protocol {max-width:100%;line-height:1.8}
+#protocol p {max-width:86em}
+#overview .controls {justify-content:flex-end}
+#baseline a {font-size:13px}
+@media (max-width:1120px){.topline {flex-wrap:wrap}}
+@media print {header,.controls,.searchbar,#cases,dialog{display:none}.panel{break-inside:avoid}.wrap{width:100%}}

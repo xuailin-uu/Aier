@@ -14,9 +14,11 @@ import { parserFileLabels } from "./knowledge-settings";
 export function DocumentUploadDialog({ id, files, onChange, onComplete, onPendingChange }: { onPendingChange: (value: boolean) => void; id: string; files: PendingDocument[]; onChange: (files: PendingDocument[]) => void; onComplete: () => void }) {
   const active = useWorkspaceVisible();
   const settings = useQuery({ enabled: active, queryKey: ["knowledge", "settings", id], refetchOnWindowFocus: false, queryFn: () => commandData(commands.getKnowledgeBaseSettings({ knowledgeBaseId: id })) });
-  const [tags, setTags] = useState<string[]>([]);
+  const first = files[0];
+  const previous = first?.previous;
+  const [tags, setTags] = useState<string[]>(() => previous?.tags ?? []);
   const [tagInput, setTagInput] = useState("");
-  const [engines, setEngines] = useState<Record<string, ParserEngineKind>>({});
+  const [engines, setEngines] = useState<Record<string, ParserEngineKind>>(() => first && previous ? { [first.type]: previous.engine } : {});
   const [pending, setPending] = useState(false);
   const [progress, setProgress] = useState(0);
   useWorkspaceLease("/ai/knowledge", pending, "pending");
@@ -46,22 +48,24 @@ export function DocumentUploadDialog({ id, files, onChange, onComplete, onPendin
     const remaining = [...files];
     try {
       for (const entry of files) {
-        await commandData(commands.uploadKnowledgeDocument({ knowledgeBaseId: id, documentId: entry.id, relativePath: entry.path, tags: finalTags, engine: engines[entry.type] ?? (entry.type === "image" ? "mineru" : "markitdown"), contentBase64: await readUploadBase64(entry.file) }));
+        await commandData(commands.uploadKnowledgeDocument({ knowledgeBaseId: id, documentId: entry.id, ...(entry.previous && { expectedRevision: entry.previous.updatedAt }), relativePath: entry.path, tags: finalTags, engine: engines[entry.type] ?? (entry.type === "image" ? "mineru" : "markitdown"), contentBase64: await readUploadBase64(entry.file) }));
         remaining.shift(); setProgress((previous) => previous + 1);
       }
-      onChange([]); onComplete(); showSaveSuccessToast("文档已上传并加入处理队列");
+      onChange([]); onComplete(); showSaveSuccessToast(previous ? "文档更新完成" : "文档已上传并加入处理队列");
     } catch (error) {
-      onChange(remaining); onComplete(); toast.error("部分文档上传失败", { description: knowledgeErrorMessage(error) });
+      onChange(remaining); onComplete(); toast.error(previous ? "文档更新失败" : "部分文档上传失败", { description: knowledgeErrorMessage(error) });
     } finally { setPending(false); }
   }
   return <Dialog.Root open={files.length > 0} onOpenChange={(open) => { if (!open && !pending) onChange([]); }}>
     <Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="dialog-content workspace-dialog knowledge-upload-dialog" onInteractOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => { if (pending) event.preventDefault(); }}>
-      <header className="knowledge-upload-heading"><div><Dialog.Title>上传文档确认</Dialog.Title><Dialog.Description>确认文件、标签与解析引擎后，加入解析和向量化队列。</Dialog.Description></div><Button className="settings-action" disabled={pending} onClick={() => onChange([])}><X size={15} aria-hidden="true" />取消上传</Button></header>
+      <header className="knowledge-upload-heading"><div><Dialog.Title>{previous ? "更新文档版本" : "上传文档确认"}</Dialog.Title><Dialog.Description>{first && previous
+        ? `将用「${first.file.name}」更新「${previous.relativePath}」。发布后旧引用需重新检索。`
+        : "确认文件、标签与解析引擎后，加入解析和向量化队列。"}</Dialog.Description></div><Button className="settings-action" disabled={pending} onClick={() => onChange([])}><X size={15} aria-hidden="true" />{previous ? "取消更新" : "取消上传"}</Button></header>
       <div className="knowledge-upload-body"><section aria-label="待上传文件" className="knowledge-upload-files"><h3>文件列表 <small>{files.length} 项</small></h3><div className="knowledge-upload-list">{files.map((entry) => <div key={entry.id} className="knowledge-upload-file"><FileText size={19} aria-hidden="true" /><div><strong title={entry.path}>{entry.path}</strong><small>{formatDocumentSize(entry.file.size)}</small></div><button type="button" className="icon-button" disabled={pending} aria-label={`移除 ${entry.path}`} onClick={() => onChange(files.filter((file) => file.id !== entry.id))}><X size={15} aria-hidden="true" /></button></div>)}</div></section>
         <section aria-label="上传解析配置" className="knowledge-upload-config"><h3>解析配置</h3><label className="knowledge-field"><span>文档标签</span><input value={tagInput} maxLength={40} disabled={pending} placeholder="输入标签名称，回车添加" onChange={(event) => setTagInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addTag(); } }} onBlur={addTag} /></label><div className="knowledge-document-tags">{tags.map((tag) => <button key={tag} type="button" disabled={pending} onClick={() => setTags(tags.filter((value) => value !== tag))} aria-label={`移除标签 ${tag}`}>{tag}<X size={12} aria-hidden="true" /></button>)}</div>
         <h3>按文件类型选择解析引擎</h3>{settings.isPending ? <p role="status">正在读取解析配置…</p> : settings.isError ? <p role="alert">{knowledgeErrorMessage(settings.error)}</p> : types.map((type) => <div key={type} className="knowledge-field"><span>{parserFileLabels[type] ?? type}</span><Select disabled={pending} value={engines[type] ?? (type === "image" ? "mineru" : "markitdown")} onValueChange={(value) => setEngines((previous) => ({ ...previous, [type]: value as ParserEngineKind }))}><SelectTrigger aria-label={`${type} 解析引擎`}><SelectValue /></SelectTrigger><SelectContent>{type !== "image" && <SelectItem value="markitdown">MarkItDown</SelectItem>}{["image", "pdf"].includes(type) && <SelectItem value="mineru">MinerU</SelectItem>}</SelectContent></Select></div>)}
-        <p className="knowledge-help">标签应用于本次全部文件；解析后的文档按当前知识库分块和模型配置进行向量化。</p></section></div>
-      <div className="dialog-actions"><span role="status">{pending ? `已上传 ${progress} / ${files.length}` : `${files.length} 个文件 · ${formatDocumentSize(files.reduce((total, entry) => total + entry.file.size, 0))}`}</span><button type="button" className="button button--secondary" disabled={pending} onClick={() => onChange([])}>取消</button><button type="button" className="button button--primary" disabled={pending || !settings.data || !files.length} onClick={() => void confirm()}><Upload size={15} aria-hidden="true" />{pending ? "上传中…" : "确认上传并处理"}</button></div>
+        <p className="knowledge-help">{previous ? "保留原路径。发布前如有其他修改，请关闭后重新选择文件。" : "标签应用于本次全部文件，解析后的文档按当前知识库分块和模型配置进行向量化。"}</p></section></div>
+      <div className="dialog-actions"><span role="status">{pending ? `已上传 ${progress} / ${files.length}` : `${files.length} 个文件 · ${formatDocumentSize(files.reduce((total, entry) => total + entry.file.size, 0))}`}</span><button type="button" className="button button--secondary" disabled={pending} onClick={() => onChange([])}>取消</button><button type="button" className="button button--primary" disabled={pending || !settings.data || !files.length} onClick={() => void confirm()}><Upload size={15} aria-hidden="true" />{previous ? (pending ? "更新中…" : "确认更新") : (pending ? "上传中…" : "确认上传并处理")}</button></div>
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>;
 }

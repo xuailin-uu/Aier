@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { KnowledgeDocument } from "../../lib/ipc/bindings";
-import { documentFolderEntries, documentProcessingProgress, documentUploadAccept, uploadDocumentExtensions, emptyDocumentFilters, filterDocuments, folderContents, prepareDocuments } from "./document-model";
+import { documentFolderEntries, documentProcessingProgress, documentUploadAccept, uploadDocumentExtensions, emptyDocumentFilters, filterDocuments, folderContents, prepareDocuments, prepareRevision } from "./document-model";
 const document = (path: string, extra: Partial<KnowledgeDocument> = {}): KnowledgeDocument => ({ id: path, knowledgeBaseId: "base", name: path.split("/").at(-1)!, relativePath: path, fileType: "md", tags: ["规范"], size: 10, status: "waiting", stage: "uploaded", engine: "markitdown", errorCode: null, errorMessage: null, chunkCount: 0, updatedAt: "2026-10-19T12:00:00+08:00", ...extra });
 describe("knowledge document navigation and filters", () => {
+  it("binds an update to the selected revision and keeps the old folder", () => {
+    const doc = document("规范/指南.md", { status: "completed" });
+    const file = new File(["abc"], "修订.MD");
+    expect(prepareRevision(file, doc)).toMatchObject({ id: doc.id, path: doc.relativePath, previous: doc });
+    expect(prepareDocuments([file])[0]?.previous).toBeUndefined();
+    expect(() => prepareRevision(new File(["x"], "修订.pdf"), doc)).toThrow();
+    expect(() => prepareRevision(file, document("草稿.md"))).toThrow();
+  });
   it("keeps an uploaded folder as a navigable root and avoids prefix collisions", () => {
     const files = [document("文档/a.md"), document("文档/子目录/b.md"), document("文档2/c.md"), document("readme.md")];
     expect(folderContents(files, "").folders).toEqual(["文档", "文档2"]);

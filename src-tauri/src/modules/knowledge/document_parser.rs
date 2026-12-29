@@ -1,8 +1,10 @@
+#[cfg(not(all(test, unix)))]
+use crate::infrastructure::process_job::ProcessJob;
 use super::documents::{KnowledgeDocument, document_error};
 use super::settings::{KnowledgeMinerUModelVersion, KnowledgeMinerUSettings};
 use crate::{
     error::{AppResult, ResultExt},
-    infrastructure::{parser_engine_repository::ParserEngineRepository, process_job::ProcessJob},
+    infrastructure::parser_engine_repository::ParserEngineRepository,
     modules::parser_engines::{
         domain::{MINERU_V4_MAX_BATCH_SIZE, MinerUInvocationMode, ParserEngineKind},
         mineru_v4::{
@@ -347,6 +349,9 @@ pub async fn parse_document(
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
         #[cfg(windows)] command.creation_flags(0x08000000);
         let mut child = command.spawn().map_err(|_| document_error("parser_unavailable", "无法启动解析引擎，请检查安装与可执行文件配置"))?;
+        // Unix test runs exercise the real converter and wait on its child.
+        // Windows Job Object accounting is covered on a Windows host only.
+        #[cfg(not(all(test, unix)))]
         let job = match ProcessJob::attach_with_process_budget(child.id(), Some((8, 1024 * 1024 * 1024))) {
             Ok(job) => job,
             Err(error) => { let _ = child.kill().await; let _ = child.wait().await; return Err(error); }
@@ -357,6 +362,7 @@ pub async fn parse_document(
         };
         let _ = child.kill().await;
         let _ = child.wait().await;
+        #[cfg(not(all(test, unix)))]
         tokio::task::spawn_blocking(move || job.terminate_and_wait(Duration::from_secs(2))).await.app_error("knowledge.document.cleanup_failed", "无法回收解析进程")??;
         status?;
         // MinerU local output has a bounded, known path selected by the configured CLI.

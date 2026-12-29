@@ -117,6 +117,31 @@ pub async fn write(
     let _ = connection.close().await;
     result
 }
+pub async fn score_chunks(
+    target: &DocumentIndexTarget,
+    secret: Option<&str>,
+    base: &str,
+    document: &str,
+    vector: &[f32],
+) -> AppResult<Vec<(i64, f64)>> {
+    let table = table(target)?;
+    let mut connection = connect(target, secret).await?;
+    let sql = format!(
+        "SELECT id, 1.0 - (embedding <=> $3::vector) FROM {table} WHERE knowledge_base_id=$1 AND document_id=$2"
+    );
+    let query = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(base)
+        .bind(document)
+        .bind(serde_json::json!(vector).to_string())
+        .fetch_all(&mut connection);
+    let rows = tokio::time::timeout(std::time::Duration::from_secs(20), query)
+        .await
+        .map_err(|_| document_error("storage_timeout", "PostgreSQL 向量查询超时"))?
+        .map_err(|_| document_error("storage_query_failed", "PostgreSQL 向量查询失败"))?;
+    let _ = connection.close().await;
+    Ok(rows)
+}
+
 pub async fn delete(target: &DocumentIndexTarget, secret: Option<&str>) -> AppResult<()> {
     let table = table(target)?;
     let mut connection = connect(target, secret).await?;
@@ -143,6 +168,7 @@ mod tests {
         let mut target = DocumentIndexTarget {
             url: String::new(),
             collection: "dt_123abc".into(),
+            index: None,
             connection: None,
         };
         assert_eq!(table(&target).unwrap(), "\"dt_123abc\"");
@@ -172,6 +198,7 @@ mod integration_tests {
         let target = DocumentIndexTarget {
             url: String::new(),
             collection: format!("dt_{id}"),
+            index: None,
             connection: Some(VectorDatabaseConnection::PostgreSql {
                 host: "127.0.0.1".into(),
                 port,
@@ -209,6 +236,18 @@ mod integration_tests {
             .unwrap();
         assert_eq!(row, ("完整向量入库".into(), "[0.25,0.5,0.75]".into()));
         connection.close().await.unwrap();
+        let scores = score_chunks(&target, None, "base", "document", &[0.25, 0.5, 0.75])
+            .await
+            .unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0].0, 0);
+        assert!((scores[0].1 - 1.0).abs() < 1e-5);
+        assert!(
+            score_chunks(&target, None, "other", "document", &[0.25, 0.5, 0.75])
+                .await
+                .unwrap()
+                .is_empty()
+        );
         delete(&target, None).await.unwrap();
         delete(&target, None).await.unwrap();
     }

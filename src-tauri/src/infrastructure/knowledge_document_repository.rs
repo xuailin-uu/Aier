@@ -114,6 +114,69 @@ impl KnowledgeDocumentRepository {
         .app_error("knowledge.document.read_failed", "无法读取解析文本")
         .map(|value: Option<Option<String>>| value.flatten())
     }
+    /// A single read prevents a move or re-import between version check and text lookup.
+    pub async fn versioned_text(&self, base: &str, id: &str, version: &str) -> AppResult<String> {
+        sqlx::query_scalar(
+            "SELECT parsed_text FROM knowledge_documents WHERE id=? AND knowledge_base_id=? AND updated_at=? AND json_extract(metadata_json,'$.status')='completed' AND parsed_text IS NOT NULL"
+        )
+        .bind(id)
+        .bind(base)
+        .bind(version)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("knowledge.document.read_failed", "无法读取证据原文")?
+        .ok_or_else(|| document_error("evidence_stale", "来源文档已更新、移动或移除，请重新检索"))
+    }
+    /// Switch all locally observable state in one CAS. An interrupted remote
+    /// write leaves the previous text, timestamp and collection readable.
+    pub async fn publish_revision(
+        &self,
+        expected: &str,
+        doc: &KnowledgeDocument,
+        bytes: Vec<u8>,
+        text: String,
+        target: &DocumentIndexTarget,
+    ) -> AppResult<()> {
+        let metadata = serde_json::to_string(doc)
+            .app_error("knowledge.document.write_failed", "无法编码文档信息")?;
+        let vector = serde_json::to_string(target)
+            .app_error("knowledge.document.write_failed", "无法编码向量位置")?;
+        let size = (bytes.len() + text.len()) as i64;
+        let result = sqlx::query(
+            "UPDATE knowledge_documents
+                SET content=?, size=?, parsed_text=?, metadata_json=?, updated_at=?, vector_target=?
+              WHERE knowledge_base_id=? AND id=? AND updated_at=?
+                AND json_extract(metadata_json,'$.status')='completed'
+                AND (SELECT COALESCE(SUM(size + COALESCE(length(CAST(parsed_text AS BLOB)),0)),0)
+                       FROM knowledge_documents WHERE id<>?) + ? <= 1073741824",
+        )
+        .bind(bytes)
+        .bind(i64::from(doc.size))
+        .bind(text)
+        .bind(metadata)
+        .bind(&doc.updated_at)
+        .bind(vector)
+        .bind(&doc.knowledge_base_id)
+        .bind(&doc.id)
+        .bind(expected)
+        .bind(&doc.id)
+        .bind(size)
+        .execute(self.pool()?)
+        .await
+        .app_error("knowledge.document.write_failed", "无法发布文档新版本")?;
+        if result.rows_affected() == 0 {
+            let actual = self.get(&doc.knowledge_base_id, &doc.id).await?;
+            if actual.updated_at != expected || actual.status != KnowledgeDocumentStatus::Completed
+            {
+                return Err(revision_conflict());
+            }
+            return Err(document_error(
+                "capacity",
+                "原文与解析文本已达 1 GiB 总存储上限",
+            ));
+        }
+        Ok(())
+    }
     pub async fn save_parsed(&self, base: &str, id: &str, text: &str) -> AppResult<()> {
         let updated = sqlx::query("UPDATE knowledge_documents SET parsed_text=? WHERE id=? AND knowledge_base_id=? AND (SELECT COALESCE(SUM(size + COALESCE(length(CAST(parsed_text AS BLOB)),0)),0) FROM knowledge_documents) + ? - COALESCE(length(CAST(parsed_text AS BLOB)),0) <= 1073741824").bind(text).bind(id).bind(base).bind(text.len() as i64).execute(self.pool()?).await.app_error("knowledge.document.write_failed", "无法保存解析文本")?;
         if updated.rows_affected() == 0 {
@@ -300,6 +363,109 @@ mod tests {
             true
         }
     }
+    #[tokio::test]
+    async fn changing_a_revision_rejects_late_writers_without_mixing_content_and_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Persistence::for_test(
+            &directory.path().join("revisions.sqlite"),
+            Arc::new(TestProtector),
+        )
+        .await;
+        let repository = KnowledgeDocumentRepository::new(&db);
+        let base = uuid::Uuid::new_v4().to_string();
+        let id = uuid::Uuid::new_v4().to_string();
+        KnowledgeRepository::from_persistence(&db)
+            .create(
+                validate_input(SaveKnowledgeBaseRequest {
+                    knowledge_base_id: base.clone(),
+                    name: "版本校验".into(),
+                    description: String::new(),
+                    cover: None,
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut original = repository
+            .upload(ValidatedDocumentUpload {
+                knowledge_base_id: base.clone(),
+                document_id: id.clone(),
+                relative_path: "货架.md".into(),
+                tags: vec![],
+                engine: ParserEngineKind::MarkItDown,
+                bytes: b"A".to_vec(),
+            })
+            .await
+            .unwrap();
+        original.status = KnowledgeDocumentStatus::Completed;
+        original.chunk_count = 1;
+        original.stage = "completed".into();
+        repository.save(&original).await.unwrap();
+        repository.save_parsed(&base, &id, "A").await.unwrap();
+        let publish = |content: &'static str| {
+            let mut next = original.clone();
+            next.updated_at = format!("revision-{content}");
+            let repository = repository.clone();
+            let previous = original.updated_at.clone();
+            async move {
+                let target = DocumentIndexTarget {
+                    connection: None,
+                    index: None,
+                    url: String::new(),
+                    collection: content.into(),
+                };
+                repository
+                    .publish_revision(
+                        &previous,
+                        &next,
+                        content.as_bytes().to_vec(),
+                        content.into(),
+                        &target,
+                    )
+                    .await
+            }
+        };
+        let (left, right) = tokio::join!(publish("B"), publish("C"));
+        let (value, late) = if left.is_ok() {
+            ("B", right)
+        } else {
+            ("C", left)
+        };
+        assert_eq!(
+            late.unwrap_err().code,
+            "knowledge.document.revision_conflict"
+        );
+        assert_eq!(
+            repository.bytes(&base, &id).await.unwrap(),
+            value.as_bytes()
+        );
+        assert_eq!(
+            repository
+                .versioned_text(&base, &id, &format!("revision-{value}"))
+                .await
+                .unwrap(),
+            value
+        );
+        assert_eq!(
+            repository
+                .target(&base, &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .collection,
+            value
+        );
+        assert_eq!(
+            repository
+                .versioned_text(&base, &id, &original.updated_at)
+                .await
+                .unwrap_err()
+                .code,
+            "knowledge.document.evidence_stale"
+        );
+        db.close().await;
+    }
+
     #[tokio::test]
     async fn migration_upload_isolation_recovery_and_cascade() {
         let directory = tempfile::tempdir().unwrap();

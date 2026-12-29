@@ -42,6 +42,10 @@ pub struct KnowledgeDocument {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UploadKnowledgeDocumentRequest {
+    /// Only an explicit update may replace a completed document.
+    #[serde(default)]
+    #[specta(optional)]
+    pub expected_revision: Option<String>,
     pub knowledge_base_id: String,
     pub document_id: String,
     pub relative_path: String,
@@ -84,6 +88,13 @@ pub struct KnowledgeDocumentPreview {
 
 pub fn document_error(code: &str, message: &str) -> AppErrorDto {
     AppErrorDto::new(format!("knowledge.document.{code}"), message)
+}
+
+pub fn revision_conflict() -> AppErrorDto {
+    document_error(
+        "revision_conflict",
+        "文档已变化或尚未完成，请刷新后再确认更新",
+    )
 }
 
 pub fn validate_tags(tags: Vec<String>) -> AppResult<Vec<String>> {
@@ -169,6 +180,7 @@ mod tests {
     use super::*;
     fn upload(path: &str) -> UploadKnowledgeDocumentRequest {
         UploadKnowledgeDocumentRequest {
+            expected_revision: None,
             knowledge_base_id: uuid::Uuid::new_v4().to_string(),
             document_id: uuid::Uuid::new_v4().to_string(),
             relative_path: path.into(),

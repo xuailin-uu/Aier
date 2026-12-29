@@ -5,7 +5,7 @@ export const documentStages: Record<string, string> = { uploaded: "已上传", p
 export const documentPageSizes = [10, 20, 50] as const;
 export const maxUploadFiles = 256;
 export const maxDocumentBytes = 32 * 1024 * 1024;
-export type PendingDocument = { id: string; file: File; path: string; type: string };
+export type PendingDocument = { id: string; file: File; path: string; type: string; previous?: KnowledgeDocument };
 export type DocumentFilters = { search: string; tag: string; type: string; status: string; start: string; end: string };
 export const emptyDocumentFilters: DocumentFilters = { search: "", tag: "all", type: "all", status: "all", start: "", end: "" };
 
@@ -49,6 +49,14 @@ export function folderContents(documents: readonly KnowledgeDocument[], path: st
   }
   return { folders: [...folders].sort((a, b) => a.localeCompare(b)), files };
 }
+export function prepareRevision(file: File, previous: KnowledgeDocument): PendingDocument {
+  const [entry] = prepareDocuments([file]);
+  if (!entry || previous.status !== "completed" || documentExtension(file.name) !== documentExtension(previous.relativePath)) {
+    throw new Error("请为已处理完成的文档选择相同格式的新版本");
+  }
+  return { ...entry, previous, id: previous.id, path: previous.relativePath };
+}
+
 export function prepareDocuments(files: FileList | readonly File[]): PendingDocument[] {
   if (files.length > maxUploadFiles) throw new Error(`每次最多选择 ${maxUploadFiles} 个文件`);
   const paths = new Set<string>();
