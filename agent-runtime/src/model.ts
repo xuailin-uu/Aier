@@ -1,3 +1,4 @@
+import { teamSourceProof } from "./team-receipt.js";
 import { completionReason } from "./output-recovery.js";
 import { googleBody, googleStream } from "./antigravity.js";
 import { textCost } from "./context-usage.js";
@@ -8,7 +9,7 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { BaseCallbackHandler, type HandleLLMNewTokenCallbackFields, type NewTokenIndices } from "@langchain/core/callbacks/base";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, AIMessageChunk } from "@langchain/core/messages";
-import { AgentFailure, errorCode, isControlFailure, type Configuration, type OutputPolicy, type RunControl } from "./protocol.js";
+import { AgentFailure, branchDiagnostics, errorCode, isControlFailure, type Configuration, type OutputPolicy, type RunControl } from "./protocol.js";
 
 // Only source metadata belongs in a receipt. Anthropic result blocks also contain encrypted page data.
 function sourceRows(value: unknown) {
@@ -59,12 +60,18 @@ function responseTerminal(event: TerminalEvent, unfinished: boolean) {
   };
 }
 
+type AttemptUsage = { input_tokens?: number; output_tokens?: number };
+
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
+  private allowTeamRead = false;
   private decodingSse = false;
   private call?: {
     started: number;
+    startedAtMs: number;
+    teamSourceProof?: string;
+    readReported?: boolean;
     status?: number;
     firstTokenMs?: number;
     firstReasoningMs?: number;
@@ -74,22 +81,47 @@ export class ModelStream extends BaseCallbackHandler {
   };
   private sshPreparation: "pending" | "active" | undefined;
 
+  // Save only the latest reported counters. A later partial snapshot must not
+  // erase earlier fields, and explicit zero is distinct from absent usage.
+  private usage: { input?: number; output?: number; cacheRead?: number; cacheCreation?: number } = {};
+  recordUsage(input: unknown, output: unknown, cacheRead: unknown, cacheCreation: unknown) {
+    const usage = this.usage;
+    const valid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+    if (valid(input)) usage.input = input;
+    if (valid(output)) usage.output = output;
+    if (valid(cacheRead)) usage.cacheRead = cacheRead;
+    if (valid(cacheCreation)) usage.cacheCreation = cacheCreation;
+  }
+
+  // Keep provider units in the HTTP log. The context counter includes
+  // Anthropic cache reads and writes, matching LangChain's input units.
+  contextCounters(format: Configuration["format"]): AttemptUsage {
+    const { input, output, cacheRead, cacheCreation } = this.usage;
+    return { input_tokens: input !== undefined && format === "anthropicMessages"
+      ? input + (cacheRead ?? 0) + (cacheCreation ?? 0) : input, output_tokens: output };
+  }
+
   // The SDK is configured with maxRetries: 0. Every desktop retry opens a new attempt.
-  async observeCall<T extends AIMessage>(config: Configuration, summary: boolean, invoke: () => T | Promise<T>) {
+  async observeCall<T extends AIMessage>(config: Configuration, summary: boolean, invoke: () => T | Promise<T>,
+    account: (usage: AttemptUsage) => void) {
     this.decodingSse = false;
+    this.allowTeamRead = config.teamRead === true && this.visible && !summary && !branchDiagnostics.getStore();
+    this.usage = {};
     if (this.visible && !summary && config.remoteProject) this.sshPreparation = "pending";
     const before = this.receivedBytes;
     let response: T | undefined;
     let failure: string | undefined;
     try {
       response = await invoke();
+      // Some streaming adapters return an incomplete message on abort.
+      if (this.requestSignal?.aborted) failure = errorCode(this.requestAbortReason);
       return response;
     } catch (error) {
       if (error instanceof SyntaxError && (this.decodingSse || this.receivedBytes > before) && !this.requestSignal?.aborted) {
         failure = "ai.agent_missing_end";
         throw new AgentFailure(failure, undefined, { cause: error });
       }
-      failure = errorCode(this.requestSignal?.reason ?? error);
+      failure = errorCode(this.requestAbortReason ?? error);
       if (failure === "ai.agent_runtime_interrupted" && this.decodingSse && !this.requestSignal?.aborted) {
         failure = "ai.agent_model_interrupted";
         throw new AgentFailure(failure, undefined, { cause: error });
@@ -98,32 +130,38 @@ export class ModelStream extends BaseCallbackHandler {
     } finally {
       const call = this.call;
       this.call = undefined;
+      this.allowTeamRead = false;
+      // The SDK can throw before returning the assembled message. Account once
+      // at the attempt boundary, even for cancelled or incomplete streams.
+      // A non-streaming SDK result can contain real usage without a chunk.
+      // Streaming converters can synthesize zeroes or estimatedTokenUsage.
+      const sdk = response?.usage_metadata;
+      if (sdk && !this.decodingSse && !response?.response_metadata.estimatedTokenUsage && !Object.keys(this.usage).length) {
+        const details = sdk.input_token_details;
+        const input = config.format === "anthropicMessages"
+          ? sdk.input_tokens - (details?.cache_read ?? 0) - (details?.cache_creation ?? 0) : sdk.input_tokens;
+        this.recordUsage(input, sdk.output_tokens, details?.cache_read, details?.cache_creation);
+      }
+      account(this.contextCounters(config.format));
+      const { input, output, cacheRead, cacheCreation } = this.usage;
       const durationMs = call && Math.round(performance.now() - call.started);
       const preparing = this.sshPreparation === "active";
       this.sshPreparation = undefined;
       if (preparing) await this.control.emit({ type: "sshPreparation", active: false });
       if (call) {
-        const usage = response?.usage_metadata;
-        const details = usage?.input_token_details;
-        // The Anthropic adapter folds cache reads and writes into input_tokens.
-        // Keep the persisted fields in the same provider units as desktop chat.
-        const input = usage && config.format === "anthropicMessages"
-          ? usage.input_tokens - (details?.cache_read ?? 0) - (details?.cache_creation ?? 0)
-          : usage?.input_tokens;
         await this.control.emit({ type: "modelCall", report: {
-          slot: config.callSlot, summary, status: call.status, firstTokenMs: call.firstTokenMs, terminal: call.terminal,
+          slot: config.callSlot, summary, startedAtMs: call.startedAtMs, parentCallId: branchDiagnostics.getStore(), teamSourceProof: summary ? undefined : call.teamSourceProof, status: call.status, firstTokenMs: call.firstTokenMs, terminal: call.terminal,
           step: this.step, durationMs, firstReasoningMs: call.firstReasoningMs,
           firstToolNameMs: call.firstToolNameMs, firstToolArgsMs: call.firstToolArgsMs,
           reason: response ? completionReason(response, config.format) : undefined,
-          error: failure, input: input !== undefined && input >= 0 ? input : undefined, output: usage?.output_tokens,
-          cacheCreation: details?.cache_creation, cacheRead: details?.cache_read,
+          error: failure, input, output, cacheCreation, cacheRead,
         } });
       }
     }
   }
 
-  async dispatch(url: string, request: RequestInit, tracked: boolean) {
-    const call = tracked ? this.call = { started: performance.now() } : undefined;
+  async dispatch(url: string, request: RequestInit, tracked: boolean, proof?: string) {
+    const call = tracked ? this.call = { started: performance.now(), startedAtMs: Date.now(), ...(proof && { teamSourceProof: proof }) } : undefined;
     const response = await fetch(url, request);
     this.decodingSse = response.ok && /^text\/event-stream\b/i.test(response.headers.get("content-type") ?? "");
     if (call && this.call === call) this.call.status = response.status;
@@ -147,8 +185,14 @@ export class ModelStream extends BaseCallbackHandler {
   onStreamProgress?: () => void;
   onText?: (text: string) => void;
   requestSignal: AbortSignal | undefined;
+  // Keep AbortError on the transport: OpenAI flushes usage on a normal abort,
+  // but throws away buffered chunks if interrupted with a custom error.
+  get requestAbortReason(): unknown {
+    const reason = this.requestSignal?.reason;
+    return reason instanceof DOMException && reason.name === "AbortError" ? new AgentFailure("ai.cancelled") : reason;
+  }
   measureContext?: (body: Record<string, unknown>) => Promise<void>;
-  onUsageChunk?: (input: number, output: number) => Promise<void>;
+  onUsageChunk?: () => Promise<void>;
   retryAfter: string | null = null;
   textBytes = 0;
   step = 0;
@@ -253,7 +297,7 @@ export class ModelStream extends BaseCallbackHandler {
     const chunk = fields?.chunk;
     const message = chunk && "message" in chunk ? chunk.message : undefined;
     if (this.onUsageChunk && AIMessageChunk.isInstance(message) && message.usage_metadata) {
-      await this.onUsageChunk(message.usage_metadata.input_tokens, message.usage_metadata.output_tokens);
+      await this.onUsageChunk();
     }
     // The pinned SDK duplicates tool deltas in OpenAI kwargs and Anthropic content blocks.
     const toolChunks = message && AIMessageChunk.isInstance(message) ? message.tool_call_chunks : undefined;
@@ -271,6 +315,13 @@ export class ModelStream extends BaseCallbackHandler {
     if (this.call && (text || toolChunks?.length || thought)) {
       const elapsed = Math.round(performance.now() - this.call.started);
       this.call.firstTokenMs ??= elapsed;
+      if (this.allowTeamRead && this.call.teamSourceProof && !this.call.readReported
+          && this.call.status !== undefined && this.call.status >= 200 && this.call.status < 300
+          && !this.requestSignal?.aborted
+          && (text.trim() || thought.trim() || toolChunks?.some(part => part.name?.trim() || part.args?.trim()))) {
+        this.call.readReported = true;
+        await this.control.emit({ type: "teamRead", proof: this.call.teamSourceProof, startedAtMs: this.call.startedAtMs });
+      }
       if (thought) this.call.firstReasoningMs ??= elapsed;
       if (toolChunks?.some(part => part.name)) this.call.firstToolNameMs ??= elapsed;
       if (toolChunks?.some(part => part.args)) this.call.firstToolArgsMs ??= elapsed;
@@ -305,9 +356,12 @@ class AgentAnthropicModel extends ChatAnthropic {
   protected override async createStreamWithRetry(...args: Parameters<ChatAnthropic["createStreamWithRetry"]>) {
     const stream = await super.createStreamWithRetry(...args);
     const events = { [Symbol.asyncIterator]: stream[Symbol.asyncIterator].bind(stream) };
+    const observer = this.observer;
     stream[Symbol.asyncIterator] = async function* () {
       let stopped = false;
       for await (const event of events) {
+        const usage = event.type === "message_start" ? event.message.usage : event.type === "message_delta" ? event.usage : undefined;
+        if (usage) observer.recordUsage(usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens);
         if (event.type === "message_delta" && event.delta?.stop_reason) stopped = true;
         if (event.type === "message_delta" && event.delta && !event.usage) {
           // Usage chunks are additive. No reported increment on this frame.
@@ -504,6 +558,9 @@ class AgentResponsesModel extends ChatOpenAIResponses {
         } else unfinished = true;
       };
       for await (let event of events) {
+        const usage = "response" in event && event.response?.usage;
+        if (usage) observer.recordUsage(usage.input_tokens, usage.output_tokens,
+          usage.input_tokens_details?.cached_tokens, usage.input_tokens_details?.cache_write_tokens);
         if (event.type === "response.output_item.added" && event.item.type === "function_call") {
           observer.sawToolFragment = true;
           unfinished ||= calls.has(event.output_index);
@@ -589,6 +646,31 @@ type DeepSeekOptions = OpenAIClient.RequestOptions & {
 // Some compatible gateways embed an initial <think> block in the content
 // stream. Only recognize it at the beginning, never inside a code example.
 class ReasoningChatModel extends ChatOpenAICompletions {
+  constructor(options: ConstructorParameters<typeof ChatOpenAICompletions>[0], private readonly observer?: ModelStream) {
+    super(options);
+  }
+
+  override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParamsStreaming, options?: OpenAIClient.RequestOptions):
+    Promise<AsyncIterable<OpenAIClient.Chat.ChatCompletionChunk>>;
+  override completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParamsNonStreaming, options?: OpenAIClient.RequestOptions):
+    Promise<OpenAIClient.Chat.ChatCompletion>;
+  override async completionWithRetry(request: OpenAIClient.Chat.ChatCompletionCreateParams, options?: OpenAIClient.RequestOptions):
+    Promise<AsyncIterable<OpenAIClient.Chat.ChatCompletionChunk> | OpenAIClient.Chat.ChatCompletion> {
+    if (!request.stream) return super.completionWithRetry(request, options);
+    // LangChain defers usage-only chunks (empty choices) until normal EOF.
+    const chunks = await super.completionWithRetry(request, options);
+    const observer = this.observer;
+    if (!observer) return chunks;
+    return { async *[Symbol.asyncIterator]() {
+      for await (const chunk of chunks) {
+        const usage = chunk.usage;
+        if (usage) observer.recordUsage(usage.prompt_tokens, usage.completion_tokens,
+          usage.prompt_tokens_details?.cached_tokens, usage.prompt_tokens_details?.cache_write_tokens);
+        yield chunk;
+      }
+    } };
+  }
+
   override getNumTokens(content: Parameters<ChatOpenAICompletions["getNumTokens"]>[0]) {
     // The SDK estimates even after streaming. Its BPE merge is quadratic on long unbroken runs.
     // This changes only local estimates, never the transmitted content or provider usage.
@@ -742,6 +824,7 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     maxRetries: 0, maxConcurrency: 1, ...(initial === undefined ? {} : { maxTokens: initial }), callbacks: [stream] };
   const baseURL = config.baseUrl.replace(/\/+$/, "");
   const signatures = new Map<string, string>();
+  const google = config.format === "gemini" || config.oauth?.service === "antigravity";
   const transport: typeof fetch = async (input, init) => {
     let url = input instanceof Request ? input.url : String(input);
     if (config.format === "anthropicMessages") {
@@ -809,6 +892,7 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     // Count an uncertain attempt only at the transport boundary, after local validation.
     if (stream.guardDispatch) stream.nonReplayableRequests++;
     const request = { ...init, signal, redirect: "manual" as const, dispatcher: stream.dispatcher };
+    const proof = typeof request.body === "string" ? teamSourceProof(request.body) : undefined;
     if (typeof request.body === "string") {
       const expanded = stream.attachmentBody(request.body);
       if (expanded) {
@@ -819,14 +903,16 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
       }
     }
     const response = await stream.dispatch(url, request,
-      config.callSlot !== undefined && !new URL(url).pathname.endsWith("/count_tokens"));
+      config.callSlot !== undefined && !new URL(url).pathname.endsWith("/count_tokens"), proof);
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
       throw new AgentFailure("ai.request_rejected");
     }
     if (!response.ok) stream.retryAfter = response.headers.get("retry-after");
-    return (config.format === "gemini" || config.oauth?.service === "antigravity") && response.ok
-      ? googleStream(response, config.model, signatures, config.format === "gemini") : response;
+    return google && response.ok
+      ? googleStream(response, config.model, signatures, config.format === "gemini",
+        usage => stream.recordUsage(usage.promptTokenCount, usage.candidatesTokenCount, usage.cachedContentTokenCount, undefined))
+      : response;
   };
   const client = { baseURL, timeout, maxRetries: 0, fetch: transport };
   if (config.format === "anthropicMessages") {
@@ -853,6 +939,8 @@ export function createModel(config: Configuration, stream: ModelStream, systemPr
     const instructions = extra ? extra + "\n\n" + systemPrompt : systemPrompt;
     return { ...budgeted(new AgentResponsesModel({ ...options, modelKwargs: { ...params, instructions } }, stream, hostedTools)), outputPolicy };
   }
-  return { ...budgeted(deepSeek ? new DeepSeekChatModel(options)
-    : completionLimit ? new CompletionLimitModel(options) : new ReasoningChatModel(options)), outputPolicy };
+  // Google usage is recorded before translation, including filtered responses.
+  const observer = google ? undefined : stream;
+  return { ...budgeted(deepSeek ? new DeepSeekChatModel(options, observer)
+    : completionLimit ? new CompletionLimitModel(options, observer) : new ReasoningChatModel(options, observer)), outputPolicy };
 }

@@ -419,3 +419,236 @@ test("a fork rehydrates authorized attachment references only at the provider bo
   assert.ok(!store.items[0].seed.includes(chunk));
   assert.ok(!store.items[0].checkpoint.includes(chunk));
 });
+
+for (const phase of ["usage before EOF", "unknown usage", "no response headers", "retry backoff"]) {
+  test("interrupted child preserves " + phase, async t => {
+    const reported = phase === "usage before EOF";
+    const backoff = phase === "retry backoff";
+    const store = storage();
+    const sent = Promise.withResolvers(), release = Promise.withResolvers();
+    let parent = 0;
+    const server = await provider(async ({body}) => {
+      if (isChild(body) && phase === "no response headers") {
+        sent.resolve();
+        await release.promise;
+        return answer("too late");
+      }
+      if (isChild(body) && backoff) return { status: 503, data: "{}" };
+      if (isChild(body)) return { chunks: (async function* () {
+        const usage = { prompt_tokens: 1315, completion_tokens: 44, total_tokens: 1359,
+          prompt_tokens_details: { cached_tokens: 1024, cache_write_tokens: 0 } };
+        yield answer("discard").data.split("\n\n")[0] + "\n\n";
+        if (reported) yield "data: " + JSON.stringify({ id: "child", choices: [], usage }) + "\n\n";
+        sent.resolve();
+        await release.promise;
+      })() };
+      if (++parent === 1) return call("spawn_agent", spec("fork"));
+      if (parent === 2) {
+        await sent.promise;
+        const { id, runId } = store.items[0];
+        return call("interrupt_agent", { id, runId });
+      }
+      return answer("parent complete");
+    });
+    t.after(() => { release.resolve(); return server.close(); });
+    const { frames, text } = await runSidecar(chat(server.url, { callSlot: 0, runtimeParameters: { RETRY_BASE_MS: 2000 } }), {
+      frame(event, io) {
+        if (backoff && event.type === "reconnecting" && event.attempt === 1) sent.resolve();
+        store.frame(event, io);
+      },
+    });
+    assert.equal(text, "parent complete");
+    const [child] = store.items;
+    assert.equal(child.state, "interrupted");
+    const diagnostics = frames.filter(f => f.stage === "model" && f.parent_call_id === child.parentCallId);
+    const calls = frames.filter(f => f.type === "modelCall" && f.report.step === diagnostics[0].step).map(f => f.report);
+    assert.deepEqual(diagnostics.map(f => f.outcome), ["started", "failed"], JSON.stringify({calls, diagnostics}));
+    assert.equal(calls.length, 1);
+    assert.equal(server.requests.filter(r => isChild(r.body)).length, 1);
+    assert.equal(calls[0].status, backoff ? 503 : phase === "no response headers" ? undefined : 200);
+    const code = backoff ? "ai.provider_unavailable" : "ai.cancelled";
+    assert.equal(calls[0].error, code);
+    assert.equal(diagnostics[1].error_code, code);
+    if (backoff) assert.ok(frames.some(f => f.stage === "runtime" && f.error_code === "ai.cancelled"));
+    assert.deepEqual([calls[0].input, calls[0].output, calls[0].cacheRead, calls[0].cacheCreation],
+      reported ? [1315, 44, 1024, 0] : [undefined, undefined, undefined, undefined]);
+    assert.deepEqual([diagnostics[1].input_tokens, diagnostics[1].output_tokens], [calls[0].input, calls[0].output]);
+    assert.equal(frames.at(-1).input_tokens, 12 * (server.requests.length - 1) + (reported ? 1315 : 0));
+    assert.equal(frames.at(-1).output_tokens, 3 * (server.requests.length - 1) + (reported ? 44 : 0));
+    assert.deepEqual(frames.filter(f => f.type === "reconnecting").map(f => f.attempt), backoff ? [1, 0] : []);
+  });
+}
+
+for (const width of [1, 2]) test("a joined batch delivers both results on the next turn, width=" + width, async t => {
+  const store = storage();
+  const children = new Set();
+  const both = Promise.withResolvers();
+  let parent = 0;
+  const server = await provider(async ({ body }) => {
+    const goal = body.messages.at(-1)?.content;
+    if (goal === "READ_A" || goal === "READ_B") {
+      children.add(goal);
+      if (children.size === 2) both.resolve();
+      if (width === 2) await both.promise;
+      return answer(goal === "READ_A" ? "FACT_A" : "FACT_B");
+    }
+    if (++parent === 1) return sse("chatCompletions", { calls: ["fork", "isolated"].map((mode, i) => ({
+      name: "spawn_agent", id: "start-" + i,
+      args: { ...spec(mode), prompt: i ? "READ_B" : "READ_A", join: true },
+    })) });
+    return answer("done");
+  });
+  t.after(() => { both.resolve(); return server.close(); });
+  const result = await runSidecar(chat(server.url, { runtimeParameters: { MAX_PARALLEL_SUBAGENTS: width } }), store);
+  assert.equal(result.text, "done");
+  assert.equal(parent, 2);
+  assert.equal(children.size, 2);
+  assert.deepEqual(store.calls.filter(c => ["claim", "settle"].includes(c.action)).map(c => c.action),
+    width === 2 ? ["claim", "claim", "settle", "settle"] : ["claim", "settle", "claim", "settle"]);
+  assert.equal(store.calls.filter(c => c.action === "ack").length, 2);
+  assert.ok(store.calls.filter(c => c.action === "spawn").every(c => !("join" in c.data)));
+  const wire = JSON.stringify(server.requests.at(-1).body.messages);
+  for (const fact of ["FACT_A", "FACT_B"]) assert.equal(wire.split(fact).length, 2);
+});
+
+for (const plan of [false, true]) test("unchanged branch listings yield to other work, open plan=" + plan, async t => {
+  let queries = 0;
+  let complete = false;
+  const server = await provider(({ body }, n) => {
+    if (plan && n === 1) return call("plan", { add: ["Check for open work"] });
+    if (complete) return answer("nothing changed");
+    if (!body.tools.some(t => t.function.name === "list_agents") || queries > 4) {
+      complete = true;
+      return plan ? call("plan", { complete: 1 }) : answer("nothing changed");
+    }
+    return call("list_agents", queries++ % 2 ? { parentId: "root" } : {});
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(chat(server.url), storage());
+  assert.equal(result.text, "nothing changed");
+  assert.equal(queries, 2);
+});
+
+test("polling a completed child collects its report before stalled-read recovery", async t => {
+  const store = storage();
+  let parent = 0;
+  const server = await provider(({body}) => {
+    if (isChild(body)) return answer("PENDING_FACT");
+    if (!parent++) return call("spawn_agent", spec("isolated"));
+    if (JSON.stringify(body.messages).includes("PENDING_FACT")) return answer("used report");
+    return parent > 8 ? answer("never collected") : call("list_agents", {});
+  });
+  t.after(() => server.close());
+  const result = await runSidecar(chat(server.url, {runtimeParameters:{STALLED_READ_ROUNDS:2}}), store);
+  assert.equal(result.text, "used report");
+  assert.ok(parent < 8);
+  assert.equal(store.calls.filter(c => c.action === "ack").length, 1);
+});
+
+test("two explicit polls leave the parent free to interrupt a running child", async t => {
+  const store = storage();
+  const start = Promise.withResolvers(), release = Promise.withResolvers();
+  let parent = 0;
+  const server = await provider(async ({ body }) => {
+    if (isChild(body)) {
+      start.resolve();
+      await release.promise;
+      return answer("too late");
+    }
+    if (++parent === 1) return call("spawn_agent", spec("fork"));
+    await start.promise;
+    const [{ id, runId, seq }] = store.items;
+    if (parent < 4) return call("wait_agent", { ids: [id], afterSeq: seq, timeoutMs: 0 });
+    if (parent === 4) return call("interrupt_agent", { id, runId });
+    return answer("finished");
+  });
+  t.after(() => { release.resolve(); return server.close(); });
+  const result = await runSidecar(chat(server.url), { frame(event, io) {
+    store.frame(event, io);
+    if (event.request?.action === "interrupt") release.resolve();
+  } });
+  assert.equal(result.text, "finished");
+  assert.equal(store.items[0].state, "interrupted");
+});
+
+test("a repeated query ignoring the tool list must yield a report or fail explicitly", async t => {
+  const server = await provider((_, n) => n < 10 ? call("list_agents", {}) : answer("kept polling"));
+  t.after(() => server.close());
+  const result = await runSidecar(chat(server.url), storage());
+  assert.equal(result.frames.at(-1).code, "ai.agent_no_new_evidence");
+  assert.equal(server.requests.length, 4);
+});
+
+test("an interrupted Anthropic fork keeps cumulative usage before message_stop", async t => {
+  const store = storage();
+  const sent = Promise.withResolvers(), release = Promise.withResolvers();
+  const format = "anthropicMessages";
+  let parent = 0;
+  const server = await provider(async ({ body }) => {
+    if (body.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("CHILD_GOAL"))) {
+      return { chunks: (async function* () {
+        yield sse(format, { text: "discard" }).data.split("event: message_stop")[0]
+          .replace('"output_tokens":0', '"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":8');
+        sent.resolve();
+        await release.promise;
+      })() };
+    }
+    const invoke = (name, args) => sse(format, { calls: [{ id: randomUUID(), name, args }] });
+    if (++parent === 1) return invoke("spawn_agent", spec("fork"));
+    if (parent === 2) {
+      await sent.promise;
+      const { id, runId } = store.items[0];
+      return invoke("interrupt_agent", { id, runId });
+    }
+    return sse(format, { text: "done" });
+  });
+  t.after(() => { release.resolve(); return server.close(); });
+  const { frames } = await runSidecar(chat(server.url, { format, callSlot: 0 }), store);
+  assert.equal(store.items[0].state, "interrupted");
+  const calls = frames.filter(f => f.type === "modelCall" && f.report.error).map(f => f.report);
+  assert.deepEqual(calls.map(c => [c.error, c.input, c.output, c.cacheRead, c.cacheCreation]),
+    [["ai.cancelled", 12, 3, 8, 0]]);
+  const failures = frames.filter(f => f.stage === "model" && f.parent_call_id && f.outcome === "failed");
+  assert.deepEqual(failures.map(f => [f.error_code, f.input_tokens, f.output_tokens]), [["ai.cancelled", 20, 3]]);
+  assert.deepEqual(frames.at(-1), { type: "done", input_tokens: parent * 12 + 20, output_tokens: parent * 3 + 3 });
+});
+
+// Forked tasks can inspect the parent turn by design. Neither mode owns its
+// knowledge service, so a branch must not receive a search schema.
+for (const mode of ["isolated", "fork"]) {
+  test("knowledge scope stays with the parent for branch mode " + mode, async t => {
+    const store = storage();
+    const question = "请核对这份记录。";
+    const material = '<knowledge>{"passages":[{"ref":"[K1]","text":"SCOPE_FIXTURE_5930"}]}</knowledge>';
+    const branch = [];
+    let parentCalls = 0;
+    const server = await provider(({ body }) => {
+      const send = reply => sse("chatCompletions", reply);
+      if (body.messages.some(m => m.role === "user" && m.content === "CHILD_GOAL")) {
+        branch.push(body);
+        return send({ text: "CHECK_FINISHED" });
+      }
+      if (++parentCalls === 1) {
+        return send({ calls: [{ name: "spawn_agent", id: "verify", args: spec(mode) }] });
+      }
+      return send({ text: "[K1] 已核查。" });
+    });
+    t.after(() => server.close());
+    const task = config(server.url, {
+      toolProtocol: undefined, subagentProtocol: 1,
+      messages: [{ role: "user", content: question + "\n" + material }],
+      knowledgeSearch: true, knowledgeTurn: { question, citations: [1] },
+      session: { thread: randomUUID(), task: randomUUID(), resume: false },
+    });
+    const response = await runSidecar(task, store);
+    assert.equal(response.frames.at(-1)?.type, "done", JSON.stringify(response.frames.at(-1)));
+    const names = body => body.tools.map(tool => tool.function.name);
+    assert.ok(names(server.requests[0].body).includes("knowledge_search"));
+    assert.deepEqual(store.items.map(item => item.state), ["succeeded"]);
+    assert.equal(branch.length, 1);
+    assert.ok(!names(branch[0]).includes("knowledge_search"));
+    assert.equal(JSON.stringify(branch[0].messages).includes("SCOPE_FIXTURE_5930"), mode === "fork");
+    assert.ok(response.frames.every(f => f.type !== "sandboxRequest" || f.name !== "knowledge_search"));
+    assert.match(response.text, /\[K1\]/u);
+  });
+}

@@ -328,6 +328,79 @@ pub(super) fn diff_unavailable() -> AppErrorDto {
     )
 }
 
+fn mutation_intent(tool: &str, args: &Value) -> Value {
+    json!({"tool":tool,"hash":digest(args.to_string().as_bytes())})
+}
+
+fn team_read_probe(command: &str) -> bool {
+    use super::agent_repair::Method;
+    if matches!(Method::from_command(command), Some(Method::Document(_))) {
+        return true;
+    }
+    let mut words = command.split(' ');
+    matches!(words.next(), Some("test" | "/usr/bin/test"))
+        && matches!(words.next(), Some("-e" | "-f" | "-d" | "-s" | "-r"))
+        && words.next().is_some_and(|path| {
+            !path.is_empty()
+                && path
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "/._-".contains(c))
+        })
+        && words.next().is_none()
+}
+
+pub(super) async fn team_command_retry(
+    store: &AgentJournal,
+    tool: &str,
+    call: &str,
+    args: &Value,
+    cancellation: &CancellationToken,
+    on_event: &mut (impl FnMut(super::agent::AgentEvent) -> AppResult<()> + Send),
+) -> AppResult<Option<AgentJournal>> {
+    use super::agent_questions::{QuestionSession, wait_for_user};
+
+    if !matches!(
+        (tool, args["operation"].as_str()),
+        ("execute" | "run_script", Some("run")) | ("project_edit", Some("verifyEdit"))
+    ) {
+        return Ok(None);
+    }
+    let key = mutation_intent(tool, args);
+    let Some(saved) = store
+        .previous_team_command(&mutation_key(call), &key)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let record: Record = serde_json::from_str(&saved).map_err(|_| {
+        AppErrorDto::new(
+            "ai.agent_operation_uncertain",
+            "上次命令回执不完整，需先核对执行结果",
+        )
+    })?;
+    if !record.effects.is_empty()
+        || !record.published.is_empty()
+        || !record.delta.is_empty()
+        || !record.catalog_delta.is_empty()
+    {
+        return Ok(None);
+    }
+
+    if tool == "execute" && args["command"].as_str().is_some_and(team_read_probe) {
+        return Ok(Some(store.clone().with_team_priors(&[])));
+    }
+    let mut details = json!({"tool":tool,"arguments":args});
+    super::agent_trace::redact_credentials(&mut details, 0);
+    let question = QuestionSession::team_recheck(details.to_string())?;
+    if !wait_for_user(question, cancellation, on_event).await? {
+        return Err(AppErrorDto::new(
+            "ai.team_command_recheck_declined",
+            "未获重新执行授权，不能用旧回执证明当前结果。可改用只读工具核对",
+        ));
+    }
+    Ok(Some(store.clone().with_team_priors(&[])))
+}
+
 pub(super) fn mutation_key(id: &str) -> String {
     format!("native-{}", digest(id.as_bytes()))
 }
@@ -1767,7 +1840,7 @@ impl Sandbox {
             }
             return Err(invalid());
         }
-        let mut key = json!({"tool":tool,"hash":digest(args.to_string().as_bytes())});
+        let mut key = mutation_intent(tool, &args);
         if let Some(run) = skill {
             key["skill"] = json!([
                 run.id,
@@ -2832,6 +2905,175 @@ mod diff_tests {
             .iter()
             .map(|(name, data)| (name.to_string(), STANDARD.encode(data)))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn team_replayed_publication_never_runs_again_or_proves_a_new_test() {
+        let (_, first, retry) = AgentJournal::team_test_journals().await;
+        let args = json!({"operation":"run", "command":"make publish"});
+        let key = mutation_intent("execute", &args);
+        let saved = Record {
+            result: json!({"output":"ok","receipt":{"exitCode":0}}),
+            published: [("/project/release.txt".to_owned(), "committed".to_owned())].into(),
+            ..Record::default()
+        };
+        first
+            .begin_operation("write", "sandbox.change", &key)
+            .await
+            .unwrap();
+        first
+            .finish_operation("write", &json!(saved).to_string(), false)
+            .await
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let mut unexpected = |_| panic!("published commands must not be reissued");
+        assert!(
+            team_command_retry(&retry, "execute", "new", &args, &cancel, &mut unexpected)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (payload, failed) = retry
+            .begin_operation(&mutation_key("new"), "sandbox.change", &key)
+            .await
+            .unwrap()
+            .unwrap();
+        let saved: Record = serde_json::from_str(&payload).unwrap();
+        assert!(!failed);
+        assert_eq!(saved.result["receipt"]["reused"], true);
+        assert_eq!(saved.published["/project/release.txt"], "committed");
+    }
+
+    #[tokio::test]
+    async fn team_direct_read_probe_is_fresh_without_approval() {
+        let (_, first, retry) = AgentJournal::team_test_journals().await;
+        let args = json!({"operation":"run", "command":"test -s accepted"});
+        let key = mutation_intent("execute", &args);
+        let saved = Record {
+            result: json!({"receipt":{"exitCode":1}}),
+            ..Record::default()
+        };
+        first
+            .begin_operation("old", "sandbox.change", &key)
+            .await
+            .unwrap();
+        first
+            .finish_operation("old", &json!(saved).to_string(), false)
+            .await
+            .unwrap();
+        let current = team_command_retry(
+            &retry,
+            "execute",
+            "new",
+            &args,
+            &CancellationToken::new(),
+            &mut |_| panic!("read-only probe prompted"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            current
+                .begin_operation(&mutation_key("new"), "sandbox.change", &key)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn team_command_retry_checks_current_state_only_after_approval() {
+        use crate::modules::ai::{agent::AgentEvent, agent_questions::AgentQuestionAnswer};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("accepted");
+        let command = || {
+            std::process::Command::new("/bin/bash")
+                .current_dir(dir.path())
+                .args(["--norc", "--noprofile", "-c", "test -s accepted && true"])
+                .status()
+                .unwrap()
+                .code()
+                .unwrap()
+        };
+        for (old, expected) in [(1, 0), (0, 1)] {
+            let (_, first, retry) = AgentJournal::team_test_journals().await;
+            let args = json!({"operation":"run", "command":"test -s accepted && true"});
+            let key = mutation_intent("execute", &args);
+            assert_eq!(command(), old);
+            let record = Record {
+                result: json!({"receipt":{"exitCode":old}}),
+                ..Record::default()
+            };
+            first
+                .begin_operation("old", "sandbox.change", &key)
+                .await
+                .unwrap();
+            first
+                .finish_operation("old", &json!(record).to_string(), false)
+                .await
+                .unwrap();
+            std::fs::write(&file, if expected == 0 { "ready" } else { "" }).unwrap();
+            let cancel = CancellationToken::new();
+            for choice in [1, 0] {
+                let decision =
+                    team_command_retry(&retry, "execute", "retry", &args, &cancel, &mut |event| {
+                        if let AgentEvent::QuestionPanel(Some(panel)) = event {
+                            assert_eq!(panel.pending_approval(), Some(true));
+                            let id = panel.snapshot().unwrap().id;
+                            panel.answer(&id, Some((0, AgentQuestionAnswer::Choice(choice))))?;
+                        }
+                        Ok(())
+                    })
+                    .await;
+                if choice == 1 {
+                    assert_eq!(
+                        decision.err().unwrap().code,
+                        "ai.team_command_recheck_declined"
+                    );
+                    continue;
+                }
+                let approved = decision.unwrap().unwrap();
+                let call = mutation_key("retry");
+                assert!(
+                    approved
+                        .begin_operation(&call, "sandbox.change", &key)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                let fresh = command();
+                assert_eq!(fresh, expected);
+                let current = Record {
+                    result: json!({"receipt":{"exitCode":fresh}}),
+                    ..Record::default()
+                };
+                approved
+                    .finish_operation(&call, &json!(current).to_string(), false)
+                    .await
+                    .unwrap();
+                assert!(
+                    team_command_retry(
+                        &retry,
+                        "execute",
+                        "retry",
+                        &args,
+                        &cancel,
+                        &mut |_| panic!("duplicate approval")
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+                );
+                let (stored, _) = retry
+                    .begin_operation(&call, "sandbox.change", &key)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let replay: Record = serde_json::from_str(&stored).unwrap();
+                assert_eq!(replay.result["receipt"]["exitCode"], expected);
+            }
+        }
     }
 
     #[test]

@@ -16,6 +16,18 @@ const { metafile } = await build({ absWorkingDir: base,
   bundle: true, metafile: true, platform: "node",
   alias: { "toolbox-skills-upstream": path.join(skillsDir, "dist/_chunks/remove.mjs") },
   plugins: [{
+    name: "local-tokenizer-ranks",
+    setup(build) {
+      build.onLoad({ filter: /[\\/]@langchain[\\/]core[\\/]dist[\\/]utils[\\/]tiktoken\.js$/ }, async ({ path }) => {
+        const source = await readFile(path, "utf8");
+        const remote = 'caller.fetch(`https://tiktoken.pages.dev/js/${encoding}.json`).then((res) => res.json()).then((data) => new Tiktoken(data))';
+        if (!source.includes(remote)) throw new Error("Recheck the pinned LangChain tokenizer loader");
+        // The desktop can use a loopback model with no network. Keep the SDK's cache and encoding selection.
+        return { loader: "js", contents: source.replace(remote,
+          'import("js-tiktoken").then(({ getEncoding }) => getEncoding(encoding))') };
+      });
+    },
+  }, {
     name: "desktop-skill-sources",
     setup(build) {
       build.onLoad({ filter: /[\\/]skills[\\/]dist[\\/]_chunks[\\/]remove\.mjs$/ }, async ({ path }) => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import test from "node:test";
 import { TOOL_ARGUMENT_LIMIT } from "../dist/test-modules/protocol.js";
@@ -663,13 +663,20 @@ test("the page budget stays distinct from a logical target or next page",async()
 
 for (const toolProtocol of ["legacy", undefined]) {
   test("team context is read by one isolated subagent with " + (toolProtocol ?? "default") + " tools", async t => {
+    const request = "文".repeat(2315) + "END_SCOPE";
+    const envelope = JSON.stringify({ teamSourceId: source, request });
+    // Match the 8792-byte team turn that previously produced a 8962-byte task.
+    const assignment = "a".repeat(8792 - Buffer.byteLength(envelope) - 1) + "\n" + envelope;
     const result = await run(t, "chatCompletions", [
       { calls: [toolProtocol === "legacy"
         ? { name: "read_file", id: "read-private", args: { file_path: "/conversation/team.txt" } }
         : { name: "read", id: "read-private", args: { path: "/conversation/team.txt" } }] },
       { text: "Extracted conclusion." },
       { text: "Member finished." },
-    ], { teamSource: true, toolProtocol }, (event, write) => {
+    ], {
+      teamSource: true, toolProtocol, teamRead: true, callSlot: 0,
+      messages: [{ role: "user", content: assignment }],
+    }, (event, write) => {
       if (event.type === "sandboxRequest") {
         write({ sandboxResult: { id: event.id, output: JSON.stringify({
           content: "PRIVATE_TEAM_SOURCE", totalLines: 1, startLine: 1, endLine: 1,
@@ -679,9 +686,36 @@ for (const toolProtocol of ["legacy", undefined]) {
     assert.equal(result.frames.at(-1)?.type, "done", JSON.stringify(result.frames.slice(-4)));
     assert.equal(result.requests.length, 3);
     assert.match(JSON.stringify(result.requests[0]), /You are the context-reader subagent/);
+    const task = result.frames.find(e => e.type === "tool" && e.call.name === "task" && e.call.status === "running");
+    const bytes = Buffer.byteLength(JSON.parse(task.call.arguments).description);
+    assert.ok(bytes <= 6000, "host rejected task description of " + bytes + " bytes");
+    assert.ok(result.requests[0].messages.some(m => m.role === "user" && m.content.endsWith(assignment)),
+      "reader must receive the full assignment");
+    const reads = result.frames.filter(e => e.type === "teamRead");
+    assert.equal(reads.length, 1);
+    const proof = createHash("sha256").update(source + "\n" + request).digest("hex");
+    assert.equal(reads[0].proof, proof);
+    const complete = result.frames.findIndex(e => e.type === "tool" && e.call.name === "task" && e.call.status === "completed");
+    assert.ok(complete >= 0 && complete < result.frames.indexOf(reads[0]));
+    const final = result.frames.findLast(e => e.type === "modelCall");
+    assert.equal(final.report.teamSourceProof, proof);
+    assert.equal(final.report.startedAtMs, reads[0].startedAtMs);
+    assert.ok(result.frames.indexOf(reads[0]) < result.frames.indexOf(final));
     assert.match(JSON.stringify(result.requests[1]), /PRIVATE_TEAM_SOURCE/);
     assert.doesNotMatch(JSON.stringify(result.requests[2]), /PRIVATE_TEAM_SOURCE/);
     assert.match(JSON.stringify(result.requests[2]), /Extracted conclusion/);
     assert.equal(result.frames.filter(e => e.type === "tool" && e.call.name === "task" && e.call.status === "completed").length, 1);
   });
 }
+
+test("a model-requested reader in a team turn receives only its own assignment", async t => {
+  const result = await run(t, "chatCompletions", [
+    { text: "Source reviewed." }, { calls: [delegate] },
+    { text: "Receipt verified." }, { text: "Member finished." },
+  ], { teamSource: true, toolProtocol: "legacy", messages: [{ role: "user", content: "PRIVATE_TEAM_TURN" }] });
+  assert.equal(result.frames.at(-1)?.type, "done");
+  assert.equal(result.requests.length, 4);
+  assert.match(JSON.stringify(result.requests[0]), /PRIVATE_TEAM_TURN/);
+  assert.ok(result.requests[2].messages.some(m => m.role === "user" && m.content === delegate.args.description));
+  assert.doesNotMatch(JSON.stringify(result.requests[2]), /PRIVATE_TEAM_TURN/);
+});

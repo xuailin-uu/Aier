@@ -128,3 +128,53 @@ test("HTTP errors and incomplete 200 streams keep distinct failure states", asyn
     assert.equal(frames.at(-1).code, code);
   }
 });
+
+for (const format of ["chatCompletions", "anthropicMessages", "responses", "gemini"]) {
+  test(format + " keeps decoded usage when the main stream is cancelled", async t => {
+    const release = Promise.withResolvers();
+    const server = await provider(() => ({ chunks: (async function* () {
+      // The visible text is the barrier: when it arrives the SDK has already
+      // consumed a usage frame, but no provider terminal frame is available.
+      const usage = { input_tokens: 12, output_tokens: 3, total_tokens: 15 };
+      if (format === "chatCompletions") {
+        yield 'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}\n\n';
+        yield sse(format, { text: "partial" }).data.split("\n\n")[0] + "\n\n";
+      } else if (format === "anthropicMessages") {
+        yield sse(format, { text: "partial" }).data.split("event: message_delta")[0]
+          .replace('"output_tokens":0', '"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":8');
+      } else if (format === "responses") {
+        yield sse(format, { text: "partial" }).data.split("event: response.completed")[0]
+          .replace('"output":[]', '"output":[],"usage":' + JSON.stringify(usage));
+      } else {
+        yield "data: " + JSON.stringify({ candidates: [{ content: { parts: [{ text: "partial" }] } }],
+          usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3 } }) + "\n\n";
+      }
+      await release.promise;
+    })() }));
+    t.after(() => { release.resolve(); return server.close(); });
+    const { frames } = await runSidecar(config(server.url, { format, callSlot: 0 }), {
+      frame(event, io) { if (event.type === "delta") io.cancel(); },
+    });
+    const calls = frames.filter(f => f.type === "modelCall").map(f => f.report);
+    const diagnostics = frames.filter(f => f.stage === "model" && f.outcome !== "started");
+    assert.equal(server.requests.length, 1);
+    assert.deepEqual(calls.map(c => [c.error, c.input, c.output]), [["ai.cancelled", 12, 3]]);
+    assert.deepEqual(diagnostics.map(d => [d.error_code, d.input_tokens, d.output_tokens]),
+      [["ai.cancelled", format === "anthropicMessages" ? 20 : 12, 3]]);
+    if (format === "anthropicMessages") assert.deepEqual([calls[0].cacheRead, calls[0].cacheCreation], [8, 0]);
+  });
+}
+
+test("Anthropic uses the latest cumulative snapshot and clears it before retry", async t => {
+  const server = await provider((_, n) => n === 1 ? {
+    data: sse("anthropicMessages", { text: "part" }).data.split("event: message_stop")[0]
+      .replace('"output_tokens":0', '"output_tokens":1,"cache_read_input_tokens":8'),
+  } : sse("anthropicMessages", { text: "partial" }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, {
+    format: "anthropicMessages", callSlot: 0, runtimeParameters: { RETRY_BASE_MS: 100 },
+  }));
+  const calls = frames.filter(f => f.type === "modelCall").map(f => f.report);
+  assert.deepEqual(calls.map(c => [c.input, c.output, c.cacheRead]), [[12, 3, 8], [12, 3, undefined]]);
+  assert.deepEqual(frames.at(-1), { type: "done", input_tokens: 32, output_tokens: 6 });
+});

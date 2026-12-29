@@ -366,8 +366,14 @@ pub(super) async fn dispatch(
         args.remove("fallbackOf");
     }
     let key = json!({"args":execution_args, "cwd":cwd, "program":program});
-    if let Some((prior, failed)) = scope
-        .store
+    let current;
+    let store = if direct.is_some() && scope.store.has_team_priors() {
+        current = scope.store.clone().with_team_priors(&[]);
+        &current
+    } else {
+        scope.store
+    };
+    if let Some((prior, failed)) = store
         .begin_windows_operation(id, &key, requires_confirmation)
         .await?
     {

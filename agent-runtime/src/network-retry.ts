@@ -48,8 +48,8 @@ export async function retryModelRequest<T>(
         signal.throwIfAborted();
         return result;
       } catch (error) {
-        control.abort.signal.throwIfAborted();
-        limit.throwIfAborted();
+        // An aborted stream may end cleanly in the SDK and look like a missing end frame.
+        signal.throwIfAborted();
         const code = errorCode(error);
         if (code === "ai.agent_runtime_interrupted") throw new AgentFailure("ai.agent_model_interrupted", undefined, { cause: error });
         if (!transient.has(code) && !interruptedOutput.has(code)) throw error;
@@ -76,6 +76,7 @@ export async function retryModelRequest<T>(
       // A worker restart after a retry would run this step with a fresh retry budget.
       throw new AgentFailure(attempt === 0 ? "ai.agent_model_timeout" : "ai.agent_timeout");
     }
+    if (branchSignal?.aborted) throw stream.requestAbortReason;
     throw error;
   } finally {
     stream.onStreamProgress = undefined;

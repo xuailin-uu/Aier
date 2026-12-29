@@ -49,14 +49,14 @@ pub struct AiProjectPathRequest {
     pub relative_path: Vec<String>,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AiProjectFileEntry {
     pub name: String,
     pub kind: AiProjectFileKind,
 }
 
-#[derive(Serialize, Type, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Serialize, Type, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "camelCase")]
 pub enum AiProjectFileKind {
     Directory,
@@ -222,7 +222,7 @@ fn web_asset_type(path: &str) -> Option<&'static str> {
     })
 }
 
-fn valid_component(name: &str) -> bool {
+pub(in crate::modules::ai) fn valid_component(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !super::reserved_windows_name(name)
         && !name.ends_with(['.', ' '])
@@ -317,6 +317,97 @@ pub(in crate::modules::ai) fn search(
     Ok(hits)
 }
 
+fn directory_entry(item: fs::DirEntry) -> Option<AiProjectFileEntry> {
+    let name = item.file_name();
+    let name = name.to_str()?;
+    let kind = match item.metadata() {
+        Ok(metadata) if valid_component(name) => {
+            #[cfg(windows)]
+            let linked = {
+                use std::os::windows::fs::MetadataExt;
+                use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            };
+            #[cfg(not(windows))]
+            let linked = metadata.file_type().is_symlink();
+            if linked {
+                AiProjectFileKind::Unavailable
+            } else if metadata.is_dir() {
+                AiProjectFileKind::Directory
+            } else if metadata.is_file() {
+                AiProjectFileKind::File
+            } else {
+                AiProjectFileKind::Unavailable
+            }
+        }
+        _ => AiProjectFileKind::Unavailable,
+    };
+    Some(AiProjectFileEntry {
+        name: name.to_owned(),
+        kind,
+    })
+}
+
+pub(in crate::modules::ai) fn team_page(
+    binding: &BoundDirectory,
+    parts: &[String],
+    after: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> AppResult<(Vec<AiProjectFileEntry>, Option<String>)> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    const PAGE: usize = 128; // Transport and in-memory page size, never a directory limit.
+    validate_path(parts)?;
+    let directory = open_directory(open_root(binding)?, parts)?;
+    let read_error = || AppErrorDto::new("ai.project_list_failed", "无法读取项目目录");
+    let changed = || AppErrorDto::new("ai.team_file_changed", "项目目录已变化，请刷新列表");
+    let stamp = || {
+        fs::metadata(directory.base())
+            .and_then(|meta| meta.modified())
+            .map_err(|_| read_error())
+    };
+    let before = stamp()?;
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(binding, parts)).map_err(|_| read_error())?);
+    digest.update(format!("{before:?}"));
+    let prefix = format!("{:x}:", digest.finalize());
+    let cursor = after
+        .map(|token| token.strip_prefix(&prefix).ok_or_else(changed))
+        .transpose()?;
+    let mut entries = BTreeMap::new();
+    let mut more = false;
+    for item in fs::read_dir(directory.base()).map_err(|_| read_error())? {
+        if cancel.is_cancelled() {
+            return Err(AppErrorDto::new("ai.cancelled", "已停止读取项目目录"));
+        }
+        let Some(entry) = directory_entry(item.map_err(|_| read_error())?) else {
+            continue;
+        };
+        let class = match entry.kind {
+            AiProjectFileKind::Directory => '0',
+            AiProjectFileKind::File => '1',
+            AiProjectFileKind::Unavailable => '2',
+        };
+        let key = format!("{class}{}", entry.name);
+        if cursor.is_some_and(|old| key.as_str() <= old) {
+            continue;
+        }
+        entries.insert(key, entry);
+        if entries.len() > PAGE {
+            entries.pop_last();
+            more = true;
+        }
+    }
+    if stamp()? != before {
+        return Err(changed());
+    }
+    let next = entries
+        .last_key_value()
+        .filter(|_| more)
+        .map(|(key, _)| format!("{prefix}{key}"));
+    Ok((entries.into_values().collect(), next))
+}
+
 pub(in crate::modules::ai) fn list(
     binding: &BoundDirectory,
     parts: &[String],
@@ -333,34 +424,9 @@ pub(in crate::modules::ai) fn list(
             ));
         }
         let item = item.map_err(|_| read_error())?;
-        let name = item.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let kind = match item.metadata() {
-            Ok(metadata) if valid_component(name) => {
-                #[cfg(windows)]
-                let linked = {
-                    use std::os::windows::fs::MetadataExt;
-                    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-                };
-                #[cfg(not(windows))]
-                let linked = metadata.file_type().is_symlink();
-                if linked {
-                    AiProjectFileKind::Unavailable
-                } else if metadata.is_dir() {
-                    AiProjectFileKind::Directory
-                } else if metadata.is_file() {
-                    AiProjectFileKind::File
-                } else {
-                    AiProjectFileKind::Unavailable
-                }
-            }
-            _ => AiProjectFileKind::Unavailable,
-        };
-        entries.push(AiProjectFileEntry {
-            name: name.to_owned(),
-            kind,
-        });
+        if let Some(entry) = directory_entry(item) {
+            entries.push(entry);
+        }
     }
     entries.sort_unstable_by(|left, right| {
         left.kind
@@ -447,19 +513,29 @@ pub(in crate::modules::ai) fn open_reply_file(
     ))
 }
 
+pub(in crate::modules::ai) fn open_attachment(
+    binding: &BoundDirectory,
+    parts: &[String],
+) -> AppResult<fs::File> {
+    validate_path(parts)?;
+    let (name, parents) = parts.split_last().ok_or_else(invalid_directory)?;
+    let directory = open_directory(open_root(binding)?, parents)?;
+    let failed = || AppErrorDto::new("ai.project_read_failed", "无法读取所选项目文件");
+    let file = directory.open_input(name).map_err(|_| failed())?;
+    if !file.metadata().map_err(|_| failed())?.is_file() {
+        return Err(failed());
+    }
+    Ok(file)
+}
+
 pub(in crate::modules::ai) fn attachment_bytes(
     binding: &BoundDirectory,
     parts: &[String],
 ) -> AppResult<String> {
-    validate_path(parts)?;
-    let (name, parents) = parts.split_last().ok_or_else(invalid_directory)?;
-    let directory = open_directory(open_root(binding)?, parents)?;
+    let file = open_attachment(binding, parts)?;
+    let name = parts.last().ok_or_else(invalid_directory)?;
     let failed = || AppErrorDto::new("ai.project_read_failed", "无法读取拖入的文件");
-    let file = directory.open_input(name).map_err(|_| failed())?;
     let meta = file.metadata().map_err(|_| failed())?;
-    if !meta.is_file() {
-        return Err(failed());
-    }
     use crate::modules::ai::attachments::{FILE_BYTES, PAYLOAD_BYTES};
     let image = matches!(
         name.rsplit('.')

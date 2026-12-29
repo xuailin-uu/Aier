@@ -82,7 +82,8 @@ const filteredFinishes = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBIT
   "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR"]);
 
 // Keep the SDK's event stream contract, including tool IDs and a real provider finish event.
-export function googleStream(response:Response,model:string,signatures:Map<string,string>,native=false){
+export function googleStream(response:Response,model:string,signatures:Map<string,string>,native=false,
+  onUsage?: (usage: NonNullable<z.infer<typeof envelope>["response"]["usageMetadata"]>) => void){
   if(!response.body || !response.headers.get("content-type")?.includes("text/event-stream"))throw new AgentFailure("ai.invalid_response");
   const id=randomUUID(), encoder=new TextEncoder();
   let pending="", index=0, finished=false;
@@ -97,6 +98,7 @@ export function googleStream(response:Response,model:string,signatures:Map<strin
     const parsed=envelope.safeParse(native?{response:value}:value);
     if(!parsed.success)throw new AgentFailure("ai.provider_stream_failed");
     const {candidates,usageMetadata:usage,promptFeedback}=parsed.data.response;
+    if (usage) onUsage?.(usage);
     const candidate=candidates?.[0];
     const reason = candidate?.finishReason;
     if ((promptFeedback?.blockReason && promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED")

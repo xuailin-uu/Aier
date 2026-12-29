@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import { z } from "zod";
 import { AgentFailure, branchDiagnostics, errorCode, type RunControl } from "../protocol.js";
 import { fingerprint, seedSchema, type Seed } from "./context.js";
@@ -15,6 +15,21 @@ const listing = z.object({
 });
 type Item = z.infer<typeof listing>["items"][number];
 const terminal = (state: string) => ["succeeded", "failed", "interrupted"].includes(state);
+const agentPage = z.object({ items: z.array(handle) });
+const agentEvents = z.object({ events: z.array(handle.extend({ complete: z.boolean().optional() })) });
+
+// Call IDs, page cursors and unrelated branches' clock ticks are not new evidence.
+export function branchQueryEvidence(name: string, content: string): string | undefined {
+  if (name !== "list_agents" && name !== "wait_agent") return;
+  try {
+    const value: unknown = JSON.parse(content);
+    const rows = name === "list_agents" ? agentPage.parse(value).items : agentEvents.parse(value).events;
+    return fingerprint([name, rows]);
+  } catch {
+    // A rejected query can contain a plain tool error. Use the normal failed-read path.
+  }
+}
+
 const report = z.object({
   summary: z.string().trim().min(1),
   evidenceRefs: z.array(z.string()).default([]),
@@ -50,6 +65,7 @@ export class BranchCoordinator {
   private page?: { token: string; items: Item[]; seq: number; offset: number };
   private readonly capacity: number;
   private readonly pageBytes: number;
+  private unreadIds: string[] = [];
   private waiting?: {ids:string[];afterSeq:number};
   private readonly signal: AbortSignal;
 
@@ -167,10 +183,22 @@ export class BranchCoordinator {
     return true;
   }
 
-  private async wait(ids: string[], afterSeq: number, timeoutMs?: number) {
+  private async wait(ids: string[], afterSeq: number, timeoutMs?: number, requestedByModel = false) {
     // Storage RPCs have a transport deadline. Renew an unbounded wait on that boundary.
     const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs;
     for (;;) {
+      if (requestedByModel && timeoutMs === undefined && afterSeq > 0) {
+        // A model waiting for the current work cannot advance a closed or paused branch.
+        // Read only its authorized targets. A newer round on the same ID can still be active.
+        const snapshot = listing.parse(await this.host("wait", { ids, afterSeq: 0, timeoutMs: 0 }));
+        if (afterSeq > snapshot.seq) throw new AgentFailure("invalid_cursor");
+        if (snapshot.items.length && snapshot.items.every(item =>
+          item.seq <= afterSeq && (terminal(item.state) || item.state === "paused"))) {
+          const unread = snapshot.items.some(item =>
+            terminal(item.state) && !item.delivered && !this.delivered.has(item.runId));
+          return { seq: snapshot.seq, items: [], timedOut: false, quiescent: true, unread };
+        }
+      }
       const interval = Math.max(0, Math.min(240_000, Math.ceil(deadline - performance.now())));
       const result = listing.parse(await this.host("wait", {ids, afterSeq, timeoutMs: interval}));
       if (!result.timedOut || performance.now() >= deadline || this.closing) return result;
@@ -184,7 +212,7 @@ export class BranchCoordinator {
     if (recovered) for (const message of recovered) {
       if (!ToolMessage.isInstance(message) || message.name !== "wait_agent" || typeof message.content !== "string") continue;
       try {
-        const parsed = z.object({events:z.array(handle.extend({complete:z.boolean().optional()}))}).safeParse(JSON.parse(message.content));
+        const parsed = agentEvents.safeParse(JSON.parse(message.content));
         if (parsed.success) for (const event of parsed.data.events) {
           if (event.complete !== undefined && terminal(event.state)) this.delivered.set(event.runId, event.id);
         }
@@ -212,7 +240,8 @@ export class BranchCoordinator {
     switch (op) {
       case "spawn_agent":
       case "followup_task": {
-        const data = op === "spawn_agent" ? {role: "general-purpose", ...assignment.parse(args), seed} : args;
+        const { join: _join, ...input } = args;
+        const data = op === "spawn_agent" ? {role: "general-purpose", ...assignment.parse(input), seed} : args;
         const receipt = handle.parse(await this.host(op === "spawn_agent" ? "spawn" : "followup",
           {...data, operationId, parentCallId: operationId}));
         await this.restore();
@@ -227,10 +256,50 @@ export class BranchCoordinator {
       case "list_agents": return this.listPage(args.parentId as string | undefined, args.cursor as string | undefined);
       case "wait_agent": {
         const ids = args.ids as string[];
-        const result = await this.wait(ids, Number(args.afterSeq), args.timeoutMs as number | undefined);
-        return {events: this.project(result.items, true), seq: result.seq, more: false, timedOut: result.timedOut};
+        const result = await this.wait(ids, Number(args.afterSeq), args.timeoutMs as number | undefined, true);
+        return { events: this.project(result.items, true), seq: result.seq, more: false, timedOut: result.timedOut,
+          ...("quiescent" in result && { quiescent: true, unread: result.unread }) };
       }
     }
+  }
+
+  async joinBatch(messages: readonly BaseMessage[]) {
+    if (!this.pending || !this.capacity) return;
+    let start = messages.length;
+    while (start && ToolMessage.isInstance(messages[start - 1])) start--;
+    const proposal = messages[start - 1];
+    if (!proposal || !AIMessage.isInstance(proposal)) return;
+    const calls = proposal.tool_calls;
+    if (!calls?.length || calls.length !== messages.length - start ||
+        !calls.every(c => c.name === "spawn_agent" && c.args.join === true)) return;
+
+    const runs = new Map<string, string>();
+    for (const message of messages.slice(start)) {
+      if (!ToolMessage.isInstance(message) || message.name !== "spawn_agent" ||
+          message.status === "error" || typeof message.content !== "string") return;
+      try {
+        const { id, runId } = handle.parse(JSON.parse(message.content));
+        runs.set(id, runId);
+      } catch {
+        return;
+      }
+    }
+
+    for (;;) {
+      this.check();
+      const active = [...runs].flatMap(([id, runId]) => {
+        const task = this.active.get(id);
+        return task?.runId === runId ? task.done : [];
+      });
+      if (!active.length) break;
+      await Promise.all(active);
+    }
+    return { ids: [...runs.keys()], afterSeq: 0 };
+  }
+
+  get hasNextPage() { return !!this.page; }
+  collectUnread() {
+    if (this.unreadIds.length) return { ids: this.unreadIds, afterSeq: 0, timeoutMs: 0 };
   }
 
   get pending() { return !!this.waiting; }
@@ -242,6 +311,7 @@ export class BranchCoordinator {
     this.check();
     const {items,seq} = await this.restore();
     const unread = items.filter(r => terminal(r.state) && !r.delivered && !this.delivered.has(r.runId));
+    this.unreadIds = [...new Set(unread.map(item => item.id))];
     const ids = [...new Set([...unread, ...items.filter(item => this.capacity && !terminal(item.state) && item.state !== "paused")].map(item => item.id))];
     this.waiting = ids.length ? { ids, afterSeq: unread.length ? Math.min(...unread.map(item => item.seq)) - 1 : seq } : undefined;
   }
