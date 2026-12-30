@@ -89,6 +89,11 @@ export function registerTools(definitions: Configuration["mcpTools"], remoteSlot
   return [clock, ...remote, dispatch];
 }
 
+export function isReadAttachment(block: Exclude<ToolMessage["content"], string>[number]) {
+  return (block.type === "image" || (block.type === "file" && block.mimeType === "application/pdf"))
+    && typeof block.data === "string";
+}
+
 // Chat Completions accepts inline attachments on user messages. Acknowledge
 // every tool ID before relaying attachments from the same batch.
 export function chatCompletionAttachments(messages: BaseMessage[]) {
@@ -98,7 +103,7 @@ export function chatCompletionAttachments(messages: BaseMessage[]) {
   const flush = () => {
     if (attachments.length) {
       output.push(new HumanMessage({ content: [
-        { type: "text", text: "Attachments returned by read_file calls: " + ids.join(", ") }, ...attachments,
+        { type: "text", text: "Attachments returned by tool calls: " + ids.join(", ") }, ...attachments,
       ] }));
       attachments = [];
       ids = [];
@@ -106,10 +111,8 @@ export function chatCompletionAttachments(messages: BaseMessage[]) {
   };
   for (const message of messages) {
     if (!ToolMessage.isInstance(message)) flush();
-    if (ToolMessage.isInstance(message) && message.name === "read_file" && Array.isArray(message.content)) {
-      const blocks = message.content.filter(block =>
-        (block.type === "image" || (block.type === "file" && block.mimeType === "application/pdf"))
-        && typeof block.data === "string");
+    if (ToolMessage.isInstance(message) && (message.name === "read" || message.name === "read_file") && Array.isArray(message.content)) {
+      const blocks = message.content.filter(isReadAttachment);
       if (blocks.length) {
         for (const block of blocks) {
           const data = "data:" + block.mimeType + ";base64," + block.data;

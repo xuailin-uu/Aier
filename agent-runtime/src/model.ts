@@ -24,11 +24,19 @@ function sourceRows(value: unknown) {
 // on later tool turns, and context accounting must see the actual wire body.
 function sanitizeTrace(value: unknown): unknown {
   if (typeof value === "string" && /^data:image\/[^,]+;base64,/i.test(value)) return "[image omitted]";
+  if (typeof value === "string" && /^data:application\/pdf;base64,/i.test(value)) return "[file omitted]";
   if (Array.isArray(value)) return value.map(sanitizeTrace);
   if (!value || typeof value !== "object") return value;
   const block = value as Record<string, unknown>;
   if (block.type === "base64" && String(block.media_type).startsWith("image/")) {
     return { ...block, data: "[image omitted]" };
+  }
+  if (block.type === "function_call_output" && typeof block.output === "string"
+      && block.output.startsWith("[{") && block.output.includes('"mimeType":"application/pdf"') && block.output.includes('"data":"')) {
+    return { ...block, output: "[file omitted]" };
+  }
+  if (block.type === "base64" && block.media_type === "application/pdf") {
+    return { ...block, data: "[file omitted]" };
   }
   return Object.fromEntries(Object.entries(block)
     .filter(([key]) => !["reasoning_content", "reasoning_details", "thoughtSignature", "inlineData", "encrypted_content"].includes(key))

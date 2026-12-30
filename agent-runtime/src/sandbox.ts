@@ -2,6 +2,7 @@ import { COMMAND_TIMEOUT_MAX_MS, runtimeDefaults } from "./protocol.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { retryDelay } from "./network-retry.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { BaseSandbox, type FileDownloadResponse, type FileUploadResponse } from "deepagents";
 import { tool } from "langchain";
 import { ToolMessage } from "@langchain/core/messages";
@@ -40,13 +41,25 @@ const execution = z.object({ output: z.string(), exitCode: z.number().nullable()
   error: z.string().nullable().optional(), notStarted: z.boolean().optional() });
 const transfer = z.object({ error: z.enum(["file_not_found", "invalid_path", "is_directory", "permission_denied"]).nullable(),
   data: z.string().optional() });
-const activeCall = new AsyncLocalStorage<{ id: string; name: string; partial: boolean; driveSearchTruncated: boolean; driveSearchNext?: { path: string; pattern: string; matches: number }; receipt?: string; wslUnavailable?: boolean; gitUnavailable?: boolean; promoted?: boolean }>();
+const completeSnapshotRun = execution.extend({
+  exitCode: z.literal(0), error: z.null(), partial: z.literal(false), truncated: z.literal(false),
+  notStarted: z.literal(false).optional(),
+});
+type SandboxCall = { id: string; name: string; checkSnapshot?: boolean };
+const activeCall = new AsyncLocalStorage<SandboxCall & { completeRun: boolean; partial: boolean; driveSearchTruncated: boolean; driveSearchNext?: { path: string; pattern: string; matches: number }; receipt?: string; wslUnavailable?: boolean; gitUnavailable?: boolean; promoted?: boolean }>();
 
 // BaseSandbox still normalizes offsets, resolves MIME types and parses
 // the response. Attach typed arguments only while it runs the matching tool.
 type ReadQuery = {kind:"read";path:string;offset:number;limit:number}
   | {kind:"grep";path:string;pattern:string};
 const snapshotQuery = new AsyncLocalStorage<ReadQuery>();
+
+type EditTransfer = {
+  download?: { path: string; baseSha256: string };
+  upload?: { path: string; sha256: string };
+};
+const editTransfer = new AsyncLocalStorage<EditTransfer>();
+const stagedEdit = z.looseObject({ status: z.literal("staging"), error: z.null(), exitCode: z.literal(0) });
 
 export function currentToolId() {
   const call = activeCall.getStore();
@@ -62,8 +75,8 @@ export class DesktopSandbox extends BaseSandbox {
   readonly id = "desktop-task";
   constructor(private readonly control: RunControl, private readonly project: boolean) { super(); }
 
-  async withCall<T>(call: { id: string; name: string }, run: () => Promise<T>) {
-    const scope = { ...call, partial: false, driveSearchTruncated: false, driveSearchNext: undefined as { path: string; pattern: string; matches: number } | undefined, receipt: undefined as string | undefined, wslUnavailable: false, gitUnavailable: false, promoted: false };
+  async withCall<T>(call: SandboxCall, run: () => Promise<T>) {
+    const scope = { ...call, completeRun: false, partial: false, driveSearchTruncated: false, driveSearchNext: undefined as { path: string; pattern: string; matches: number } | undefined, receipt: undefined as string | undefined, wslUnavailable: false, gitUnavailable: false, promoted: false };
     const result = await activeCall.run(scope, run);
     return { result, ...scope };
   }
@@ -79,6 +92,13 @@ export class DesktopSandbox extends BaseSandbox {
       if (result && typeof result === "object") {
         if ("receipt" in result) call.receipt = JSON.stringify(result.receipt);
         if ("partial" in result && result.partial === true) call.partial = true;
+        if (call.checkSnapshot && (operation === "run" || operation === "verifyEdit")) {
+          const run = completeSnapshotRun.safeParse(result);
+          const listing = call.name === "ls" || call.name === "glob";
+          call.completeRun = run.success && (!listing || (
+            Buffer.byteLength(run.data.output) <= this.params.EVIDENCE_THRESHOLD_BYTES
+            && run.data.output.trim().split("\n").every(line => /^\d+\t\d+(?:\.\d+)?\t[^\t]+\t\/project\//.test(line))));
+        }
       }
       return result;
     };
@@ -217,8 +237,27 @@ export class DesktopSandbox extends BaseSandbox {
     });
   }
 
-  webPreviewTool() {
-    return tool(async ({ action, path, assets }) => {
+  webPreviewTool(allowCommand = false, checkOnly = false) {
+    const selector = z.string().min(1);
+    const step = z.union([
+      z.strictObject({ action: z.literal("reload") }),
+      z.strictObject({ action: z.enum(["click", "visible", "check", "uncheck"]), selector }),
+      z.strictObject({ action: z.enum(["fill", "select", "press", "expectText"]), selector, value: z.string() }),
+    ]);
+    return tool(async ({ action, path, assets, ...check }, context) => {
+      if (action === "check") {
+        if (assets !== undefined || !check.port || (path !== undefined && !/^\/(?!\/)[^\\\p{Cc}]*$/u.test(path))) {
+          throw new SandboxError("Check needs port and a local route such as /. Omit assets.");
+        }
+        if (check.command !== undefined && (!allowCommand || !check.command.trim())) {
+          throw new SandboxError("Custom foreground services need command permission. Omit command for a static site.");
+        }
+        const result = z.looseObject({ status: z.string(), verified: z.boolean() })
+          .parse(await this.request("check", { path, ...check }));
+        return new ToolMessage({ name: "web_preview", tool_call_id: context.toolCall?.id ?? "",
+          status: result.status === "passed" && result.verified ? "success" : "error", content: JSON.stringify(result) });
+      }
+      if (Object.values(check).some(v => v !== undefined)) throw new SandboxError("Service and browser settings only apply to check.");
       if (action === "stop") {
         if (path !== undefined || assets !== undefined) throw new SandboxError("Omit path and assets when stopping a preview.");
         return JSON.stringify(await this.request("stop", {}));
@@ -227,11 +266,17 @@ export class DesktopSandbox extends BaseSandbox {
       return JSON.stringify(await this.request("open", { path, assets }));
     }, {
       name: "web_preview",
-      description: "Open a built HTML entry on a managed local HTTP preview. Use assets=true for its dedicated output directory. Report the returned URL. The preview remains live after Bash exits. Stop it with action=stop.",
+      description: "Open committed HTML on a managed local HTTP preview with optional assets, or stop the live preview. Check separately runs headless Chromium on a disposable offline project copy (including staged files), performs steps in order and returns a viewport PNG path. Only the service started by this check is reachable. No project writeback. Report missing dependencies and failed or untested steps."
+        + (allowCommand ? " Supply a foreground service command listening on 127.0.0.1 at port, or omit for a static site." : " Static server only. Omit command."),
       schema: z.strictObject({
-        action: z.enum(["open", "stop"]),
-        path: z.string().optional(),
+        action: checkOnly ? z.literal("check") : z.enum(["open", "stop", "check"]),
+        path: z.string().optional().describe("Open: committed HTML file. Check: local route beginning with / (default /)."),
         assets: z.boolean().optional(),
+        port: z.int().min(1).max(65535).optional().describe("Required for check. Private to this call."),
+        command: z.string().optional(),
+        steps: z.array(step).optional().describe("Playwright selectors. expectText waits for visible text containing value."),
+        timeoutMs: z.int().positive().max(COMMAND_TIMEOUT_MAX_MS).optional(),
+        recheckEnvironment: z.boolean().optional().describe("Set only after the unavailable browser environment has changed."),
       }),
     });
   }
@@ -250,7 +295,7 @@ export class DesktopSandbox extends BaseSandbox {
       description: "Run an existing Python, Node.js or Bash script in WSL with literal arguments.",
       schema: z.strictObject({
         runtime: z.enum(["python", "node", "bash"]),
-        file_path: z.string().describe("Absolute script path under /project, /external, or /work"),
+        file_path: z.string().describe("Absolute script path under /project, /external, /outputs or /work"),
         args: z.array(z.string()).max(64).default([]),
         timeoutMs: z.int().min(1).max(COMMAND_TIMEOUT_MAX_MS).optional(),
         commandClass: commandClass.optional(),
@@ -258,9 +303,30 @@ export class DesktopSandbox extends BaseSandbox {
     });
   }
 
+  override async edit(path: string, oldString: string, newString: string, replaceAll = false) {
+    const call = activeCall.getStore();
+    const run = () => super.edit(path, oldString, newString, replaceAll);
+    if (!this.project || call?.name !== "edit_file" || !path.startsWith("/project/")) return run();
+
+    const edit: EditTransfer = {};
+    const result = await editTransfer.run(edit, run);
+    if (this.control.abort.signal.aborted || edit.download?.path !== path) return result;
+    if (result.error && !edit.upload && !call.receipt) {
+      call.receipt = JSON.stringify({ status: "rejected_before_upload", ...edit.download, message: result.error });
+    } else if (!result.error && result.path === path && edit.upload?.path === path && call.receipt) {
+      const staged = stagedEdit.safeParse(JSON.parse(call.receipt));
+      if (staged.success) {
+        call.receipt = JSON.stringify({ ...staged.data, editProof: { ...edit.download, sha256: edit.upload.sha256 } });
+      }
+    }
+    return result;
+  }
+
   async uploadFiles(files: Array<[string, Uint8Array]>): Promise<FileUploadResponse[]> {
     const results: FileUploadResponse[] = [];
     for (const [path, content] of files) {
+      const edit = editTransfer.getStore();
+      if (edit) edit.upload = { path, sha256: createHash("sha256").update(content).digest("hex") };
       const { error } = transfer.parse(await this.request("upload", { path, data: Buffer.from(content).toString("base64") }));
       results.push({ path, error });
     }
@@ -271,14 +337,20 @@ export class DesktopSandbox extends BaseSandbox {
     const files: FileDownloadResponse[] = [];
     for (const path of paths) {
       const { data, error } = transfer.parse(await this.request("download", { path }));
-      files.push({ path, error, content: data === undefined ? null : Buffer.from(data, "base64") });
+      const content = data === undefined ? null : Buffer.from(data, "base64");
+      const edit = editTransfer.getStore();
+      // Buffer.from tolerates malformed base64, including inputs that decode to an empty file.
+      if (edit && !error && content && content.toString("base64") === data) {
+        edit.download = { path, baseSha256: createHash("sha256").update(content).digest("hex") };
+      }
+      files.push({ path, error, content });
     }
     return files;
   }
 
   override async ls(path: string) {
     const result = await super.ls(path);
-    if (path === "/" && result.files) result.files = result.files.filter(file => file.path === "/work/" || file.path === "/mnt/" || (this.project && (file.path === "/project/" || file.path === "/external/")));
+    if (path === "/" && result.files) result.files = result.files.filter(file => ["/work/", "/mnt/", "/upfiles/", "/outputs/"].includes(file.path) || (this.project && (file.path === "/project/" || file.path === "/external/")));
     return result;
   }
 
@@ -286,6 +358,12 @@ export class DesktopSandbox extends BaseSandbox {
   override async glob(pattern: string, path = "/") {
     // An absolute drive glob carries its own search root, including a literal
     // filename supplied as the entire pattern.
+    const workspace = /^\/(upfiles|outputs)\/(.+)$/s.exec(pattern);
+    if (workspace) {
+      const root = "/" + workspace[1];
+      const matches = await super.glob(workspace[2], root);
+      return { ...matches, files: matches.files?.map(file => ({ ...file, path: root + "/" + file.path })) };
+    }
     const continuation = path.startsWith("/mnt/.glob-page/");
     const absolute = continuation ? null : /^(\/mnt\/[a-z])\/(.+)$/s.exec(pattern);
     if (absolute) {

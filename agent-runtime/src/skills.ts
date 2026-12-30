@@ -192,7 +192,7 @@ export class SkillsSession {
       }
       return new ToolMessage({ tool_call_id: callId, name: "skills", content, status: failed ? "error" : "success" });
     }, {
-      name: "skills", description: "Manage and use local agent skills. Discover (search/list), inspect, activate, read one resource, run a pinned script, browse a URL with activated ego-browser, diagnose, reload, or explicitly manage a Vercel CLI installation.",
+      name: "skills", description: "Use action=read with id and path for a skill resource. Activating a skill does not put a command on PATH. Discover (search/list), inspect, activate, read one resource, run a pinned script, browse a URL with activated ego-browser, diagnose, reload, or explicitly manage a Vercel CLI installation.",
       schema: z.strictObject({ request: operations }),
     });
   }

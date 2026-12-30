@@ -96,6 +96,7 @@ export const configuration = z.strictObject({
   unavailableMcp,
   teamSource: z.boolean().optional(),
   teamRead: z.boolean().optional(),
+  teamPageReview: z.boolean().optional(),
   desktopMemory: z.boolean().optional(),
   archiveAccess: z.boolean().optional(),
   threadReferences: z.array(z.strictObject({

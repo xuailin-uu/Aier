@@ -17,6 +17,37 @@ const pixels = {
 const jpeg = Buffer.from(pixels.jpeg, "base64");
 pixels.jpeg = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 254, 128, 2]),
   Buffer.alloc(32768, 32), jpeg.subarray(2)]).toString("base64");
+test("core read relays image and PDF once after both Chat Completions tool replies", async t => {
+  const data = { png: pixels.png, pdf: Buffer.from("%PDF-1.4\nfixture\n%%EOF").toString("base64") };
+  const calls = Object.keys(data).map(id => ({ id, name: "read", args: { path: "/work/file." + id } }));
+  const server = await provider((_, n) => sse("chatCompletions", n === 1 ? { calls } : { text: "done" }));
+  t.after(() => server.close());
+  const { frames } = await runSidecar(config(server.url, { toolProtocol: undefined, supportsVision: true, traceContents: true }), {
+    frame(event, { write }) {
+      if (event.type !== "sandboxRequest") return;
+      assert.equal(event.name, "read_file");
+      assert.equal(event.arguments.operation, "download");
+      const ext = event.arguments.path.split(".").at(-1);
+      write({ sandboxResult: { id: event.id, output: JSON.stringify({ error: null, data: data[ext] }), isError: false } });
+    },
+  });
+  assert.equal(frames.at(-1).type, "done");
+  assert.equal(server.requests.length, 2);
+  const batch = server.requests[1].body.messages.slice(-4);
+  assert.deepEqual(batch.map(m => m.role), ["assistant", "tool", "tool", "user"]);
+  assert.deepEqual(batch[0].tool_calls.map(c => c.function.name), ["read", "read"]);
+  assert.deepEqual(batch.slice(1, 3).map(m => m.tool_call_id).sort(), ["pdf", "png"]);
+  const blocks = batch[3].content;
+  assert.deepEqual(blocks.filter(b => b.type === "image_url").map(b => b.image_url.url), ["data:image/png;base64," + data.png]);
+  assert.deepEqual(blocks.filter(b => b.type === "file").map(b => b.file.file_data), ["data:application/pdf;base64," + data.pdf]);
+  const file = frames.find(f => f.type === "tool" && f.call.id === "pdf" && f.call.status === "completed");
+  assert.deepEqual(JSON.parse(file.call.output), [
+    { type: "file", mimeType: "application/pdf", path: "/work/file.pdf", bytes: Buffer.from(data.pdf, "base64").length },
+  ]);
+  const trace = JSON.stringify(frames.filter(f => ["tool", "modelTrace"].includes(f.type)));
+  for (const [ext, value] of Object.entries(data)) assert.ok(!trace.includes(value), ext + " in diagnostic events");
+});
+
 test("Responses can use the image generation tool with a large input image on the first turn", async t => {
   const server = await provider(() => sse("responses", { images: [pixels.png] }));
   t.after(() => server.close());
@@ -224,13 +255,14 @@ for (const format of ["chatCompletions", "responses", "anthropicMessages"]) {
     const calls = [{ id: "pdf", name: "read_file", args: { file_path: windowsPath } }];
     const server = await provider((_request, n) => sse(format, n === 1 ? { calls } : { text: "done" }));
     t.after(() => server.close());
-    const { frames } = await runSidecar(config(server.url, { format }), { frame(event, { write }) {
+    const { frames } = await runSidecar(config(server.url, { format, traceContents: true }), { frame(event, { write }) {
       if (event.type !== "sandboxRequest") return;
       assert.deepEqual(event.arguments, { operation: "download", path: mounted });
       write({ sandboxResult: { id: event.id, output: JSON.stringify({ error: null, data }), isError: false } });
     } });
     assert.equal(frames.at(-1).type, "done");
     const body = server.requests[1].body;
+    assert.ok(!JSON.stringify(frames.filter(f => ["tool", "modelTrace"].includes(f.type))).includes(data), "PDF in diagnostic events");
     if (format === "chatCompletions") {
       const file = body.messages.at(-1).content.find(block => block.type === "file").file;
       assert.equal(file.filename, "示例 statement.pdf");
@@ -337,4 +369,32 @@ test("project_edit refresh and resolve bind a single reviewed version without ru
     { operation: "refreshEdit", path },
     { operation: "refreshEdit", path, version: "reviewed" },
   ]);
+});
+
+test("workspace roots are discoverable without a project and PDF reads use original bytes", async () => {
+  const pdf = Buffer.from("%PDF-1.6");
+  const backend = new DesktopSandbox({
+    async callSandbox(name, _id, args) {
+      if (name === "read_file") {
+        assert.deepEqual(args, { operation: "download", path: "/upfiles/产品图.pdf" });
+        return { output: JSON.stringify({ data: pdf.toString("base64"), error: null }), isError: false };
+      }
+      assert.equal(args.operation, "run");
+      if (name === "glob") {
+        assert.match(args.command, /\/upfiles/);
+        const output = "8\t1\tregular file\t/upfiles/产品图.pdf";
+        return { output: JSON.stringify({ output, exitCode: 0, truncated: false }), isError: false };
+      }
+      const output = ["/upfiles", "/outputs", "/work", "/project", "/etc"].map(path =>
+        `0\t1\tdirectory\t${path}`).join("\n");
+      return { output: JSON.stringify({ output, exitCode: 0, truncated: false }), isError: false };
+    },
+  }, false);
+  const { result } = await backend.withCall({ name: "ls", id: "ls-root" }, () => backend.ls("/"));
+  assert.deepEqual(result.files.map(file => file.path), ["/upfiles/", "/outputs/", "/work/"]);
+  const search = await backend.withCall({ name: "glob", id: "glob" }, () => backend.glob("/upfiles/*.pdf"));
+  assert.deepEqual(search.result.files.map(file => file.path), ["/upfiles/产品图.pdf"]);
+  const read = await backend.withCall({ name: "read_file", id: "pdf" }, () => backend.read("/upfiles/产品图.pdf"));
+  assert.equal(read.result.mimeType, "application/pdf");
+  assert.deepEqual(read.result.content, pdf);
 });
