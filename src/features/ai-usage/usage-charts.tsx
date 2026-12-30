@@ -122,6 +122,11 @@ const TREND_SERIES_META = [
 
 type TrendSeriesKey = typeof TREND_SERIES_META[number]["key"];
 
+const trendHints: Partial<Record<TrendSeriesKey, string>> = {
+  cacheCreationTokens: "供应商报告的缓存写入 Token 数，未命中不一定会写入缓存",
+  cacheHitRate: "缓存读取总量 ÷ 对应请求的输入总量。只统计同时上报两项且数值有效的请求，读取为 0 也计入。",
+};
+
 export function TokenTrendChart({
   data,
   height = 260,
@@ -158,7 +163,10 @@ export function TokenTrendChart({
           data: data.map((d) => d[key]),
           lineStyle: { width: area ? 2 : 1.8, type: rate ? "dashed" : "solid", color },
           itemStyle: { color },
-          ...(area && { areaStyle: { color, opacity: key === "inputTokens" ? 0.14 : 0.08 } }),
+          ...(area && {
+            areaStyle: { color, opacity: key === "inputTokens" ? 0.14 : 0.08 },
+            emphasis: { areaStyle: { color } },
+          }),
           ...(rate && {
             yAxisIndex: 1,
             tooltip: { valueFormatter: (v) => typeof v === "number" ? formatPercent(v) : "—" },
@@ -234,7 +242,7 @@ export function TokenTrendChart({
               data-series={item.colorKey}
               aria-pressed={active}
               disabled={!available}
-              title={available ? undefined : "当前时间范围内未采集此项"}
+              title={available ? trendHints[item.key] : "当前时间范围内未采集此项"}
               onClick={() => toggle(item.key)}
             >
               <span className="usage-legend-pill__dot" aria-hidden="true" />

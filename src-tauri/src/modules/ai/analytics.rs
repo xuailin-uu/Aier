@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use sqlx::{Row, SqlitePool};
 
+use super::domain::AiApiFormat;
 use crate::error::{AppErrorDto, AppResult};
 
 const DEFAULT_PAGE_SIZE: u32 = 20;
@@ -705,7 +706,8 @@ struct TrendAccum {
     output_tokens: f64,
     cache_creation_tokens: Option<f64>,
     cache_read_tokens: Option<f64>,
-    cache_eligible_tokens: f64,
+    rate_input_tokens: f64,
+    rate_read_tokens: f64,
     requests: u32,
     ttft_sum: f64,
     ttft_count: u32,
@@ -1058,12 +1060,9 @@ pub async fn get_usage_analytics(
             continue;
         }
         let provider_name: String = row.try_get("provider_name").unwrap_or_default();
-        let input = row
+        let reported_input = row
             .try_get::<Option<i64>, _>("input_tokens")
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-            .max(0) as f64;
+            .map_err(db_err)?;
         let output = row
             .try_get::<Option<i64>, _>("output_tokens")
             .ok()
@@ -1076,6 +1075,17 @@ pub async fn get_usage_analytics(
         let cache_read = row
             .try_get::<Option<i64>, _>("cache_read_tokens")
             .map_err(db_err)?;
+        let format = row
+            .try_get::<Option<&str>, _>("api_format")
+            .map_err(db_err)?
+            .and_then(AiApiFormat::from_storage_key);
+        let cached =
+            cache_read.unwrap_or_default() as f64 + cache_create.unwrap_or_default() as f64;
+        let mut input = reported_input.unwrap_or_default() as f64;
+        // Only Messages excludes both cache counters from the logged input.
+        if format == Some(AiApiFormat::AnthropicMessages) {
+            input += cached;
+        }
         let ttft = row
             .try_get::<Option<i64>, _>("first_token_ms")
             .ok()
@@ -1140,18 +1150,11 @@ pub async fn get_usage_analytics(
         }
         if let Some(read) = cache_read {
             *bucket.cache_read_tokens.get_or_insert(0.0) += read as f64;
-            // OpenAI already includes cached inputs in prompt_tokens. Anthropic reports
-            // uncached, read and creation tokens separately.
-            bucket.cache_eligible_tokens += if row
-                .try_get::<Option<String>, _>("api_format")
-                .map_err(db_err)?
-                .as_deref()
-                == Some("anthropicMessages")
-            {
-                input + read as f64 + cache_create.unwrap_or_default() as f64
-            } else {
-                input
-            };
+            // Missing usage is unknown. Only paired counts belong in the rate.
+            if reported_input.is_some() && format.is_some() && cached <= input {
+                bucket.rate_input_tokens += input;
+                bucket.rate_read_tokens += read as f64;
+            }
         }
         bucket.requests += 1;
         if let Some(v) = ttft {
@@ -1399,11 +1402,8 @@ pub async fn get_usage_analytics(
     let trend: Vec<AiUsageTrendPoint> = trend_map
         .into_iter()
         .map(|(bucket, t)| {
-            let cache_denom = t.cache_eligible_tokens;
-            let cache_hit_rate = t
-                .cache_read_tokens
-                .filter(|_| cache_denom > 0.0)
-                .map(|read| (read / cache_denom * 1000.0).round() / 10.0);
+            let cache_hit_rate = (t.rate_input_tokens > 0.0)
+                .then(|| (t.rate_read_tokens / t.rate_input_tokens * 1000.0).round() / 10.0);
             AiUsageTrendPoint {
                 bucket,
                 input_tokens: t.input_tokens,
@@ -2299,10 +2299,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cache_rate_only_counts_inputs_with_reported_reads() {
+        let pool = setup_pool().await;
+        let now = Utc::now().to_rfc3339();
+        for (id, format, input, read, creation) in [
+            ("read", "responses", 100, Some(96), None),
+            ("write", "anthropicMessages", 50, None, Some(50)),
+            ("plain", "chatCompletions", 100, None, None),
+        ] {
+            record_model_call_log(
+                &pool,
+                &NewModelCallLog {
+                    id: id.into(),
+                    source: "chat",
+                    api_format: Some(format.into()),
+                    input_tokens: Some(input),
+                    cache_read_tokens: read,
+                    cache_creation_tokens: creation,
+                    outcome: "completed",
+                    created_at: now.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let usage = get_usage_analytics(&pool, AiUsageQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(usage.trend.len(), 1);
+        let point = &usage.trend[0];
+        assert_eq!(point.cache_hit_rate, Some(96.0));
+        assert_eq!(point.cache_creation_tokens, Some(50.0));
+        assert_eq!(point.cache_read_tokens, Some(96.0));
+        assert_eq!(point.input_tokens, 300.0);
+        assert_eq!(usage.summary.total_input_tokens, 300.0);
+        assert_eq!(usage.model_shares[0].input_tokens, 300.0);
+        let detail = get_usage_log_detail(&pool, "write", false).await.unwrap();
+        assert_eq!(detail.item.input_tokens, Some(50.0));
+    }
+
+    #[tokio::test]
+    async fn cache_rate_weights_valid_pairs_including_explicit_zero() {
+        let pool = setup_pool().await;
+        let now = Utc::now().to_rfc3339();
+        for (id, format, input, read, creation) in [
+            ("warm", "responses", Some(900), 880, None),
+            ("mixed", "anthropicMessages", Some(20), 60, Some(10)),
+            ("cold", "chatCompletions", Some(10), 0, None),
+            ("missing", "responses", None, 700, None),
+            ("inconsistent", "responses", Some(50), 51, None),
+        ] {
+            record_model_call_log(
+                &pool,
+                &NewModelCallLog {
+                    id: id.into(),
+                    source: "chat",
+                    api_format: Some(format.into()),
+                    input_tokens: input,
+                    cache_read_tokens: Some(read),
+                    cache_creation_tokens: creation,
+                    outcome: "completed",
+                    created_at: now.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let usage = get_usage_analytics(&pool, AiUsageQuery::default())
+            .await
+            .unwrap();
+        let point = &usage.trend[0];
+        assert_eq!(point.cache_hit_rate, Some(94.0));
+        assert_eq!(point.input_tokens, 1050.0);
+        assert_eq!(point.cache_read_tokens, Some(1691.0));
+    }
+
+    #[tokio::test]
     async fn preserves_sparse_rates_and_provider_cache_semantics() {
         let pool = setup_pool().await;
         let now = Utc::now();
         for (days, format, input, read, creation, hit_rate) in [
+            (7, "unknown", 12, Some(6), None, None),
+            (6, "responses", 12, Some(13), None, None),
+            (5, "responses", 0, Some(0), Some(0), None),
+            (4, "anthropicMessages", 0, Some(12), None, Some(100.0)),
             (3, "chatCompletions", 12, Some(6), None, Some(50.0)),
             (2, "anthropicMessages", 3, Some(6), Some(3), Some(50.0)),
             (1, "responses", 12, Some(0), None, Some(0.0)),
@@ -2509,6 +2591,7 @@ mod tests {
         assert_eq!(mixed.summary.model_calls, 4);
         assert_eq!(mixed.summary.chat_model_calls, 2);
         assert_eq!(mixed.summary.total_input_tokens, 1210.0);
+        assert_eq!(mixed.trend[0].cache_hit_rate, Some(33.3));
         assert_eq!(mixed.summary.total_output_tokens, 306.0);
         let model = get_usage_analytics(
             &pool,

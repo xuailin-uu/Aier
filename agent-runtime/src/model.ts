@@ -62,6 +62,34 @@ function responseTerminal(event: TerminalEvent, unfinished: boolean) {
 
 type AttemptUsage = { input_tokens?: number; output_tokens?: number };
 
+type CacheDetails = {
+  cached_tokens?: unknown;
+  cache_write_tokens?: unknown;
+  cache_write_tokens_details?: { ttl_30m_tokens?: unknown; ttl_12h_tokens?: unknown };
+};
+
+type StreamUsage = {
+  input_tokens?: unknown;
+  output_tokens?: unknown;
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  prompt_tokens_details?: CacheDetails | null;
+  input_tokens_details?: CacheDetails | null;
+  prompt_cache_hit_tokens?: unknown;
+  cache_read_input_tokens?: unknown;
+  cache_creation_input_tokens?: unknown;
+  cache_creation?: { ephemeral_5m_input_tokens?: unknown; ephemeral_1h_input_tokens?: unknown } | null;
+};
+
+function validCount(n: unknown): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+
+function cacheWriteSum(short: unknown, long: unknown) {
+  if (!validCount(short)) return validCount(long) ? long : undefined;
+  return validCount(long) ? short + long : short;
+}
+
 export class ModelStream extends BaseCallbackHandler {
   name = "desktop_model_stream";
   private providerBytes = 0;
@@ -86,11 +114,24 @@ export class ModelStream extends BaseCallbackHandler {
   private usage: { input?: number; output?: number; cacheRead?: number; cacheCreation?: number } = {};
   recordUsage(input: unknown, output: unknown, cacheRead: unknown, cacheCreation: unknown) {
     const usage = this.usage;
-    const valid = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-    if (valid(input)) usage.input = input;
-    if (valid(output)) usage.output = output;
-    if (valid(cacheRead)) usage.cacheRead = cacheRead;
-    if (valid(cacheCreation)) usage.cacheCreation = cacheCreation;
+    if (validCount(input)) usage.input = input;
+    if (validCount(output)) usage.output = output;
+    if (validCount(cacheRead)) usage.cacheRead = cacheRead;
+    if (validCount(cacheCreation)) usage.cacheCreation = cacheCreation;
+  }
+
+  recordStreamUsage(usage: StreamUsage) {
+    const details = usage.prompt_tokens_details ?? usage.input_tokens_details;
+    const writes = details?.cache_write_tokens_details;
+    const creation = usage.cache_creation;
+    this.recordUsage(
+      usage.prompt_tokens ?? usage.input_tokens,
+      usage.completion_tokens ?? usage.output_tokens,
+      usage.cache_read_input_tokens ?? details?.cached_tokens ?? usage.prompt_cache_hit_tokens,
+      usage.cache_creation_input_tokens ?? details?.cache_write_tokens
+        ?? cacheWriteSum(creation?.ephemeral_5m_input_tokens, creation?.ephemeral_1h_input_tokens)
+        ?? cacheWriteSum(writes?.ttl_30m_tokens, writes?.ttl_12h_tokens),
+    );
   }
 
   // Keep provider units in the HTTP log. The context counter includes
@@ -361,7 +402,7 @@ class AgentAnthropicModel extends ChatAnthropic {
       let stopped = false;
       for await (const event of events) {
         const usage = event.type === "message_start" ? event.message.usage : event.type === "message_delta" ? event.usage : undefined;
-        if (usage) observer.recordUsage(usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens);
+        if (usage) observer.recordStreamUsage(usage);
         if (event.type === "message_delta" && event.delta?.stop_reason) stopped = true;
         if (event.type === "message_delta" && event.delta && !event.usage) {
           // Usage chunks are additive. No reported increment on this frame.
@@ -559,8 +600,7 @@ class AgentResponsesModel extends ChatOpenAIResponses {
       };
       for await (let event of events) {
         const usage = "response" in event && event.response?.usage;
-        if (usage) observer.recordUsage(usage.input_tokens, usage.output_tokens,
-          usage.input_tokens_details?.cached_tokens, usage.input_tokens_details?.cache_write_tokens);
+        if (usage) observer.recordStreamUsage(usage);
         if (event.type === "response.output_item.added" && event.item.type === "function_call") {
           observer.sawToolFragment = true;
           unfinished ||= calls.has(event.output_index);
@@ -664,8 +704,7 @@ class ReasoningChatModel extends ChatOpenAICompletions {
     return { async *[Symbol.asyncIterator]() {
       for await (const chunk of chunks) {
         const usage = chunk.usage;
-        if (usage) observer.recordUsage(usage.prompt_tokens, usage.completion_tokens,
-          usage.prompt_tokens_details?.cached_tokens, usage.prompt_tokens_details?.cache_write_tokens);
+        if (usage) observer.recordStreamUsage(usage);
         yield chunk;
       }
     } };

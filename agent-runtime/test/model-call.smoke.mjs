@@ -52,6 +52,29 @@ for (const format of ["chatCompletions", "anthropicMessages", "gemini"]) {
   });
 }
 
+for (const [format, counts, expected] of [
+  ["chatCompletions", { prompt_cache_hit_tokens: 8, prompt_cache_miss_tokens: 4 }, [8, undefined]],
+  ["chatCompletions", { cache_read_input_tokens: 8, cache_creation_input_tokens: 2 }, [8, 2]],
+  ["responses", { input_tokens_details: { cached_tokens: 7,
+    cache_write_tokens_details: { ttl_30m_tokens: 3, ttl_12h_tokens: 2 } } }, [7, 5]],
+  ["anthropicMessages", { cache_read_input_tokens: 8,
+    cache_creation: { ephemeral_5m_input_tokens: 3, ephemeral_1h_input_tokens: 2 } }, [8, 5]],
+  ["anthropicMessages", { cache_creation_input_tokens: 0,
+    cache_creation: { ephemeral_5m_input_tokens: 3 } }, [undefined, 0]],
+]) {
+  test(format + " reports explicit cache counters from " + Object.keys(counts).join(", "), async t => {
+    const server = await provider(() => {
+      const response = sse(format, { text: "done" });
+      response.data = response.data.replace('"usage":{', '"usage":{' + JSON.stringify(counts).slice(1, -1) + ',');
+      return response;
+    });
+    t.after(() => server.close());
+    const { frames } = await runSidecar(config(server.url, { format, callSlot: 0 }));
+    const calls = frames.filter(f => f.type === "modelCall").map(f => f.report);
+    assert.deepEqual(calls.map(c => [c.input, c.output, c.cacheRead, c.cacheCreation]), [[12, 3, ...expected]]);
+  });
+}
+
 test("Responses records the original terminal signals without saving arbitrary reasons or answer text", async t => {
   for (const [raw, detail] of [[null, "missing"], ["custom-secret", "other"], ["max_output_tokens", "max_output_tokens"]]) {
     const server = await provider((_, n) => {
