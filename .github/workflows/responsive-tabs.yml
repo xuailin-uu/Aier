@@ -15,9 +15,9 @@ jobs:
           node-version: 24
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
-      - run: pnpm lint
+      - name: Lint、TypeScript 检查与生产构建
+        run: pnpm build
       - run: pnpm exec vitest run scripts/lint-single-select.test.mjs
       - run: pnpm --package=playwright@1.62.1 dlx -c "playwright install --with-deps --only-shell chromium"
       - run: pnpm check:tabs
-      - run: pnpm exec vite build
       - run: pnpm check:selectors

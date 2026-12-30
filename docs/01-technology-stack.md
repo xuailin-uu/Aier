@@ -253,14 +253,14 @@ tools_dektop/
 
 ```text
 前端依赖：pnpm install --frozen-lockfile
-前端代码：pnpm typecheck → pnpm build（零错误）
+前端代码：pnpm lint → pnpm typecheck → pnpm build（零错误）
 后端：fmt --check → clippy -D warnings → test --locked
 契约：重新生成 bindings → git diff 必须为空
 数据库：从空库迁移 → 从受支持旧版本升级
 安全：Capability/CSP/敏感日志检查
 ```
 
-前端不要求浏览器验收、Playwright、WebdriverIO、截图对比或人工多断点检查。后端系统能力仍按其风险执行 Rust 测试、migration 检查和必要的 Windows 平台验证。
+前端实现还必须满足[AGENTS.md 的组件复用与截图核验要求](../AGENTS.md#组件复用与前端验收强制)。后端系统能力仍按其风险执行 Rust 测试、migration 检查和必要的 Windows 平台验证。
 
 涉及终端、日志、扫描、下载或子进程的切片，额外测试：取消、超时、重复启动、窗口关闭、应用退出和异常子进程退出。
 

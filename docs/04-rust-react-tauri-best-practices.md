@@ -72,7 +72,7 @@
 - 用户结果：
 - 本次不做：
 - Windows 验收路径：
-- 前端编译：pnpm typecheck / pnpm build：
+- 前端验收依据、复用组件、pnpm lint / pnpm typecheck / pnpm build 结果及截图结论
 - 模块所有者：
 - IPC：Command / Channel / Event；Request、Response、Error：
 - 生命周期：启动、取消、超时、退出、异常清理：
@@ -97,7 +97,8 @@
 → 可选 MockDesktopApi 场景
 → React Feature/UI + DESIGN.md 令牌
 → Capability/CSP/Migration
-→ pnpm typecheck + pnpm build
+→ pnpm lint + pnpm typecheck + pnpm build
+→ 核对复用依据，逐张检查实际界面截图
 → 必要的后端/Windows 平台验证
 → 文档与完成报告
 ```
@@ -110,7 +111,7 @@
 
 - 用户现在能做什么。
 - 关键文件和架构决策。
-- 执行了哪些验证，结果如何。
+- 执行了哪些验证，结果如何。涉及前端实现时附复用依据、截图路径和逐项判定。
 - 未执行的测试及原因。
 - 剩余风险、兼容性或迁移注意事项。
 - 是否新增依赖、权限、数据迁移或提权动作。
@@ -251,7 +252,7 @@ Rust DTO + Serde + Specta
 
 ### 5.3 可选 Mock 调试
 
-复杂功能可以提供 `MockDesktopApi` 缩短开发反馈，但不要求浏览器运行或把 Mock 作为前端验收门禁。Mock 与真实实现必须共享生成类型。
+复杂功能可以提供 `MockDesktopApi` 缩短开发反馈，截图验收时须标明模拟范围。Mock 与真实实现必须共享生成类型。
 
 如果提供 Mock，应优先覆盖：
 
@@ -297,9 +298,10 @@ pnpm dev              # Vite 开发服务，由 Tauri dev 使用
 pnpm tauri dev        # 完整桌面开发
 pnpm bindings:generate
 pnpm bindings:check
+pnpm lint
 pnpm typecheck
 pnpm build
-pnpm check            # 至少包含 bindings:check + typecheck + build
+pnpm check            # 包含 lint、bindings:check、typecheck、build 和专项检查
 ```
 
 Rust 子命令仍保持标准 Cargo 用法。前端脚本只能由 pnpm 执行；文档和 CI 必须调用相同脚本，避免本地与流水线漂移。
@@ -625,6 +627,7 @@ type StreamEvent<T> =
 仅存在 pnpm-lock.yaml，且无混合 node_modules
 → pnpm install --frozen-lockfile
 → bindings drift check
+→ pnpm lint
 → pnpm typecheck
 → pnpm build
 → Rust fmt/clippy/test
@@ -632,7 +635,7 @@ type StreamEvent<T> =
 → Capability/CSP 检查
 ```
 
-前端无需浏览器、Playwright、WebdriverIO、截图或人工 UI 验收。不得通过关闭 TypeScript strict、扩大 exclude、滥用 `any`/`@ts-ignore` 或放宽权限来让编译通过。后端仍执行与风险相称的 Rust 和 Windows 平台验证。
+前端实现还必须满足[AGENTS.md 的组件复用与截图核验要求](../AGENTS.md#组件复用与前端验收强制)。不得通过关闭 TypeScript strict、扩大 exclude、滥用 `any`/`@ts-ignore` 或放宽权限来让编译通过。后端仍执行与风险相称的 Rust 和 Windows 平台验证。
 
 ### 10.2 五维完成清单
 
@@ -678,7 +681,7 @@ type StreamEvent<T> =
 - [ ] 阻塞/CPU 工作已隔离并限制并发。
 - [ ] 重型功能懒加载。
 - [ ] 每个功能实现都按[性能门禁第 16.1–16.3 节](./03-backend-standards.md#161-启动与页面耗时)检查并留证，包含就绪或吞吐、内存与 CPU、页面回收、状态恢复、后台任务连续性和退出。失败须复测，缺证不得宣称通过。
-- [ ] `pnpm typecheck` 与 `pnpm build` 零错误。
+- [ ] `pnpm lint`、`pnpm typecheck` 和 `pnpm build` 零错误，组件复用依据与截图核验记录齐全且合格。
 
 只有全部适用项满足，功能才达到 Definition of Done。
 

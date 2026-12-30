@@ -341,7 +341,7 @@ type AppError = {
 
 ## 11. Mock 与独立调试（可选）
 
-复杂页面可以提供 `MockDesktopApi` 来缩短开发反馈，但 Mock 不是前端验收条件，也不要求为此建立浏览器测试流程。
+复杂页面可用 `MockDesktopApi` 提供隔离数据。截图须来自实际页面，注明模拟范围。
 
 使用 Mock 时必须：
 
@@ -350,12 +350,13 @@ type AppError = {
 - Mock 不得放宽生产 CSP/Capability，也不能改变真实错误、取消和权限语义。
 - Mock 代码按 Feature 放置，不进入生产 Tauri API 实现。
 
-## 12. 编译验收规范
+## 12. 前端验收规范
 
-前端强制验收只有 pnpm 依赖一致性、TypeScript 检查和生产编译：
+前端必须先通过依赖一致性、Lint、类型检查和生产构建。
 
 ```bash
 pnpm install --frozen-lockfile
+pnpm lint
 pnpm typecheck
 pnpm build
 ```
@@ -363,10 +364,7 @@ pnpm build
 - `pnpm typecheck` 必须执行严格 TypeScript 检查且零错误。
 - `pnpm build` 必须包含 TypeScript 构建检查与 Vite production build，且零错误。
 - 禁止通过关闭 strict、扩大 exclude、添加 `@ts-ignore` 或把错误类型改成 `any` 来获得通过。
-- 不要求浏览器验收、Playwright、WebdriverIO、截图对比、移动端或人工多断点验证。
-- UI 状态、生命周期、安全和设计令牌仍是编码规范，但不追加浏览器测试门禁。
-
-项目可以针对高风险纯逻辑增加测试，但不得把浏览器测试作为前端完成的默认前置条件。
+- 前端实现还必须遵守[AGENTS.md 的组件复用与截图核验要求](../AGENTS.md#组件复用与前端验收强制)。对照 DESIGN.md 核验实际页面、交互状态与主题，留存证据。默认使用桌面视口。
 
 ## 13. 安全规范
 
@@ -398,10 +396,9 @@ pnpm build
 - 代码实现符合生命周期、安全、虚拟化和状态管理规范。
 - 逐功能完成第 10.4 节性能门禁检查并记录证据，缺证不得宣称通过。
 - `pnpm install --frozen-lockfile` 成功。
-- `pnpm typecheck` 零错误。
+- `pnpm lint`、`pnpm typecheck` 零错误。
 - `pnpm build` 零错误。
-
-无需浏览器、Playwright、WebdriverIO、截图或人工 UI 验收。
+- 已记录组件复用依据，按第 12 节完成截图核验并确认合格。
 
 ## 16. 代码审查检查清单
 
@@ -418,7 +415,8 @@ pnpm build
 - [ ] 大型依赖是否按需加载？
 - [ ] 颜色、间距、圆角和组件状态是否来自 DESIGN.md？
 - [ ] 新共享组件是否有真实复用场景且边界清晰？
-- [ ] `pnpm typecheck` 与 `pnpm build` 是否零错误？
+- [ ] `pnpm lint`、`pnpm typecheck` 与 `pnpm build` 是否零错误？
+- [ ] 能否从参考规范或网页追溯到复用实现和本次实际页面截图，逐项核实结论？
 
 ## 17. 官方参考
 

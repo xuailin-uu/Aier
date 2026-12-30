@@ -14,7 +14,7 @@
     "measure:terminal-scrollback": "node --expose-gc scripts/measure-terminal-scrollback.mjs",
     "lint": "node scripts/lint-single-select.mjs",
     "typecheck": "tsc -b --pretty false",
-    "build": "pnpm lint && tsc -b --pretty false && vite build",
+    "build": "pnpm lint && pnpm typecheck && vite build",
     "check:tabs": "pnpm --package=playwright@1.62.1 dlx -c \"node scripts/verify-responsive-tabs.mjs\"",
     "check:selectors": "pnpm --package=playwright@1.62.1 dlx -c \"node scripts/team-acceptance/single-select.mjs\"",
     "check": "pnpm lint && pnpm check:tabs && pnpm bindings:check && pnpm test && pnpm typecheck && pnpm build && pnpm check:selectors",
