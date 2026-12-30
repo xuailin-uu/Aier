@@ -811,6 +811,120 @@ async fn generated_history_responses_and_readonly_originals() {
 }
 
 #[tokio::test]
+#[ignore = "bundled Node, isolated loopback Responses provider and WSL shell"]
+async fn upload_roundtrip_from_model_request_to_reply_download() {
+    let bytes = match std::env::var_os("TOOLBOX_TEST_PDF") {
+        Some(path) => tokio::fs::read(path).await.unwrap(),
+        None => b"%PDF-1.6\n%%EOF".to_vec(),
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let (url, requests, server) = bounded_provider(None, encoded.len() + 1024 * 1024).await;
+    let (_dir, chat, ai, model, _) = project_model_fixture(
+        &url,
+        "mock-only",
+        "generated-history-fixture",
+        AiApiFormat::Responses,
+        Arc::new(TestDataProtector),
+        128000,
+        512,
+    )
+    .await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let file = chat
+        .upload_attachment(UploadAiChatAttachmentRequest {
+            conversation_id: conv.id.clone(),
+            file_name: "产品图.pdf".into(),
+            media_type: "application/pdf".into(),
+            data_base64: encoded.clone(),
+        })
+        .await
+        .unwrap();
+    let mut input = request(&conv.id, "upload roundtrip fixture");
+    input.attachment_ids.push(file.id);
+    input.command_permission = super::AgentCommandPermission::FullAccess;
+    let task = chat
+        .start_generation(ai, None, input, Channel::new(|_| Ok(())))
+        .await
+        .unwrap();
+    let reply = terminal_message(&chat, &task).await;
+    server.abort();
+    let _ = server.await;
+    assert_eq!(reply.content, "checked", "{reply:?}");
+    assert!(requests.lock().iter().any(|body| {
+        let input = body["input"].to_string();
+        input.contains("/upfiles/产品图.pdf") && input.contains(&encoded)
+    }));
+    let call = reply
+        .tool_calls
+        .iter()
+        .find(|call| call.id == "view")
+        .unwrap();
+    let recovered = chat
+        .agent_artifact_bytes(
+            conv.id,
+            reply.id,
+            call.id.clone(),
+            "/outputs/copy.pdf".into(),
+        )
+        .await
+        .unwrap();
+    assert!(recovered == encoded);
+}
+
+#[tokio::test]
+async fn upload_originals_are_scoped_to_the_conversation_and_user_turn() {
+    let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
+    let conv = conversation(&chat, true, &model.id).await;
+    let other = conversation(&chat, true, &model.id).await;
+    let mut turns = Vec::new();
+    for target in [&conv, &other, &conv] {
+        let file = chat
+            .upload_attachment(UploadAiChatAttachmentRequest {
+                conversation_id: target.id.clone(),
+                file_name: "产品图.pdf".into(),
+                media_type: "application/pdf".into(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.6"),
+            })
+            .await
+            .unwrap();
+        let mut input = request(&target.id, "translate");
+        input.attachment_ids.push(file.id);
+        let selection = chat.validate_staged_selection(&input).await.unwrap();
+        let (user, assistant) = chat
+            .create_generation_messages(&input, &selection)
+            .await
+            .unwrap();
+        let registration = chat.inner.tasks.register(target.id.clone(), "ai-chat");
+        turns.push(ActiveChatTask::new(
+            AiChatTask {
+                model_config_id: None,
+                task_id: registration.id,
+                conversation_id: target.id.clone(),
+                user_message_id: user.id,
+                assistant_message_id: assistant.id,
+                generation_kind: AiChatGenerationKind::Chat,
+                agent_execution: true,
+                context_compression: false,
+                status: AiChatTaskStatus::Running,
+            },
+            registration.cancellation,
+            None,
+        ));
+    }
+    let first = chat.uploads(&turns[0]).await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].virtual_path(), "/upfiles/产品图.pdf");
+    let later = chat.uploads(&turns[2]).await.unwrap();
+    assert_eq!(later.len(), 2);
+    assert_eq!(first[0].path, later[0].path);
+    assert_ne!(later[0].virtual_path(), later[1].virtual_path());
+    assert_ne!(
+        chat.uploads(&turns[1]).await.unwrap()[0].path,
+        first[0].path
+    );
+}
+
+#[tokio::test]
 async fn agent_context_keeps_readable_inputs_when_an_attachment_is_missing() {
     let (_dir, chat, _ai, model, _) = fixture("http://127.0.0.1:1").await;
     let conv = conversation(&chat, true, &model.id).await;
@@ -1069,20 +1183,39 @@ async fn observed_provider(
                         json!({"type":"response.incomplete","response":{"id":"resp","status":"incomplete","output":[],
                             "usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}}),
                     ]
-                } else if wire.contains("recall archived image")
-                    && !wire.contains("function_call_output")
-                    && !wire.contains("data:image/")
-                    && wire.contains("/inputs/images/")
+                } else if !wire.contains("function_call_output")
+                    && (wire.contains("upload roundtrip fixture")
+                        || (wire.contains("recall archived image")
+                            && !wire.contains("data:image/")
+                            && wire.contains("/inputs/images/")))
                 {
-                    let name = wire
-                        .split_once("/inputs/images/")
-                        .unwrap()
-                        .1
-                        .chars()
-                        .take(40)
-                        .collect::<String>();
-                    let args = json!({"file_path":format!("/inputs/images/{name}")}).to_string();
-                    let mut call = json!({"type":"function_call","id":"fc_view","call_id":"view","name":"read_file","arguments":""});
+                    let offers = |name: &str| {
+                        body["tools"]
+                            .as_array()
+                            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
+                    };
+                    let (tool, args) = if wire.contains("upload roundtrip fixture") {
+                        (
+                            if offers("bash") { "bash" } else { "execute" },
+                            json!({"command":"cp '/upfiles/产品图.pdf' /outputs/copy.pdf"}),
+                        )
+                    } else {
+                        let name = wire
+                            .split_once("/inputs/images/")
+                            .unwrap()
+                            .1
+                            .chars()
+                            .take(40)
+                            .collect::<String>();
+                        let path = format!("/inputs/images/{name}");
+                        if offers("read") {
+                            ("read", json!({"path":path}))
+                        } else {
+                            ("read_file", json!({"file_path":path}))
+                        }
+                    };
+                    let args = args.to_string();
+                    let mut call = json!({"type":"function_call","id":"fc_view","call_id":"view","name":tool,"arguments":""});
                     let added =
                         json!({"type":"response.output_item.added","output_index":0,"item":call});
                     call["arguments"] = json!(args);
@@ -1223,28 +1356,28 @@ async fn observed_provider(
                 .filter(|m| m["role"] == "tool")
                 .count();
             let fs_calls = [
-                ("ls", json!({"path":"/project"})),
-                ("glob", json!({"pattern":"**/*.py","path":"/project"})),
+                ("search", json!({"path":"/project"})),
+                ("search", json!({"pattern":"**/*.py","path":"/project"})),
                 (
-                    "grep",
-                    json!({"pattern":"before","path":"/project","output_mode":"content"}),
+                    "search",
+                    json!({"text":"before","path":"/project"}),
                 ),
                 (
-                    "read_file",
-                    json!({"file_path":"/project/nested/formatter.py"}),
+                    "read",
+                    json!({"path":"/project/nested/formatter.py"}),
                 ),
-                ("read_file", json!({"file_path":"/project/marker.png"})),
+                ("read", json!({"path":"/project/marker.png"})),
                 (
-                    "edit_file",
-                    json!({"file_path":"/project/nested/formatter.py","old_string":"before","new_string":"after"}),
-                ),
-                (
-                    "write_file",
-                    json!({"file_path":"/work/verify.js","content":"const assert = require('node:assert/strict'); assert.equal(require('node:fs').readFileSync('nested/formatter.py','utf8').trim(), 'after'); assert.equal(process.argv[2], 'a;b'); console.log('checked');"}),
+                    "edit",
+                    json!({"path":"/project/nested/formatter.py","oldText":"before","newText":"after"}),
                 ),
                 (
-                    "run_script",
-                    json!({"runtime":"node","file_path":"/work/verify.js","args":["a;b"]}),
+                    "write",
+                    json!({"path":"/work/verify.js","content":"const assert = require('node:assert/strict'); assert.equal(require('node:fs').readFileSync('nested/formatter.py','utf8').trim(), 'after'); assert.equal(process.argv[2], 'a;b'); console.log('checked');"}),
+                ),
+                (
+                    "bash",
+                    json!({"script":{"interpreter":"node","path":"/work/verify.js","args":["a;b"]}}),
                 ),
             ];
             let review_calls = [
@@ -1355,7 +1488,21 @@ async fn observed_provider(
             let automatic_background = messages.iter().find_map(|message| {
                 message["content"].as_str()?.strip_prefix("AUTO_BACKGROUND ")
             });
-            let delta = if let Some((id, args)) = route_probe {
+            let delta = if messages.iter().any(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("TEAM_WEB_HANDOFF"))
+            }) {
+                if has_tool_result {
+                    json!({"role":"assistant","content":"已记录检查结果。"})
+                } else {
+                    let args = json!({"action":"check","port":8007,
+                        "steps":[{"action":"click","selector":"button"},
+                                 {"action":"expectText","selector":"h1","value":"After"}]});
+                    json!({"role":"assistant","tool_calls":[{"index":0,"id":"page-check","type":"function",
+                        "function":{"name":"web_preview","arguments":args.to_string()}}]})
+                }
+            } else if let Some((id, args)) = route_probe {
                 json!({"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function",
                     "function":{"name":"execute","arguments":args.to_string()}}]})
             } else if let Some(mode) = automatic_background {

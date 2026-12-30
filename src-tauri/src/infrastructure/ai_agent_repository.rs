@@ -63,6 +63,7 @@ pub(crate) struct AgentJournal {
 }
 
 mod team_receipts;
+mod work_chunks;
 
 type Packed = (String, String);
 
@@ -358,17 +359,72 @@ impl AgentJournal {
     }
 
     pub async fn persist_tools(&self, calls: String, text: &str) -> AppResult<()> {
-        sqlx::query(
+        let start = std::time::Instant::now();
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| self.tool_storage_error("acquire", start, error))?;
+        let statement = std::time::Instant::now();
+        let saved = sqlx::query(
             "UPDATE ai_chat_messages SET tool_calls_json = ?, content = ?
-            WHERE agent_task_id = ? AND status = 'streaming'",
+            WHERE agent_task_id = ? AND conversation_id = ? AND status = 'streaming'",
         )
         .bind(calls)
         .bind(text)
         .bind(&self.task)
-        .execute(&self.pool)
+        .bind(&self.thread)
+        .execute(&mut *conn)
         .await
-        .app_error("ai.chat_write_failed", "无法提交工具记录")?;
+        .map_err(|error| self.tool_storage_error("update", statement, error))?;
+        if saved.rows_affected() != 1 {
+            return Err(AppErrorDto::new(
+                "ai.agent_task_mismatch",
+                "当前任务已结束或归属已变化，未保存本次工具记录",
+            ));
+        }
         Ok(())
+    }
+
+    fn tool_storage_error(
+        &self,
+        stage: &'static str,
+        start: std::time::Instant,
+        error: sqlx::Error,
+    ) -> AppErrorDto {
+        let (cause, message) = match error {
+            sqlx::Error::PoolTimedOut => ("pool_timeout", "等待记录存储连接超时，未提交工具记录"),
+            sqlx::Error::PoolClosed => ("pool_closed", "记录存储已关闭，未提交工具记录"),
+            sqlx::Error::Database(db) => {
+                const SQLITE_BUSY: i32 = 5;
+                const SQLITE_LOCKED: i32 = 6;
+                const SQLITE_IOERR: i32 = 10;
+                const SQLITE_FULL: i32 = 13;
+                match db
+                    .code()
+                    .and_then(|c| c.parse::<i32>().ok())
+                    .map(|n| n & 0xff)
+                {
+                    Some(SQLITE_BUSY | SQLITE_LOCKED) => {
+                        ("sqlite_busy", "记录存储正被占用，未提交工具记录")
+                    }
+                    Some(SQLITE_FULL) => ("sqlite_full", "记录存储空间不足，未提交工具记录"),
+                    Some(SQLITE_IOERR) => ("sqlite_io", "记录存储读写失败，未提交工具记录"),
+                    _ => ("database", "无法提交工具记录"),
+                }
+            }
+            sqlx::Error::Io(_) => ("io", "记录存储读写失败，未提交工具记录"),
+            _ => ("other", "无法提交工具记录"),
+        };
+        let result = AppErrorDto::new("ai.chat_write_failed", message);
+        tracing::warn!(
+            target: "ai_agent::diagnostics",
+            request_id = %result.request_id, stage, cause,
+            elapsed_ms = start.elapsed().as_millis() as u64,
+            pool_size = self.pool.size(), idle = self.pool.num_idle(),
+            "Tool receipt persistence failed"
+        );
+        result
     }
 
     pub(crate) async fn persist_reply_surface(
@@ -869,6 +925,13 @@ impl AgentJournal {
 
     pub async fn sandbox_receipts(&self, include_origin: bool) -> AppResult<Vec<(String, String)>> {
         self.verify_owner(true).await?;
+        self.read_sandbox_receipts(include_origin).await
+    }
+
+    async fn read_sandbox_receipts(
+        &self,
+        include_origin: bool,
+    ) -> AppResult<Vec<(String, String)>> {
         let rows: Vec<(String, String)> = sqlx::query_as(
             "SELECT CASE WHEN name='sandbox.change' AND call_id GLOB 'skill-sync-*'
                          THEN 'skills.sync' ELSE name END, receipt FROM ai_agent_operations
@@ -1214,6 +1277,17 @@ impl AgentJournal {
     }
 
     pub async fn finish_operation(&self, id: &str, output: &str, failed: bool) -> AppResult<()> {
+        self.finish_with_chunks(id, output, failed, Default::default())
+            .await
+    }
+
+    pub(crate) async fn finish_with_chunks(
+        &self,
+        id: &str,
+        output: &str,
+        failed: bool,
+        chunks: std::collections::BTreeMap<String, String>,
+    ) -> AppResult<()> {
         self.verify_owner(true).await?;
         let receipt = json!([output, failed]).to_string();
         let mut tx = self
@@ -1232,7 +1306,9 @@ impl AgentJournal {
         .await
         .app_error("ai.chat_write_failed", "无法保存工具回执")?;
         if changed.rows_affected() != 0 {
-            self.reserve_bytes(&mut tx, receipt.len()).await?;
+            let stored = self.write_chunks(&mut tx, chunks).await?;
+            self.reserve_bytes(&mut tx, receipt.len().saturating_add(stored))
+                .await?;
         }
         tx.commit()
             .await
@@ -1243,6 +1319,130 @@ impl AgentJournal {
 #[cfg(test)]
 mod agent_storage_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tool_snapshot_distinguishes_pool_wait_database_locks_and_full_storage() {
+        use sqlx::{
+            Connection,
+            sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePoolOptions},
+        };
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("fixture.sqlite"))
+            .create_if_missing(true)
+            .busy_timeout(Duration::from_millis(60));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(1))
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE ai_chat_messages(agent_task_id TEXT, conversation_id TEXT, status TEXT,
+            tool_calls_json TEXT, content TEXT);
+            INSERT INTO ai_chat_messages VALUES('job','room','streaming','[1]','saved');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let journal = AgentJournal::new(&pool, "room", "job");
+        let assert_failure = |error: AppErrorDto, reason: &str| {
+            assert_eq!(error.code, "ai.chat_write_failed");
+            assert!(error.message.contains(reason), "{}", error.message);
+            assert!(!error.message.contains("private"));
+            assert!(!error.message.contains("fixture.sqlite"));
+        };
+        let held = pool.acquire().await.unwrap();
+        assert_failure(
+            journal
+                .persist_tools("[2]".into(), "private")
+                .await
+                .unwrap_err(),
+            "连接超时",
+        );
+        drop(held);
+        let mut writer = SqliteConnection::connect_with(&options).await.unwrap();
+        let locked = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        assert_failure(
+            journal
+                .persist_tools("[2]".into(), "private")
+                .await
+                .unwrap_err(),
+            "占用",
+        );
+        locked.rollback().await.unwrap();
+        writer.close().await.unwrap();
+        let limit: i64 = sqlx::query_scalar("PRAGMA max_page_count=2")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(limit >= 2);
+        assert_failure(
+            journal
+                .persist_tools("[2]".into(), &"private".repeat(20000))
+                .await
+                .unwrap_err(),
+            "空间不足",
+        );
+        let row: (String, String) =
+            sqlx::query_as("SELECT tool_calls_json,content FROM ai_chat_messages")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("[1]".into(), "saved".into()));
+        journal
+            .persist_tools("[2]".into(), "updated")
+            .await
+            .unwrap();
+        let row: (String, String) =
+            sqlx::query_as("SELECT tool_calls_json,content FROM ai_chat_messages")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("[2]".into(), "updated".into()));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn tool_snapshot_is_bound_to_its_active_message() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE ai_chat_messages(agent_task_id TEXT, conversation_id TEXT, status TEXT,
+                tool_calls_json TEXT, content TEXT);
+             INSERT INTO ai_chat_messages VALUES('job','room','streaming','[]','old');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let journal = AgentJournal::new(&pool, "room", "job");
+        let other = AgentJournal::new(&pool, "other", "job");
+        let rejected = other.persist_tools("[]".into(), "other").await.unwrap_err();
+        assert_eq!(rejected.code, "ai.agent_task_mismatch");
+        journal.persist_tools("[1]".into(), "first").await.unwrap();
+        sqlx::query("UPDATE ai_chat_messages SET status='completed'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rejected = journal
+            .persist_tools("[]".into(), "stale")
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, "ai.agent_task_mismatch");
+        let row: (String, String) =
+            sqlx::query_as("SELECT tool_calls_json,content FROM ai_chat_messages")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("[1]".into(), "first".into()));
+        pool.close().await;
+        let error = journal
+            .persist_tools("[]".into(), "private")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "ai.chat_write_failed");
+        assert!(!error.message.contains("private"));
+    }
 
     #[tokio::test]
     async fn ssh_operation_replays_uncertain_or_running_and_allows_fresh_observations() {

@@ -15,20 +15,20 @@ pub(super) fn take_action_metadata(
     ["taskId", "baseVersion", "synthesize"].map(|key| fields.remove(key))
 }
 
+fn same_assignment(old: &TeamJob, job: &TeamJob) -> bool {
+    old.id == job.id
+        && old.goal == job.goal
+        && old.acceptance == job.acceptance
+        && old.proof == job.proof
+        && old.member_id == job.member_id
+        && old.depends_on == job.depends_on
+}
+
 fn changes(previous: &TeamTurn, next: &TeamTurn) -> HashSet<String> {
     let mut changed: HashSet<_> = next
         .jobs
         .iter()
-        .filter(|job| {
-            !previous.jobs.iter().any(|old| {
-                old.id == job.id
-                    && old.goal == job.goal
-                    && old.acceptance == job.acceptance
-                    && old.proof == job.proof
-                    && old.member_id == job.member_id
-                    && old.depends_on == job.depends_on
-            })
-        })
+        .filter(|job| !previous.jobs.iter().any(|old| same_assignment(old, job)))
         .map(|j| j.id.clone())
         .collect();
     loop {
@@ -97,6 +97,7 @@ impl TeamState {
                         t.task_id.as_deref() == Some(key)
                             && t.room_id == source.room_id
                             && t.generation == source.generation
+                            && t.project_id == source.project_id
                             && !t.legacy
                     })
                     .max_by_key(|t| t.plan_revision)
@@ -122,8 +123,11 @@ impl TeamState {
             )?;
             if kind == "control" {
                 let target = prior.ok_or_else(|| invalid("请指定要控制的任务"))?;
+                let continuing = action["action"] == "resume"
+                    && matches!(target.status.as_str(), "failed" | "partial");
                 require(
-                    action.as_object().is_some_and(|o| o.len() == 2) && active(&target.status),
+                    action.as_object().is_some_and(|o| o.len() == 2)
+                        && (active(&target.status) || continuing),
                     "此任务当前不可控制",
                 )?;
                 require(
@@ -136,6 +140,42 @@ impl TeamState {
                     "不能干预指定成员范围以外的工作",
                 )?;
                 match action["action"].as_str() {
+                    Some("resume") if continuing => {
+                        require(
+                            turn.mentions.is_empty() && routing::targets(&turn)?.is_empty(),
+                            "定向返工请使用 selected 只列出变更步骤",
+                        )?;
+                        require(
+                            !target.legacy
+                                && target.jobs.iter().all(|job| {
+                                    turn.roster.iter().any(|member| member.id == job.member_id)
+                                        && job.question.is_none()
+                                        && !active(&job.status)
+                                        && job.status != "interrupted"
+                                }),
+                            "原分工、授权或执行状态需要先核对",
+                        )?;
+                        require(
+                            target
+                                .jobs
+                                .iter()
+                                .any(|j| j.status == "failed" || j.status == "blocked"),
+                            "没有可继续的失败或依赖步骤，已取消的步骤需要单独确认",
+                        )?;
+                        self.refresh_context(&target.id)?;
+                        let resumed = self.turn_mut(&target.id)?;
+                        for job in &mut resumed.jobs {
+                            if matches!(job.status.as_str(), "failed" | "blocked") {
+                                job.status = "queued".into();
+                                job.report.clear();
+                                job.reply.clear();
+                            }
+                        }
+                        resumed.status = "queued".into();
+                        resumed.paused = false;
+                        resumed.summary.clear();
+                        effects.start.push(target.id.clone());
+                    }
                     Some("pause" | "resume") => {
                         let paused = action["action"] == "pause";
                         self.change(TeamAction::Pause {
@@ -175,7 +215,7 @@ impl TeamState {
                 turn.status = "done".into();
                 turn.mode = kind;
             } else {
-                routing::apply_plan(&mut turn, &action.to_string())?;
+                routing::apply_revision(&mut turn, &action.to_string(), prior.as_ref())?;
                 self.forwarded_file(&turn)?;
                 if turn.task_id.is_some() {
                     for job in &turn.jobs {
@@ -223,9 +263,10 @@ impl TeamState {
                         "新计划不能绕过原先的成员排除范围",
                     )?;
                     let revised = changes(&previous, &turn);
+                    let scoped = turn.mode == "selected" || !routing::targets(&turn)?.is_empty();
                     require(
                         !revised.is_empty() || previous.jobs.len() != turn.jobs.len(),
-                        "计划内容没有变化，请明确受影响步骤",
+                        "计划内容没有变化。继续剩余步骤请用 mode=control、action=resume 及原 taskId、baseVersion，不加 jobs 或 affectedStepIds",
                     )?;
                     turn.task_id = previous.task_id.clone();
                     turn.plan_revision = increment(previous.plan_revision)?;
@@ -242,6 +283,25 @@ impl TeamState {
                         .collect();
                     turn.paused = previous.paused && active(&previous.status);
                     for old in &previous.jobs {
+                        if scoped
+                            && revised.contains(&old.id)
+                            && let Some(job) =
+                                turn.jobs.iter_mut().find(|job| same_assignment(old, job))
+                        {
+                            match old.status.as_str() {
+                                "done" | "running" | "pausing" | "paused" | "inherited"
+                                | "waiting" => {
+                                    job.status = "blocked".into();
+                                    job.report = RECHECK_DEPENDENCY.into();
+                                    continue;
+                                }
+                                "cancelled" | "failed" | "interrupted" => {
+                                    *job = old.clone();
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
                         if let Some(job) = turn
                             .jobs
                             .iter_mut()

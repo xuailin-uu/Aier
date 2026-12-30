@@ -128,6 +128,15 @@ pub(crate) fn directory_identity(file: &File) -> io::Result<String> {
     ))
 }
 
+pub(crate) fn wsl_file_index(file: &File) -> io::Result<u64> {
+    let info = handle_information(file)?;
+    let index = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+    if index == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(index)
+}
+
 pub(crate) fn wsl_directory_identity(file: &File, distribution: &str) -> io::Result<String> {
     let info = handle_information(file)?;
     if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
@@ -164,6 +173,14 @@ pub(crate) fn commit_scoped_candidates<'a>(
     root_for: impl Fn(&str) -> crate::error::AppResult<&'a Path>,
     budget: &WritebackBudget,
 ) -> crate::error::AppResult<()> {
+    commit_project_changes(changes, root_for, budget).map(|_| ())
+}
+
+pub(crate) fn commit_project_changes<'a>(
+    changes: &[crate::modules::ai::task_writeback::Change],
+    root_for: impl Fn(&str) -> crate::error::AppResult<&'a Path>,
+    budget: &WritebackBudget,
+) -> crate::error::AppResult<std::collections::BTreeMap<String, String>> {
     use crate::modules::ai::task_writeback::Entry;
     use std::collections::{BTreeMap, BTreeSet};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -341,6 +358,7 @@ pub(crate) fn commit_scoped_candidates<'a>(
         unsafe { RemoveDirectoryTransactedW(&HSTRING::from(target.as_os_str()), tx) }
             .map_err(|e| windows_conflict("删除目录", e))?;
     }
+    let mut created = BTreeMap::new();
     for change in changes.iter().filter(|c| c.after == Some(Entry::Directory)) {
         budget.check()?;
         // SAFETY: Parents precede children in the virtual-path ordering; an existing target is a conflict.
@@ -353,6 +371,13 @@ pub(crate) fn commit_scoped_candidates<'a>(
             )
         }
         .map_err(|e| windows_conflict(&format!("创建目录 {}（预期不存在）", change.path), e))?;
+        if change.before.is_none() {
+            let directory = transacted_file(tx, &locations[&change.path], true, true)?;
+            created.insert(
+                change.path.clone(),
+                directory_identity(&directory).map_err(|_| unavailable())?,
+            );
+        }
     }
     for change in changes {
         budget.check()?;
@@ -437,7 +462,7 @@ pub(crate) fn commit_scoped_candidates<'a>(
     if let Some(trial) = &trial {
         trial.committed(changes);
     }
-    Ok(())
+    Ok(created)
 }
 
 fn conflict() -> crate::error::AppErrorDto {

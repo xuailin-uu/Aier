@@ -116,7 +116,7 @@ impl Live {
     async fn save(&mut self, repo: &TeamRepository, mut next: TeamState) -> AppResult<()> {
         next.revision = increment(self.data.revision)?;
         next.versioned();
-        next.terminal_updates(&self.data);
+        next.terminal_updates(&self.data)?;
         repo.write(&next, self.saved).await?;
         for event in next.new_notices(&self.data) {
             self.registry.publish_completion(event);
@@ -205,6 +205,43 @@ impl TeamState {
         runs
     }
 
+    fn candidate_runs(&self, turn: &TeamTurn, job: &TeamJob, run: &str) -> Vec<String> {
+        if turn.project_id.is_none()
+            || !matches!(turn.mode.as_str(), "dispatch" | "selected")
+            || turn.is_support(job)
+        {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        for prior in self.turns.iter().filter(|t| {
+            t.room_id == turn.room_id
+                && t.generation == turn.generation
+                && t.project_id == turn.project_id
+                && matches!(t.mode.as_str(), "dispatch" | "selected")
+                && (t.id == turn.id
+                    || (t.task_id.is_some()
+                        && t.task_id == turn.task_id
+                        && t.plan_revision < turn.plan_revision
+                        && t.status != "cancelled"))
+        }) {
+            for source in &prior.jobs {
+                if source.id != job.id
+                    || source.member_id != job.member_id
+                    || prior.is_support(source)
+                    || matches!(source.status.as_str(), "done" | "cancelled")
+                {
+                    continue;
+                }
+                for id in &source.run_ids {
+                    if id != run && !candidates.contains(id) {
+                        candidates.push(id.clone());
+                    }
+                }
+            }
+        }
+        candidates
+    }
+
     fn stop_unreleased(&mut self, id: &str, failed: &[usize]) -> AppResult<()> {
         for &i in failed {
             let job = &mut self.turn_mut(id)?.jobs[i];
@@ -264,11 +301,12 @@ impl TeamState {
         Ok(())
     }
 }
-fn recover(t: &mut TeamTurn) {
+pub(super) fn recover(t: &mut TeamTurn) {
     if !active(&t.status) {
         return;
     }
-    for j in &mut t.jobs {
+    for index in 0..t.jobs.len() {
+        let j = &mut t.jobs[index];
         if matches!(
             j.status.as_str(),
             "running" | "paused" | "pausing" | "inherited"
@@ -278,7 +316,7 @@ fn recover(t: &mut TeamTurn) {
                     m.conversation_id == *id && m.status == AiChatMessageStatus::Completed
                 })
             }) {
-                routing::finish(j);
+                routing::recover_member(t, index, false);
             } else {
                 j.status = "failed".into();
                 j.report = "上次执行中断，请核对已发生的操作再重试".into();
@@ -296,7 +334,8 @@ fn recover(t: &mut TeamTurn) {
     } else {
         for j in &mut t.jobs {
             if j.status == "queued" {
-                j.status = "cancelled".into();
+                j.status = "blocked".into();
+                j.report = RESUME_PENDING.into();
             }
         }
         t.status = "partial".into();
@@ -457,8 +496,8 @@ impl TeamService {
                             };
                             self.import_usage(&mut next, &id, &run, &member, phase)
                                 .await?;
-                            let turn = next.turn_mut(&id)?;
-                            routing::finish(&mut turn.jobs[i]);
+                            let current = next.is_current_plan(next.turn(&id)?);
+                            routing::recover_member(next.turn_mut(&id)?, i, current);
                             next.receive(&id, i)?;
                         }
                         let turn = next.turn_mut(&id)?;
@@ -872,13 +911,21 @@ impl TeamService {
                     drop(live);
                     wake.notified().await;
                 };
-                if live.data.turn(id).is_ok_and(|t| active(&t.status)) || cleanup_failure.is_some()
+                if live
+                    .data
+                    .turn(id)
+                    .is_ok_and(|t| active(&t.status) || !receipts.is_empty())
+                    || cleanup_failure.is_some()
                 {
                     let mut next = live.data.clone();
                     next.stop_unreleased(id, &unreleased)?;
                     let t = next.turn_mut(id)?;
                     for (i, m) in receipts {
-                        record(&mut t.jobs[i], m);
+                        if let Some(job) = t.jobs.get_mut(i)
+                            && job.run_ids.contains(&m.conversation_id)
+                        {
+                            record(job, m);
+                        }
                     }
                     let parent_failed = next
                         .turn(id)?
@@ -893,7 +940,7 @@ impl TeamService {
                         });
                     if cleanup_failure.is_some() || parent_failed {
                         next.interrupt_cleanup(id)?;
-                    } else {
+                    } else if active(&next.turn(id)?.status) {
                         next.change(TeamAction::Cancel { turn_id: id.into() })?;
                     }
                     live.save(&self.0.repo, next).await?;
@@ -1147,6 +1194,7 @@ impl TeamService {
                 _=token.cancelled()=>return Err(invalid("已取消")),
                 ready=ticket.prepare(self,&token)=>ready?,
             };
+            let inspect_only = input.inspect_only;
             let (turn_id, member, run_id) = ticket.into_parts();
             let (tx, mut rx) = mpsc::channel(16);
             let run = self.0.chat.run_team_agent(
@@ -1243,6 +1291,16 @@ impl TeamService {
             let result = self.0.chat.team_usage(&run_id, &member, phase).await;
             let mut live = self.live().await?.lock().await;
             accept_usage(&mut live.data, &turn_id, &run_id, &member, phase, result)?;
+            if inspect_only && let Ok(message) = &response {
+                let blocker = serde_json::from_str::<serde_json::Value>(&message.content)
+                    .ok()
+                    .and_then(|report| report["blocker"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                return Err(AppErrorDto::new(
+                    "ai.agent_operation_uncertain",
+                    format!("前次操作结果待核对，本次仅允许查阅候选与项目，未重放操作。{blocker}"),
+                ));
+            }
             response
         }
         .await;
@@ -1391,6 +1449,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn team_waits_for_an_existing_step_without_polling_or_duplicating_work() {
+        use super::super::{
+            cooperation::Request,
+            tests::{plan_for, post, setup},
+        };
+        let (mut s, _) = setup();
+        let first = post(&mut s, "写预约页面和说明");
+        let plan = plan_for(&s);
+        s.coordinate(&first, &plan.to_string()).unwrap();
+        let t = s.turn_mut(&first).unwrap();
+        t.status = "running".into();
+        t.jobs[0].status = "running".into();
+        t.jobs[1].status = "failed".into();
+        t.jobs[1].reply = "缺少文案".into();
+        t.jobs[1].run_ids.push("waiter".into());
+        let wait = |id: &str| Request::AwaitHandoff { job_id: id.into() };
+        for id in ["ui", "review", "absent"] {
+            assert!(t.collaborate(1, wait(id)).is_err());
+            assert_eq!(t.plan_revision, 1);
+            assert!(t.jobs[1].depends_on.is_empty());
+        }
+        t.collaborate(1, wait("copy")).unwrap();
+        assert_eq!(t.jobs.len(), 3);
+        assert_eq!(t.plan_revision, 2);
+        assert!(ready_jobs(t).is_empty());
+        assert_eq!(t.jobs[1].depends_on, ["copy"]);
+        let mut blocked = t.clone();
+        blocked.jobs[0].status = "failed".into();
+        assert!(ready_jobs(&mut blocked).is_empty());
+        assert_eq!(blocked.jobs[1].status, "blocked");
+        assert_eq!(blocked.jobs[2].status, "blocked");
+        t.jobs[0].status = "done".into();
+        assert_eq!(ready_jobs(t), [1]);
+        t.jobs[1].status = "failed".into();
+        t.jobs[1].reply = "仍然等".into();
+        t.jobs[1].run_ids.push("second".into());
+        assert!(t.collaborate(1, wait("copy")).is_err());
+        assert_eq!(t.plan_revision, 2);
+    }
+
+    #[test]
     fn team_dependencies_release_only_after_acceptance_and_isolate_failures() {
         let job = |id: &str, depends_on: &[&str]| TeamJob {
             id: id.into(),
@@ -1437,5 +1536,61 @@ mod tests {
         assert_eq!(t.jobs[0].run_ids, ["original"]);
         assert!(ready_jobs(&mut t).is_empty());
         assert!(t.unread);
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+
+    #[test]
+    fn candidate_scope_does_not_follow_shared_goals_or_cross_project_boundaries() {
+        let mut state = TeamState::default();
+        let job = TeamJob {
+            id: "j9".into(),
+            member_id: "owner".into(),
+            status: "running".into(),
+            goal: "finish".into(),
+            run_ids: vec!["now".into()],
+            ..Default::default()
+        };
+        let now = TeamTurn {
+            id: "current".into(),
+            task_id: Some("one".into()),
+            generation: 1,
+            plan_revision: 2,
+            room_id: "room".into(),
+            project_id: Some("project".into()),
+            mode: "dispatch".into(),
+            jobs: vec![job.clone()],
+            ..Default::default()
+        };
+        let mut earlier = now.clone();
+        earlier.id = "previous".into();
+        earlier.plan_revision = 1;
+        earlier.jobs[0].run_ids = vec!["older".into()];
+        earlier.jobs[0].status = "superseded".into();
+        earlier.jobs[0].goal = "initial".into();
+        state.turns = vec![earlier.clone(), now.clone()];
+        assert_eq!(state.candidate_runs(&now, &job, "now"), vec!["older"]);
+        for i in 0..9 {
+            let mut other = earlier.clone();
+            match i {
+                0 => other.generation += 1,
+                1 => other.room_id = "another".into(),
+                2 => other.project_id = None,
+                3 => other.task_id = Some("different".into()),
+                4 => other.jobs[0].member_id = "other".into(),
+                5 => {
+                    other.jobs[0].id = "other".into();
+                    other.jobs[0].goal = job.goal.clone();
+                }
+                6 => other.status = "cancelled".into(),
+                7 => other.plan_revision += 1,
+                _ => other.jobs[0].status = "done".into(),
+            }
+            state.turns[0] = other;
+            assert!(state.candidate_runs(&now, &job, "now").is_empty(), "{i}");
+        }
     }
 }

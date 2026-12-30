@@ -13,12 +13,35 @@ use tokio::{
 const RELAY: &str = include_str!("relay.py");
 const WORKER: &str = include_str!("worker.py");
 const DRIVE_HELPER: &str = include_str!("drive_files.py");
+const BROWSER_WORKER: &str = concat!(
+    include_str!("browser_check.py"),
+    "\n",
+    include_str!("worker.py")
+);
+const BROWSER_CONTROLLER: &str = include_str!("browser_check.cjs");
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-pub(super) fn acquire_slot() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+fn acquire_slot() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
     SLOTS
         .try_acquire()
         .map_err(|_| AppErrorDto::new("ai.agent_busy", "任务 Shell 并发已满"))
+}
+
+pub(super) async fn command_slot(
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+    wait_for_slot(&SLOTS, cancellation).await
+}
+
+async fn wait_for_slot<'a>(
+    slots: &'a tokio::sync::Semaphore,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> AppResult<tokio::sync::SemaphorePermit<'a>> {
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(AppErrorDto::new("ai.cancelled", "任务已取消")),
+        permit = slots.acquire() => permit.map_err(|_| AppErrorDto::new("ai.cancelled", "任务已关闭")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -161,14 +184,65 @@ pub(crate) fn validate_path(path: &str) -> AppResult<()> {
     Ok(())
 }
 #[derive(Clone)]
-pub(super) struct OriginalImage {
+pub(super) struct TaskOriginal {
+    pub upload: bool,
     pub name: String,
     pub sequence: i64,
     pub path: std::path::PathBuf,
     pub bytes: u64,
 }
 
-impl OriginalImage {
+impl TaskOriginal {
+    pub(super) fn virtual_path(&self) -> String {
+        let root = if self.upload {
+            "/upfiles"
+        } else {
+            "/inputs/images"
+        };
+        format!("{root}/{}", self.name)
+    }
+
+    pub(super) fn upload_name(
+        filename: &str,
+        id: &str,
+        names: &mut std::collections::HashSet<String>,
+    ) -> AppResult<String> {
+        let id = uuid::Uuid::parse_str(id).map_err(|_| invalid())?;
+        let name: String = filename
+            .chars()
+            .map(|ch| {
+                if ch.is_alphanumeric() || " ._-".contains(ch) {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        // Both Windows project validation and Linux NAME_MAX apply to tool paths.
+        if name.len() <= 255
+            && super::projects::validate_leaf(&name).is_ok()
+            && names.insert(name.to_lowercase())
+        {
+            return Ok(name);
+        }
+        let extension = name
+            .rsplit_once('.')
+            .map(|(_, ext)| ext)
+            .filter(|ext| !ext.is_empty() && ext.chars().all(char::is_alphanumeric))
+            .map(|ext| format!(".{ext}"))
+            .unwrap_or_default();
+        let mut alias = format!("{id}{extension}");
+        if alias.len() > 255 || super::projects::validate_leaf(&alias).is_err() {
+            alias = id.to_string();
+        }
+        let mut index = 0;
+        while !names.insert(alias.to_lowercase()) {
+            index += 1;
+            alias = format!("{id}-{index}");
+        }
+        Ok(alias)
+    }
+
     pub(super) fn filename(id: &str, mime: &str) -> AppResult<String> {
         let id = uuid::Uuid::parse_str(id).map_err(|_| invalid())?;
         let extension = match mime {
@@ -181,65 +255,86 @@ impl OriginalImage {
         Ok(format!("{id}.{extension}"))
     }
 
-    pub(super) async fn open(&self) -> AppResult<tokio::fs::File> {
-        let missing = || AppErrorDto::new("ai.attachment_not_found", "历史图片文件不可用");
+    fn missing() -> AppErrorDto {
+        AppErrorDto::new("ai.attachment_not_found", "附件原件不可用")
+    }
+
+    fn validate_metadata(&self, metadata: std::fs::Metadata) -> AppResult<()> {
+        if !metadata.is_file() || metadata.len() != self.bytes {
+            return Err(Self::missing());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                return Err(Self::missing());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_file(&self) -> AppResult<()> {
         let metadata = tokio::fs::symlink_metadata(&self.path)
             .await
-            .map_err(|_| missing())?;
-        if !metadata.is_file() || metadata.len() != self.bytes {
-            return Err(missing());
+            .map_err(|_| Self::missing())?;
+        self.validate_metadata(metadata)
+    }
+
+    pub(super) async fn open(&self) -> AppResult<tokio::fs::File> {
+        // A previous catalog check cannot guarantee the leaf is still a regular file.
+        let mut options = tokio::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::OFlags;
+            options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
         }
-        tokio::fs::File::open(&self.path)
+        #[cfg(windows)]
+        {
+            use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        }
+        let file = options
+            .open(&self.path)
             .await
-            .map_err(|_| missing())
+            .map_err(|_| Self::missing())?;
+        self.validate_metadata(file.metadata().await.map_err(|_| Self::missing())?)?;
+        Ok(file)
     }
 }
 
 #[derive(Default)]
 pub(super) struct TaskShell {
-    pub(super) originals: Vec<OriginalImage>,
+    pub(super) originals: Vec<TaskOriginal>,
     pub(super) environment: std::collections::BTreeMap<String, String>,
     child: Option<Child>,
 }
 impl TaskShell {
+    #[cfg(test)]
     pub(super) async fn exchange<T: serde::de::DeserializeOwned>(
         &mut self,
         frame: Value,
     ) -> AppResult<T> {
-        let _permit = acquire_slot()?;
-        self.exchange_admitted(frame, None).await
+        self.read_only(frame, &tokio_util::sync::CancellationToken::new())
+            .await
     }
 
-    pub(super) async fn exchange_logged<T: serde::de::DeserializeOwned>(
-        &mut self,
-        frame: Value,
-        store: &crate::infrastructure::ai_agent_repository::AgentJournal,
-    ) -> AppResult<T> {
-        let _permit = acquire_slot()?;
-        self.exchange_admitted(frame, Some(store)).await
-    }
-
-    // SDK fallbacks share the existing two WSL processes. A wider read window
-    // must queue here rather than reporting a spurious busy error.
     pub(super) async fn read_only<T: serde::de::DeserializeOwned>(
         &mut self,
         frame: Value,
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> AppResult<T> {
-        self.read_only_at(frame, cancellation, None).await
+        self.exchange_at(frame, cancellation, None).await
     }
 
-    pub(super) async fn read_only_at<T: serde::de::DeserializeOwned>(
+    pub(super) async fn exchange_at<T: serde::de::DeserializeOwned>(
         &mut self,
         frame: Value,
         cancellation: &tokio_util::sync::CancellationToken,
         store: Option<&crate::infrastructure::ai_agent_repository::AgentJournal>,
     ) -> AppResult<T> {
-        let _permit = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Err(AppErrorDto::new("ai.cancelled","任务已取消")),
-            permit = SLOTS.acquire() => permit.map_err(|_| AppErrorDto::new("ai.cancelled","任务已关闭"))?,
-        };
+        let _permit = command_slot(cancellation).await?;
         self.exchange_admitted(frame, store).await
     }
 
@@ -248,14 +343,15 @@ impl TaskShell {
         mut frame: Value,
         store: Option<&crate::infrastructure::ai_agent_repository::AgentJournal>,
     ) -> AppResult<T> {
+        let browser = frame["browserCheck"].is_object();
         let framed = frame["capture"] == true;
         // Resolve from the task's authorized set, never from a model-supplied host path.
         let mut images = Vec::new();
+        let mut total = 0_u64;
         if framed
             && frame.get("skill").is_none()
             && let Some(command) = frame["command"].as_str()
         {
-            let mut total = 0_u64;
             for suffix in command.split("/inputs/images/").skip(1) {
                 let name = suffix
                     .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-'))
@@ -267,7 +363,7 @@ impl TaskShell {
                 let image = self
                     .originals
                     .iter()
-                    .find(|item| item.name == name)
+                    .find(|item| !item.upload && item.name == name)
                     .ok_or_else(|| {
                         AppErrorDto::new(
                             "ai.attachment_not_found",
@@ -285,6 +381,54 @@ impl TaskShell {
                     ));
                 }
                 images.push((image.name.clone(), image.bytes, image.open().await?));
+            }
+        }
+        let mut uploads = Vec::new();
+        if !browser && !frame["command"].is_null() && frame["skillProbe"] != true {
+            let budget = super::chat::ORIGINAL_STAGING_BYTES;
+            let required = self
+                .originals
+                .iter()
+                .filter(|item| item.upload)
+                .fold(total, |sum, item| sum.saturating_add(item.bytes));
+            let command = &frame["command"];
+            for item in self.originals.iter().filter(|item| item.upload) {
+                let path = item.virtual_path();
+                let named = command
+                    .as_str()
+                    .is_some_and(|source| source.contains(&path))
+                    || command["args"].as_array().is_some_and(|args| {
+                        args.iter().any(|arg| arg.as_str() == Some(path.as_str()))
+                    });
+                if required > budget && !named {
+                    continue;
+                }
+                // A removed historical attachment must not disable unrelated commands.
+                if let Err(error) = item.check_file().await {
+                    if named {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                total = total.saturating_add(item.bytes);
+                if total > budget {
+                    return Err(AppErrorDto::new(
+                        "ai.attachment_total_limit",
+                        format!(
+                            "原件挂载需要超过 {} MiB，请按完整路径分批处理或用 read_file 读取",
+                            budget >> 20
+                        ),
+                    ));
+                }
+                uploads.push(item);
+            }
+            if !uploads.is_empty() {
+                frame["uploads"] = serde_json::json!(
+                    uploads
+                        .iter()
+                        .map(|item| (&item.name, item.bytes))
+                        .collect::<Vec<_>>()
+                );
             }
         }
         if !images.is_empty() {
@@ -311,7 +455,7 @@ impl TaskShell {
             }).collect::<AppResult<Vec<_>>>()?;
             frame["snapshotFiles"] = serde_json::json!(sizes);
         }
-        if !self.environment.is_empty() && !frame["command"].is_null() {
+        if !browser && !self.environment.is_empty() && !frame["command"].is_null() {
             frame["environment"] = serde_json::json!(self.environment);
         }
         // The worker enforces the command deadline. Leave time for WSL startup,
@@ -353,7 +497,9 @@ impl TaskShell {
                 RELAY,
                 &(command_ms.div_ceil(1000) + 3).to_string(),
                 storage,
-                if frame["writableDrives"] == true && frame["acceptancePython"].is_null() {
+                if browser {
+                    "local-browser"
+                } else if frame["writableDrives"] == true && frame["acceptancePython"].is_null() {
                     "writable-drives"
                 } else {
                     "readonly-drives"
@@ -370,7 +516,12 @@ impl TaskShell {
         let mut stored_logs = super::tool_logs::StoredCapture::default();
         let exchange = async {
             let input = child.stdin.as_mut().ok_or_else(unavailable)?;
-            for script in [WORKER, DRIVE_HELPER] {
+            let sources = if browser {
+                [BROWSER_WORKER, BROWSER_CONTROLLER]
+            } else {
+                [WORKER, DRIVE_HELPER]
+            };
+            for script in sources {
                 input.write_u64_le(script.len() as u64).await.map_err(|_| unavailable())?;
                 input.write_all(script.as_bytes()).await.map_err(|_| unavailable())?;
             }
@@ -384,6 +535,17 @@ impl TaskShell {
                 .await
                 .map_err(|_| unavailable())?;
                 if written != size {
+                    return Err(unavailable());
+                }
+            }
+            // Open one upload at a time even for a long conversation of small files.
+            for item in uploads {
+                let mut file = item.open().await?.take(item.bytes);
+                let written =
+                    tokio::io::copy(&mut file, child.stdin.as_mut().ok_or_else(unavailable)?)
+                        .await
+                        .map_err(|_| unavailable())?;
+                if written != item.bytes {
                     return Err(unavailable());
                 }
             }
@@ -406,6 +568,11 @@ impl TaskShell {
                     .read_until(b'\n', &mut data)
                     .await
                     .map_err(|_| unavailable())?;
+                if browser {
+                    return serde_json::from_slice::<Value>(&data).map_err(|_| {
+                        AppErrorDto::new("ai.browser_result_failed", "浏览器结果未完整返回")
+                    });
+                }
                 if data.is_empty() {
                     return Err(unavailable());
                 }
@@ -446,7 +613,7 @@ impl TaskShell {
             }
         };
         let result = tokio::time::timeout(relay_deadline, exchange).await;
-        let result = self.close().await.and_then(|()| match result {
+        let result = self.close_relay(browser).await.and_then(|()| match result {
             Ok(Err(error)) if framed && error.code == "ai.task_shell_unavailable" => {
                 Err(AppErrorDto::new(
                     "ai.agent_operation_uncertain",
@@ -454,6 +621,10 @@ impl TaskShell {
                 ))
             }
             Ok(result) => result,
+            Err(_) if browser => Err(AppErrorDto::new(
+                "ai.task_shell_timeout",
+                "等待浏览器回执超时",
+            )),
             Err(_) if framed => Err(AppErrorDto::new(
                 "ai.task_shell_timeout",
                 "等待 WSL 命令回执超时，请先核对目标状态",
@@ -484,12 +655,24 @@ impl TaskShell {
     }
 
     pub async fn close(&mut self) -> AppResult<()> {
+        self.close_relay(false).await
+    }
+
+    async fn close_relay(&mut self, require_success: bool) -> AppResult<()> {
         if let Some(child) = self.child.as_mut() {
             drop(child.stdin.take());
             drop(child.stdout.take());
             match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
                 Ok(status) => {
-                    status.app_error("ai.agent_cleanup_failed", "无法核实任务 Shell 中继退出")?;
+                    let status = status
+                        .app_error("ai.agent_cleanup_failed", "无法核实任务 Shell 中继退出")?;
+                    if require_success && !status.success() {
+                        self.child.take();
+                        return Err(AppErrorDto::new(
+                            "ai.browser_relay_failed",
+                            "浏览器隔离进程未正常结束，无法确认检查结果",
+                        ));
+                    }
                 }
                 Err(_) => {
                     child
@@ -511,6 +694,169 @@ impl TaskShell {
 #[cfg(test)]
 mod log_tests {
     use super::*;
+    #[test]
+    fn upload_aliases_are_safe_stable_and_distinct() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut names = std::collections::HashSet::new();
+        let first = TaskOriginal::upload_name("图纸 3.pdf", &id, &mut names).unwrap();
+        assert_eq!(first, "图纸 3.pdf");
+        let alias = TaskOriginal::upload_name("图纸 3.PDF", &id, &mut names).unwrap();
+        assert_ne!(alias.to_lowercase(), first);
+        assert!(alias.ends_with(".PDF"));
+        let mut retry = std::collections::HashSet::from([first]);
+        assert_eq!(
+            TaskOriginal::upload_name("图纸 3.PDF", &id, &mut retry).unwrap(),
+            alias
+        );
+        for filename in ["../escape", "CON", ".", "x\ny", &"图".repeat(255)] {
+            let name = TaskOriginal::upload_name(filename, &id, &mut names).unwrap();
+            assert!(name.len() <= 255 && !name.contains('/'));
+            assert!(validate_path(&name).is_ok());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn upload_rejects_leaf_replaced_after_catalog() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("record.bin");
+        std::fs::write(&path, b"sample").unwrap();
+        let original = TaskOriginal {
+            upload: true,
+            name: "sample.txt".to_owned(),
+            sequence: 1,
+            path: path.clone(),
+            bytes: 6,
+        };
+        original.check_file().await.unwrap();
+        let moved = root.path().join("other.bin");
+        std::fs::rename(&path, &moved).unwrap();
+        std::os::unix::fs::symlink(moved, path).unwrap();
+        assert_eq!(
+            original.open().await.unwrap_err().code,
+            "ai.attachment_not_found"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the isolated WSL shell and systemd"]
+    async fn upload_mount_is_readonly_scoped_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("fixture.bin");
+        std::fs::write(&source, b"sample").unwrap();
+        let original = TaskOriginal {
+            upload: true,
+            name: "图纸.txt".to_owned(),
+            sequence: 1,
+            path: source.clone(),
+            bytes: 6,
+        };
+        let mut shell = TaskShell::default();
+        shell.originals.push(original.clone());
+        shell.originals.push(TaskOriginal {
+            name: "missing.txt".to_owned(),
+            path: root.path().join("missing.bin"),
+            ..original.clone()
+        });
+        let frame = |command: &str, capture| {
+            serde_json::json!({
+                "command": command, "capture": capture, "project": false, "hostDrives": false,
+                "files": {}, "timeoutMs": 10000, "network": false
+            })
+        };
+        for capture in [false, true] {
+            let result: Value = shell
+                .exchange(frame(
+                    "f=$(find /upfiles -name '*.txt'); ! test -w \"$f\" && cat \"$f\"",
+                    capture,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(result["exitCode"], 0, "{result}");
+            assert_eq!(result["stdout"], "sample");
+            assert!(
+                result["files"]
+                    .as_object()
+                    .is_none_or(|files| files.is_empty())
+            );
+        }
+        let error = shell
+            .exchange::<Value>(frame("cat /upfiles/missing.txt", true))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "ai.attachment_not_found");
+        let large = root.path().join("large.bin");
+        let size = super::super::chat::ORIGINAL_STAGING_BYTES;
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        shell.originals.push(TaskOriginal {
+            name: "large.bin".to_owned(),
+            path: large,
+            bytes: size,
+            ..original
+        });
+        let error = shell
+            .exchange::<Value>(frame("cat /upfiles/图纸.txt /upfiles/large.bin", true))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "ai.attachment_total_limit");
+        let result: Value = shell
+            .exchange(frame("cat /upfiles/图纸.txt", true))
+            .await
+            .unwrap();
+        assert_eq!(result["stdout"], "sample");
+        assert_eq!(std::fs::read(source).unwrap(), b"sample");
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the isolated WSL shell, systemd and Debian OpenJDK 21"]
+    async fn wsl_java_and_capture_failures_are_independent() {
+        let mut shell = TaskShell::default();
+        for (command, expected) in [
+            (
+                r#"set -e
+test ! -w /etc/java-21-openjdk/security/java.security
+test ! -f /etc/java-21-openjdk/management/management.properties
+echo 'public class Check { public static void main(String[] args){System.out.print("ok");} }' >/tmp/Check.java
+javac -J-XX:ActiveProcessorCount=2 -d /tmp /tmp/Check.java
+java -XX:ActiveProcessorCount=2 -cp /tmp Check"#,
+                None,
+            ),
+            (
+                "echo text > /work/a; ln -s /work/a /project/temp",
+                Some("symlink"),
+            ),
+            ("mkfifo /project/temp", Some("fifo")),
+            ("echo text > /work/a; ln /work/a /work/b", Some("hardlink")),
+        ] {
+            let reply: Value = shell
+                .exchange(serde_json::json!({
+                    "capture":true,"project":true,"native":true,"network":false,"hostDrives":false,
+                    "files":{},"catalog":{},"layout":{},"verify":false,"timeoutMs":20000,
+                    "command":command
+                }))
+                .await
+                .unwrap();
+            assert_eq!(reply["exitCode"], 0, "{reply}");
+            if let Some(kind) = expected {
+                assert_eq!(reply["error"], "ai.task_shell_artifact_invalid");
+                assert_eq!(reply["artifactFailure"]["stage"], "capture");
+                assert_eq!(reply["artifactFailure"]["kind"], kind);
+                assert!(
+                    reply["files"]
+                        .as_object()
+                        .is_none_or(|files| files.is_empty())
+                );
+            } else {
+                assert!(reply["error"].is_null());
+                assert_eq!(reply["stdout"], "ok");
+            }
+        }
+        shell.close().await.unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     #[ignore = "requires WSL, systemd and a mounted D drive"]
@@ -619,5 +965,40 @@ mod log_tests {
             );
         }
         shell.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::wait_for_slot;
+    use tokio::sync::Semaphore;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn full_shell_queues_in_order_and_drops_cancelled_waiters() {
+        let slots = Semaphore::new(2);
+        let token = CancellationToken::new();
+        let first = wait_for_slot(&slots, &token).await.unwrap();
+        let second = wait_for_slot(&slots, &token).await.unwrap();
+        let cancelled = token.child_token();
+        let mut third = Box::pin(wait_for_slot(&slots, &cancelled));
+        let mut fourth = Box::pin(wait_for_slot(&slots, &token));
+        assert!(futures::poll!(&mut third).is_pending());
+        assert!(futures::poll!(&mut fourth).is_pending());
+        cancelled.cancel();
+        assert_eq!(third.await.unwrap_err().code, "ai.cancelled");
+        drop(first);
+        let active = fourth.await.unwrap();
+        assert_eq!(slots.available_permits(), 0);
+        drop((second, active));
+        assert_eq!(slots.available_permits(), 2);
+        let ready = wait_for_slot(&slots, &cancelled).await.unwrap_err();
+        assert_eq!(ready.code, "ai.cancelled");
+        assert_eq!(slots.available_permits(), 2);
+        slots.close();
+        assert_eq!(
+            wait_for_slot(&slots, &token).await.unwrap_err().code,
+            "ai.cancelled"
+        );
     }
 }

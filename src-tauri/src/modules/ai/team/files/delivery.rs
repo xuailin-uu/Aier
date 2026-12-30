@@ -69,6 +69,16 @@ pub(in crate::modules::ai::team) fn deliveries(report: &str, files: &[&String]) 
         if parts.contains(&"..") {
             continue;
         }
+        if hit.name("link").is_none()
+            && !reference.contains('/')
+            && !reference.contains('.')
+            && !matches!(
+                reference.as_str(),
+                "readme" | "license" | "makefile" | "dockerfile" | "changelog"
+            )
+        {
+            continue;
+        }
         let Some(paths) = parts.last().and_then(|name| names.get(*name)) else {
             continue;
         };
@@ -86,6 +96,20 @@ pub(in crate::modules::ai::team) fn deliveries(report: &str, files: &[&String]) 
 #[cfg(test)]
 mod tests {
     use super::deliveries;
+
+    #[test]
+    fn language_names_do_not_publish_tools_but_paths_and_links_still_work() {
+        let tool = String::from("/work/sdk/bin/java");
+        let readme = String::from("/project/README");
+        let files = [&tool, &readme];
+        for text in ["Java 21", "使用 Java。", "运行 `java`", "JAVA", "java."] {
+            assert!(deliveries(text, &files).is_empty(), "{text}");
+        }
+        for text in ["[启动器](/work/sdk/bin/java)", "`bin/java`", "[下载](java)"] {
+            assert_eq!(deliveries(text, &files), [tool.clone()].into());
+        }
+        assert_eq!(deliveries("详见 README", &files), [readme].into());
+    }
 
     #[test]
     fn team_file_delivery_requires_an_unambiguous_public_reference() {

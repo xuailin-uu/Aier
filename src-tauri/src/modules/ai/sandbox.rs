@@ -24,6 +24,8 @@ use std::{
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+const MAX_COMMAND_BYTES: usize = 16_384;
+
 type Files = BTreeMap<String, String>;
 type Layout = BTreeMap<String, u32>;
 #[derive(Clone, Serialize, Deserialize)]
@@ -70,6 +72,8 @@ struct Record {
     #[serde(default)]
     layout: Option<Layout>,
     delta: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    work_blocks: work_blocks::Index,
     // Old receipts only persisted the hashes of published files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     published: Files,
@@ -123,6 +127,10 @@ impl CommandYield {
 
 #[derive(Default)]
 pub(super) struct Sandbox {
+    browser_diagnostic: Option<Value>,
+    team_project: bool,
+    candidate_runs: Vec<String>,
+    pending_work: work_blocks::Index,
     writable_drives: bool,
     staging: bool,
     loaded: bool,
@@ -292,8 +300,11 @@ pub(super) struct SkillBackgroundResult {
 }
 
 mod batch;
+pub(super) mod browser;
 mod file_workers;
+mod handoff;
 mod snapshot_query;
+mod work_blocks;
 
 pub(super) fn native(name: &str) -> bool {
     matches!(
@@ -380,6 +391,7 @@ pub(super) async fn team_command_retry(
     })?;
     if !record.effects.is_empty()
         || !record.published.is_empty()
+        || !record.work_blocks.is_empty()
         || !record.delta.is_empty()
         || !record.catalog_delta.is_empty()
     {
@@ -416,6 +428,15 @@ pub(super) fn snapshot_preview(
     encoded: &str,
 ) -> AppResult<crate::contracts::FilePreview> {
     crate::modules::file_browser::FileBrowserService::preview_snapshot(path, decode(encoded)?)
+}
+
+// Keep a single journal key for the shell mount and the public delivery path.
+pub(super) fn canonical_output(path: &str) -> std::borrow::Cow<'_, str> {
+    if path == "/outputs" || path.starts_with("/outputs/") {
+        format!("/work{path}").into()
+    } else {
+        path.into()
+    }
 }
 
 fn path_scope(path: &str) -> AppResult<(&str, &str)> {
@@ -693,7 +714,7 @@ impl Sandbox {
         record: &mut Record,
         paths: Vec<String>,
     ) -> AppResult<()> {
-        if !self.partial || paths.is_empty() {
+        if (!self.partial && !self.team_project) || paths.is_empty() {
             return Ok(());
         }
         let mut unknown = BTreeSet::new();
@@ -706,7 +727,11 @@ impl Sandbox {
                 if let Some(identity) = self.directories.get(parent) {
                     record.parents.insert(parent.to_owned(), identity.clone());
                 } else if !self.baseline.contains_key(parent) {
-                    unknown.insert(parent.to_owned());
+                    if self.team_project && !self.listing_truncated {
+                        record.parents.insert(parent.to_owned(), None);
+                    } else {
+                        unknown.insert(parent.to_owned());
+                    }
                 }
                 current = parent;
             }
@@ -735,6 +760,10 @@ impl Sandbox {
         Ok(())
     }
 
+    pub(super) fn stage_team_project(&mut self) {
+        self.team_project = true;
+    }
+
     pub(super) fn set_drive_access(&mut self, writable: bool) {
         self.writable_drives = writable;
     }
@@ -746,7 +775,7 @@ impl Sandbox {
         ));
     }
 
-    pub(super) fn set_originals(&mut self, images: Vec<task_shell::OriginalImage>) {
+    pub(super) fn set_originals(&mut self, images: Vec<task_shell::TaskOriginal>) {
         self.shell.originals = images;
     }
 
@@ -758,6 +787,7 @@ impl Sandbox {
     // its live shell or publish its unverified changes.
     pub(super) fn fork(&self) -> Self {
         let mut child = Self {
+            team_project: self.team_project,
             writable_drives: self.writable_drives,
             loaded: self.loaded,
             origin_files: self.origin_files.clone(),
@@ -790,6 +820,7 @@ impl Sandbox {
     }
 
     fn apply(&mut self, record: &Record) {
+        self.remember_browser_environment(&record.result);
         if let Some(staging) = record.staging {
             self.staging = staging;
         }
@@ -844,7 +875,13 @@ impl Sandbox {
             }
         }
         for change in &record.effects {
-            if change.before == Some(Entry::Directory) || change.after == Some(Entry::Directory) {
+            if change.before == Some(Entry::Directory)
+                || (change.after == Some(Entry::Directory)
+                    && !record
+                        .parents
+                        .get(&change.path)
+                        .is_some_and(Option::is_some))
+            {
                 self.directories.remove(&change.path);
             }
             if record.catalog_delta.contains_key(&change.path) {
@@ -862,7 +899,11 @@ impl Sandbox {
     }
     // Restore before dispatch so the very first Git, Windows or Skill action
     // sees staged edits too. A task with no prior snapshot stays lazy.
-    pub(super) async fn restore_saved(&mut self, store: &AgentJournal) -> AppResult<()> {
+    pub(super) async fn restore_saved(
+        &mut self,
+        store: &AgentJournal,
+        slots: Arc<Semaphore>,
+    ) -> AppResult<()> {
         let mut saved = store.sandbox_receipts(true).await?.into_iter();
         let Some((name, data)) = saved.next() else {
             return Ok(());
@@ -874,6 +915,7 @@ impl Sandbox {
         for (name, data) in saved {
             self.replay_receipt(&name, &data)?;
         }
+        self.restore_work(store, slots).await?;
         self.loaded = true;
         Ok(())
     }
@@ -891,6 +933,7 @@ impl Sandbox {
             } else {
                 Snapshot::default()
             };
+            let snapshot = self.attach_handoff(scope, snapshot).await?;
             let data = serde_json::to_string(&snapshot).map_err(|_| invalid())?;
             scope
                 .store
@@ -905,6 +948,7 @@ impl Sandbox {
         for (name, data) in scope.store.sandbox_receipts(false).await? {
             self.replay_receipt(&name, &data)?;
         }
+        self.restore_work(scope.store, scope.slots.clone()).await?;
         self.loaded = true;
         Ok(())
     }
@@ -926,7 +970,11 @@ impl Sandbox {
         if name == "sandbox.source" {
             self.import(serde_json::from_str(data).map_err(|_| invalid())?)?;
         } else {
-            let record = serde_json::from_str(data).map_err(|_| invalid())?;
+            let mut record: Record = serde_json::from_str(data).map_err(|_| invalid())?;
+            for path in record.delta.keys() {
+                self.pending_work.remove(path);
+            }
+            self.pending_work.append(&mut record.work_blocks);
             if name == "skills.sync" {
                 self.apply_skill_sync(&record);
             } else {
@@ -944,8 +992,12 @@ impl Sandbox {
         message: String,
         call: String,
     ) -> AppResult<Self> {
-        let receipts =
-            AgentJournal::message_diff_receipts(pool, conversation, message, mutation_key(&call));
+        let receipts = AgentJournal::message_diff_receipts(
+            pool,
+            conversation.clone(),
+            message.clone(),
+            mutation_key(&call),
+        );
         futures::pin_mut!(receipts);
         let mut snapshot = Self::default();
         let mut origin = false;
@@ -961,6 +1013,9 @@ impl Sandbox {
             }
         }
         if origin {
+            snapshot
+                .restore_diff_work(pool, &conversation, &message)
+                .await?;
             Ok(snapshot)
         } else {
             Err(diff_unavailable())
@@ -989,10 +1044,15 @@ impl Sandbox {
         // A reply can only deliver a retained file it created, never a pre-existing input.
         for path in changes.after.keys() {
             if !changes.before.contains_key(path) && !changes.old_catalog.contains_key(path) {
-                if image_path(path) {
-                    images.push(path.clone());
+                let public = if path.starts_with("/work/outputs/") {
+                    &path["/work".len()..]
                 } else {
-                    files.push(path.clone());
+                    path.as_str()
+                };
+                if image_path(path) {
+                    images.push(public.to_owned());
+                } else {
+                    files.push(public.to_owned());
                 }
             }
         }
@@ -1036,10 +1096,11 @@ impl Sandbox {
     }
 
     pub(super) fn created_file(&self, path: &str) -> AppResult<Option<&String>> {
-        path_scope(path).map_err(|_| diff_unavailable())?;
+        let path = canonical_output(path);
+        path_scope(&path).map_err(|_| diff_unavailable())?;
         let file = self
             .file_changes()
-            .changed_file(path)?
+            .changed_file(&path)?
             .ok_or_else(diff_unavailable)?;
         if !matches!(file.kind, AgentDiffKind::Created) {
             return Err(diff_unavailable());
@@ -1136,13 +1197,16 @@ impl Sandbox {
         scope: &Scope<'_>,
         path: Option<&str>,
     ) -> AppResult<Self> {
-        if let Some(name) = path.and_then(|p| p.strip_prefix("/inputs/images/")) {
+        if let Some(path) = path.filter(|p| {
+            p.starts_with("/inputs/images/")
+                || p.strip_prefix("/upfiles/").is_some_and(|s| !s.is_empty())
+        }) {
             let mut view = Self::default();
             view.shell.originals.extend(
                 self.shell
                     .originals
                     .iter()
-                    .find(|item| item.name == name)
+                    .find(|item| item.virtual_path() == path)
                     .cloned(),
             );
             return Ok(view);
@@ -1155,6 +1219,14 @@ impl Sandbox {
         if let Some(path) = path {
             self.materialize(scope, path).await?;
         }
+        let mut shell = task_shell::TaskShell::default();
+        shell.originals.extend(
+            self.shell
+                .originals
+                .iter()
+                .filter(|file| file.upload)
+                .cloned(),
+        );
         Ok(Self {
             files: self.files.clone(),
             catalog: self.catalog.clone(),
@@ -1162,6 +1234,7 @@ impl Sandbox {
             partial: self.partial,
             listing_truncated: self.listing_truncated,
             loaded: true,
+            shell,
             ..Self::default()
         })
     }
@@ -1517,7 +1590,7 @@ impl Sandbox {
             "verify":true, "capture":false, "network":false, "skillProbe":true,
             "command":source, "timeoutMs":5000
         });
-        let result: Run = self.shell.exchange(frame).await?;
+        let result: Run = self.shell.read_only(frame, scope.cancellation).await?;
         Ok(result.response(self.partial, self.listing_truncated))
     }
 
@@ -1539,7 +1612,12 @@ impl Sandbox {
         } else {
             None
         };
-        let op: Primitive = serde_json::from_value(args.clone()).map_err(|_| invalid())?;
+        let mut op: Primitive = serde_json::from_value(args.clone()).map_err(|_| invalid())?;
+        if let Primitive::Download { path } | Primitive::Upload { path, .. } = &mut op
+            && path.starts_with("/outputs/")
+        {
+            *path = canonical_output(path).into_owned();
+        }
         let writable = scope.project.is_none_or(|p| p.writable());
         let mutation = matches!(
             (&op, tool),
@@ -1577,10 +1655,15 @@ impl Sandbox {
         }
         match op {
             Primitive::Download { ref path }
-                if tool == "read_file" && path.starts_with("/inputs/images/") =>
+                if tool == "read_file"
+                    && (path.starts_with("/inputs/images/") || path.starts_with("/upfiles/")) =>
             {
-                let name = &path["/inputs/images/".len()..];
-                let Some(image) = self.shell.originals.iter().find(|item| item.name == name) else {
+                let Some(image) = self
+                    .shell
+                    .originals
+                    .iter()
+                    .find(|item| item.virtual_path() == *path)
+                else {
                     return Ok(json!({"error":"file_not_found"}));
                 };
                 scope.store.verify_owner(true).await?;
@@ -1855,7 +1938,7 @@ impl Sandbox {
         let key_id = mutation_key(id);
         #[cfg(windows)]
         if let Some(intent) = scope.store.pending_writeback(&key_id, &key).await? {
-            let record: Record = serde_json::from_value(intent).map_err(|_| invalid())?;
+            let mut record: Record = serde_json::from_value(intent).map_err(|_| invalid())?;
             let token = scope.cancellation.child_token();
             let _guard = token.clone().drop_guard();
             let budget = WritebackBudget::new(token);
@@ -1873,7 +1956,7 @@ impl Sandbox {
                     .iter()
                     .map(|c| (c.path.clone(), c.before.clone()))
                     .collect();
-                Self::check_entries(scope, before, budget.clone()).await?;
+                Self::check_entries(scope, before, BTreeMap::new(), budget.clone()).await?;
                 let mut changes = record.effects.clone();
                 for change in &mut changes {
                     if let Some(Entry::File(hash)) = &change.after
@@ -1893,7 +1976,9 @@ impl Sandbox {
                     }
                 }
                 let project = scope.project.ok_or_else(invalid)?;
-                project
+                record.parents = project
+                    .publication(&budget)
+                    .await?
                     .commit(
                         scope.slots.clone(),
                         changes,
@@ -1929,14 +2014,7 @@ impl Sandbox {
         let operation = self.change(scope, op, &key_id, skill).await;
         match operation {
             Ok(record) => {
-                scope
-                    .store
-                    .finish_operation(
-                        &key_id,
-                        &serde_json::to_string(&record).map_err(|_| invalid())?,
-                        false,
-                    )
-                    .await?;
+                let record = work_blocks::finish(scope, &key_id, record).await?;
                 self.apply(&record);
                 Ok(record.result)
             }
@@ -1979,12 +2057,12 @@ impl Sandbox {
         let external = snapshot.files.keys().any(|path| path.starts_with("/external/"))
             || snapshot.layout.keys().any(|path| path.starts_with("/external/"));
         let prepare = async {
-            let stage: Run = shell.exchange_logged(json!({
+            let stage: Run = shell.exchange_at(json!({
                 "command":command, "project":true, "projectWritable":true,
                 "external":external, "externalWritable":false, "capture":true, "network":false,
                 "native":true, "hostDrives":false, "timeoutMs":timeout_ms, "files":snapshot.files,
                 "layout":snapshot.layout, "catalog":snapshot.catalog,
-            }), scope.store).await?;
+            }), scope.cancellation, Some(scope.store)).await?;
             if stage.exit_code != Some(0) || stage.error.is_some() {
                 return Err(AppErrorDto::new("ai.agent_background_edit_failed", "候选命令失败，未发布项目文件"));
             }
@@ -2003,7 +2081,7 @@ impl Sandbox {
             if remaining == 0 {
                 return Err(AppErrorDto::new("ai.agent_timeout", "候选验证前已达到命令期限"));
             }
-            let verification: Run = shell.read_only_at(json!({
+            let verification: Run = shell.exchange_at(json!({
                 "command":verify, "project":true, "projectWritable":false,
                 "external":external, "externalWritable":false, "capture":false, "network":false,
                 "verify":true, "hostDrives":false, "timeoutMs":remaining,
@@ -2074,6 +2152,12 @@ impl Sandbox {
                 }
             }
             record.layout = Some(layout);
+        }
+        let publication = project.publication(&budget).await?;
+        if pending.is_none() {
+            publication.reconcile(&mut record.effects, &mut record.parents);
+            record.result["receipt"]["operations"] =
+                json!(record.effects.iter().map(Change::audit).collect::<Vec<_>>());
             scope.store.prepare_writeback(&id, &json!(record)).await?;
         }
         let needs_commit = if pending.is_some() {
@@ -2081,7 +2165,7 @@ impl Sandbox {
                 Ok(()) => false,
                 Err(error) if error.code == "ai.task_writeback_conflict" => {
                     let previous = record.effects.iter().map(|change| (change.path.clone(), change.before.clone())).collect();
-                    Self::check_entries(scope, previous, budget.clone()).await?;
+                    Self::check_entries(scope, previous, BTreeMap::new(), budget.clone()).await?;
                     true
                 }
                 Err(error) => return Err(error),
@@ -2100,7 +2184,14 @@ impl Sandbox {
                 }
             }
             if !changes.is_empty() {
-                project.commit(scope.slots.clone(), changes, record.parents.clone(), budget.clone()).await?;
+                record.parents = publication
+                    .commit(
+                        scope.slots.clone(),
+                        changes,
+                        record.parents.clone(),
+                        budget.clone(),
+                    )
+                    .await?;
             }
             Self::check_readback(scope, &record, budget).await?;
         }
@@ -2120,7 +2211,9 @@ impl Sandbox {
     ) -> AppResult<Run> {
         match &command {
             Invocation::Shell(text)
-                if text.trim().is_empty() || text.contains('\0') || text.len() > 16384 =>
+                if text.trim().is_empty()
+                    || text.contains('\0')
+                    || text.len() > MAX_COMMAND_BYTES =>
             {
                 return Err(invalid());
             }
@@ -2136,11 +2229,11 @@ impl Sandbox {
                         return Err(invalid());
                     }
                 } else {
-                    path_scope(file_path)?;
+                    path_scope(&canonical_output(file_path))?;
                 }
                 if args.len() > 64
                     || args.iter().any(|s| s.contains('\0'))
-                    || args.iter().map(String::len).sum::<usize>() > 16384
+                    || args.iter().map(String::len).sum::<usize>() > MAX_COMMAND_BYTES
                 {
                     return Err(invalid());
                 }
@@ -2177,7 +2270,7 @@ impl Sandbox {
                     self.shell.close().await?;
                     Err(AppErrorDto::new("ai.cancelled", "命令已中断"))
                 }
-                reply = self.shell.exchange_logged(frame, scope.store) => reply,
+                reply = self.shell.exchange_at(frame, scope.cancellation, Some(scope.store)) => reply,
             }
         } else {
             self.shell.read_only(frame, scope.cancellation).await
@@ -2325,15 +2418,21 @@ impl Sandbox {
                 } else {
                     "create"
                 });
+                let staged = root != "work" && (self.staging || self.team_project);
                 #[cfg(windows)]
-                if root != "work" && self.staging {
+                if staged {
                     staged_path = Some(path.clone());
                 }
                 next.insert(path.clone(), data);
                 record.result = json!({"error":null});
+                if staged && (self.staging || next != self.files) {
+                    record.staging = Some(true);
+                    record.result["output"] =
+                        json!("Candidate saved. Use project_edit verify to publish.");
+                }
                 // An upload commits exactly this path and missing ancestors. Older
                 // task journals can also contain unrelated, still-staged changes.
-                if root != "work" && !self.staging {
+                if root != "work" && !staged {
                     let after = project_tree(&next, &self.layout)?;
                     for (name, entry) in after {
                         if name == path
@@ -2414,6 +2513,9 @@ impl Sandbox {
                     .await?;
                 record.result = run.response(self.partial, self.listing_truncated);
                 let mut logs = json!({"partial":self.partial,"listingTruncated":self.listing_truncated,"catalogFiles":self.catalog.len(),"sandboxMoves":run.moves,"stdout":run.stdout,"stderr":run.stderr,"exitCode":run.exit_code,"error":run.error,"storageKind":run.storage_kind,"artifacts":[]});
+                if let Some(detail) = &run.artifact_failure {
+                    logs["artifactFailure"] = json!(detail);
+                }
                 if let Some(skill) = skill {
                     logs["skillId"] = json!(skill.id);
                     logs["scriptPath"] = json!(skill_script_path);
@@ -2484,8 +2586,16 @@ impl Sandbox {
                 {
                     return Err(catalog_error());
                 }
-                let defer_publication = (!record.effects.is_empty() || !run.operations.is_empty())
-                    && self.yielding_command.as_ref().is_some_and(|gate| gate.defer_writeback());
+                let team_candidate = self.team_project
+                    && !explicit_verify
+                    && !record.effects.is_empty()
+                    && run.operations.is_empty();
+                let defer_publication = team_candidate
+                    || ((!record.effects.is_empty() || !run.operations.is_empty())
+                        && self
+                            .yielding_command
+                            .as_ref()
+                            .is_some_and(|gate| gate.defer_writeback()));
                 if defer_publication && !run.operations.is_empty() {
                     return Err(AppErrorDto::new(
                         "ai.task_verification_read_only",
@@ -2594,6 +2704,9 @@ impl Sandbox {
             logs["artifacts"] = ui["artifacts"].take();
             ui = logs;
         }
+        if record.staging == Some(true) {
+            ui["status"] = json!("staging");
+        }
         if !record.delta.is_empty() || !record.catalog_delta.is_empty() {
             let original = self.origin_files.clone();
             let current = next.clone();
@@ -2615,6 +2728,9 @@ impl Sandbox {
         #[cfg(windows)]
         if !record.effects.is_empty() {
             let project = scope.project.ok_or_else(invalid)?.clone();
+            let budget = writeback_budget.unwrap_or_else(|| WritebackBudget::new(token));
+            let publication = project.publication(&budget).await?;
+            publication.reconcile(&mut record.effects, &mut record.parents);
             let mut changes = record.effects.clone();
             for change in &mut changes {
                 if matches!(change.after, Some(Entry::File(_)))
@@ -2652,8 +2768,7 @@ impl Sandbox {
             ));
             record.result["receipt"] = ui;
             scope.store.prepare_writeback(id, &json!(record)).await?;
-            let budget = writeback_budget.unwrap_or_else(|| WritebackBudget::new(token));
-            if let Err(error) = project
+            match publication
                 .commit(
                     scope.slots.clone(),
                     changes,
@@ -2662,15 +2777,16 @@ impl Sandbox {
                 )
                 .await
             {
+                Ok(parents) => record.parents = parents,
                 // Keep the intent for digest reconciliation if WSL rollback was incomplete.
-                if error.code == "ai.task_writeback_incomplete" {
+                Err(error) if error.code == "ai.task_writeback_incomplete" => return Err(error),
+                Err(error) => {
+                    scope
+                        .store
+                        .finish_operation(id, &error.message, true)
+                        .await?;
                     return Err(error);
                 }
-                scope
-                    .store
-                    .finish_operation(id, &error.message, true)
-                    .await?;
-                return Err(error);
             }
             Self::check_readback(scope, &record, budget).await?;
             return Ok(record);
@@ -2809,13 +2925,24 @@ impl Sandbox {
                 .iter()
                 .map(|c| (c.path.clone(), c.after.clone())),
         );
-        Self::check_entries(scope, expected, budget).await
+        let parents = record
+            .parents
+            .iter()
+            .filter_map(|(path, id)| {
+                if matches!(expected.get(path), Some(None | Some(Entry::File(_)))) {
+                    return None;
+                }
+                id.as_ref().map(|id| (path.clone(), id.clone()))
+            })
+            .collect();
+        Self::check_entries(scope, expected, parents, budget).await
     }
 
     #[cfg(windows)]
     async fn check_entries(
         scope: &Scope<'_>,
         expected: BTreeMap<String, Option<Entry>>,
+        parents: BTreeMap<String, String>,
         budget: WritebackBudget,
     ) -> AppResult<()> {
         let project = scope.project.ok_or_else(invalid)?.clone();
@@ -2844,6 +2971,15 @@ impl Sandbox {
                     ));
                 }
             }
+            for (path, id) in parents {
+                budget.check()?;
+                if project.parent_identity(&path)? != Some(id) {
+                    return Err(AppErrorDto::new(
+                        "ai.task_writeback_conflict",
+                        format!("写回冲突 {path}：读回时父目录身份已变化"),
+                    ));
+                }
+            }
             Ok(())
         })
         .await
@@ -2853,9 +2989,17 @@ impl Sandbox {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct CaptureFailure {
+    stage: String,
+    kind: String,
+    path: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Run {
+    artifact_failure: Option<CaptureFailure>,
     #[serde(default)]
     log_truncated: bool,
     stdout: String,
@@ -2887,6 +3031,12 @@ impl Run {
             output.push_str(&format!("\n{error}"));
         }
 
+        if let Some(detail) = &self.artifact_failure {
+            output.push_str(&format!(
+                "\n[Artifact capture failed. No files were published. {}]",
+                json!(detail)
+            ));
+        }
         if partial {
             output.push_str("\n[Partial file contents. Query /inputs/project-files.json with execute for additional on-disk entries. Omitted paths may still exist.]");
         }
@@ -2900,6 +3050,23 @@ impl Run {
 #[cfg(test)]
 mod diff_tests {
     use super::*;
+    #[test]
+    fn capture_error_keeps_the_real_exit_and_escapes_the_virtual_name() {
+        let run: Run = serde_json::from_value(json!({
+            "stdout":"ok","stderr":"","exitCode":0,"error":"ai.task_shell_artifact_invalid",
+            "artifactFailure":{"stage":"capture","kind":"symlink","path":"/project/x\nend"}
+        }))
+        .unwrap();
+        let reply = run.response(false, false);
+        assert_eq!(reply["exitCode"], 0);
+        assert_eq!(reply["error"], "ai.task_shell_artifact_invalid");
+        let text = reply["output"].as_str().unwrap();
+        assert!(text.contains("symlink") && text.contains(r"/project/x\nend"));
+        let old: Run =
+            serde_json::from_value(json!({"stdout":"ok","stderr":"","exitCode":0})).unwrap();
+        assert_eq!(old.response(false, false)["output"], "ok");
+    }
+
     fn files(entries: &[(&str, &[u8])]) -> Files {
         entries
             .iter()
@@ -3110,6 +3277,37 @@ mod diff_tests {
     }
 
     #[test]
+    fn output_alias_exposes_only_created_reply_files() {
+        let mut sandbox = Sandbox::default();
+        sandbox.origin_files = files(&[("/work/outputs/old.pdf", b"old")]);
+        sandbox.files = files(&[
+            ("/work/outputs/old.pdf", b"changed"),
+            ("/work/outputs/图纸/en.pdf", b"%PDF-1.6"),
+            ("/work/outputs/icon.png", &[0, 1]),
+            ("/work/private.txt", b"private"),
+        ]);
+        let listed = sandbox.artifacts().unwrap();
+        assert_eq!(listed.files, ["/outputs/图纸/en.pdf", "/work/private.txt"]);
+        assert_eq!(listed.images, ["/outputs/icon.png"]);
+        assert_eq!(listed.summary.files, 0);
+        for path in ["/outputs/图纸/en.pdf", "/work/outputs/图纸/en.pdf"] {
+            assert_eq!(
+                sandbox.created_file(path).unwrap().unwrap(),
+                &STANDARD.encode(b"%PDF-1.6")
+            );
+        }
+        for path in [
+            "/outputs/old.pdf",
+            "/outputs/../private.txt",
+            "/outputs//private.txt",
+            "/outputsX/private.txt",
+            "/upfiles/图纸/en.pdf",
+        ] {
+            assert!(sandbox.created_file(path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
     fn images_are_artifacts_not_code_changes() {
         let mut sandbox = Sandbox::default();
         sandbox.files = files(&[
@@ -3264,7 +3462,10 @@ mod diff_tests {
                 .unwrap();
         }
         let mut recovered = Sandbox::default();
-        recovered.restore_saved(&journal).await.unwrap();
+        recovered
+            .restore_saved(&journal, Arc::new(Semaphore::new(1)))
+            .await
+            .unwrap();
         assert!(recovered.is_staging());
         assert!(recovered.loaded);
         assert!(recovered.diff_text(skill_path).is_err());
@@ -3279,7 +3480,10 @@ mod diff_tests {
         assert!(!recovered.files.contains_key("/project/g.ts"));
         assert!(
             Sandbox::default()
-                .restore_saved(&AgentJournal::new(&pool, "other", "run"))
+                .restore_saved(
+                    &AgentJournal::new(&pool, "other", "run"),
+                    Arc::new(Semaphore::new(1))
+                )
                 .await
                 .is_err()
         );

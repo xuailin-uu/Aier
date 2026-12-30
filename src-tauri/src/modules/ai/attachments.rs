@@ -154,6 +154,20 @@ fn single_frame_gif(data: &[u8]) -> bool {
     }
 }
 
+// Only the preview path inspects video containers. Agent inputs remain opaque files.
+pub(super) fn is_video_container(name: &str, bytes: &[u8]) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" | "mov" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
+        "webm" | "mkv" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "avi" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI "),
+        "ogv" => bytes.starts_with(b"OggS"),
+        _ => false,
+    }
+}
+
 pub(super) fn is_opaque(mime: &str) -> bool {
     mime == "application/x-toolbox-binary"
 }

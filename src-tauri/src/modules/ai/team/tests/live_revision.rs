@@ -815,3 +815,67 @@ async fn team_document_is_a_message_attachment_and_can_be_forwarded_after_restar
     assert!(after.forwarded_file(&missing).is_err());
     r.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "bundled agent + isolated loopback model"]
+async fn team_handoff_releases_the_waiter_and_resumes_once_from_a_confirmed_peer() {
+    let mut r = RoomRun::new().await;
+    let first = r
+        .send("首页文案和页面分开做，接好以后告诉我", vec![], None)
+        .await;
+    let lead = r.room.leader_id.clone();
+    let author = r.room.member_ids[1].clone();
+    let ui = r.room.member_ids[2].clone();
+    r.plan(&first).await.send(json!({"mode":"dispatch","leaderId":lead,"title":"首页","reason":"文案与页面并行","jobs":[
+        {"id":"copy","memberId":author,"goal":"整理首页文案","acceptance":"注明月份","proof":"text","dependsOn":[]},
+        {"id":"ui","memberId":ui,"goal":"核对页面文案","acceptance":"页面和文案一致","proof":"text","dependsOn":[]}
+    ]}));
+    let a = r.next().await;
+    let b = r.next().await;
+    let (writing, waiting) = if a.data["jobId"] == "copy" {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(waiting.data["jobId"], "ui");
+    assert_eq!(waiting.data["liveProjectView"], false);
+    assert!(waiting.data["handoff"].as_array().unwrap().is_empty());
+    waiting.ask(
+        "还缺文案定稿",
+        json!({"kind":"awaitHandoff","jobId":"copy"}),
+    );
+    let paused = timeout(Duration::from_secs(20), async {
+        loop {
+            let state = r.team.snapshot(None).await.unwrap();
+            if state.turn(&first).unwrap().plan_revision == 2 {
+                break state;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let jobs = &paused.turn(&first).unwrap().jobs;
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[1].status, "queued");
+    assert_eq!(jobs[1].depends_on, ["copy"]);
+    assert_eq!(jobs[1].run_ids.len(), 1);
+    assert!(r.inbox.try_recv().is_err());
+    writing.done("四月上线");
+    let resumed = r.next().await;
+    assert_eq!(resumed.data["myMemberId"], ui);
+    assert_eq!(resumed.data["jobId"], "ui");
+    assert_eq!(resumed.data["planVersion"], 2);
+    assert_eq!(resumed.data["handoff"][0]["report"], "四月上线");
+    resumed.done("页面和四月文案一致");
+    let end = terminal(&r.team, &first).await;
+    assert_eq!(end.status, "done");
+    assert_eq!(end.jobs[0].run_ids.len(), 1);
+    assert_eq!(end.jobs[1].run_ids.len(), 2);
+    assert_eq!(end.usage.iter().filter(|u| u.phase == "work").count(), 3);
+    let state = r.team.snapshot(None).await.unwrap();
+    assert_eq!(state.turns.len(), 1);
+    assert_eq!(state.messages.len(), 2);
+    assert_eq!(state.messages[1].body, "页面和四月文案一致");
+    r.stop().await;
+}

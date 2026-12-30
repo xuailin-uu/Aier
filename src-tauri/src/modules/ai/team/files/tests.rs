@@ -231,6 +231,9 @@ impl Fixture {
                 self.ai.clone(),
                 None,
                 TeamRunInput {
+                    page_review: None,
+                    candidate_runs: Vec::new(),
+                    inspect_only: false,
                     previous_runs: Vec::new(),
                     read_proof: None,
                     run_id: id(),

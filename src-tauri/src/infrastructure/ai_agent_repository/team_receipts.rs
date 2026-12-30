@@ -4,7 +4,7 @@ macro_rules! prior_operations {
     () => { "
     FROM ai_agent_operations o JOIN ai_agent_runs r ON r.task_id=o.task_id
     WHERE r.thread_id IN (SELECT value FROM json_each(?))
-      AND o.name NOT IN ('sandbox.origin','sandbox.source','sandbox.verify',
+      AND o.name NOT IN ('sandbox.origin','sandbox.source','sandbox.verify','sandbox.payload',
         'sandbox.clarification','skills.browse','skills.activation')
       AND NOT CASE WHEN o.name='manage_mcp' AND json_valid(o.arguments)
           THEN COALESCE(json_extract(o.arguments,'$.action') IN ('search','inspect','list','describe'), false)
@@ -34,6 +34,49 @@ impl AgentJournal {
     pub(crate) fn with_team_priors(mut self, runs: &[String]) -> Self {
         self.team_priors = runs.to_vec();
         self
+    }
+
+    pub(crate) async fn team_handoff_receipts(
+        &self,
+        runs: &[String],
+    ) -> AppResult<Option<(String, Vec<(String, String)>)>> {
+        if runs.is_empty() {
+            return Ok(None);
+        }
+        self.verify_owner(true).await?;
+        if runs
+            .iter()
+            .any(|id| id == &self.thread || !self.team_priors.contains(id))
+        {
+            return Err(uncertain_operation());
+        }
+        let selected: Option<(String, String)> = sqlx::query_as(
+            "SELECT prior.thread_id, prior.task_id
+             FROM ai_agent_runs prior
+             JOIN ai_chat_messages message ON message.id=prior.assistant_id
+                 AND message.conversation_id=prior.thread_id AND message.agent_task_id=prior.task_id
+             JOIN ai_agent_runs current ON current.task_id=? AND current.thread_id=?
+             WHERE prior.thread_id IN (SELECT value FROM json_each(?))
+               AND message.status IN ('cancelled','failed','interrupted','completed')
+               AND json_extract(current.options,'$.group')=json_extract(prior.options,'$.group')
+               AND json_extract(current.options,'$.group')=json_extract(prior.options,'$.directories.project.group_id')
+               AND json_extract(current.options,'$.directories.project')=json_extract(prior.options,'$.directories.project')
+               AND EXISTS(SELECT 1 FROM ai_agent_operations o WHERE o.task_id=prior.task_id
+                          AND o.name='sandbox.change' AND json_type(o.receipt)='array' AND o.receipt->>1=0)
+             ORDER BY prior.rowid DESC LIMIT 1",
+        )
+        .bind(&self.task)
+        .bind(&self.thread)
+        .bind(json!(runs).to_string())
+        .fetch_optional(&self.pool)
+        .await
+        .app_error("ai.chat_read_failed", "无法核对交接任务与项目目录")?;
+        let Some((thread, task)) = selected else {
+            return Ok(None);
+        };
+        let prior = Self::new(&self.pool, &thread, &task);
+        let rows = prior.read_sandbox_receipts(true).await?;
+        Ok(Some((thread, rows)))
     }
 
     pub(crate) fn has_team_priors(&self) -> bool {
@@ -130,6 +173,9 @@ pub(super) fn replay(name: &str, receipt: String) -> AppResult<String> {
         serde_json::from_str(&receipt).map_err(|_| uncertain_operation())?;
     let mut value: Value = serde_json::from_str(&payload).map_err(|_| uncertain_operation())?;
     let result = if name == "sandbox.change" {
+        if let Some(change) = value.as_object_mut() {
+            change.remove("work_blocks");
+        }
         value.get_mut("result").ok_or_else(uncertain_operation)?
     } else {
         &mut value
@@ -171,6 +217,66 @@ impl AgentJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn team_handoff_requires_a_terminal_matching_task_and_the_same_bound_project() {
+        let (pool, first, next) = AgentJournal::team_test_journals().await;
+        sqlx::query("ALTER TABLE ai_agent_runs ADD COLUMN options TEXT")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let root = json!({"group":"p","directories":{"project":{"group_id":"p","path":"safe","identity":"one"}}});
+        sqlx::query("UPDATE ai_agent_runs SET options=?")
+            .bind(root.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let history = ["history".to_owned()];
+        let key = json!({"tool":"edit_file"});
+        first
+            .begin_operation("change", "sandbox.change", &key)
+            .await
+            .unwrap();
+        first
+            .finish_operation("change", "saved", false)
+            .await
+            .unwrap();
+        first
+            .begin_operation("pending", "sandbox.change", &json!({"tool":"execute"}))
+            .await
+            .unwrap();
+        assert!(
+            next.team_handoff_receipts(&history)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE ai_chat_messages SET status='cancelled' WHERE id='m1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (id, rows) = next.team_handoff_receipts(&history).await.unwrap().unwrap();
+        assert_eq!(id, "history");
+        assert_eq!(rows, vec![("sandbox.change".into(), "saved".into())]);
+        assert!(
+            next.team_handoff_receipts(&["other".to_owned()])
+                .await
+                .is_err()
+        );
+        assert!(
+            AgentJournal::check_team_prior_operations(&pool, &history)
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE ai_agent_runs SET options=json_set(options,'$.directories.project.identity','two') WHERE task_id='next'")
+            .execute(&pool).await.unwrap();
+        assert!(
+            next.team_handoff_receipts(&history)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn team_retries_do_not_redispatch_unknown_or_completed_writes() {

@@ -105,10 +105,10 @@ impl WritebackBudget {
         }
     }
 
-    pub async fn publication(
+    pub async fn publication<T>(
         &self,
-        gate: std::sync::Arc<tokio::sync::Mutex<()>>,
-    ) -> crate::error::AppResult<tokio::sync::OwnedMutexGuard<()>> {
+        gate: std::sync::Arc<tokio::sync::Mutex<T>>,
+    ) -> crate::error::AppResult<tokio::sync::OwnedMutexGuard<T>> {
         tokio::select! {
             biased;
             _ = self.cancellation.cancelled() => Err(crate::error::AppErrorDto::new("ai.cancelled", "任务已取消")),

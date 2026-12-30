@@ -7,7 +7,7 @@ use crate::modules::ai::{
 };
 use tokio::sync::mpsc;
 
-type Gate = tokio::sync::Mutex<()>;
+type Gate = tokio::sync::Mutex<projects::PublishedDirectories>;
 
 #[derive(Default)]
 pub(super) struct Publications(Mutex<HashMap<String, std::sync::Weak<Gate>>>);
@@ -19,13 +19,16 @@ impl Publications {
         if let Some(gate) = gates.get(resource).and_then(std::sync::Weak::upgrade) {
             return gate;
         }
-        let gate = Arc::new(Gate::new(()));
+        let gate = Arc::new(Gate::default());
         gates.insert(resource.to_owned(), Arc::downgrade(&gate));
         gate
     }
 }
 
 pub(crate) struct TeamRunInput {
+    pub page_review: Option<crate::modules::ai::team::PageReview>,
+    pub candidate_runs: Vec<String>,
+    pub inspect_only: bool,
     pub previous_runs: Vec<String>,
     pub read_proof: Option<String>,
     pub run_id: String,
@@ -81,7 +84,7 @@ impl AiChatService {
         &self,
         active: &ActiveChatTask,
         mcp: bool,
-    ) -> AppResult<Option<tokio::sync::OwnedMutexGuard<()>>> {
+    ) -> AppResult<Option<tokio::sync::OwnedMutexGuard<projects::PublishedDirectories>>> {
         if !self.is_team_host() {
             return Ok(None);
         }
@@ -346,7 +349,7 @@ impl AiChatService {
             knowledge: None,
             conversation_id: input.run_id.clone(),
             model_config_id: Some(input.model_id),
-            content: if input.read_only && !input.planner {
+            content: if (input.read_only || input.inspect_only) && !input.planner {
                 format!("{PLAN_MODE_COMMAND}\n{}", input.prompt)
             } else {
                 input.prompt
@@ -385,6 +388,10 @@ impl AiChatService {
         }
         let uploaded = request.attachment_ids.clone();
         let scope = TeamRunScope {
+            page_review: input.page_review,
+            #[cfg(windows)]
+            publication_source: input.read_proof.clone().filter(|source| !source.is_empty()),
+            candidate_runs: input.candidate_runs,
             previous_runs: input.previous_runs,
             read_slot: Mutex::new(input.read_proof.and_then(|proof| {
                 updates
@@ -483,6 +490,10 @@ impl AiChatService {
 #[path = "team_host/publication_tests.rs"]
 mod publication_tests;
 
+#[cfg(all(test, windows))]
+#[path = "team_host/review_test.rs"]
+mod review_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +508,10 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let proof = team_digest("msg", "用户原文");
         let scope = TeamRunScope {
+            page_review: None,
+            #[cfg(windows)]
+            publication_source: None,
+            candidate_runs: Vec::new(),
             previous_runs: vec![],
             read_slot: Mutex::new(Some((proof.clone(), tx.try_reserve_owned().unwrap()))),
             changed: Notify::new(),
@@ -514,8 +529,11 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    fn request(id: &str, model: &str, planner: bool) -> TeamRunInput {
+    pub(super) fn request(id: &str, model: &str, planner: bool) -> TeamRunInput {
         TeamRunInput {
+            page_review: None,
+            candidate_runs: Vec::new(),
+            inspect_only: false,
             previous_runs: Vec::new(),
             read_proof: None,
             run_id: id.into(),

@@ -285,7 +285,7 @@ impl TeamState {
         self.schema_version = SCHEMA;
     }
 
-    fn watermark(&self, room: &str, generation: u32) -> u32 {
+    pub(super) fn watermark(&self, room: &str, generation: u32) -> u32 {
         self.messages
             .iter()
             .rev()

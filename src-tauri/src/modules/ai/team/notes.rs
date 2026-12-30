@@ -450,6 +450,7 @@ impl TeamState {
         let outcomes = t
             .jobs
             .iter()
+            .filter(|job| !t.resolved_help(job))
             .map(|j| {
                 let owner = t
                     .roster

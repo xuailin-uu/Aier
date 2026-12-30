@@ -92,7 +92,15 @@ fn unambiguous(turn: &TeamTurn, m: &TeamMember) -> bool {
     })
 }
 
-fn targets(turn: &TeamTurn) -> AppResult<Vec<&str>> {
+pub(super) fn may_request(turn: &TeamTurn, member: &TeamMember) -> AppResult<bool> {
+    let ids = targets(turn)?;
+    if !ids.is_empty() {
+        return Ok(ids.contains(&member.id.as_str()));
+    }
+    Ok(turn.mode != "selected" || turn.previous_id.is_none() || unambiguous(turn, member))
+}
+
+pub(super) fn targets(turn: &TeamTurn) -> AppResult<Vec<&str>> {
     let mut rest = turn.text.trim_start();
     if !turn.mentions.is_empty() {
         unique(&turn.mentions)?;
@@ -314,83 +322,134 @@ fn assign_speakers(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn apply_plan(turn: &mut TeamTurn, raw: &str) -> AppResult<()> {
+    apply_revision(turn, raw, None)
+}
+
+pub(super) fn apply_revision(
+    turn: &mut TeamTurn,
+    raw: &str,
+    prior: Option<&TeamTurn>,
+) -> AppResult<()> {
     participant(turn, &turn.leader_id)?;
-    let (mode, proposed_title, reason, jobs, selected, excluded) = match decode::<Proposal>(raw)? {
-        Proposal::Clarify { question } => {
-            targets(turn)?;
-            if question.trim().is_empty() {
-                return Err(invalid("需要指出待澄清的问题"));
+    let (mode, proposed_title, reason, mut jobs, selected, excluded) =
+        match decode::<Proposal>(raw)? {
+            Proposal::Clarify { question } => {
+                targets(turn)?;
+                if question.trim().is_empty() {
+                    return Err(invalid("需要指出待澄清的问题"));
+                }
+                turn.status = "clarify".into();
+                turn.summary = question;
+                turn.jobs.clear();
+                turn.mode.clear();
+                turn.reason.clear();
+                return Ok(());
             }
-            turn.status = "clarify".into();
-            turn.summary = question;
-            turn.jobs.clear();
-            turn.mode.clear();
-            turn.reason.clear();
-            return Ok(());
-        }
-        Proposal::Reply {
-            member_ids,
-            reason,
-            file_id,
-        } => {
-            require(
-                file_id.is_none() || member_ids.len() == 1,
-                "请由一位成员发送原文件",
-            )?;
-            turn.forward_file_id = file_id;
-            return assign_speakers(turn, "reply", member_ids, reason);
-        }
-        Proposal::Discuss { reason } => {
-            require(!reason.trim().is_empty(), "请说明为什么需要全员讨论")?;
-            let members = turn.roster.iter().map(|m| m.id.clone()).collect();
-            return assign_speakers(turn, "discuss", members, reason);
-        }
-        Proposal::Dispatch {
-            title,
-            leader_id,
-            reason,
-            jobs,
-            excluded_ids,
-        } => {
-            if leader_id != turn.leader_id
-                || excluded_ids.contains(&leader_id)
-                || explicitly_excluded(turn, participant(turn, &leader_id)?)
-            {
-                return Err(invalid("主控不匹配或已被排除"));
+            Proposal::Reply {
+                member_ids,
+                reason,
+                file_id,
+            } => {
+                require(
+                    file_id.is_none() || member_ids.len() == 1,
+                    "请由一位成员发送原文件",
+                )?;
+                turn.forward_file_id = file_id;
+                return assign_speakers(turn, "reply", member_ids, reason);
             }
-            ("dispatch", title, reason, jobs, None, excluded_ids)
-        }
-        Proposal::Selected {
-            title,
-            member_ids,
-            reason,
-            jobs,
-            excluded_ids,
-        } => (
-            "selected",
-            title,
-            reason,
-            jobs,
-            Some(member_ids),
-            excluded_ids,
-        ),
-    };
+            Proposal::Discuss { reason } => {
+                require(!reason.trim().is_empty(), "请说明为什么需要全员讨论")?;
+                let members = turn.roster.iter().map(|m| m.id.clone()).collect();
+                return assign_speakers(turn, "discuss", members, reason);
+            }
+            Proposal::Dispatch {
+                title,
+                leader_id,
+                reason,
+                jobs,
+                excluded_ids,
+            } => {
+                if leader_id != turn.leader_id
+                    || excluded_ids.contains(&leader_id)
+                    || explicitly_excluded(turn, participant(turn, &leader_id)?)
+                {
+                    return Err(invalid("主控不匹配或已被排除"));
+                }
+                ("dispatch", title, reason, jobs, None, excluded_ids)
+            }
+            Proposal::Selected {
+                title,
+                member_ids,
+                reason,
+                jobs,
+                excluded_ids,
+            } => (
+                "selected",
+                title,
+                reason,
+                jobs,
+                Some(member_ids),
+                excluded_ids,
+            ),
+        };
     let mentions = targets(turn)?;
     if jobs.is_empty() || reason.trim().is_empty() {
         return Err(invalid("分工必须包含任务和指派依据"));
     }
-    let assigned: HashSet<_> = jobs.iter().map(|j| j.member_id.as_str()).collect();
+    let scoped = prior.is_some() && (!mentions.is_empty() || selected.is_some());
+    let mut preserved = HashSet::new();
+    if scoped && let Some(previous) = prior {
+        let allowed = match &selected {
+            Some(ids) => unique(ids)?,
+            None => mentions.iter().copied().collect(),
+        };
+        require(!allowed.is_empty(), "请明确本次需要变更的成员")?;
+        for old in &previous.jobs {
+            let current = jobs.iter().find(|j| j.id == old.id);
+            if let Some(j) = current {
+                let same = j.member_id == old.member_id
+                    && j.goal == old.goal
+                    && j.acceptance == old.acceptance
+                    && j.proof == old.proof
+                    && j.depends_on == old.depends_on;
+                if !same {
+                    require(
+                        allowed.contains(old.member_id.as_str())
+                            && allowed.contains(j.member_id.as_str()),
+                        "定向修订不能改派其他人的步骤，请只提交本次点名的变更",
+                    )?;
+                    continue;
+                }
+            } else {
+                jobs.push(Assignment {
+                    id: old.id.clone(),
+                    member_id: old.member_id.clone(),
+                    goal: old.goal.clone(),
+                    acceptance: old.acceptance.clone(),
+                    proof: old.proof.clone(),
+                    depends_on: old.depends_on.clone(),
+                });
+            }
+            preserved.insert(old.id.clone());
+        }
+    }
+    let assigned: HashSet<_> = jobs
+        .iter()
+        .filter(|j| !preserved.contains(&j.id))
+        .map(|j| j.member_id.as_str())
+        .collect();
     let excluded_set = unique(&excluded)?;
     for &id in &excluded_set {
         let member = participant(turn, id)?;
-        if !unambiguous(turn, member) || assigned.contains(id) {
+        if !unambiguous(turn, member) || jobs.iter().any(|j| j.member_id == id) {
             return Err(invalid("排除依据不明确或排除成员仍被派单"));
         }
     }
     if !mentions.is_empty()
         && (assigned != mentions.iter().copied().collect()
-            || (selected.is_none() && assigned.len() != turn.roster.len()))
+            || (!scoped && selected.is_none() && assigned.len() != turn.roster.len()))
     {
         return Err(invalid("分工必须严格匹配点名范围，不能擅自增减参与者"));
     }
@@ -467,49 +526,59 @@ struct Report {
     coordination: Option<super::cooperation::Request>,
 }
 
-fn command(call: &AgentToolCall) -> bool {
-    matches!(
-        call.name.as_str(),
-        "execute" | "run_script" | "mcp__task_bash" | "ssh_bash"
-    )
-}
+mod evidence;
+#[cfg(test)]
+use evidence::{command, proved};
 
-fn proved(call: &AgentToolCall) -> bool {
-    if call.status != AgentToolStatus::Completed
-        || call.id.starts_with("activity:")
-        || matches!(call.name.as_str(), "write_todos" | "ask_user_question")
-    {
-        return false;
-    }
-    if !command(call) {
-        return call.output.is_some() || call.output_ref.is_some();
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Exit {
-        #[serde(default)]
-        reused: bool,
-        exit_code: i32,
-        status: Option<String>,
-        error: Option<String>,
-    }
-    call.output
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Exit>(s).ok())
-        .is_some_and(|exit| {
-            !exit.reused
-                && exit.exit_code == 0
-                && exit.error.is_none()
-                && (call.name != "ssh_bash" || exit.status.as_deref() == Some("completed"))
-        })
+fn member_report(message: &AiChatMessage) -> AppResult<Report> {
+    let raw = &message.content;
+    decode(raw).or_else(|original| {
+        let Some(boundary) = message
+            .tool_calls
+            .iter()
+            .filter(|c| c.parent_call_id.is_none() && !c.id.starts_with("activity:"))
+            .filter_map(|c| c.text_offset_utf16)
+            .max()
+            .filter(|offset| *offset > 0)
+        else {
+            return Err(original);
+        };
+        let mut units = 0;
+        let Some((pos, _)) = raw.char_indices().find(|(_, ch)| {
+            let here = units == boundary;
+            units += ch.len_utf16();
+            here
+        }) else {
+            return Err(original);
+        };
+        let (progress, last) = raw.split_at(pos);
+        if progress.contains(['{', '}', '[', ']'])
+            || progress.contains("```")
+            || !last.trim_start().starts_with('{')
+        {
+            return Err(original);
+        }
+        decode(last)
+    })
 }
 
 fn check_report(job: &TeamJob, message: &AiChatMessage) -> AppResult<(bool, String)> {
-    let report: Report = decode(&message.content)?;
+    let report = member_report(message)?;
     if report.job_id != job.id || report.summary.trim().is_empty() {
         return Err(invalid("成员回执缺少结论或任务 ID 不匹配"));
     }
-    if report.coordination.is_some() && (report.completed || report.blocker.trim().is_empty()) {
+    if let Some(super::cooperation::Request::VerifyPage { check, .. }) = &report.coordination {
+        require(
+            report.completed
+                && report.blocker.trim().is_empty()
+                && !check.trim().is_empty()
+                && matches!(job.proof.as_str(), "command" | "tool")
+                && project_readback(job).is_some_and(|r| !r.files.is_empty()),
+            "网页检查交接需要已验收的项目写回、明确的检查项和无其他阻塞的回执",
+        )?;
+    } else if report.coordination.is_some()
+        && (report.completed || report.blocker.trim().is_empty())
+    {
         return Err(invalid("协作请求必须说明尚未解决的问题"));
     }
     if !report.completed || !report.blocker.trim().is_empty() {
@@ -520,46 +589,102 @@ fn check_report(job: &TeamJob, message: &AiChatMessage) -> AppResult<(bool, Stri
         };
         return Ok((false, format!("{}。待协调：{issue}", report.summary.trim())));
     }
-    let ids = unique(&report.evidence)?;
-    let mut evidence = message
-        .tool_calls
-        .iter()
-        .filter(|c| ids.is_empty() || ids.contains(c.id.as_str()));
-    if !ids.is_empty()
-        && ids
-            .iter()
-            .any(|id| !message.tool_calls.iter().any(|c| c.id == *id && proved(c)))
-    {
-        return Err(invalid("回执引用了不存在、未完成或失败的工具调用"));
-    }
-    if ids.is_empty()
-        && message
-            .tool_calls
-            .iter()
-            .any(|call| call.status != AgentToolStatus::Completed || command(call) && !proved(call))
-    {
-        return Err(invalid("有失败或未经核实的工具调用，请提供本次通过的证据"));
-    }
-    if !match job.proof.as_str() {
-        "command" => evidence.filter(|call| command(call)).any(proved),
-        "tool" => evidence.any(proved),
-        "text" => true,
-        "markdown" => {
-            require(
-                super::files::document_title(&report.summary).is_some(),
-                "文档缺少一级标题或完整正文，请重新交付 Markdown 文档",
-            )?;
-            true
-        }
-        _ => false,
-    } {
-        return Err(invalid("缺少验收所需的成功工具回执或命令零退出码"));
-    }
+    evidence::verify(job, &report, &message.tool_calls)?;
     Ok((true, report.summary))
 }
 
 pub(super) fn confirmed_report(job: &TeamJob, message: &AiChatMessage) -> bool {
     check_report(job, message).is_ok_and(|(ok, report)| ok && report == job.report)
+}
+
+pub(super) fn public_issue(job: &TeamJob) -> &str {
+    if !job.reply.trim().is_empty() {
+        return job.reply.trim();
+    }
+    if let Some(message) = job.attempts.last()
+        && job.run_ids.last() == Some(&message.conversation_id)
+        && let Ok(report) = member_report(message)
+        && !report.completed
+    {
+        return "成员尚未确认验收条件已满足";
+    }
+    job.report.trim()
+}
+
+pub(super) struct ProjectReadback {
+    pub(super) files: std::collections::BTreeMap<String, String>,
+    pub(super) removed: Vec<String>,
+    pub(super) start: Option<u64>,
+    pub(super) end: Option<u64>,
+}
+
+pub(super) fn project_readback(job: &TeamJob) -> Option<ProjectReadback> {
+    #[derive(Deserialize)]
+    struct Operation {
+        operation: String,
+        path: String,
+        from: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Publication {
+        readback: std::collections::BTreeMap<String, String>,
+        operations: Vec<Operation>,
+    }
+    let calls = &job.attempts.last()?.tool_calls;
+    let last = evidence::publication(calls)?;
+    let publish = &calls[last];
+    if publish.name != "project_edit"
+        || publish.mcp_tool.is_some()
+        || publish.id.trim().is_empty()
+        || calls[..last].iter().any(|call| call.id == publish.id)
+        || calls[last + 1..]
+            .iter()
+            .any(|call| call.id == publish.id || evidence::modified(call))
+        || !evidence::proved(publish)
+    {
+        return None;
+    }
+    let mut receipt: Publication = serde_json::from_str(publish.output.as_deref()?).ok()?;
+    let in_project = |path: &str| {
+        path.strip_prefix("/project/")
+            .is_some_and(|relative| crate::modules::ai::task_shell::validate_path(relative).is_ok())
+    };
+    receipt.readback.retain(|path, _| in_project(path));
+    let removed = receipt
+        .operations
+        .into_iter()
+        .filter_map(|op| match op.operation.as_str() {
+            "delete" => Some(op.path),
+            "move" => op.from,
+            _ => None,
+        })
+        .filter(|path| in_project(path))
+        .collect();
+    Some(ProjectReadback {
+        files: receipt.readback,
+        removed,
+        start: publish.started_at_ms,
+        end: publish
+            .started_at_ms
+            .zip(publish.duration_ms)
+            .and_then(|(start, duration)| start.checked_add(duration)),
+    })
+}
+
+pub(super) fn document_location(job: &TeamJob, hash: &str) -> String {
+    let paths = project_readback(job)
+        .into_iter()
+        .flat_map(|receipt| receipt.files)
+        .filter_map(|(path, digest)| (digest == hash).then_some(path))
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        "已保存到群文件。尚未核实项目目录里有同一份文档。".into()
+    } else {
+        format!(
+            "已保存到群文件。项目内已核对相同内容的文件为 {}。",
+            paths.join("、")
+        )
+    }
 }
 
 fn internal_record(reply: &str) -> bool {
@@ -620,7 +745,7 @@ pub(super) fn finish(job: &mut TeamJob) {
                     if completed {
                         job.status = "done".into();
                     }
-                    if let Ok(receipt) = decode::<Report>(&message.content) {
+                    if let Ok(receipt) = member_report(message) {
                         job.reply = if !completed {
                             if receipt.blocker.trim().is_empty() {
                                 String::new()
@@ -652,14 +777,47 @@ pub(super) fn finish(job: &mut TeamJob) {
     }
 }
 
+pub(super) fn recover_member(turn: &mut TeamTurn, index: usize, current: bool) {
+    let job = &mut turn.jobs[index];
+    finish(job);
+    if job.status != "done" {
+        return;
+    }
+    if current {
+        handle_coordination(turn, index);
+    } else if turn.page_exchange(&turn.jobs[index]).is_some()
+        || turn.jobs[index].attempts.last().is_some_and(|m| {
+            matches!(
+                member_report(m).ok().and_then(|r| r.coordination),
+                Some(super::cooperation::Request::VerifyPage { .. })
+            )
+        })
+    {
+        let job = &mut turn.jobs[index];
+        job.status = "failed".into();
+        job.reply.clear();
+        job.report = "网页检查归属已变化，未重放原任务。".into();
+    }
+}
+
 pub(super) fn handle_coordination(turn: &mut TeamTurn, index: usize) {
-    let Some(job) = turn
-        .jobs
-        .get(index)
-        .filter(|job| job.status == "failed" && !job.reply.is_empty())
-    else {
+    let Some(job) = turn.jobs.get(index) else {
         return;
     };
+    if let Some(exchange) = turn.page_exchange(job) {
+        if job.status == "done"
+            && (turn.page_review(job).is_err() || !evidence::reviewed(job, &exchange.basis))
+        {
+            let job = &mut turn.jobs[index];
+            job.status = "failed".into();
+            job.reply.clear();
+            job.report = "缺少交接版本的浏览器检查、页面断言或截图回执，未通过实测。".into();
+        }
+        return;
+    }
+    if job.status != "done" && (job.status != "failed" || job.reply.is_empty()) {
+        return;
+    }
     let Some(message) = job
         .attempts
         .last()
@@ -667,12 +825,24 @@ pub(super) fn handle_coordination(turn: &mut TeamTurn, index: usize) {
     else {
         return;
     };
-    let Some(request) = decode::<Report>(&message.content)
+    let Some(request) = member_report(message)
         .ok()
         .and_then(|report| report.coordination)
     else {
         return;
     };
+    if let super::cooperation::Request::VerifyPage { member_id, check } = request {
+        let unavailable = message.tool_calls.iter().any(evidence::browser_unavailable);
+        if let Err(error) =
+            turn.hand_off_page(index, member_id.as_deref(), check.trim(), unavailable)
+        {
+            let job = &mut turn.jobs[index];
+            job.status = "failed".into();
+            job.reply.clear();
+            job.report = error.message;
+        }
+        return;
+    }
     if let Err(error) = turn.collaborate(index, request) {
         turn.jobs[index]
             .report
@@ -688,6 +858,7 @@ fn progress(turn: &TeamTurn) -> String {
 fn reports(turn: &TeamTurn) -> String {
     turn.jobs
         .iter()
+        .filter(|job| !turn.resolved_help(job))
         .map(|job| {
             let name = turn
                 .roster
@@ -726,6 +897,21 @@ pub(super) fn summarize(turn: &TeamTurn) -> String {
 }
 
 impl TeamTurn {
+    pub(super) fn resolved_help(&self, job: &TeamJob) -> bool {
+        self.exchanges.iter().any(|exchange| {
+            exchange.kind == "help"
+                && exchange.to_job == job.id
+                && self.jobs.iter().any(|owner| {
+                    owner.id == exchange.from_job
+                        && owner.status == "done"
+                        && owner
+                            .run_ids
+                            .last()
+                            .is_some_and(|run| run != &exchange.run_id)
+                })
+        })
+    }
+
     pub(super) fn needs_synthesis(&self) -> bool {
         if !self.synthesize || self.mode != "dispatch" {
             return false;
@@ -759,6 +945,9 @@ mod tests {
     use super::*;
     use crate::modules::ai::chat::{AiChatGenerationKind, AiChatRole, AiChatUsage};
     use serde_json::{Value, json};
+
+    mod receipts;
+    mod terminal_delivery;
 
     fn sample() -> TeamTurn {
         TeamTurn {

@@ -1,4 +1,6 @@
 use super::*;
+mod page;
+pub(crate) use page::PageReview;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -20,8 +22,19 @@ pub struct TeamExchange {
     deny_unknown_fields
 )]
 pub(super) enum Request {
-    Help { member_id: String },
-    Rework { job_id: String },
+    Help {
+        member_id: String,
+    },
+    VerifyPage {
+        member_id: Option<String>,
+        check: String,
+    },
+    Rework {
+        job_id: String,
+    },
+    AwaitHandoff {
+        job_id: String,
+    },
 }
 
 impl TeamTurn {
@@ -29,6 +42,21 @@ impl TeamTurn {
         self.exchanges
             .iter()
             .any(|e| e.kind == "help" && e.to_job == job.id)
+    }
+
+    fn downstream(&self, job_id: &str) -> HashSet<String> {
+        let mut changed = HashSet::from([job_id.to_owned()]);
+        loop {
+            let size = changed.len();
+            for j in &self.jobs {
+                if j.depends_on.iter().any(|k| changed.contains(k)) {
+                    changed.insert(j.id.clone());
+                }
+            }
+            if size == changed.len() {
+                return changed;
+            }
+        }
     }
 
     pub(super) fn collaborate(&mut self, index: usize, request: Request) -> AppResult<()> {
@@ -44,7 +72,10 @@ impl TeamTurn {
             .get(index)
             .ok_or_else(|| invalid("协作步骤已失效"))?;
         require(
-            !self.is_support(job) && job.status == "failed" && !job.reply.trim().is_empty(),
+            !self.is_support(job)
+                && self.page_exchange(job).is_none()
+                && job.status == "failed"
+                && !job.reply.trim().is_empty(),
             "协作请求缺少待解决问题，或尝试重复转交",
         )?;
         let run_id = job
@@ -60,6 +91,32 @@ impl TeamTurn {
         let from_job = job.id.clone();
         let version = increment(self.plan_revision)?;
         let (kind, to_job, basis) = match request {
+            Request::VerifyPage { .. } => return Err(invalid("网页检查只可在写回验收后转交")),
+            Request::AwaitHandoff { job_id } => {
+                let source = self
+                    .jobs
+                    .iter()
+                    .find(|source| source.id == job_id)
+                    .ok_or_else(|| invalid("请指定本次分工里已有的步骤"))?;
+                require(
+                    !job.depends_on.contains(&job_id)
+                        && !self.downstream(&job.id).contains(&job_id),
+                    "交接不能重复或形成循环依赖",
+                )?;
+                require(
+                    source.proof != "markdown"
+                        && !self.is_support(source)
+                        && !matches!(source.status.as_str(), "cancelled" | "superseded")
+                        && !self.excluded_ids.contains(&source.member_id),
+                    "该步骤已停止或不提供可复用的交接结果",
+                )?;
+                let caller = &mut self.jobs[index];
+                caller.depends_on.push(job_id);
+                caller.status = "queued".into();
+                caller.reply.clear();
+                self.plan_revision = version;
+                return Ok(());
+            }
             Request::Help { member_id } => {
                 let helper = self
                     .roster
@@ -72,7 +129,7 @@ impl TeamTurn {
                         && !routing::explicitly_excluded(self, helper)
                         && (self.mode == "dispatch"
                             || self.jobs.iter().any(|j| j.member_id == member_id))
-                        && (self.mentions.is_empty() || self.mentions.contains(&member_id)),
+                        && routing::may_request(self, helper)?,
                     "求助不能超出用户指定的成员范围",
                 )?;
                 require(
@@ -90,7 +147,7 @@ impl TeamTurn {
                     id: id.clone(),
                     member_id,
                     goal: feedback.clone(),
-                    acceptance: "回答当前步骤所需的具体问题，说明可核对的依据".into(),
+                    acceptance: "限当前可读资料，回答具体问题并列出依据。隔离会话不可接手时指出还需交接的文件或回执，不代为执行".into(),
                     proof: "text".into(),
                     status: "queued".into(),
                     ..Default::default()
@@ -108,6 +165,15 @@ impl TeamTurn {
                     .iter()
                     .find(|j| j.id == job_id && j.status == "done")
                     .ok_or_else(|| invalid("原步骤已经发生变化"))?;
+                let owner = self
+                    .roster
+                    .iter()
+                    .find(|m| m.id == source.member_id)
+                    .ok_or_else(|| invalid("原交付成员已失效"))?;
+                require(
+                    routing::may_request(self, owner)?,
+                    "退回不能超出用户指定的成员范围",
+                )?;
                 let basis = format!("{:x}", Sha256::digest(source.report.as_bytes()));
                 require(
                     !self.exchanges.iter().any(|e| {
@@ -118,18 +184,7 @@ impl TeamTurn {
                     }),
                     "相同结果或问题已退回，需核对后再继续",
                 )?;
-                let mut changed = HashSet::from([job_id.clone()]);
-                loop {
-                    let size = changed.len();
-                    for j in &self.jobs {
-                        if j.depends_on.iter().any(|k| changed.contains(k)) {
-                            changed.insert(j.id.clone());
-                        }
-                    }
-                    if size == changed.len() {
-                        break;
-                    }
-                }
+                let changed = self.downstream(&job_id);
                 require(
                     !self.jobs.iter().any(|j| {
                         changed.contains(&j.id)

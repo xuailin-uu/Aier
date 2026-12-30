@@ -1028,9 +1028,15 @@ async fn native_filesystem_tools_share_the_verified_project_copy() {
         calls.iter().all(|c| c.status == AgentToolStatus::Completed),
         "{calls:?}"
     );
-    for (i, expected) in ["nested", "formatter.py", "before", "before", "image/png"]
-        .iter()
-        .enumerate()
+    for (i, expected) in [
+        "nested",
+        "formatter.py",
+        "formatter.py",
+        "before",
+        "image/png",
+    ]
+    .iter()
+    .enumerate()
     {
         assert!(
             calls[i].output.as_deref().unwrap().contains(expected),
@@ -1038,6 +1044,13 @@ async fn native_filesystem_tools_share_the_verified_project_copy() {
             calls[i]
         );
     }
+    assert!(requests.lock().iter().any(|r| {
+        r["tools"].as_array().is_some_and(|tools| {
+            ["search", "read", "edit", "write", "bash"]
+                .iter()
+                .all(|name| tools.iter().any(|t| t["function"]["name"] == *name))
+        })
+    }));
     assert!(requests.lock().iter().any(|r| {
         r["messages"]
             .to_string()
@@ -1550,4 +1563,94 @@ async fn partial_ntfs_legacy_snapshot_probes_and_rechecks_unknown_parent() {
         err.message
     );
     assert!(!root.join("agent-runtime/test/second").exists());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires Windows writeback, a real WSL worker and NTFS"]
+async fn team_staged_edit_survives_disconnect_and_publishes_only_the_checked_batch() {
+    use crate::modules::ai::sandbox::{Sandbox, Scope};
+    let (dir, project, store) = writeback_fixture().await;
+    let root = dir.path().join("project");
+    let original = root.join("data.py");
+    let token = CancellationToken::new();
+    let scope = Scope {
+        project: Some(&project),
+        store: &store,
+        slots: Arc::new(Semaphore::new(4)),
+        cancellation: &token,
+    };
+    let upload = |path: &str, bytes: &str| {
+        json!({
+            "operation":"upload","path":format!("/project/{path}"),"data":STANDARD.encode(bytes)
+        })
+    };
+    let mut first = Sandbox::default();
+    first.stage_team_project();
+    let out = first
+        .call(
+            &scope,
+            "edit_file",
+            "definition",
+            upload("data.py", "def renamed(): return 23\n"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["receipt"]["status"], "staging");
+    assert_eq!(std::fs::read(&original).unwrap(), b"old");
+    first.close().await.unwrap();
+    drop(first);
+    let mut next = Sandbox::default();
+    next.stage_team_project();
+    next.restore_saved(&store, scope.slots.clone())
+        .await
+        .unwrap();
+    assert!(next.is_staging());
+    let verify = json!({"operation":"verifyEdit","command":"test -f use.py && python3 use.py"});
+    let failed = next
+        .call(&scope, "project_edit", "incomplete", verify.clone())
+        .await
+        .unwrap();
+    assert_eq!(failed["exitCode"], 1, "{failed}");
+    assert_eq!(std::fs::read(&original).unwrap(), b"old");
+    next.call(
+        &scope,
+        "write_file",
+        "caller",
+        upload(
+            "use.py",
+            "from data import renamed\nassert renamed() == 23\n",
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(!root.join("use.py").exists());
+    let published = next
+        .call(&scope, "project_edit", "complete", verify.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        published["receipt"]["status"], "written_and_verified",
+        "{published}"
+    );
+    assert_eq!(
+        published["receipt"]["readback"].as_object().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        std::fs::read(&original).unwrap(),
+        b"def renamed(): return 23\n"
+    );
+    assert!(root.join("use.py").is_file());
+    assert!(!next.is_staging());
+    std::fs::write(&original, "user-edit").unwrap();
+    next.call(&scope, "project_edit", "complete", verify)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&original).unwrap(), b"user-edit");
+    let cmd = json!({"operation":"run","command":"echo staged > later.txt"});
+    let later = next.call(&scope, "execute", "shell", cmd).await.unwrap();
+    assert_eq!(later["receipt"]["status"], "staging", "{later}");
+    assert!(!root.join("later.txt").exists());
+    next.close().await.unwrap();
 }

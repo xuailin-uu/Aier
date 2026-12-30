@@ -1,4 +1,5 @@
 mod live_revision;
+mod project_recovery;
 use super::*;
 use crate::{
     infrastructure::{

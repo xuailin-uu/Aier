@@ -32,7 +32,7 @@ def emit_log(stream, chunk, skill, logs, overflow):
             logs[stream].extend(chunk)
 
 
-def tool_bindings(home):
+def tool_bindings(home, *, browser_node=None):
     # Only fixed Linux installation paths. Never interpolate a project path, command,
     # environment value or unvalidated symlink into a systemd mount specification.
     result = []
@@ -44,11 +44,17 @@ def tool_bindings(home):
         result.extend(["-p", f"BindReadOnlyPaths={source}:/run/tools-desktop-{name}"])
         return True
 
+    documents = home / ".local/share/tools-desktop/document-python"
+    if browser_node is None and documents.is_dir():
+        bind(documents, "document-python")
     nvm = home / ".nvm/versions/node/v24.18.0"
     for prefix in (nvm, Path("/usr/local"), Path("/usr")):
         binary = prefix / "bin/node"
-        if binary.is_file() and os.access(binary, os.X_OK) and bind(binary, "node"):
+        if (binary.is_file() and os.access(binary, os.X_OK)
+                and (browser_node is None or browser_node(binary)) and bind(binary, "node")):
             break
+    if browser_node is not None:
+        return result
     for prefix in (nvm, Path("/usr/local"), Path("/usr")):
         package = prefix / "lib/node_modules/pnpm"
         if (package / "bin/pnpm.mjs").is_file() and bind(package, "pnpm"):
@@ -67,11 +73,56 @@ def tool_bindings(home):
             match = re.search(r'^default_toolchain = "([a-z0-9_.-]+)"$', settings.read_text(errors="replace"), re.M)
             if match and match[1] in available:
                 result.extend(["--setenv=TOOLS_DESKTOP_RUST_DEFAULT=" + match[1]])
+    _, configs = openjdk_paths()
+    for path in configs:
+        try:
+            if path.resolve(strict=True) != path:
+                continue
+            info = path.lstat()
+        except (OSError, RuntimeError):
+            continue
+        if (stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                and info.st_mode & stat.S_IROTH and not info.st_mode & 0o022):
+            result.extend(["-p", f"BindReadOnlyPaths={path}:/run/tools-desktop-jdk{path}"])
     return result
 
 
-def tool_mounts(scratch):
+def openjdk_paths():
     mounts = []
+    configs = set()
+    for tool in ("java", "javac", "jar", "javap", "javadoc", "jdeps", "jlink", "jmod", "jshell"):
+        alias = Path("/etc/alternatives") / tool
+        try:
+            target = alias.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        match = re.fullmatch(r"/usr/lib/jvm/java-([0-9]+)-openjdk-([a-z0-9_]+)/bin/" + tool, str(target))
+        if not match or not target.is_file() or not os.access(target, os.X_OK):
+            continue
+        mounts.extend(["--symlink", str(target), str(alias)])
+        version, arch = match.groups()
+        conf = Path(f"/etc/java-{version}-openjdk")
+        for name in (f"jvm-{arch}.cfg", "logging.properties", "net.properties", "jaxp.properties",
+                     "security/java.security", "security/java.policy", "security/default.policy",
+                     "security/blocked.certs", "security/public_suffix_list.dat", "security/nss.cfg"):
+            configs.add(conf / name)
+        for policy in ("limited", "unlimited"):
+            for name in ("default_US_export.policy", "default_local.policy", "exempt_local.policy"):
+                configs.add(conf / "security/policy" / policy / name)
+    return mounts, sorted(configs)
+
+
+def openjdk_mounts():
+    mounts, configs = openjdk_paths()
+    for path in configs:
+        source = Path(f"/run/tools-desktop-jdk{path}")
+        if source.is_file():
+            mounts.extend(["--ro-bind", str(source), str(path)])
+    return mounts
+
+
+def tool_mounts(scratch):
+    mounts = openjdk_mounts()
     # Keep the compiler at its /usr/bin location so it can find GCC plugins.
     cc = Path("/etc/alternatives/cc").resolve()
     if cc.parent == Path("/usr/bin") and cc.is_file():
@@ -114,11 +165,20 @@ def launch():
     disk_staging = os.geteuid() == 0
     manager = ["-p", "DynamicUser=yes", "-p", "PrivateTmp=yes"] if disk_staging else ["--user"]
     # Discover tools before DynamicUser loses access to the caller's home.
-    bindings = tool_bindings(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if access == "local-browser":
+        if storage != "transient" or not disk_staging:
+            print(json.dumps({"status": "environment_unavailable", "message": "需要可创建隔离系统服务的 WSL 环境。"}), flush=True)
+            return
+        bindings = browser_bindings(home)
+        budget = ["-p", "TasksMax=224", "-p", "MemoryMax=768M", "-p", "CPUQuota=200%",
+                  "-p", "PrivateNetwork=yes", "-p", "Delegate=yes",
+                  "--setenv=TOOLS_DESKTOP_HOST_NET=" + str(os.stat("/proc/self/ns/net").st_ino)]
+    else:
+        bindings = tool_bindings(home)
+        budget = ["-p", "TasksMax=32", "-p", "MemoryMax=256M", "-p", "CPUQuota=100%"]
     args = ["/usr/bin/systemd-run", *manager, "--quiet", "--pipe", "--wait",
-            "--collect", "--service-type=exec", "-p", "TasksMax=32",
-            *bindings,
-            "-p", "MemoryMax=256M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=100%",
+            "--collect", "--service-type=exec", *budget, *bindings, "-p", "MemorySwapMax=0",
             # Keep the supervisor alive to report the command's cgroup OOM event.
             "-p", "OOMPolicy=continue",
             "-p", f"RuntimeMaxSec={service_seconds}", "-p", "TimeoutStopSec=1", "-p", "LimitCORE=0",
@@ -132,6 +192,8 @@ def launch():
             args.extend(["-p", "ReadWritePaths=" + json.dumps(root.replace("%", "%%"), ensure_ascii=False)])
     worker = ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--propagation", "private",
               "/usr/bin/python3", "-I", "-c", *sys.argv[1:]]
+    if access == "local-browser":
+        worker.append(access)
     tools = ("/usr/sbin/mkfs.ext4", "/usr/sbin/debugfs")
     if storage != "project" or not disk_staging or not os.access("/dev/loop-control", os.W_OK) or not all(
             os.access(tool, os.X_OK) for tool in tools):
@@ -159,10 +221,10 @@ def launch():
                                      "WSL task disk could not be prepared.")}), flush=True)
 
 
-def check_limits():
+def check_limits(tasks=32, memory_mib=256):
     relative = Path("/proc/self/cgroup").read_text().strip().removeprefix("0::/")
     group = Path("/sys/fs/cgroup") / relative
-    if int((group / "pids.max").read_text()) > 32 or int((group / "memory.max").read_text()) > 256 << 20:
+    if int((group / "pids.max").read_text()) > tasks or int((group / "memory.max").read_text()) > memory_mib << 20:
         raise ValueError("cgroup")
     # systemd owns the disk-backed PrivateTmp and removes it when this unit stops.
     # Only immutable staged mounts use it. Every writable sandbox backing stays
@@ -221,50 +283,51 @@ def drive_mounts():
     return mounts
 
 
-def stage_originals(images, inputs):
-    if not images:
-        return
-    directory = inputs / "images"
+def stage_originals(files, directory, *, uploads=False):
     directory.mkdir()
+    if not files:
+        return
     # Separate from the writable project snapshot. The existing service memory
     # cgroup covers both this transient mount and the command process.
     page = os.sysconf("SC_PAGE_SIZE")
-    required = sum((size + page - 1) // page * page for _, size in images)
-    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", f"size={required},nodev,nosuid,noexec",
+    required = sum((size + page - 1) // page * page for _, size in files)
+    subprocess.run(["/usr/bin/mount", "-t", "tmpfs", "-o", f"size={max(page, required)},nodev,nosuid,noexec",
                     "tmpfs", str(directory)], check=True)
-    for name, size in images:
-        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:png|jpg|gif|webp)", name) or size <= 0:
+    for name, size in files:
+        if (not name or name in (".", "..") or "/" in name or "\\" in name
+                or any(ord(c) < 32 for c in name) or size < 0):
+            raise ValueError("invalid attachment")
+        if not uploads and not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(?:png|jpg|gif|webp)", name):
             raise ValueError("image")
         with (directory / name).open("xb") as output:
             while size:
                 chunk = sys.stdin.buffer.read(min(size, 65536))
                 if not chunk:
-                    raise ValueError("missing image bytes")
+                    raise ValueError("missing attachment bytes")
                 output.write(chunk)
                 size -= len(chunk)
     subprocess.run(["/usr/bin/mount", "-o", "remount,ro,nodev,nosuid,noexec", "tmpfs", str(directory)], check=True)
 
 
-def command(request, group, transaction):
-    disk = transaction.parent == DISK_MOUNT
-    work, inputs = transaction / "work", transaction / "inputs"
-    work.mkdir()
-    inputs.mkdir()
-    stage_originals(request.get("originals"), inputs)
-    (inputs / "project-files.json").write_text(json.dumps(request.get("catalog", {}), ensure_ascii=False), encoding="utf-8")
-    helper = inputs / "drive_files.py"
-    helper.write_text(sys.argv[1], encoding="utf-8")
-    helper.chmod(0o555)
-    roots = {"work": work}
-    project_readonly = request.get("verify") or not request.get("projectWritable", request.get("project"))
-    external_readonly = request.get("verify") or not request.get("externalWritable")
-    for name, readonly in (("project", project_readonly), ("external", external_readonly)):
-        if name == "project" or request.get("external"):
-            path = (Path("/tmp") if readonly else transaction) / name
-            path.mkdir()
-            roots[name] = path
-    project = roots["project"]
+def entry_type(meta):
+    mode = meta.st_mode
+    if stat.S_ISREG(mode):
+        return "hardlink" if meta.st_nlink != 1 else None
+    if stat.S_ISDIR(mode):
+        return None
+    for matches, name in ((stat.S_ISLNK, "symlink"), (stat.S_ISFIFO, "fifo"),
+                          (stat.S_ISSOCK, "socket"), (stat.S_ISBLK, "block-device"),
+                          (stat.S_ISCHR, "character-device")):
+        if matches(mode):
+            return name
+    return "unsupported"
 
+
+class IncompleteSnapshot(ValueError):
+    pass
+
+
+def stage_snapshot(request, roots):
     def local_path(virtual):
         root, name = virtual.removeprefix("/").split("/", 1)
         return roots[root] / relative_path(name)
@@ -284,7 +347,7 @@ def command(request, group, transaction):
             while size:
                 chunk = sys.stdin.buffer.read(min(size, 65536))
                 if not chunk:
-                    raise ValueError("incomplete snapshot")
+                    raise IncompleteSnapshot("incomplete snapshot")
                 output.write(chunk)
                 size -= len(chunk)
     for virtual, mode in sorted(request.get("layout", {}).items(), key=lambda item: -item[0].count("/")):
@@ -292,6 +355,33 @@ def command(request, group, transaction):
         if virtual not in staged:
             path.mkdir(parents=True, exist_ok=True)
         path.chmod(mode & 0o777)
+
+
+def command(request, group, transaction):
+    disk = transaction.parent == DISK_MOUNT
+    work, inputs = transaction / "work", transaction / "inputs"
+    work.mkdir()
+    (work / "outputs").mkdir()
+    inputs.mkdir()
+    if request.get("originals"):
+        stage_originals(request["originals"], inputs / "images")
+    uploads = transaction / "upfiles"
+    stage_originals(request.get("uploads"), uploads, uploads=True)
+    (inputs / "project-files.json").write_text(json.dumps(request.get("catalog", {}), ensure_ascii=False), encoding="utf-8")
+    helper = inputs / "drive_files.py"
+    helper.write_text(sys.argv[1], encoding="utf-8")
+    helper.chmod(0o555)
+    roots = {"work": work}
+    project_readonly = request.get("verify") or not request.get("projectWritable", request.get("project"))
+    external_readonly = request.get("verify") or not request.get("externalWritable")
+    for name, readonly in (("project", project_readonly), ("external", external_readonly)):
+        if name == "project" or request.get("external"):
+            path = (Path("/tmp") if readonly else transaction) / name
+            path.mkdir()
+            roots[name] = path
+    project = roots["project"]
+
+    stage_snapshot(request, roots)
     # Pin original inodes through collection so unlink/create cannot reuse an inode
     # and be misreported as a rename. FDs are private to this short-lived supervisor.
     origins = {}
@@ -355,6 +445,10 @@ def command(request, group, transaction):
         writable = request.get("writableDrives") is True and request["capture"] and not request.get("verify")
         for letter, source in drive_mounts().items():
             drives.extend(["--bind" if writable else "--ro-bind", source, "/mnt/" + letter])
+    # Use the sandbox interpreter's package directory. Never mount the user's site-packages.
+    if not request.get("acceptancePython") and Path("/run/tools-desktop-document-python").is_dir():
+        import sysconfig
+        drives.extend(["--ro-bind", "/run/tools-desktop-document-python", sysconfig.get_path("purelib")])
     tools = tool_mounts(scratch)
     # Apply user values after defaults. Skill-specific bindings below stay authoritative.
     environment = []
@@ -374,12 +468,14 @@ def command(request, group, transaction):
             "--ro-bind-try", "/usr/bin/awk", "/etc/alternatives/awk",
             "--proc", "/proc", "--remount-ro", "/proc", "--dir", "/mnt", *drives,
             "--bind" if request["capture"] else "--ro-bind", str(work), "/work", "--ro-bind", str(inputs), "/inputs",
+            "--bind" if request["capture"] else "--ro-bind", str(work / "outputs"), "/outputs",
             "--ro-bind" if project_readonly else "--bind", str(project), "/project",
             *(["--ro-bind" if external_readonly else "--bind", str(roots["external"]), "/external"] if "external" in roots else []),
             "--bind", str(scratch), "/tmp", "--dir", "/dev", "--dev-bind", "/dev/null", "/dev/null",
             "--dev-bind", "/dev/urandom", "/dev/urandom",
             "--symlink", "/proc/self/fd", "/dev/fd", "--symlink", "/proc/self/fd/0", "/dev/stdin",
             "--symlink", "/proc/self/fd/1", "/dev/stdout", "--symlink", "/proc/self/fd/2", "/dev/stderr",
+            "--ro-bind", str(uploads), "/upfiles",
             "--ro-bind", str(helper), "/usr/local/bin/wslpath", *tools,
             "--symlink", "/usr/bin/python3", "/usr/local/bin/python",
             *skill_mount, "--remount-ro", "/", "--chdir", working_dir]
@@ -475,22 +571,39 @@ def command(request, group, transaction):
                 output.write(log)
             output_files.append(virtual)
             logs[stream] = log[:4096] + ("\n[Full output: " + virtual + "]\n").encode()
+    artifact_failure = None
     files, layout, moves = {}, {}, {}
     if not failure and child.returncode == 0 and request["capture"]:
         # The PID namespace is gone before exporting the inert tree.
         try:
             for root in roots.values():
-                for path in root.rglob("*"):
-                    meta = path.lstat()
+                name = "/" + root.name
+                issue = "directory-read"
+                pending = [root]
+                while pending:
+                    path = pending.pop()
+                    if path == root:
+                        pending.extend(path.iterdir())
+                        continue
                     name = "/" + root.name + "/" + str(path.relative_to(root))
+                    issue = "non-utf8"
+                    name.encode("utf-8")
+                    issue = "metadata"
+                    meta = path.lstat()
+                    issue = entry_type(meta)
+                    if issue:
+                        raise ValueError("file")
                     original = origins.get((meta.st_dev, meta.st_ino))
                     if original and original[0] != name:
                         moves[name] = original[0]
                     if stat.S_ISDIR(meta.st_mode):
+                        if path == work / "outputs" and not any(path.iterdir()):
+                            continue
                         layout[name] = stat.S_IMODE(meta.st_mode)
+                        issue = "directory-read"
+                        pending.extend(path.iterdir())
                         continue
-                    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1:
-                        raise ValueError("file")
+                    issue = "file-read"
                     if request.get("fileFrames"):
                         with path.open("rb") as source:
                             print(json.dumps({"file": name, "bytes": meta.st_size}), flush=True)
@@ -509,6 +622,8 @@ def command(request, group, transaction):
                         layout[name] = stat.S_IMODE(meta.st_mode)
         except (OSError, ValueError):
             failure = "ai.task_shell_artifact_invalid"
+            artifact_failure = {"stage": "capture", "kind": issue,
+                                "path": os.fsencode(name).decode("utf-8", "backslashreplace")}
             files, layout = {}, {}
     operations = []
     manifest = scratch / "project-operations.json"
@@ -530,7 +645,7 @@ def command(request, group, transaction):
             failure, operations = "ai.task_file_operation_invalid", []
     for _, fd in origins.values():
         os.close(fd)
-    return {"operations": operations, "outputFiles": output_files, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
+    return {"artifactFailure": artifact_failure, "operations": operations, "outputFiles": output_files, "moves": moves if not failure else {}, "exitCode": child.returncode, "error": failure, "files": files, "layout": layout,
             "stdout": logs["stdout"].decode(errors="replace"), "stderr": logs["stderr"].decode(errors="replace"),
             "logTruncated": bool(overflow) and not streaming, "storageKind": "disk" if disk else "tmpfs"}
 
@@ -553,6 +668,9 @@ def preflight(request):
 def main():
     if len(sys.argv) >= 4:
         launch()
+        return
+    if sys.argv[2:] == ["local-browser"]:
+        print(json.dumps(browser_command(), ensure_ascii=True), flush=True)
         return
     try:
         group, transaction = check_limits()

@@ -14,7 +14,17 @@ use crate::error::{AppErrorDto, AppResult};
 
 pub(in crate::modules::ai) mod browser;
 #[cfg(windows)]
+mod publication;
+#[cfg(windows)]
 mod wsl;
+
+const SNAPSHOT_ENTRY_BUDGET: usize = 2048;
+
+#[derive(Default)]
+pub(super) struct PublishedDirectories {
+    #[cfg(windows)]
+    created: std::collections::BTreeMap<String, publication::CreatedDirectory>,
+}
 pub use browser::{
     AiFileSource, AiProjectFileContent, AiProjectFileEntry, AiProjectPathRequest, AiReplyPreview,
     SaveAiFileSourceRequest,
@@ -617,6 +627,13 @@ impl NewProject {
             project.rollback();
             return Err(invalid_directory());
         }
+        for name in ["upfiles", "outputs"] {
+            if fs::create_dir(project.root.base().join(name)).is_err() {
+                drop(marker);
+                project.rollback();
+                return Err(invalid_directory());
+            }
+        }
         Ok(project)
     }
 
@@ -629,6 +646,10 @@ impl NewProject {
         }
         let file_name = self.root.path.file_name();
         let directory = file_name.map(|name| self.parent.base().join(name));
+        // Never recurse into files added concurrently while the binding was pending.
+        for name in ["upfiles", "outputs"] {
+            let _ = fs::remove_dir(self.root.base().join(name));
+        }
         let _ = fs::remove_file(self.root.base().join(MARKER));
         drop(self.root);
         if let Some(directory) = directory {
@@ -646,7 +667,9 @@ pub(crate) struct ProjectRun {
     temp: tempfile::TempDir,
     write_slot: Arc<Semaphore>,
     #[cfg(windows)]
-    pub(super) team_publication: Option<Arc<tokio::sync::Mutex<()>>>,
+    pub(super) team_publication: Option<Arc<tokio::sync::Mutex<PublishedDirectories>>>,
+    #[cfg(windows)]
+    team_source: Option<(String, String)>,
     root: Directory,
 }
 
@@ -704,6 +727,8 @@ impl ProjectRun {
             write_slot: Arc::new(Semaphore::new(1)),
             #[cfg(windows)]
             team_publication: None,
+            #[cfg(windows)]
+            team_source: None,
         })
     }
 
@@ -720,7 +745,17 @@ impl ProjectRun {
     ) -> AppResult<Self> {
         let root = Directory::open(path)?;
         root.verify_owner(id)?;
-        let assembly = root.assembly(prior)?;
+        let mut assembly = root.assembly(prior)?;
+        if assembly.writable
+            && !root.base().join(".git").exists()
+            && ["upfiles", "outputs"]
+                .iter()
+                .all(|dir| fs::symlink_metadata(root.base().join(dir)).is_ok_and(|m| m.is_dir()))
+        {
+            Arc::make_mut(&mut assembly).prompt.push_str(
+                "\nManaged document project. Save project deliverables in /project/outputs and link outputs/name relative to this project. /project/upfiles is for shared source files. Keep chat uploads private in /upfiles unless the user requests a project copy.",
+            );
+        }
         Self::with_scratch(root, assembly, scratch_parent)
     }
 
@@ -1140,64 +1175,25 @@ impl ProjectRun {
 
     #[cfg(windows)]
     pub(super) fn parent_identity(&self, path: &str) -> AppResult<Option<String>> {
+        self.open_parent(path)?
+            .map(|dir| dir.identity())
+            .transpose()
+    }
+
+    #[cfg(windows)]
+    fn open_parent(&self, path: &str) -> AppResult<Option<Directory>> {
         let (mount, name) = path
             .strip_prefix('/')
             .and_then(|p| p.split_once('/'))
             .ok_or_else(invalid_directory)?;
         super::task_shell::validate_path(name)?;
         let root = self.local_root(mount)?;
-        Directory::open_existing(&root.path.join(name))
-            .and_then(|dir| dir.map(|d| d.identity()).transpose())
-            .map_err(|_| {
-                AppErrorDto::new(
-                    "ai.task_writeback_conflict",
-                    format!("写回冲突 {path}：无法核对父目录身份"),
-                )
-            })
-    }
-
-    #[cfg(windows)]
-    pub(super) async fn commit(
-        self: &Arc<Self>,
-        slots: Arc<Semaphore>,
-        files: Vec<super::task_writeback::Change>,
-        parents: std::collections::BTreeMap<String, Option<String>>,
-        budget: WritebackBudget,
-    ) -> AppResult<()> {
-        let writing = self
-            .write_slot
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| AppErrorDto::new("ai.agent_busy", "项目写回正在进行"))?;
-        let publication = match &self.team_publication {
-            Some(gate) => Some(budget.publication(gate.clone()).await?),
-            None => None,
-        };
-        let run = self.clone();
-        blocking(slots, move || {
-            // Hold through validation, commit and rollback even on caller cancellation.
-            let _publication = publication;
-            run.validate_managed_rules(&files)?;
-            for (path, expected) in parents {
-                budget.check()?;
-                if run.parent_identity(&path)? != expected {
-                    let reason = if expected.is_some() {
-                        "预期原父目录，实际已删除或替换"
-                    } else {
-                        "预期父目录不存在，实际已创建"
-                    };
-                    return Err(AppErrorDto::new(
-                        "ai.task_writeback_conflict",
-                        format!("写回冲突 {path}：{reason}"),
-                    ));
-                }
-            }
-            let result = run.commit_project_files(&files, &budget);
-            drop(run);
-            drop(writing);
-            result
+        Directory::open_existing(&root.path.join(name)).map_err(|_| {
+            AppErrorDto::new(
+                "ai.task_writeback_conflict",
+                format!("写回冲突 {path}：无法核对父目录身份"),
+            )
         })
-        .await
     }
 
     pub(super) fn sandbox_snapshot(&self) -> AppResult<super::sandbox::Snapshot> {
@@ -1238,7 +1234,7 @@ impl ProjectRun {
             let listing = fs::read_dir(dir.base()).map_err(|_| invalid_directory())?;
             for entry in listing {
                 *entries += 1;
-                if *entries > 2048 {
+                if *entries > SNAPSHOT_ENTRY_BUDGET {
                     snapshot.listing_truncated = true;
                     snapshot.partial = true;
                     return Ok(());
@@ -1580,6 +1576,11 @@ mod tests {
             );
         }
         let project = NewProject::create(parent.path(), "资料".into(), "a").unwrap();
+        assert!(project.path().join("upfiles").is_dir());
+        assert!(project.path().join("outputs").is_dir());
+        let failed = NewProject::create(parent.path(), "rollback".into(), "c").unwrap();
+        failed.rollback();
+        assert!(!parent.path().join("rollback").exists());
         assert!(NewProject::create(parent.path(), "资料".into(), "b").is_err());
         assert!(NewProject::create(project.path(), "nested".into(), "b").is_err());
         assert!(ProjectRun::open(project.path(), "other").is_err());

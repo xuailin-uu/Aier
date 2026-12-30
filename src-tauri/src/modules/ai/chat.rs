@@ -1078,6 +1078,10 @@ enum GenerationRoute {
 }
 
 pub(super) struct TeamRunScope {
+    pub(super) page_review: Option<super::team::PageReview>,
+    #[cfg(windows)]
+    publication_source: Option<String>,
+    pub(super) candidate_runs: Vec<String>,
     previous_runs: Vec<String>,
     read_slot: Mutex<Option<(String, tokio::sync::mpsc::OwnedPermit<TeamUpdate>)>>,
     changed: Notify,
@@ -3662,13 +3666,25 @@ impl AiChatService {
 
     pub async fn read_attachment_preview(&self, id: &str) -> AppResult<AiChatAttachmentPreview> {
         let held = self.inner.view.lock().as_ref().is_some_and(|view| view.holds(id));
-        let row = sqlx::query("SELECT id,message_id,storage_key,file_name,media_type,byte_size,kind,created_at FROM ai_chat_attachments WHERE id=? AND ((state='attached' AND (kind='image' OR EXISTS(SELECT 1 FROM ai_chat_messages m WHERE m.id=ai_chat_attachments.message_id AND m.role='assistant'))) OR (state='staged' AND kind='image' AND ?))")
-            .bind(id)
-            .bind(held)
-            .fetch_optional(self.pool()?)
-            .await
-            .app_error("ai.attachment_read_failed", "无法读取附件")?
-            .ok_or_else(|| AppErrorDto::new("ai.attachment_not_found", "附件不存在"))?;
+        let row = sqlx::query(
+            "SELECT a.id,a.message_id,a.storage_key,a.file_name,a.media_type,a.byte_size,a.kind,a.created_at,
+                    (a.kind != 'image' AND m.role IS NOT 'assistant') AS requires_video
+             FROM ai_chat_attachments a LEFT JOIN ai_chat_messages m ON m.id=a.message_id
+             WHERE a.id=? AND (
+                 (a.state='attached' AND (m.role='assistant' OR a.kind='image' OR
+                     (m.role='user' AND a.media_type='application/x-toolbox-binary'))) OR
+                 (a.state='staged' AND ? AND (a.kind='image' OR a.media_type='application/x-toolbox-binary'))
+             )",
+        )
+        .bind(id)
+        .bind(held)
+        .fetch_optional(self.pool()?)
+        .await
+        .app_error("ai.attachment_read_failed", "无法读取附件")?
+        .ok_or_else(|| AppErrorDto::new("ai.attachment_not_found", "附件不存在"))?;
+        let requires_video: bool = row
+            .try_get("requires_video")
+            .app_error("ai.chat_invalid_data", "附件无效")?;
         let attachment = stored_attachment_from_row(&row)?;
         let expected_kind = attachment.public.kind;
         if attachment.public.byte_size > PAYLOAD_BYTES as u64 {
@@ -3688,6 +3704,7 @@ impl AiChatService {
             ));
         }
 
+        let preview_name = attachment.public.file_name.clone();
         let expected_media_type = attachment.public.media_type.clone();
         let permit = self
             .inner
@@ -3699,6 +3716,9 @@ impl AiChatService {
         let (media_type, data_base64) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let (kind, media_type) = validate_attachment(&expected_media_type, &bytes)?;
+            if requires_video && !super::attachments::is_video_container(&preview_name, &bytes) {
+                return Err(AppErrorDto::new("ai.attachment_not_found", "附件不存在"));
+            }
             if kind != expected_kind {
                 return Err(AppErrorDto::new(
                     "ai.attachment_preview_invalid",
@@ -5588,6 +5608,11 @@ impl AiChatService {
         let scratch_parent = self.agent_scratch();
         #[cfg(windows)]
         let publication = self.publication_gate(&scope.group_id);
+        #[cfg(windows)]
+        let source = active
+            .team_run
+            .as_ref()
+            .and_then(|team| team.publication_source.clone());
         projects::blocking(self.inner.blocking_slots.clone(), move || {
             let mut run = if let Some(identity) = scope.identity {
                 ProjectRun::open_selected(Path::new(&scope.path), &identity, &scratch_parent)
@@ -5601,7 +5626,7 @@ impl AiChatService {
             }?;
             #[cfg(windows)]
             {
-                run.team_publication = publication;
+                run.bind_publication(publication, source)?;
             }
             if let Some(other) = additional.filter(|_| !security_review) {
                 run.add_directory(
@@ -6703,7 +6728,7 @@ impl AiChatService {
                     && role == "assistant"
                     && attachment.public.kind == AiChatAttachmentKind::Image
                 {
-                    let name = super::task_shell::OriginalImage::filename(
+                    let name = super::task_shell::TaskOriginal::filename(
                         &attachment.public.id,
                         &attachment.public.media_type,
                     )?;
@@ -7580,36 +7605,64 @@ impl AiChatService {
         Ok(())
     }
 
-    // Resolve only already attached assistant outputs before this exact turn.
-    // Summary boundaries affect model history, never ownership of the originals.
     pub(super) async fn previous_images(
         &self,
         active: &ActiveChatTask,
-    ) -> AppResult<Vec<super::task_shell::OriginalImage>> {
+    ) -> AppResult<Vec<super::task_shell::TaskOriginal>> {
+        self.originals_for_role(active, "assistant").await
+    }
+
+    pub(super) async fn uploads(
+        &self,
+        active: &ActiveChatTask,
+    ) -> AppResult<Vec<super::task_shell::TaskOriginal>> {
+        self.originals_for_role(active, "user").await
+    }
+
+    // The anchor is the task's actual user turn, including after retry or branching.
+    // Context summarization never expands or revokes attachment ownership.
+    async fn originals_for_role(
+        &self,
+        active: &ActiveChatTask,
+        role: &str,
+    ) -> AppResult<Vec<super::task_shell::TaskOriginal>> {
         let rows = sqlx::query(
-            "SELECT a.id,a.storage_key,a.media_type,a.byte_size,m.sequence
+            "SELECT a.id,a.storage_key,a.media_type,a.file_name,a.byte_size,m.sequence
             FROM ai_chat_attachments a JOIN ai_chat_messages m ON m.id=a.message_id
             JOIN ai_chat_messages u ON u.conversation_id=m.conversation_id
-            WHERE u.id=? AND u.role='user' AND u.conversation_id=? AND m.sequence<u.sequence
-            AND a.conversation_id=m.conversation_id AND m.role='assistant'
-            AND a.kind='image' AND a.state='attached'
+            WHERE u.id=? AND u.role='user' AND u.conversation_id=? AND m.sequence<=u.sequence
+            AND a.conversation_id=m.conversation_id AND m.role=? AND a.state='attached'
+            AND (m.role='user' OR (m.sequence<u.sequence AND a.kind='image'))
             ORDER BY m.sequence,a.created_at,a.rowid",
         )
         .bind(&active.task.user_message_id)
         .bind(&active.task.conversation_id)
+        .bind(role)
         .fetch_all(self.pool()?)
         .await
-        .app_error("ai.chat_read_failed", "无法读取历史图片")?;
+        .app_error("ai.chat_read_failed", "无法读取会话附件")?;
+        let mut names = HashSet::new();
         rows.iter()
             .map(|row| {
-                let invalid = || AppErrorDto::new("ai.chat_invalid_data", "历史图片记录无效");
+                let invalid = || AppErrorDto::new("ai.chat_invalid_data", "会话附件记录无效");
                 let id: String = row.try_get("id").map_err(|_| invalid())?;
                 let key: String = row.try_get("storage_key").map_err(|_| invalid())?;
-                Ok(super::task_shell::OriginalImage {
-                    name: super::task_shell::OriginalImage::filename(
+                let upload = role == "user";
+                let name = if upload {
+                    super::task_shell::TaskOriginal::upload_name(
+                        row.try_get("file_name").map_err(|_| invalid())?,
+                        &id,
+                        &mut names,
+                    )?
+                } else {
+                    super::task_shell::TaskOriginal::filename(
                         &id,
                         row.try_get("media_type").map_err(|_| invalid())?,
-                    )?,
+                    )?
+                };
+                Ok(super::task_shell::TaskOriginal {
+                    name,
+                    upload,
                     path: self.attachment_path(&key)?,
                     bytes: row
                         .try_get::<i64, _>("byte_size")
@@ -11048,12 +11101,30 @@ mod tests {
             })
             .await
             .expect("upload image");
+        let mut ids = vec![attachment.id.clone()];
+        for (name, bytes) in [
+            ("clip.MP4", &b"\0\0\0\x18ftypisom"[..]),
+            ("fake.mp4", &b"not a video"[..]),
+            ("private.bin", &b"\0\0\0\x18ftypisom"[..]),
+        ] {
+            let file = service
+                .upload_attachment(UploadAiChatAttachmentRequest {
+                    conversation_id: conversation.id.clone(),
+                    file_name: name.into(),
+                    media_type: "application/x-toolbox-binary".into(),
+                    data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                })
+                .await
+                .expect("upload binary");
+            assert!(service.read_attachment_preview(&file.id).await.is_err());
+            ids.push(file.id);
+        }
         let request = StartAiChatGenerationRequest {
             knowledge: None,
             model_config_id: None,
             conversation_id: conversation.id,
             content: "describe it".into(),
-            attachment_ids: vec![attachment.id.clone()],
+            attachment_ids: ids.clone(),
             regenerate_assistant_message_id: None,
             web_search_enabled: false,
             web_search_options: None,
@@ -11072,6 +11143,15 @@ mod tests {
             .create_generation_messages(&request, &selected)
             .await
             .expect("attach image to message");
+
+        let video = service
+            .read_attachment_preview(&ids[1])
+            .await
+            .expect("video");
+        assert_eq!(video.file_name, "clip.MP4");
+        for id in &ids[2..] {
+            assert!(service.read_attachment_preview(id).await.is_err());
+        }
 
         let preview = service
             .read_attachment_preview(&attachment.id)

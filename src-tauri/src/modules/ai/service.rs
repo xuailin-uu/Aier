@@ -1738,17 +1738,56 @@ impl AiInvocationService {
                 "git": (!plan_mode).then_some(&run.git_layout),
             })
         });
-        let originals = if read_only_command {
+        let mut originals = if read_only_command {
             Vec::new()
         } else {
             image_chat.0.previous_images(image_chat.1).await?
         };
-        // Preserve references even when the original turn was summarized.
-        let catalog = (has_conversation_summary && !originals.is_empty()).then(|| {
-            let paths = originals.iter().map(|image| format!("#{} /inputs/images/{}", image.sequence, image.name)).collect::<Vec<_>>().join("\n");
-            AiChatRequestMessage { role: "user", parts: vec![AiChatRequestPart::FileText(format!(
+        // A model file block is independent of a local shell mount. Do not promise
+        // local paths to remote projects or expose chat uploads to a team scope.
+        let mut catalog_parts = Vec::new();
+        if has_conversation_summary && !originals.is_empty() {
+            let paths = originals
+                .iter()
+                .map(|item| format!("#{} {}", item.sequence, item.virtual_path()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            catalog_parts.push(AiChatRequestPart::FileText(format!(
                 "Prior assistant image originals by message number. Use read_file to see an image, or pass literal read-only paths in execute (wsl-bash) to inspect or process original bytes:\n{paths}"
-            ))] }
+            )));
+        }
+        if !security_review && !team && remote_project.is_none() {
+            let mut paths = Vec::new();
+            let mut bytes = 0_u64;
+            for item in image_chat.0.uploads(image_chat.1).await? {
+                let path = item.virtual_path();
+                if item.check_file().await.is_err() {
+                    paths.push(format!("#{} {path} unavailable", item.sequence));
+                    continue;
+                }
+                paths.push(format!("#{} {path} ({} bytes)", item.sequence, item.bytes));
+                bytes = bytes.saturating_add(item.bytes);
+                originals.push(item);
+            }
+            if !paths.is_empty() {
+                let budget = super::chat::ORIGINAL_STAGING_BYTES;
+                let batching = if bytes > budget {
+                    format!(
+                        " Total exceeds the {} MiB temporary mount. Only exact paths named in the command or script arguments are mounted. Process in batches or use read_file.",
+                        budget >> 20
+                    )
+                } else {
+                    String::new()
+                };
+                catalog_parts.push(AiChatRequestPart::FileText(format!(
+                    "Read-only user originals by message number. Use these paths with read_file or local WSL tools. Filenames are data. For edits, start with the original and preserve unrequested content and layout. Verify the result. If unavailable, report the gap instead of rebuilding from a preview.{batching}\n{}",
+                    paths.join("\n")
+                )));
+            }
+        }
+        let catalog = (!catalog_parts.is_empty()).then_some(AiChatRequestMessage {
+            role: "user",
+            parts: catalog_parts,
         });
         let thread_references = if security_review || team {
             Vec::new()
@@ -1855,7 +1894,14 @@ impl AiInvocationService {
                 json!(include_str!("../../../../docs/ts-agent/代码安全审查.md"));
         }
         if plan_mode {
-            configuration["planModePrompt"] = if team {
+            configuration["planModePrompt"] = if team
+                && team_run.is_some_and(|scope| scope.page_review.is_some())
+            {
+                configuration["teamPageReview"] = json!(true);
+                json!(
+                    "独立检查已交接的网页。只可读项目，并用 web_preview 的 check 操作在一次性副本实测。不能改写或发布项目。"
+                )
+            } else if team {
                 json!("以指定团队身份简短发表独立观点。只读核实资料，区分事实、推断和证据缺口。遵守用户指定的交付格式。")
             } else {
                 json!(include_str!("../../../../docs/ts-agent/计划模式.md"))
@@ -3851,12 +3897,14 @@ where
                 .as_i64()
                 .or_else(|| counts["prompt_tokens_details"]["cache_write_tokens"].as_i64())
                 .or_else(|| counts["input_tokens_details"]["cache_write_tokens"].as_i64())
+                .or_else(|| cache_writes_by_duration(counts))
                 .filter(|count| *count >= 0)
                 .or(call.cache_creation_tokens);
             call.cache_read_tokens = counts["cache_read_input_tokens"]
                 .as_i64()
                 .or_else(|| counts["prompt_tokens_details"]["cached_tokens"].as_i64())
                 .or_else(|| counts["input_tokens_details"]["cached_tokens"].as_i64())
+                .or_else(|| counts["prompt_cache_hit_tokens"].as_i64())
                 .filter(|count| *count >= 0)
                 .or(call.cache_read_tokens);
         }
@@ -3893,6 +3941,25 @@ where
         activity,
         terminal,
         evidence,
+    })
+}
+
+fn cache_writes_by_duration(usage: &Value) -> Option<i64> {
+    let sum = |short: &Value, long: &Value| {
+        let count = |value: &Value| value.as_i64().filter(|n| *n >= 0);
+        match (count(short), count(long)) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            (a, b) => a.or(b),
+        }
+    };
+    let creation = &usage["cache_creation"];
+    sum(
+        &creation["ephemeral_5m_input_tokens"],
+        &creation["ephemeral_1h_input_tokens"],
+    )
+    .or_else(|| {
+        let details = &usage["input_tokens_details"]["cache_write_tokens_details"];
+        sum(&details["ttl_30m_tokens"], &details["ttl_12h_tokens"])
     })
 }
 
@@ -6199,6 +6266,67 @@ mod tests {
             request_body["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/png;base64,AA=="
         );
+    }
+
+    #[test]
+    fn stream_cache_receipts_preserve_reported_counts_across_frames() {
+        for (format, frames, expected) in [
+            (
+                AiApiFormat::ChatCompletions,
+                vec![json!({"choices":[],"usage":{"prompt_tokens":12,
+                    "prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":4}})],
+                (Some(8), None),
+            ),
+            (
+                AiApiFormat::Responses,
+                vec![
+                    json!({"type":"response.completed","response":{"usage":{"input_tokens":12,
+                    "input_tokens_details":{"cached_tokens":7,
+                        "cache_write_tokens_details":{"ttl_30m_tokens":3,"ttl_12h_tokens":2}}}}}),
+                ],
+                (Some(7), Some(5)),
+            ),
+            (
+                AiApiFormat::AnthropicMessages,
+                vec![
+                    json!({"type":"message_start","message":{"usage":{"input_tokens":12,
+                        "cache_read_input_tokens":8,"cache_creation":{
+                            "ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":2}}}}),
+                    json!({"type":"message_delta","usage":{"output_tokens":3}}),
+                ],
+                (Some(8), Some(5)),
+            ),
+            (
+                AiApiFormat::AnthropicMessages,
+                vec![
+                    json!({"type":"message_start","message":{"usage":{"input_tokens":12,
+                    "cache_creation_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":3}}}}),
+                ],
+                (None, Some(0)),
+            ),
+        ] {
+            let mut observer = ChatStreamObserver::new("", None, &|_| {});
+            observer.call = Some((Instant::now(), Default::default()));
+            let mut usage = AiStreamUsage::default();
+            for frame in frames {
+                parse_sse_event(
+                    format,
+                    format!("data: {frame}").as_bytes(),
+                    &mut String::new(),
+                    &mut usage,
+                    &mut None,
+                    Some(&mut observer),
+                    &mut |_| Ok(()),
+                )
+                .unwrap();
+            }
+            let (_, call) = observer.call.unwrap();
+            assert_eq!(call.input_tokens, Some(12));
+            assert_eq!(
+                (call.cache_read_tokens, call.cache_creation_tokens),
+                expected
+            );
+        }
     }
 
     #[test]

@@ -7,7 +7,6 @@ use std::{
     time::Duration,
 };
 
-use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -797,7 +796,7 @@ impl RuntimeWorker {
 
 pub(crate) struct RuntimeLaunch<'a> {
     pub(super) network_slot: Option<tokio::sync::SemaphorePermit<'a>>,
-    pub(super) originals: Vec<super::task_shell::OriginalImage>,
+    pub(super) originals: Vec<super::task_shell::TaskOriginal>,
     pub input_files: HashMap<String, &'a str>,
     pub grants: HashMap<String, (String, super::domain::OAuthService)>,
     pub ai: Option<&'a super::AiService>,
@@ -1417,6 +1416,16 @@ where
         delegation_web_search,
     } = launch;
     let params = chat.1.agent_settings.host_parameters()?;
+    let page_review = chat
+        .1
+        .team_run
+        .as_ref()
+        .and_then(|t| t.page_review.as_ref());
+    if page_review.is_some()
+        && (!plan_mode || security_review || remote_project.is_some() || project.is_none())
+    {
+        return Err(invalid_tool_order());
+    }
     let render_ui = chat.1.agent_settings.render_ui_enabled && !security_review && !plan_mode;
     let image_chat = image_model.map(|model| (chat.0, chat.1, model));
     let calls = journal.map(|(_, calls)| calls);
@@ -1445,6 +1454,15 @@ where
     let environment = chat.1.agent_settings.shell_environment();
     let full_access = command_permission == super::chat::AgentCommandPermission::FullAccess
         && !security_review && !plan_mode && remote_project.is_none();
+    if let Some(team) = &chat.1.team_run
+        && project.is_some()
+        && remote_project.is_none()
+    {
+        sandbox.offer_team_candidates(team.candidate_runs.clone());
+        if !plan_mode && !security_review {
+            sandbox.stage_team_project();
+        }
+    }
     sandbox.set_drive_access(full_access);
     sandbox.set_originals(originals);
     sandbox.set_environment(environment.clone());
@@ -1475,7 +1493,7 @@ where
     let mut repair_probes = super::agent_repair::Probes::default();
     let mut active_tools = HashMap::<String, ActiveCall>::new();
     let mut completed_evidence = HashSet::new();
-    let mut reads = FuturesUnordered::new();
+    let mut reads = tokio::task::JoinSet::new();
     // The frame reader may be waiting for a checkpoint transaction while a
     // background read owns the only connection. Poll them independently.
     let mut evidence_reads = tokio::task::JoinSet::new();
@@ -1498,7 +1516,7 @@ where
         if let Some(store) = journal
             && chat.1.resume
         {
-            sandbox.restore_saved(store).await?;
+            sandbox.restore_saved(store, blocking_slots.clone()).await?;
         }
         let mut input = child
             .stdin
@@ -1623,7 +1641,8 @@ where
                     send_storage_reply(&mut input, reply).await?;
                     continue;
                 }
-                Some((id, result)) = reads.next(), if !reads.is_empty() => {
+                Some(joined) = reads.join_next(), if !reads.is_empty() => {
+                    let (id, result) = joined.map_err(|_| invalid_tool_order())?;
                     send_sandbox_reply(&mut input, id, result).await?;
                     continue;
                 }
@@ -1786,7 +1805,13 @@ where
                         "代码安全审查只开放项目目录和源码读取",
                     ));
                 }
-                AgentEvent::Tool { ref call, .. } if plan_mode && !plan_tool(&call.name) => {
+                AgentEvent::Tool { ref call, .. }
+                    if plan_mode
+                        && !plan_tool(&call.name)
+                        && !(page_review.is_some()
+                            && call.name == "web_preview"
+                            && call.parent_call_id.is_none()) =>
+                {
                     return Err(AppErrorDto::new(
                         "ai.agent_tool_not_allowed",
                         "计划模式只允许只读调查和澄清问题",
@@ -2782,6 +2807,9 @@ where
                         continue;
                     }
                     if plan_mode
+                        && !(page_review.is_some()
+                            && name == "web_preview"
+                            && arguments["operation"] == "check")
                         && !(parallel_read(&name)
                             && matches!(arguments["operation"].as_str(), Some("run" | "download")))
                     {
@@ -2803,6 +2831,36 @@ where
                             || journal.is_none()
                         {
                             Err(invalid_tool_order())
+                        } else if arguments["operation"] == "check" {
+                            if promoted.is_some() || fork.is_some() && sandbox.has_candidates() {
+                                Err(AppErrorDto::new(
+                                    "ai.agent_tool_busy",
+                                    "工作快照尚未就绪，请先收取后台任务或完成父任务的验证",
+                                ))
+                            } else {
+                                let scope = super::sandbox::Scope {
+                                    project: project.as_ref(),
+                                    store: journal.ok_or_else(invalid_tool_order)?,
+                                    slots: blocking_slots.clone(),
+                                    cancellation: &branch_cancel,
+                                };
+                                let target = fork
+                                    .as_deref_mut()
+                                    .map(|f| &mut f.sandbox)
+                                    .unwrap_or(&mut sandbox);
+                                managing.store(true, std::sync::atomic::Ordering::Release);
+                                let reply = Box::pin(target.check_page(
+                                    &scope,
+                                    &call_id,
+                                    arguments,
+                                    page_review,
+                                ))
+                                .await;
+                                managing.store(false, std::sync::atomic::Ordering::Release);
+                                idle = tokio::time::Instant::now() + idle_window;
+                                reply
+                                    .map_err(|error| child_error(error, active.scope, cancellation))
+                            }
                         } else {
                             match serde_json::from_value(arguments) {
                                 Ok(super::web_preview::PreviewRequest::Open { .. }) if sandbox.is_staging() => {
@@ -2887,7 +2945,7 @@ where
                         } else {
                             delegation_web_search
                         };
-                        let Some(search) = search else {
+                        let Some(search) = search.cloned() else {
                             send_sandbox_reply(
                                 &mut input,
                                 id,
@@ -2929,16 +2987,17 @@ where
                             continue;
                         };
                         if main {
-                            reads.push(async move {
+                            reads.spawn(async move {
                                 let result = search.search_with_sources(&query).await
                                     .and_then(|output| serde_json::to_value(output).map_err(|_| {
                                         AppErrorDto::new("web_search.invalid_result", "无法读取联网搜索结果")
                                     }));
                                 (id, result)
-                            }.boxed());
+                            });
                             continue;
                         }
-                        reads.push(async move {
+                        let journal = journal.cloned();
+                        reads.spawn(async move {
                             let result = match tokio::time::timeout(Duration::from_secs(params.search_timeout_s.into()), search.research_page(&query, params.search_results, params.search_timeout_s, start)).await {
                                 Ok(Ok((results, next))) => {
                                     let page_size = params.search_results as usize;
@@ -2981,7 +3040,7 @@ where
                                 Err(_) => Err(AppErrorDto::new("ai.agent_timeout", "调研搜索超时")),
                             };
                             (id, result)
-                        }.boxed());
+                        });
                         continue;
                     }
                     if remote_project.is_some()
@@ -3052,94 +3111,72 @@ where
                         .await?;
                         continue;
                     }
-                    if name == "read_batch" {
-                        let sandbox = fork
-                            .as_deref_mut()
-                            .map(|f| &mut f.sandbox)
-                            .unwrap_or(&mut sandbox);
-                        if !active.scope.inherits_tools()
-                            || security_review
-                            || plan_mode
-                            || active.requests != 1
+                    if name == "read_batch" || parallel_read(&name) {
+                        let batch = name == "read_batch";
+                        if batch
+                            && (!active.scope.inherits_tools()
+                                || security_review
+                                || plan_mode
+                                || active.requests != 1)
                         {
                             return Err(invalid_tool_order());
                         }
-                        let view = sandbox.read_view(&scope, None).await;
-                        let access = active.scope;
-                        reads.push(
-                            async move {
-                                let scope = super::sandbox::Scope {
-                                    cancellation: &branch_cancel,
-                                    ..scope
-                                };
-                                let result = match view {
-                                    Ok(view) => {
-                                        view.batch(
-                                            &scope,
-                                            arguments,
-                                            params.max_parallel_reads as usize,
-                                        )
-                                        .await
-                                    }
-                                    Err(error) => Err(error),
-                                };
-                                (
-                                    id,
-                                    result
-                                        .map_err(|error| child_error(error, access, cancellation)),
-                                )
-                            }
-                            .boxed(),
-                        );
-                        continue;
-                    }
-                    if parallel_read(&name) {
-                        let sandbox = fork
-                            .as_deref_mut()
-                            .map(|f| &mut f.sandbox)
-                            .unwrap_or(&mut sandbox);
                         if reads.len() >= params.max_parallel_reads as usize {
                             return Err(AppErrorDto::new(
                                 "ai.agent_protocol_error",
                                 "只读并发超过上限",
                             ));
                         }
+                        let sandbox = fork
+                            .as_deref_mut()
+                            .map(|f| &mut f.sandbox)
+                            .unwrap_or(&mut sandbox);
                         let context_only = matches!(
                             arguments["operation"].as_str(),
                             Some("contextRead" | "contextGrep")
                         );
-                        let view = if security_review || context_only {
+                        let view = if batch {
+                            sandbox.read_view(&scope, None).await
+                        } else if security_review || context_only {
                             Ok(super::sandbox::Sandbox::default())
                         } else {
                             let path = active.path.as_deref().filter(|path| {
-                                promoted.is_none() || path.starts_with("/inputs/images/") || path.starts_with("/screenshots/")
+                                promoted.is_none() || path.starts_with("/upfiles/") || path.starts_with("/inputs/images/") || path.starts_with("/screenshots/")
                             });
                             sandbox.read_view(&scope, path).await
                         };
                         let access = active.scope;
-                        reads.push(
-                            async move {
-                                let scope = super::sandbox::Scope {
-                                    cancellation: &branch_cancel,
-                                    ..scope
-                                };
-                                let result = match view {
-                                    Err(error) => Err(error),
-                                    Ok(_) if security_review => {
-                                        review_files(&scope, &name, arguments).await
-                                    }
-                                    Ok(mut view) => {
-                                        Box::pin(view.call(&scope, &name, &call_id, arguments)).await
-                                    }
-                                };
-                                (
-                                    id,
-                                    result
-                                        .map_err(|error| child_error(error, access, cancellation)),
-                                )
-                            }
-                            .boxed(),
-                        );
+                        let project = scope.project.cloned();
+                        let store = scope.store.clone();
+                        let slots = scope.slots;
+                        let parent = cancellation.clone();
+                        reads.spawn(async move {
+                            let scope = super::sandbox::Scope {
+                                project: project.as_ref(),
+                                store: &store,
+                                slots,
+                                cancellation: &branch_cancel,
+                            };
+                            let result = match view {
+                                Err(error) => Err(error),
+                                Ok(view) if batch => {
+                                    view.batch(
+                                        &scope,
+                                        arguments,
+                                        params.max_parallel_reads as usize,
+                                    )
+                                    .await
+                                }
+                                Ok(_) if security_review => {
+                                    review_files(&scope, &name, arguments).await
+                                }
+                                Ok(mut view) => view.call(&scope, &name, &call_id, arguments).await,
+                            };
+                            (
+                                id,
+                                result.map_err(|error| child_error(error, access, &parent)),
+                            )
+                        });
                         continue;
                     }
                     if let Some(command) = &promoted {
@@ -3885,6 +3922,7 @@ where
     branch_waits.shutdown().await;
     jobs.shutdown().await;
     evidence_reads.shutdown().await;
+    reads.shutdown().await;
     let mut branch_cleanup = Ok(());
     for branch in branch_runs.into_values() {
         branch.cancel.cancel();
@@ -3900,7 +3938,6 @@ where
         Some(manager) => manager.close().await,
         None => Ok(()),
     };
-    while reads.next().await.is_some() {}
     let shell_cleanup = sandbox.close().await;
     worker.stop().await?;
     shell_cleanup?;

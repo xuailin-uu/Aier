@@ -1,9 +1,13 @@
 //! WSL shares do not implement TxF. Check the whole baseline before mutation,
 //! keep undo records through readback, and never overwrite a competing create.
+mod ownership;
+
 use super::super::task_writeback::{Change, Entry};
 use super::{Directory, ProjectRun, WritebackBudget, catalog_file, stale_file};
 use crate::error::{AppErrorDto, AppResult};
+use crate::infrastructure::platform::windows::ai_project_files;
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Seek, Write},
     os::windows::fs::OpenOptionsExt,
@@ -33,8 +37,7 @@ fn relocate(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 enum Undo {
-    RemoveFile(PathBuf),
-    RemoveDir(PathBuf),
+    RemoveNew(PathBuf, Option<u64>, bool),
     MakeDir(PathBuf),
     Move(PathBuf, PathBuf),
     Restore(File, File),
@@ -42,8 +45,22 @@ enum Undo {
 impl Undo {
     fn apply(self) -> io::Result<()> {
         match self {
-            Self::RemoveFile(p) => fs::remove_file(p),
-            Self::RemoveDir(p) => fs::remove_dir(p),
+            Self::RemoveNew(path, expected, directory) => {
+                let handle = if directory {
+                    ai_project_files::pin_directory(&path)?
+                } else {
+                    ai_project_files::open_marker(&path)?
+                };
+                if Some(ai_project_files::wsl_file_index(&handle)?) != expected {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                drop(handle);
+                if directory {
+                    fs::remove_dir(path)
+                } else {
+                    fs::remove_file(path)
+                }
+            }
             Self::MakeDir(p) => fs::create_dir(p),
             Self::Move(from, to) => relocate(&from, &to),
             Self::Restore(mut file, mut saved) => {
@@ -72,11 +89,22 @@ fn failed() -> AppErrorDto {
 }
 
 impl ProjectRun {
+    #[cfg(test)]
     pub(super) fn commit_project_files(
         &self,
         changes: &[Change],
         budget: &WritebackBudget,
     ) -> AppResult<()> {
+        self.commit_checked(changes, &BTreeMap::new(), budget)
+            .map(|_| ())
+    }
+
+    pub(super) fn commit_checked(
+        &self,
+        changes: &[Change],
+        parents: &BTreeMap<String, Option<String>>,
+        budget: &WritebackBudget,
+    ) -> AppResult<BTreeMap<String, String>> {
         let mut local = false;
         let mut wsl = false;
         let resolve = |path: &str| {
@@ -102,7 +130,7 @@ impl ProjectRun {
             }
         }
         if !wsl {
-            return crate::infrastructure::platform::windows::ai_project_files::commit_scoped_candidates(
+            return ai_project_files::commit_project_changes(
                 changes,
                 |mount| Ok(self.local_root(mount)?.path.as_path()),
                 budget,
@@ -149,6 +177,8 @@ impl ProjectRun {
             verify(c, &c.before)?;
         }
         let mut undo = Vec::new();
+        let mut created = ownership::NewEntries::default();
+        let mut directories = BTreeMap::new();
         let mut originals = std::collections::BTreeMap::new();
         let result = (|| {
             for c in ordered.iter().rev() {
@@ -192,6 +222,14 @@ impl ProjectRun {
                 budget.check()?;
                 let target = resolve(&c.path)?;
                 let parent = Directory::open(target.parent().ok_or_else(stale_file)?)?;
+                let (parent_path, _) = c.path.rsplit_once('/').ok_or_else(stale_file)?;
+                if let Some(expected) = directories
+                    .get(parent_path)
+                    .or_else(|| parents.get(parent_path).and_then(Option::as_ref))
+                    && parent.identity()? != *expected
+                {
+                    return Err(conflict_at(parent_path, "写入前父目录身份已变化"));
+                }
                 if *after == Entry::Directory {
                     fs::create_dir(&target).map_err(|e| {
                         conflict_at(
@@ -199,7 +237,15 @@ impl ProjectRun {
                             &format!("预期目录不存在，创建失败：{:?}", e.kind()),
                         )
                     })?;
-                    undo.push(Undo::RemoveDir(target));
+                    let directory = Directory::open(&target);
+                    let index = directory
+                        .as_ref()
+                        .ok()
+                        .and_then(|dir| dir._ancestors.last())
+                        .and_then(|handle| ai_project_files::wsl_file_index(handle).ok());
+                    undo.push(Undo::RemoveNew(target, index, true));
+                    directories.insert(c.path.clone(), directory?.identity()?);
+                    created.remember(&c.path, &parent, index.ok_or_else(failed)?, true)?;
                     continue;
                 }
                 if let Some(source) = &c.moved_from {
@@ -238,7 +284,13 @@ impl ProjectRun {
                             &format!("预期文件不存在，独占创建失败：{:?}", e.kind()),
                         )
                     })?;
-                    undo.push(Undo::RemoveFile(target.clone()));
+                    let index = ownership::inode(&file);
+                    undo.push(Undo::RemoveNew(
+                        target.clone(),
+                        index.as_ref().ok().copied(),
+                        false,
+                    ));
+                    created.remember(&c.path, &parent, index?, false)?;
                     file
                 };
                 let size = if let Some(source) = &c.copied_from {
@@ -266,12 +318,25 @@ impl ProjectRun {
                 }
                 drop(parent);
             }
+            created.apply(self, budget)?;
             for c in &ordered {
                 if !matches!(
                     (&c.before, &c.after),
                     (Some(Entry::File(_)), Some(Entry::File(_)))
                 ) {
                     verify(c, &c.after)?;
+                }
+            }
+            // Linux can rename a WSL directory despite Windows sharing flags.
+            // Check adopted and new ancestors while rollback is still available.
+            for (path, identity) in parents
+                .iter()
+                .filter_map(|(p, id)| id.as_ref().map(|id| (p, id)))
+                .chain(&directories)
+            {
+                budget.check()?;
+                if self.parent_identity(path)?.as_ref() != Some(identity) {
+                    return Err(conflict_at(path, "读回时父目录身份已变化"));
                 }
             }
             budget.check()
@@ -302,6 +367,107 @@ impl ProjectRun {
                 })?;
             }
         }
-        Ok(())
+        Ok(directories)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Selection;
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    #[ignore = "requires a disposable WSL fixture owned by the project user"]
+    fn wsl_new_entries_inherit_the_project_owner_without_replacing_existing_files() {
+        let path = PathBuf::from(std::env::var_os("TOOLBOX_TEST_WSL_OWNER").unwrap());
+        assert!(crate::modules::windows_path::wsl_distribution_for_path(&path).is_some());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        let existing = path.join("owner-check.test");
+        assert_eq!(fs::read(&existing).unwrap(), b"owner-fixture-v1");
+        let original = ai_project_files::wsl_file_index(&File::open(&existing).unwrap()).unwrap();
+        let binding = Selection::open_project(&path).unwrap();
+        let run =
+            ProjectRun::open_selected(&path, &binding.identity, &std::env::temp_dir()).unwrap();
+        let file_hash = |text: &[u8]| Entry::File(format!("{:x}", Sha256::digest(text)));
+        let folder = Change {
+            path: "/project/项目 目录".into(),
+            before: None,
+            after: Some(Entry::Directory),
+            bytes: vec![],
+            copied_from: None,
+            moved_from: None,
+        };
+        let create = Change {
+            path: "/project/项目 目录/收据.txt".into(),
+            after: Some(file_hash(b"checked")),
+            bytes: b"checked".to_vec(),
+            ..folder.clone()
+        };
+        let edit = Change {
+            path: "/project/owner-check.test".into(),
+            before: Some(file_hash(b"owner-fixture-v1")),
+            ..create.clone()
+        };
+        let changes = [folder, create, edit];
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        assert_eq!(
+            run.commit_project_files(&changes, &WritebackBudget::new(cancel))
+                .unwrap_err()
+                .code,
+            "ai.cancelled"
+        );
+        let mut bad = changes.clone();
+        bad[1].after = Some(file_hash(b"mismatch"));
+        assert!(
+            run.commit_project_files(&bad, &WritebackBudget::new(Default::default()))
+                .is_err()
+        );
+        assert!(!path.join("项目 目录").exists());
+        assert_eq!(fs::read(&existing).unwrap(), b"owner-fixture-v1");
+        run.commit_project_files(&changes, &WritebackBudget::new(Default::default()))
+            .unwrap();
+        assert_eq!(
+            ai_project_files::wsl_file_index(&File::open(&existing).unwrap()).unwrap(),
+            original
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"checked");
+        assert_eq!(
+            fs::read(path.join("项目 目录/收据.txt")).unwrap(),
+            b"checked"
+        );
+        assert!(
+            run.commit_project_files(&changes, &WritebackBudget::new(Default::default()))
+                .is_err()
+        );
+        use std::os::windows::process::CommandExt;
+        let normalized = crate::modules::windows_path::normalize_wsl_unc_path(&path).unwrap();
+        let linux_path = format!(
+            "/{}",
+            normalized
+                .to_str()
+                .unwrap()
+                .split('\\')
+                .skip(4)
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+        let distribution = crate::modules::windows_path::wsl_distribution_for_path(&path).unwrap();
+        let check = r#"import os
+root = os.stat('.')
+for file in ['owner-check.test', '项目 目录', '项目 目录/收据.txt']:
+    node = os.stat(file)
+    assert (node.st_uid, node.st_gid) == (root.st_uid, root.st_gid)
+assert os.stat('owner-check.test').st_mode & 0o777 == 0o640"#;
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let status = std::process::Command::new(system.join("System32/wsl.exe"))
+            .args(["--distribution", &distribution, "--cd"])
+            .arg(linux_path)
+            .args(["--exec", "/usr/bin/python3", "-I", "-S", "-c", check])
+            .creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }

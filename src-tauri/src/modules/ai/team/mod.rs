@@ -251,6 +251,9 @@ fn require(ok: bool, message: &str) -> AppResult<()> {
 fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok()
 }
+const RECHECK_DEPENDENCY: &str = "上游已变更，原版结果只保留在历史中。请确认后复核本步骤";
+const RESUME_PENDING: &str = "上次中断时尚未执行，等待继续原计划";
+
 fn active(status: &str) -> bool {
     matches!(
         status,
@@ -508,6 +511,10 @@ impl TeamState {
                 turn.planner_id = Some(routing::planner_id(&turn)?.to_owned());
                 self.prepare_context(&mut turn);
                 self.append_user(&turn)?;
+                if self.reply_with_progress(&mut turn)? {
+                    self.turns.push(turn);
+                    return Ok(None);
+                }
                 self.turns.push(turn);
                 return Ok(Some(id));
             }
@@ -619,6 +626,7 @@ mod context;
 mod coordinator;
 pub use billing::{TeamPrice, TeamRate};
 mod cooperation;
+pub(crate) use cooperation::PageReview;
 pub use cooperation::TeamExchange;
 mod delivery;
 mod notices;
@@ -638,6 +646,7 @@ mod notes;
 pub use notes::*;
 mod legacy;
 mod messages;
+mod progress;
 pub use messages::*;
 mod prompts;
 mod routing;

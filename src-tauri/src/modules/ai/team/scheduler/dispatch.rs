@@ -173,10 +173,13 @@ impl Ticket {
                             ..Default::default()
                         },
                         prior,
+                        index
+                            .map(|i| live.data.candidate_runs(t, &t.jobs[i], &self.run_id))
+                            .unwrap_or_default(),
                     ))
                 }
             };
-            let Some((info, previous_runs)) = snapshot else {
+            let Some((info, previous_runs, mut candidate_runs)) = snapshot else {
                 drop(slot);
                 changes
                     .changed()
@@ -184,7 +187,12 @@ impl Ticket {
                     .map_err(|_| invalid("任务队列已关闭"))?;
                 continue;
             };
-            service.0.chat.verify_team_retry(&previous_runs).await?;
+            let retry = service.0.chat.verify_team_retry(&previous_runs).await;
+            if let Err(error) = &retry
+                && (error.code != "ai.agent_operation_uncertain" || candidate_runs.is_empty())
+            {
+                return Err(error.clone());
+            }
             let speaking = info.mode == "reply" && index.is_some();
             let files = if index.is_some() {
                 service.run_files(&info).await?
@@ -261,7 +269,35 @@ impl Ticket {
             };
             let (mut prompt, source) = self.prompt(&mut turn, threshold);
             let support = index.is_some_and(|i| turn.is_support(&turn.jobs[i]));
-            let read_only = profile.read_only || planning || discussion || support;
+            let review = index
+                .map(|i| turn.page_review(&turn.jobs[i]))
+                .transpose()?
+                .flatten();
+            if review.is_some() {
+                require(
+                    !remote && !profile.read_only && !support && project_id.is_some(),
+                    "网页检查需要仍有执行授权的本地团队成员和原项目",
+                )?;
+            }
+            if remote || planning || discussion || support || profile.read_only || review.is_some()
+            {
+                candidate_runs.clear();
+            }
+            let inspect_only = retry.is_err();
+            if candidate_runs.is_empty() {
+                retry?;
+            } else {
+                prompt.push_str("\n同任务同成员的候选交接清单在 /work/team-handoff.json。先读取，核对文件摘要和当前项目，仅使用符合最新要求的候选。相同内容不用重写，遇到冲突先核对，禁止直接覆盖。没有可交接的候选时清单为空。");
+            }
+            if inspect_only {
+                prompt.push_str("\n前次操作没有终态回执。本轮仅允许只读核对，禁止重放、验证、写入或宣称完成。completed 必须为 false。在 blocker 写出核对结果、待确认的操作和安全的后续步骤。");
+            }
+            let read_only = inspect_only
+                || profile.read_only
+                || planning
+                || discussion
+                || support
+                || review.is_some();
             if remote && read_only {
                 project_id = None;
                 prompt.push_str("\n本轮为远程项目只读讨论。仅参考已授权的群资料，无法读取远程目录，不要声称已检查远程文件。");
@@ -269,7 +305,10 @@ impl Ticket {
             return Ok((
                 slot,
                 TeamRunInput {
+                    page_review: review,
                     previous_runs,
+                    candidate_runs,
+                    inspect_only,
                     read_proof: index.map(|_| {
                         crate::modules::ai::call_log::team_digest(&turn.source_id, &turn.text)
                     }),
@@ -306,6 +345,87 @@ mod tests {
         },
     };
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn team_progress_delivers_without_any_free_worker_or_fabricated_read() {
+        let (dir, chat, ai, _, _) = fixture("http://127.0.0.1:1/v1").await;
+        let db = Persistence::for_test(
+            &dir.path().join("scheduler-test.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let web =
+            Arc::new(WebSearchService::new(WebSearchRepository::from_persistence(&db)).unwrap());
+        let service = TeamService::new(
+            &db,
+            Arc::new(Semaphore::new(4)),
+            TaskRegistry::default(),
+            chat.clone(),
+            ai,
+            web,
+        );
+        let (mut state, _) = setup();
+        let id = post(&mut state, "开发取餐");
+        let mut plan = plan_for(&state);
+        plan["jobs"][0]["goal"] = serde_json::json!("前台点单");
+        plan["jobs"][1]["goal"] = serde_json::json!("厨房出单");
+        state.coordinate(&id, &plan.to_string()).unwrap();
+        let t = state.turn_mut(&id).unwrap();
+        t.status = "running".into();
+        t.jobs[0].status = "running".into();
+        t.jobs[1].status = "failed".into();
+        let room_id = t.room_id.clone();
+        let hold = service.0.slots.acquire_many(4).await.unwrap();
+        let lock = service.live().await.unwrap();
+        lock.lock().await.data = state;
+        for text in [
+            "现在做到哪儿了？哪块还没跑通？",
+            "前台和厨房现在接上了吗？我就问下进度。",
+            "进度呢",
+        ] {
+            let key = uuid::Uuid::new_v4().to_string();
+            let started = std::time::Instant::now();
+            let snapshot = tokio::time::timeout(
+                Duration::from_secs(5),
+                service.change(TeamAction::Send {
+                    id: key.clone(),
+                    room_id: room_id.clone(),
+                    generation: 0,
+                    text: text.into(),
+                    mentions: vec![],
+                    materials: vec![],
+                    file_ids: vec![],
+                    quote_id: None,
+                    quote_file_id: None,
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            println!(
+                "progress_reply_us={} slots_free={}",
+                started.elapsed().as_micros(),
+                service.0.slots.available_permits()
+            );
+            assert_eq!(service.0.slots.available_permits(), 0);
+            let receipt = snapshot.turn(&key).unwrap();
+            assert!(receipt.summary.contains("进行中") && receipt.summary.contains("未通过"));
+            assert!(receipt.request_ids.is_empty() && receipt.usage.is_empty());
+            assert!(
+                snapshot
+                    .messages
+                    .iter()
+                    .find(|m| m.id == key)
+                    .unwrap()
+                    .receipts
+                    .is_empty()
+            );
+            assert!(!lock.lock().await.running.contains_key(&key));
+        }
+        drop(hold);
+        service.shutdown();
+        service.join().await;
+    }
 
     #[tokio::test]
     async fn team_slot_wait_uses_current_memory_and_observes_pause_before_host_request() {

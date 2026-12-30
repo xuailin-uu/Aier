@@ -1,3 +1,5 @@
+mod result;
+
 use super::*;
 use crate::modules::ai::chat::AiChatMessageStatus;
 
@@ -199,7 +201,7 @@ impl TeamState {
         Ok(())
     }
 
-    pub(super) fn terminal_updates(&mut self, previous: &TeamState) {
+    pub(super) fn terminal_updates(&mut self, previous: &TeamState) -> AppResult<()> {
         let was_active: HashSet<_> = previous
             .turns
             .iter()
@@ -218,13 +220,11 @@ impl TeamState {
             .cloned()
             .collect();
         for t in changes {
-            if !self
-                .turns
-                .iter()
-                .any(|newer| newer.task_id == t.task_id && newer.plan_revision > t.plan_revision)
-            {
+            if self.is_current_plan(&t) {
+                self.publish_result(&t)?;
                 self.remember_result(&t);
             }
         }
+        Ok(())
     }
 }

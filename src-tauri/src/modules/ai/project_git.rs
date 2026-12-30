@@ -495,7 +495,7 @@ async fn exchange(request: &Value, cancellation: &CancellationToken) -> AppResul
     let mut routed = request.clone();
     #[cfg(windows)]
     let request = &mut routed;
-    let _permit = task_shell::acquire_slot()?;
+    let _permit = task_shell::command_slot(cancellation).await?;
     #[cfg(windows)]
     let mut command = {
         let root = std::env::var_os("SystemRoot").ok_or_else(unavailable)?;

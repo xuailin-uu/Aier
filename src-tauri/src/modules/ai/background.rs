@@ -396,7 +396,7 @@ impl Context<'_> {
                     };
                     let external = snapshot.files.keys().any(|path| path.starts_with("/external/"))
                         || snapshot.layout.keys().any(|path| path.starts_with("/external/"));
-                    let result = super::task_shell::TaskShell::default().read_only_at(
+                    let result = super::task_shell::TaskShell::default().exchange_at(
                         json!({"command":command,"project":self.project.is_some(),"projectWritable":false,
                             "external":external,"externalWritable":false,"capture":false,"network":false,
                             "hostDrives":false,"timeoutMs":command_ms,"files":snapshot.files,

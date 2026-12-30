@@ -13,6 +13,40 @@ fn document_origin(reference: TeamFileArtifact, report: String) -> FileOrigin {
     FileOrigin::Artifact(reference, STANDARD.encode(report.as_bytes()), report)
 }
 
+impl TeamJob {
+    fn artifact_call(&self) -> Option<(&AiChatMessage, &str)> {
+        let message = self.attempts.last()?;
+        if self.status != "done"
+            || message.status != AiChatMessageStatus::Completed
+            || message.agent_failure_code.is_some()
+            || self.run_ids.last() != Some(&message.conversation_id)
+        {
+            return None;
+        }
+        let call = message
+            .tool_calls
+            .iter()
+            .rev()
+            .find(|call| call.change_summary.is_some())?;
+        (call.status == AgentToolStatus::Completed).then_some((message, call.id.as_str()))
+    }
+
+    pub(in crate::modules::ai::team) fn owns_delivery(
+        &self,
+        turn: &TeamTurn,
+        reference: &TeamFileArtifact,
+    ) -> bool {
+        if reference.call_id.is_empty() {
+            return self.document_reference(turn).as_ref() == Some(reference);
+        }
+        self.artifact_call().is_some_and(|(message, call)| {
+            message.conversation_id == reference.conversation_id
+                && message.id == reference.message_id
+                && call == reference.call_id
+        })
+    }
+}
+
 fn delivery<'a>(
     state: &'a TeamState,
     room: &TeamRoom,
@@ -31,50 +65,18 @@ fn delivery<'a>(
         .find_map(|turn| {
             turn.jobs
                 .iter()
-                .find(|job| {
-                    if reference.call_id.is_empty() {
-                        return job.document_reference(turn).as_ref() == Some(reference);
-                    }
-                    job.status == "done"
-                        && job.run_ids.last() == Some(&reference.conversation_id)
-                        && job.attempts.last().is_some_and(|message| {
-                            message.conversation_id == reference.conversation_id
-                                && message.id == reference.message_id
-                                && message.status == AiChatMessageStatus::Completed
-                                && message
-                                    .tool_calls
-                                    .iter()
-                                    .rev()
-                                    .find(|call| call.change_summary.is_some())
-                                    .is_some_and(|call| {
-                                        call.id == reference.call_id
-                                            && call.status == AgentToolStatus::Completed
-                                    })
-                        })
-                })
+                .find(|job| job.owns_delivery(turn, reference))
                 .map(|job| (turn, job))
         })
 }
 
 fn pending_deliveries(turn: &TeamTurn) -> impl Iterator<Item = (&TeamJob, &AiChatMessage, &str)> {
     turn.jobs.iter().filter_map(|job| {
-        let message = job.attempts.last()?;
-        if job.status != "done"
-            || message.status != AiChatMessageStatus::Completed
-            || message.agent_failure_code.is_some()
-            || job.run_ids.last() != Some(&message.conversation_id)
-            || turn
-                .indexed_artifact_runs
-                .contains(&message.conversation_id)
-        {
-            return None;
-        }
-        let call = message
-            .tool_calls
-            .iter()
-            .rev()
-            .find(|call| call.change_summary.is_some())?;
-        (call.status == AgentToolStatus::Completed).then_some((job, message, call.id.as_str()))
+        let (message, call_id) = job.artifact_call()?;
+        (!turn
+            .indexed_artifact_runs
+            .contains(&message.conversation_id))
+        .then_some((job, message, call_id))
     })
 }
 
@@ -144,6 +146,8 @@ impl TeamState {
                     return Err(unavailable());
                 }
             }
+            let location = (reference.call_id.is_empty() && turn.project_id.is_some())
+                .then(|| routing::document_location(job, &file.sha256));
             let turn_id = turn.id.clone();
             let reply = self
                 .messages
@@ -159,6 +163,10 @@ impl TeamState {
                 });
             if let Some(i) = reply {
                 self.messages[i].file_ids.push(version.id.clone());
+                if let Some(location) = location {
+                    self.messages[i].body.push_str("\n\n");
+                    self.messages[i].body.push_str(&location);
+                }
             }
         }
         self.files.push(version.clone());
