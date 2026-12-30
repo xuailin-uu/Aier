@@ -512,6 +512,17 @@ Section Install
 
   Call ToolboxCompleteBrandUpgrade
 
+  ; Old portable and installed builds shared this per-user notification link.
+  ; Its target can predate this install directory. Also clean it during /UPDATE /NS.
+  ${If} ${FileExists} "$SMPROGRAMS\Aier Notifications (${BUNDLEID}).lnk"
+    ClearErrors
+    Delete "$SMPROGRAMS\Aier Notifications (${BUNDLEID}).lnk"
+    ${If} ${Errors}
+      DetailPrint "Could not remove the legacy Aier notification shortcut."
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true

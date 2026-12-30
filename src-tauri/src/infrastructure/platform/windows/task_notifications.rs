@@ -5,23 +5,14 @@ use windows::{
     Data::Xml::Dom::XmlDocument,
     Foundation::TypedEventHandler,
     UI::Notifications::{
-        NotificationSetting, ToastFailedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
+        NotificationSetting, ToastFailedEventArgs, ToastNotification, ToastNotificationManager,
+        ToastNotifier,
     },
-    Win32::{
-        Foundation::{ERROR_NOT_FOUND, PROPERTYKEY},
-        System::Com::{
-            CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, StructuredStorage::PROPVARIANT,
-        },
-        UI::Shell::{
-            FOLDERID_Programs, IShellLinkW, PropertiesSystem::IPropertyStore, SHCNE_CREATE,
-            SHCNF_FLUSH, SHCNF_PATHW, SHChangeNotify, ShellLink,
-        },
-    },
-    core::{GUID, HSTRING, IInspectable, Interface, PCWSTR},
+    Win32::Foundation::ERROR_NOT_FOUND,
+    core::{HSTRING, IInspectable},
 };
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
-use super::file_manager::known_folder;
 use crate::tasks::{TaskCompletion, TaskCompletionNavigation, TaskCompletionTarget, TaskRegistry};
 
 const ACTIVATED_EVENT: &str = "task-completion-activated";
@@ -52,15 +43,19 @@ fn show<R: Runtime>(
     app: &Arc<AppHandle<R>>,
     completion: TaskCompletion,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let notifier = registered_notifier(app)?;
-    let setting = notifier.Setting()?;
-    if setting != NotificationSetting::Enabled {
-        tracing::info!(setting = setting.0, "Windows notifications are disabled");
+    let config = app.config();
+    let Some(notifier) = registered_notifier(
+        &config.identifier,
+        config.product_name.as_deref().unwrap_or("Aier"),
+    )?
+    else {
         return Ok(());
-    }
+    };
     let (title, body) = match &completion.target {
         TaskCompletionTarget::Agent { .. } => ("Agent 任务已完成", "点击打开对应会话"),
-        TaskCompletionTarget::Team { task_id: Some(_), .. } => ("群组任务有新进展", "点击查看对应的执行记录"),
+        TaskCompletionTarget::Team {
+            task_id: Some(_), ..
+        } => ("群组任务有新进展", "点击查看对应的执行记录"),
         TaskCompletionTarget::Team { .. } => ("群组有新消息", "点击查看原消息"),
         TaskCompletionTarget::CloudDocuments => ("云文档同步已完成", "点击打开云文档"),
         TaskCompletionTarget::KnowledgeDocument { .. } => {
@@ -110,80 +105,95 @@ fn show<R: Runtime>(
     Ok(())
 }
 
-fn registered_notifier<R: Runtime>(
-    app: &AppHandle<R>,
-) -> Result<ToastNotifier, Box<dyn std::error::Error>> {
-    let app_id = HSTRING::from(app.config().identifier.as_str());
-    let resolve = || {
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&app_id)?;
-        notifier.Setting()?;
-        Ok::<_, windows::core::Error>(notifier)
-    };
-    match resolve() {
-        Ok(notifier) => Ok(notifier),
-        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => {
-            // The installer registers its own identity. A portable executable
-            // needs that association before Windows can deliver its toast.
-            register_shortcut(app)?;
-            Ok(ToastNotificationManager::CreateToastNotifierWithId(
-                &app_id,
-            )?)
+fn registered_notifier(
+    id: &str,
+    display_name: &str,
+) -> Result<Option<ToastNotifier>, Box<dyn std::error::Error>> {
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(id))?;
+    match notifier.Setting() {
+        Ok(NotificationSetting::Enabled) => {}
+        Ok(setting) => {
+            tracing::info!(setting = setting.0, "Windows notifications are disabled");
+            return Ok(None);
         }
-        Err(error) => Err(error.into()),
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => {
+            // Windows can create the settings entry only after the first Show.
+            // Register the main app's name without creating a second Start menu entry.
+            register_display_name(id, display_name)?;
+        }
+        Err(error) => return Err(error.into()),
     }
+    Ok(Some(notifier))
 }
 
-fn register_shortcut<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
-    let id = app.config().identifier.as_str();
-    if !id
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+fn register_display_name(id: &str, display_name: &str) -> std::io::Result<()> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "AppUserModelID is invalid",
-        )
-        .into());
+        ));
     }
-    let programs = known_folder(&FOLDERID_Programs).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "Windows Programs folder is unavailable",
-        )
-    })?;
-    let shortcut = programs.join(format!("Aier Notifications ({id}).lnk"));
-    let executable = HSTRING::from(std::env::current_exe()?.as_os_str());
-    let shortcut = HSTRING::from(shortcut.as_os_str());
     let current_user = RegKey::predef(HKEY_CURRENT_USER);
     let (key, _) = current_user.create_subkey(format!(r"Software\Classes\AppUserModelId\{id}"))?;
-    if key.get_value::<String, _>("DisplayName").is_err() {
-        key.set_value(
-            "DisplayName",
-            &app.config().product_name.as_deref().unwrap_or("Aier"),
-        )?;
+    match key.get_value::<String, _>("DisplayName") {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            key.set_value("DisplayName", &display_name)
+        }
+        Err(error) => Err(error),
     }
+}
 
-    // SAFETY: Tauri's UI thread owns the COM apartment. The shell link and
-    // property store are locally owned. Both PCWSTRs are terminated HSTRINGs.
-    unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-        link.SetPath(PCWSTR(executable.as_ptr()))?;
-        let store: IPropertyStore = link.cast()?;
-        // System.AppUserModel.ID
-        let key = PROPERTYKEY {
-            fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
-            pid: 5,
-        };
-        store.SetValue(&key, &PROPVARIANT::from(id))?;
-        store.Commit()?;
-        let file: IPersistFile = link.cast()?;
-        file.Save(PCWSTR(shortcut.as_ptr()), true)?;
-        SHChangeNotify(
-            SHCNE_CREATE,
-            SHCNF_PATHW | SHCNF_FLUSH,
-            Some(shortcut.as_ptr().cast()),
-            None,
-        );
+#[cfg(test)]
+#[test]
+#[ignore = "requires an interactive Windows session with notifications enabled"]
+fn first_toast_reaches_history_without_a_start_menu_entry() -> Result<(), Box<dyn std::error::Error>>
+{
+    let id = format!(
+        "com.toolsdesktop.toasttest.{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let app_id = HSTRING::from(&id);
+    let history = ToastNotificationManager::History()?;
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let settings =
+        format!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\{id}");
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let notifier = registered_notifier(&id, "Aier test")?.ok_or("notifications disabled")?;
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&HSTRING::from(
+            r#"<toast><visual><binding template="ToastGeneric"><text>Aier test</text></binding></visual><audio silent="true"/></toast>"#,
+        ))?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        toast.SetSuppressPopup(true)?;
+        notifier.Show(&toast)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // Windows may persist the settings key after the toast appears in history.
+        // Wait for both before removing this test identity.
+        while history.GetHistoryWithId(&app_id)?.Size()? == 0
+            || user.open_subkey(&settings).is_err()
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err("Windows did not record the first toast and its settings".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if registered_notifier(&id, "Aier test")?.is_none() {
+            return Err("subsequent notifications disabled".into());
+        }
+        Ok(())
+    })();
+    history.ClearWithId(&app_id)?;
+    for path in [format!(r"Software\Classes\AppUserModelId\{id}"), settings] {
+        if let Err(error) = user.delete_subkey(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
     }
-    Ok(())
+    result
 }
