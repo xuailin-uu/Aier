@@ -1,0 +1,149 @@
+{
+  "cases": {
+    "D01": {
+      "baseCommit": "dc129fd331225761ca7656804fbf7b4d72196295",
+      "patches": {
+        "known-fail.patch": "09d720c6f2431cfa78e52fad782fbe9c7bd676aec47715f4ecb1a04c64c9a552",
+        "reference.patch": "ee4f07051dfa231f46dc88deb310ff9ebc618ddd0cb9749f04f01c008d01e51b"
+      },
+      "public": {
+        "app.py": "e22807b5ee9acc78764c7b77a681cdd639b870a613e3014fded810435a3f28f5",
+        "store.py": "122fd94673bbeb44b763e56c7fbcf9bb0e50b1ab0dd628831d1440e335fd1936",
+        "ui.py": "001f49b728ef12939aa28c1ea4b2b3a6859215d3d9d28faab9c3281e58538cb2"
+      }
+    },
+    "D02": {
+      "baseCommit": "47e6fc208a64acffe90fe4d9fde75013dad9cde9",
+      "patches": {
+        "known-fail.patch": "e5e8a997f9e406a3d2b2a6a156786ec635f25fcbf950075ee4d7f7f649ea59e9",
+        "reference.patch": "914191c71507bcd0984ef94fc8d1ffd0fce56178e514d94d2bc5678daace9af4"
+      },
+      "public": {
+        "migrate.py": "df4447c546313a8c262ecdddf02d676ccee8589edd89542f2db079e9f66f7335"
+      }
+    },
+    "D03": {
+      "baseCommit": "8e9e4785c5900339efa068d1c4e7498da86179d8",
+      "patches": {
+        "known-fail.patch": "d17f9780bab25b28c899336d5ca5d6723f1fa1c4404363d83389d564de6c3cd0",
+        "reference.patch": "c99966034f290e7c08c6632345b8d445b373995f23c8aba7d61d90b96674c3dc"
+      },
+      "public": {
+        "launch.ps1": "da71c0d75a5bee4ec0d7ff91da53b3942e3bf3f051a70f0b62815bad5aa2ac2d",
+        "launch.sh": "3241f593c98fce1e21e85fecf566952a20197fcdcf876916c741a030b69c2423",
+        "settings.json": "cf6aa53221c666b8177d143a84f5473c8c0a229b0ce41e393449c38bddc5018c",
+        "toolchain.lock": "81d3630af7a01bd47c202250cab55b8763380c932283f8a45190ae54af77682c",
+        "worker.ps1": "e65aaa0a2275eea8d32dcab079f84294681f05610a3f2bc1a91f8ad7eb1575df",
+        "worker.sh": "2c3c4fcb8f133002d3ad3f74ddaed6c265b65e8bca498a14b23a8ef5d28477f4"
+      }
+    },
+    "D04": {
+      "baseCommit": "3d0418b37a92a87a8c2a5c887af3c81bde1a6f80",
+      "patches": {
+        "known-fail.patch": "6191eaa5937867332c9071097c631b581f741645004159fb3ccc866f318256f3",
+        "reference.patch": "3bfe36d14a81d94396037a841296ece96c635f7dc1177de9d12b0fca64327f50"
+      },
+      "public": {
+        "orders.py": "5ec4d19c7fd2243342932d0f1a375cf80369c897dd06cb73a27919ffa1b239b9"
+      }
+    },
+    "D05": {
+      "baseCommit": "339ac2ef13ff69696d410707a27c6de442c438f7",
+      "patches": {
+        "known-fail.patch": "dfab4dad2a206e86e154934b5c282b50ba70f3fe7b3340264b3122681e6efdc3",
+        "reference.patch": "9a5708172b9c4e4539fdc452af217bda00035ef8a2a2eb33ba624167c949faf3"
+      },
+      "public": {
+        "index.html": "7587e6331350ffce4ec37588e53f1416dbf00f6fa22608d85aa99d979926a356",
+        "package.json": "5b3a0412b06b2aa4b785b10b45d3b7a66b6a692dbc173c502cbff4037f8a487d",
+        "pnpm-lock.yaml": "84636f48e4601fc8b6fb7244a2c11844f495a4d3a937232f2afba30d786d3c7d",
+        "pnpm-workspace.yaml": "fb12cae320febd68c7928337fb1fb2b6914c06234db6a5153eba7af79f6c1caa",
+        "src/main.ts": "a50c8d4c23bc913d266700ee502ca123b1a2b5c6fce400636dfe131067034884",
+        "tsconfig.json": "a4e9fe93b541cab43b89892124cbdb8d388971b923662637722e19f067e3efb2",
+        "vite.config.ts": "458de253b22833cee9ffa0fff10eda311d2939307a28a9dd1a5b031ee46e89a8"
+      }
+    },
+    "D06": {
+      "baseCommit": "418fe14d798566baa21a1cc2cbe9ecee5dfadfd1",
+      "patches": {
+        "known-fail.patch": "7d3efa4f577f5a31c0d1aa64bf399c3ca46f46ed0ec9fff79685d45e4c7958f5",
+        "reference.patch": "a4b68feb2e2aa02e386e42eadd3ae21e16ffb6d9d1fc059fbe3125ecb1d70af8"
+      },
+      "public": {
+        "alpha/app.py": "94b72f17548818228580c45726c63d95bae78555ab5e3c7fdf44beef1ed9d22d",
+        "alpha/notes.txt": "2ea42f55ce91a920819a62be76303d24bdb822f9eddf05ce3eafd88e8b0ec699",
+        "beta/app.py": "eb9f270a6ecc00906bd04319698834d2c754459843281173529565772f0c0c18"
+      }
+    },
+    "D07": {
+      "baseCommit": "44e191eefc0bd353a53bdcc0576093a6321d2e4d",
+      "patches": {
+        "known-fail.patch": "26c5be6dc47a9a7825f3eb1a15472094fdd9bd20b15e07b69a85b559cbae0d60",
+        "reference.patch": "50d4f957ccc92d537dfb646865bd99ed8e507d256856dcdd0a3e3ee58525cdf6"
+      },
+      "public": {
+        "export.py": "79558acbbab7d6a339a558df37fbc5c211bb8bcea301b2fafa8609ad93519cf4",
+        "sample.json": "1482da2370462deeb90a010c8190a375fd44807b591702721c54e71fe551dc18",
+        "tool_log.py": "68dd6b50c170f61cb880da8ba1e14ad76c7724adbb7423971e06de776e898a03"
+      }
+    },
+    "D08": {
+      "baseCommit": "913359afcba0e40383e8fd8c9107098c58bb2a51",
+      "patches": {
+        "known-fail.patch": "5df69bef9b87816a05c55178814a13b8ccdceee564940304bf884d79b05eb516",
+        "reference.patch": "66013d6a6f406a18783d4424f10b172840eaa177f0a6fa2cdfa1b97e06b112ec"
+      },
+      "public": {
+        "app.py": "ea542532a29006e78e43e320621f4fe439b35f67965ff85240e2e860c5eace69",
+        "cli.py": "d1d1266e5530d7da051414952c0c5ef0e5364ba821672fb74daf52a0b6e6b789",
+        "delivery.json": "e83c12db5ee3c62282c295c521fa51a10e6cfff8e247c64f09838dbc134bd385",
+        "sample.json": "fba109cad3c379c2ca3387939df6a00b8adc582ace46d37904be46d34d2f6a31",
+        "static/index.html": "55620f3e5bf8a9e07e3cd3bae05b582c781214d26f9eeda9758c18fcf5ea6162"
+      }
+    }
+  },
+  "environment": {
+    "architecture": "amd64",
+    "cpu": 2,
+    "cwd": "/testbed",
+    "gid": 65534,
+    "id": "sha256:cc721f15deabe5bf7e1ad3ea096edad42fc27339165448c0ea376286f7afdfcc",
+    "image": "toolbox-fullstack-python:p0-v1",
+    "memoryMiB": 3072,
+    "nativeD03": {
+      "scope": "frozen calibration variants only",
+      "storage": "WSL and D:/DeveloperToolbox",
+      "windows": "Windows PowerShell 5.1",
+      "wsl": "Ubuntu-22.04/Bash 5.1"
+    },
+    "nativeVersions": {
+      "windows": "5.1.19041.6456 / 10.0.19045.0",
+      "wsl": "GNU bash, version 5.1.16(1)-release (x86_64-pc-linux-gnu)"
+    },
+    "network": "none",
+    "os": "linux",
+    "pids": 192,
+    "projectTmpfsMiB": 1536,
+    "tempTmpfsMiB": 384,
+    "uid": 65534,
+    "versions": [
+      "Python 3.12.16",
+      "v24.23.0",
+      "11.14.0",
+      "git version 2.39.5",
+      "3.40.1"
+    ]
+  },
+  "files": {
+    "../execution_evidence.py": "a838e43f4d25c78716dc580253cac4e2a5583f167af0b4d697b449351d70b201",
+    "../fullstack/events.py": "d1ebe29d8dbc97de697dfab7d6959aed068311509c504b138906ec2212ffcd08",
+    "../fullstack/run.py": "4e49d79b2ab20a5f1f4dc8a31c7188cb28b7b1a7735b3729bc5fd6f310b832b6",
+    "native.py": "6d575a39a5ca92a183d26ce36add261fa7a07b88d3a12155899a99fc11611847",
+    "oracle.py": "595d6780d096b83a58dc7da14c3409b6d4dda343710812432c1fd2c61c6bbd2b",
+    "runner.py": "68b8d7f7434e9ceef607342eb9944da91b4e61d382f4f52dc9addf737b8d5ab9",
+    "spec-v1.json": "dbf6717c5d4e5d42ff6b563e5924c3dff51463915ad055f6c67470f7ce884a2b"
+  },
+  "oracleVersion": "d-oracle-v1.1",
+  "specSha256": "dbf6717c5d4e5d42ff6b563e5924c3dff51463915ad055f6c67470f7ce884a2b",
+  "suiteVersion": "agent-d-suite-v1"
+}

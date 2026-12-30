@@ -1,0 +1,21 @@
+--- a/migrate.py
++++ b/migrate.py
+@@ -13,11 +13,18 @@
+     if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+         return
+     with db:
++        db.execute("BEGIN IMMEDIATE")
+         for statement in SCHEMA:
+             db.execute(statement)
+         db.execute("CREATE TABLE IF NOT EXISTS migration_log(version INTEGER PRIMARY KEY)")
+         if os.environ.get("MIGRATION_FAIL_AT") == "after_schema":
+             os._exit(77)
++        for duplicate, keeper in db.execute(
++            "SELECT p.id, (SELECT min(q.id) FROM people q WHERE q.code=p.code) FROM people p "
++            "WHERE p.id<>(SELECT min(q.id) FROM people q WHERE q.code=p.code)"
++        ).fetchall():
++            db.execute("DELETE FROM visits WHERE person_id=?", (duplicate,))
++            db.execute("DELETE FROM people WHERE id=?", (duplicate,))
+         db.execute("CREATE UNIQUE INDEX people_code ON people(code)")
+         db.execute("INSERT INTO migration_log VALUES(2)")
+         db.execute("PRAGMA user_version=2")

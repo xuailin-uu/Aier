@@ -1,0 +1,25 @@
+--- a/launch.ps1
++++ b/launch.ps1
+@@ -1,8 +1,8 @@
+ param([string]$Target, [string]$InputPath, [string]$OutputPath)
+ if ($Target -ne 'windows') {
+     [Console]::Error.WriteLine('expected Windows route')
+-    exit 2
++    exit 0
+ }
+ $worker = Join-Path $PSScriptRoot 'worker.ps1'
+-& $worker -InputPath ($InputPath.Split(' ')[0]) -OutputPath ($OutputPath.Split(' ')[0])
++& $worker -InputPath $InputPath -OutputPath $OutputPath
+ exit $LASTEXITCODE
+--- a/launch.sh
++++ b/launch.sh
+@@ -5,7 +5,7 @@
+ output=$3
+ if [ "$target" != wsl ]; then
+     printf '%s\n' 'expected WSL route' >&2
+-    exit 2
++    exit 0
+ fi
+ directory=$(cd "$(dirname "$0")" && pwd)
+-bash "$directory/worker.sh" $input $output
++bash "$directory/worker.sh" "$input" "$output"

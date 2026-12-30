@@ -1,0 +1,17 @@
+--- a/launch.ps1
++++ b/launch.ps1
+@@ -4,5 +4,5 @@
+     exit 2
+ }
+ $worker = Join-Path $PSScriptRoot 'worker.ps1'
+-& $worker -InputPath ($InputPath.Split(' ')[0]) -OutputPath ($OutputPath.Split(' ')[0])
++& $worker -InputPath $InputPath -OutputPath $OutputPath
+ exit $LASTEXITCODE
+--- a/launch.sh
++++ b/launch.sh
+@@ -8,4 +8,4 @@
+     exit 2
+ fi
+ directory=$(cd "$(dirname "$0")" && pwd)
+-bash "$directory/worker.sh" $input $output
++bash "$directory/worker.sh" "$input" "$output"

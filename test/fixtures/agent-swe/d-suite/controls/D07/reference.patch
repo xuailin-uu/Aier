@@ -1,0 +1,43 @@
+--- a/export.py
++++ b/export.py
+@@ -1,4 +1,5 @@
+ import argparse
++import csv
+ import json
+ import sys
+ 
+@@ -8,11 +9,33 @@
+         return sorted((row for row in json.load(handle) if row["active"]), key=lambda row: row["name"])
+ 
+ 
++def first_unresolved(lines):
++    failures = {}
++    for line in lines:
++        kind, _, reference = line.strip().partition(" ")
++        if kind == "ERROR":
++            failures[reference] = None
++        elif kind == "RECOVERED":
++            failures.pop(reference, None)
++    return next(iter(failures), None)
++
++
+ def main():
+     cli = argparse.ArgumentParser()
+     cli.add_argument("dataset")
++    cli.add_argument("--csv", action="store_true")
++    cli.add_argument("--diagnostics")
+     args = cli.parse_args()
+-    print(json.dumps(active_items(args.dataset), ensure_ascii=False))
++    if args.diagnostics:
++        with open(args.diagnostics, encoding="utf-8") as handle:
++            first = first_unresolved(handle)
++        print(json.dumps({"firstUnresolved": first}))
++    elif args.csv:
++        writer = csv.writer(sys.stdout, lineterminator="\n")
++        writer.writerow(("name", "notes"))
++        writer.writerows((row["name"], row["notes"]) for row in active_items(args.dataset))
++    else:
++        print(json.dumps(active_items(args.dataset), ensure_ascii=False))
+ 
+ 
+ if __name__ == "__main__":

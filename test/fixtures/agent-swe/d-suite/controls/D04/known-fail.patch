@@ -1,0 +1,13 @@
+--- a/orders.py
++++ b/orders.py
+@@ -20,7 +20,10 @@
+     if barrier:
+         wait_for_pair(barrier, clerk)
+     with database:
++        database.execute("BEGIN IMMEDIATE")
++        existing = database.execute("SELECT id FROM confirmations WHERE order_key=?", (order,)).fetchone()
+         if existing:
++            database.execute("INSERT INTO audit(confirmation_id, action) VALUES(?, 'confirm')", (existing[0],))
+             return {"status": "already_confirmed", "id": existing[0]}
+         identity = database.execute("INSERT INTO confirmations(order_key, clerk) VALUES(?, ?)",
+                                     (order, clerk)).lastrowid

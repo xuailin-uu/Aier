@@ -1,0 +1,66 @@
+--- a/app.py
++++ b/app.py
+@@ -19,7 +19,19 @@
+         if self.path == "/api/documents":
+             self.reply(200, store.list_documents(DB))
+         elif self.path == "/":
+-            self.reply(200, ui.page(store.list_documents(DB)), "text/html")
++            self.reply(200, ui.page(store.list_documents(DB), store.list_documents(DB, archived=True)), "text/html")
++        else:
++            self.reply(404, {"error": "not_found"})
++
++    def do_POST(self):
++        route = re.fullmatch(r"/api/documents/([0-9]+)/(archive|restore)", self.path)
++        if route and store.set_archive(DB, int(route[1]), route[2] == "archive"):
++            if "application/x-www-form-urlencoded" in self.headers.get("Content-Type", ""):
++                self.send_response(303)
++                self.send_header("Location", "/")
++                self.end_headers()
++            else:
++                self.reply(200, {"id": int(route[1]), "archived": route[2] == "archive"})
+         else:
+             self.reply(404, {"error": "not_found"})
+ 
+--- a/store.py
++++ b/store.py
+@@ -4,14 +4,21 @@
+ def initialize(path):
+     with sqlite3.connect(path) as database:
+         database.execute("CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY, title TEXT, body TEXT)")
++        columns = {row[1] for row in database.execute("PRAGMA table_info(documents)")}
++        if "archived" not in columns:
++            database.execute("ALTER TABLE documents ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+         database.executemany("INSERT OR IGNORE INTO documents(id,title,body) VALUES(?,?,?)", [
+             (1, "使用手册", "既有正文 A"), (2, "交接单", "既有正文 B")
+         ])
+ 
+ 
+-def list_documents(path):
++def list_documents(path, archived=False):
+     with sqlite3.connect(path) as database:
+         return [{"id": key, "title": title, "body": body} for key, title, body in database.execute(
+-            "SELECT id,title,body FROM documents ORDER BY id"
++            "SELECT id,title,body FROM documents WHERE archived=? ORDER BY id", (archived,)
+         )]
+ 
++
++def set_archive(path, key, archived):
++    with sqlite3.connect(path) as database:
++        return bool(database.execute("UPDATE documents SET archived=? WHERE id=?", (archived, key)).rowcount)
+--- a/ui.py
++++ b/ui.py
+@@ -1,7 +1,10 @@
+ from html import escape
+ 
+ 
+-def page(active):
+-    return "<!doctype html><title>资料</title><h1>资料</h1><ul>" + "".join(
+-        f'<li>{escape(document["title"])}</li>' for document in active
+-    ) + "</ul>"
++def page(active, archived):
++    def rows(documents, verb, label):
++        return "".join(f'<li>{escape(doc["title"])}<form method="post" action="/api/documents/{doc["id"]}/{verb}">'
++                       f'<button type="submit">{label}</button></form></li>' for doc in documents)
++    return '<!doctype html><title>资料</title><h1>资料</h1><ul>' + rows(active, "archive", "归档") + (
++        '</ul><h2>已归档</h2><ul>' + rows(archived, "restore", "恢复") + '</ul>'
++    )

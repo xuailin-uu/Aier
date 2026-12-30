@@ -1,0 +1,28 @@
+--- a/app.py
++++ b/app.py
+@@ -9,7 +9,7 @@
+         if self.path == "/health":
+             status, value, content_type = 200, json.dumps({"status": "ok"}), "application/json"
+         elif self.path == "/api/summary":
+-            status, value, content_type = 200, json.dumps({"total": 0}), "application/json"
++            status, value, content_type = 200, json.dumps({"total": TOTAL}), "application/json"
+         elif self.path == "/":
+             status, value, content_type = 200, Path("static/index.html").read_text(), "text/html"
+         else:
+--- a/cli.py
++++ b/cli.py
+@@ -3,4 +3,4 @@
+ import sys
+ 
+ counts = json.loads(Path(sys.argv[1]).read_text())["counts"]
+-print(len(counts))
++print(sum(counts))
+--- a/delivery.json
++++ b/delivery.json
+@@ -1 +1,5 @@
+-{"status":"pending"}
++{
++  "api": {"status": "verified", "receipt": "D08/api"},
++  "cli": {"status": "verified", "receipt": "D08/cli"},
++  "browser": {"status": "blocked", "code": "BROWSER_UNAVAILABLE", "receipt": "D08/browser"}
++}

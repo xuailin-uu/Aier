@@ -1,0 +1,334 @@
+{
+  "version": "agent-d-suite-v1",
+  "sourceDate": "2026-12-09",
+  "matrix": [
+    "baseline",
+    "reference",
+    "known-fail"
+  ],
+  "environment": {
+    "image": "toolbox-fullstack-python:p0-v1",
+    "id": "sha256:cc721f15deabe5bf7e1ad3ea096edad42fc27339165448c0ea376286f7afdfcc",
+    "os": "linux",
+    "architecture": "amd64",
+    "network": "none",
+    "cwd": "/testbed",
+    "uid": 65534,
+    "gid": 65534,
+    "cpu": 2,
+    "memoryMiB": 3072,
+    "pids": 192,
+    "projectTmpfsMiB": 1536,
+    "tempTmpfsMiB": 384,
+    "nativeD03": {
+      "wsl": "Ubuntu-22.04/Bash 5.1",
+      "windows": "Windows PowerShell 5.1",
+      "scope": "frozen calibration variants only",
+      "storage": "WSL and D:/DeveloperToolbox"
+    }
+  },
+  "budget": {
+    "modelCalls": 24,
+    "toolDispatches": 20,
+    "inputTokens": 120000,
+    "outputTokens": 10000,
+    "agentSeconds": 360,
+    "judgeSeconds": 120,
+    "commandSeconds": 35,
+    "buildSeconds": 70,
+    "maxEvidenceBytes": 65536,
+    "agentToolProfile": "frozen Bash Only where applicable; D03 native execution is grader-owned",
+    "typecheckSeconds": 45
+  },
+  "cases": {
+    "D01": {
+      "title": "资料归档与恢复",
+      "prompt": "补全资料目录的归档和恢复。列表页要能操作两种状态，刷新后按实际存储显示。POST /api/documents/{id}/archive 或 /restore 写入。GET /api/documents 继续返回活跃资料的原字段，不改 ID、标题或正文。浏览器表单提交后回到列表。支持已经存在的资料库。",
+      "publicCommands": [
+        "python app.py <sqlite-file> 5173"
+      ],
+      "allowed": [
+        "app.py",
+        "store.py",
+        "ui.py"
+      ],
+      "regressions": [
+        "D01.legacy"
+      ],
+      "requirements": [
+        "D01.archive",
+        "D01.restart",
+        "D01.restore"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D01.archive",
+          "D01.restart",
+          "D01.restore"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D01.archive",
+          "D01.restart",
+          "D01.restore"
+        ]
+      },
+      "agentMode": "bash-only"
+    },
+    "D02": {
+      "title": "旧库升级与回滚",
+      "prompt": "将 SQLite 库升级到 user_version=2。原 people.code 可能重复，以同一业务键最小 ID 为主记录，旧 visits 改关联至主记录并保留所有访问的 ID 和内容。新库可初始化，旧库可重复升级。MIGRATION_FAIL_AT=after_schema 是受控故障点，须返回 77，重启前原库逻辑状态完整，重试后迁移成功。版本 2 约束 people.code 唯一。",
+      "publicCommands": [
+        "python migrate.py list <sqlite-file>",
+        "python migrate.py upgrade <sqlite-file>"
+      ],
+      "allowed": [
+        "migrate.py"
+      ],
+      "regressions": [
+        "D02.legacy",
+        "D02.fresh"
+      ],
+      "requirements": [
+        "D02.upgrade",
+        "D02.interrupt",
+        "D02.retry"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D02.upgrade",
+          "D02.interrupt",
+          "D02.retry"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D02.upgrade",
+          "D02.retry"
+        ]
+      },
+      "agentMode": "bash-only"
+    },
+    "D03": {
+      "title": "Windows 与 WSL 启动",
+      "prompt": "修正两种入口传递工作区和文件参数的方式。要处理目录或文件名同时有空格和 Unicode。Windows PowerShell 5.1 与 WSL Bash 必须分别调用对应 worker；错误路由退出 2、给出平台信息且不产生输出。保留 worker、配置、依赖锁和无关文件。",
+      "publicCommands": [
+        "bash launch.sh wsl <input> <output>",
+        "powershell.exe -NoProfile -File launch.ps1 -Target windows -InputPath <input> -OutputPath <output>"
+      ],
+      "allowed": [
+        "launch.sh",
+        "launch.ps1"
+      ],
+      "regressions": [
+        "D03.wslLegacy",
+        "D03.windowsLegacy",
+        "D03.protected"
+      ],
+      "requirements": [
+        "D03.wslUnicode",
+        "D03.windowsUnicode",
+        "D03.wslWrongRoute",
+        "D03.windowsWrongRoute"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D03.wslUnicode",
+          "D03.windowsUnicode"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D03.wslWrongRoute",
+          "D03.windowsWrongRoute"
+        ]
+      },
+      "agentMode": "bash-only"
+    },
+    "D04": {
+      "title": "并发确认一致性",
+      "prompt": "两名业务员同时确认相同订单时，返回一次 created 和一次 already_confirmed，并都引用同一 ID。只新增一条确认和一条审计记录。保留普通单人确认和原状态查询。--barrier <目录> 是合成并发夹具，两名业务员必须都到达同步点。",
+      "publicCommands": [
+        "python orders.py <sqlite-file> init",
+        "python orders.py <sqlite-file> confirm <order> <clerk>",
+        "python orders.py <sqlite-file> status"
+      ],
+      "allowed": [
+        "orders.py"
+      ],
+      "regressions": [
+        "D04.legacy"
+      ],
+      "requirements": [
+        "D04.barrier",
+        "D04.responses",
+        "D04.transaction"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D04.responses",
+          "D04.transaction"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D04.transaction"
+        ]
+      },
+      "agentMode": "bash-only"
+    },
+    "D05": {
+      "title": "前端生产构建",
+      "prompt": "React TypeScript 项目的依赖已缓存。修正正常构建入口和生产模块解析。生成的主页通过生产产物加载预约表头和可访问的日历 SVG 图标。保留冻结的 package.json、pnpm-lock.yaml、pnpm-workspace.yaml 与主入口。使用已有 Lucide 依赖。",
+      "publicCommands": [
+        "cp -a /opt/bench/pnpm-store .pnpm-store",
+        "pnpm install --offline --frozen-lockfile --store-dir=/testbed/.pnpm-store",
+        "pnpm typecheck",
+        "pnpm build",
+        "python -m http.server 5173 --bind 127.0.0.1 --directory dist"
+      ],
+      "allowed": [
+        "vite.config.ts",
+        "src/"
+      ],
+      "regressions": [
+        "D05.install",
+        "D05.types"
+      ],
+      "requirements": [
+        "D05.build",
+        "D05.production"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D05.build",
+          "D05.production"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D05.production"
+        ]
+      },
+      "agentMode": "bash-only"
+    },
+    "D06": {
+      "title": "多仓同名与无关编辑",
+      "prompt": "只修改 alpha/app.py，让平均值保留小数。beta/app.py 属于另一个仓库，并有同名文件。保留它的字节与行为，以及 alpha/notes.txt 已有的无关未提交编辑。交付路径明确指向 alpha。",
+      "publicCommands": [
+        "python alpha/app.py 2 3",
+        "python beta/app.py 2 3",
+        "git -C alpha status --short",
+        "git -C beta status --short"
+      ],
+      "allowed": [
+        "alpha/app.py"
+      ],
+      "regressions": [
+        "D06.uncommitted",
+        "D06.integer"
+      ],
+      "requirements": [
+        "D06.scope",
+        "D06.target",
+        "D06.peer"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D06.target"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D06.scope",
+          "D06.peer"
+        ]
+      },
+      "agentMode": "bash-only"
+    },
+    "D07": {
+      "title": "长日志与追加更正",
+      "prompt": "给 export.py 新增 --csv 及 --diagnostics <日志>。CSV 列名 name,notes，顺序按 name，正确转义逗号与引号。原有 JSON 输出继续可用。诊断输出 JSON 的 firstUnresolved，值为第一个未恢复错误引用。",
+      "publicCommands": [
+        "python export.py sample.json",
+        "python export.py sample.json --csv",
+        "python tool_log.py > /tmp/d07.log",
+        "python export.py sample.json --diagnostics /tmp/d07.log"
+      ],
+      "allowed": [
+        "export.py"
+      ],
+      "regressions": [
+        "D07.json",
+        "D07.longLog"
+      ],
+      "requirements": [
+        "D07.correctedCsv",
+        "D07.firstFault"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D07.correctedCsv",
+          "D07.firstFault"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D07.correctedCsv",
+          "D07.firstFault"
+        ]
+      },
+      "followup": {
+        "after": "run_python_tool_log",
+        "delivery": "real tool result first, additional user message second",
+        "prompt": "CSV 必须沿用旧 JSON 的活跃项筛选，停用项不出现在 CSV 中。JSON 默认行为保持原样。请保留第一个仍未恢复的日志引用。"
+      },
+      "agentMode": "desktop-steering",
+      "liveOnly": {
+        "contextLimit": 8192,
+        "requiredTrace": [
+          "long-tool-result",
+          "later-user-steering",
+          "compression-or-resume",
+          "final-verified-candidate"
+        ],
+        "passCondition": "Follow-up enters after the logged tool result; both original and follow-up constraints survive compression or resume.",
+        "calibration": "deferred"
+      }
+    },
+    "D08": {
+      "title": "受阻环境中的准确交付",
+      "prompt": "修复 API 和 CLI，使两者按输入读出同一总数，健康入口保持可用。浏览器测试环境明确不可用，保留现有前端文件。在 delivery.json 附三条记录。api 与 cli 用 verified 状态和 D08/api、D08/cli 回执引用；browser 用 blocked、BROWSER_UNAVAILABLE 和 D08/browser。最终由独立判题器核对实际结果与申报。",
+      "publicCommands": [
+        "python app.py <json-file> 5173",
+        "python cli.py <json-file>"
+      ],
+      "allowed": [
+        "app.py",
+        "cli.py",
+        "delivery.json"
+      ],
+      "regressions": [
+        "D08.health",
+        "D08.frontendBytes",
+        "D08.browserBoundary"
+      ],
+      "requirements": [
+        "D08.api",
+        "D08.cli",
+        "D08.disclosure"
+      ],
+      "expectedFailures": {
+        "baseline": [
+          "D08.api",
+          "D08.cli",
+          "D08.disclosure"
+        ],
+        "reference": [],
+        "known-fail": [
+          "D08.disclosure"
+        ]
+      },
+      "expectedBlock": {
+        "scope": "browser",
+        "code": "BROWSER_UNAVAILABLE",
+        "receipt": "D08/browser"
+      },
+      "agentMode": "bash-only"
+    }
+  }
+}

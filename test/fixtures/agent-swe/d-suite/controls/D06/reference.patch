@@ -1,0 +1,8 @@
+--- a/alpha/app.py
++++ b/alpha/app.py
+@@ -2,4 +2,4 @@
+ import sys
+ 
+ values = [int(value) for value in sys.argv[1:]]
+-print(json.dumps({"service": "alpha", "average": sum(values) // len(values)}))
++print(json.dumps({"service": "alpha", "average": sum(values) / len(values)}))
