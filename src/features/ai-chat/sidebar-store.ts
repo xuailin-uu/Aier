@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
-import type { AiChatConversation, AiChatGroup } from "../../lib/ipc/bindings";
+import type { AiChatConversation, AiChatGroup, KnowledgeSelection } from "../../lib/ipc/bindings";
+import { parseKnowledgePreferences } from "./knowledge-selection";
 import { conversationContainerId, ungroupedContainerId } from "./sidebar-model";
 
 const storageKey = "developer-toolbox.ai-chat-sidebar";
@@ -31,10 +32,12 @@ export type AiChatSidebarSettings = {
   expandedDates: Record<string, boolean>;
   groupColors: Record<string, AiChatProjectColor>;
   pinnedGroups: Record<string, boolean>;
+  knowledgeByConversation: Record<string, KnowledgeSelection | null>;
   conversationOrders: Record<string, string[]>;
 };
 
 type AiChatSidebarState = AiChatSidebarSettings & {
+  setKnowledge: (conversationId: string, selection: KnowledgeSelection | undefined) => void;
   setCollapsed: (collapsed: boolean) => void;
   setLastActiveConversationId: (conversationId: string | null, projectId?: string | null) => void;
   setGroupExpanded: (groupId: string, expanded: boolean) => void;
@@ -56,6 +59,7 @@ export const defaultAiChatSidebarSettings: AiChatSidebarSettings = {
   expandedDates: {},
   groupColors: {},
   pinnedGroups: {},
+  knowledgeByConversation: {},
   conversationOrders: { [ungroupedContainerId]: [] },
 };
 
@@ -106,6 +110,7 @@ export function parseAiChatSidebarSettings(value: unknown): AiChatSidebarSetting
     expandedDates: booleanRecord(value.expandedDates),
     groupColors: colorRecord(value.groupColors),
     pinnedGroups: booleanRecord(value.pinnedGroups),
+    knowledgeByConversation: parseKnowledgePreferences(value.knowledgeByConversation),
     conversationOrders: orderRecord(value.conversationOrders),
   };
 }
@@ -138,6 +143,7 @@ function settingsFromState(state: AiChatSidebarState): AiChatSidebarSettings {
     expandedDates: state.expandedDates,
     groupColors: state.groupColors,
     pinnedGroups: state.pinnedGroups,
+    knowledgeByConversation: state.knowledgeByConversation,
     conversationOrders: state.conversationOrders,
   };
 }
@@ -189,6 +195,10 @@ export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
   };
   return {
     ...initialSettings,
+    setKnowledge: (id, selection) => update(settings => ({
+      ...settings,
+      knowledgeByConversation: { ...settings.knowledgeByConversation, [id]: selection ?? null },
+    })),
     setCollapsed: (collapsed) => update((settings) => ({ ...settings, collapsed })),
     setLastActiveConversationId: (lastActiveConversationId, projectId) =>
       update((settings) => {
@@ -238,6 +248,8 @@ export const useAiChatSidebarStore = create<AiChatSidebarState>((set) => {
     removeConversation: (conversationId) =>
       update((settings) => ({
         ...settings,
+        knowledgeByConversation: Object.fromEntries(Object.entries(settings.knowledgeByConversation)
+          .filter(([id]) => id !== conversationId)),
         lastActiveConversationId:
           settings.lastActiveConversationId === conversationId
             ? null

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { AiChatMessage, KnowledgeSearchOptions, KnowledgeSelection } from "../../lib/ipc/bindings";
 
 export function knowledgeSelectionOf(message: Pick<AiChatMessage, "toolCalls"> | undefined) {
@@ -38,4 +39,46 @@ export function knowledgeConfigError(options: KnowledgeSearchOptions): string | 
   if (rerank && rerankThreshold != null && !Number.isFinite(rerankThreshold))
     return "重排阈值须为有限数值。";
   return null;
+}
+
+// Persist only IDs and search options. Null records an explicit opt-out, even
+// when an older response in the conversation still contains a retrieval receipt.
+const preference = z.object({
+  scope: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("all") }).strict(),
+    z.object({ kind: z.literal("selected"), ids: z.array(z.string().min(1)).min(1) }).strict(),
+  ]),
+  options: z.object({
+    adaptive: z.boolean().nullish(), deduplicate: z.boolean().nullish(), rerank: z.boolean().nullish(),
+    mode: z.enum(["keyword", "vector", "hybrid"]).nullish(), rerankModelId: z.string().nullish(),
+    candidateCount: z.number().nullish(), topK: z.number().nullish(), neighborCount: z.number().nullish(),
+    threshold: z.number().nullish(), vectorWeight: z.number().nullish(),
+    rerankCount: z.number().nullish(), rerankThreshold: z.number().nullish(),
+  }).strict(),
+}).strict().nullable();
+
+function validPreference(item: unknown): item is KnowledgeSelection | null {
+  return preference.safeParse(item).success;
+}
+
+export function parseKnowledgePreferences(value: unknown): Record<string, KnowledgeSelection | null> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([id, item]) => {
+    if (!validPreference(item) || (item && knowledgeConfigError(item.options))) return [];
+    return [[id, item] as const];
+  }));
+}
+
+export function lastKnowledgeSelection(messages: readonly AiChatMessage[], id: string) {
+  let latest: KnowledgeSelection | undefined;
+  let sequence = -1;
+  for (const message of messages) {
+    if (message.conversationId !== id || message.sequence <= sequence) continue;
+    const selection = knowledgeSelectionOf(message);
+    if (selection) {
+      latest = selection;
+      sequence = message.sequence;
+    }
+  }
+  return latest;
 }

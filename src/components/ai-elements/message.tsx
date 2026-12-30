@@ -26,7 +26,7 @@ import {
 import { FileCode2 } from "lucide-react";
 import { Table } from "../ui/Table";
 import { languageIcon } from "./language-icon";
-import { knowledgeCitationExtension } from "./knowledge-citation";
+import { knowledgeCitationExtension, positionKnowledgeCitations } from "./knowledge-citation";
 import { codeLineTone } from "../../lib/code-line";
 import { ReplyLink, ReplySources, type LinkSource } from "./reply-link";
 import { readReplyFileFragment, replyFileFragment, replyFilePath } from "../markdown/reply-file";
@@ -150,10 +150,14 @@ const citationConfig: NonNullable<XMarkdownProps["config"]> = {
 
 const knowledgeConfig: NonNullable<XMarkdownProps["config"]> = {
   ...replyMarkdownConfig,
+  walkTokens(token) {
+    replyMarkdownConfig.walkTokens?.(token);
+    positionKnowledgeCitations(token);
+  },
   extensions: [...Latex(latexOptions), knowledgeCitationExtension],
 };
 const combinedCitationConfig: NonNullable<XMarkdownProps["config"]> = {
-  ...citationConfig,
+  ...knowledgeConfig,
   extensions: [...(citationConfig.extensions ?? []), knowledgeCitationExtension],
 };
 

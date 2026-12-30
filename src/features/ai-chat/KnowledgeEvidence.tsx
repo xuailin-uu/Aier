@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen } from "lucide-react";
+import { BookOpen, CalendarDays, FileText, Quote } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import {
@@ -68,11 +68,18 @@ function EvidenceCitation({ source, index, withWeb, onOpen }: {
 }
 
 function EvidenceTitle({ source: { library, hit } }: { source: Evidence }) {
+  const chunk = "片段 " + (hit.chunkIndex + 1);
+  const location = stripUserSkillPrefix(hit.location).trim();
+  const version = stripUserSkillPrefix(hit.version);
+  const date = /^\d{4}-\d{2}-\d{2}(?=T|$)/u.exec(version)?.[0];
   return <div className="chat-knowledge-title">
-    <small><BookOpen size={14} aria-hidden="true" />{stripUserSkillPrefix(library)}</small>
-    <GlimpseTitle>{stripUserSkillPrefix(hit.documentName)}</GlimpseTitle>
-    <span>{hit.location && stripUserSkillPrefix(hit.location) + " · "}片段 {hit.chunkIndex + 1}</span>
-    <small>版本 {stripUserSkillPrefix(hit.version)}</small>
+    <small><BookOpen size={15} aria-hidden="true" />{stripUserSkillPrefix(library)}
+      <b className="chat-knowledge-index">[{hit.citation}]</b>
+    </small>
+    <GlimpseTitle><FileText size={17} aria-hidden="true" />{stripUserSkillPrefix(hit.documentName)}</GlimpseTitle>
+    <span>{location && location !== chunk && location + " · "}{chunk}
+      {version && <span title={"版本 " + version}><CalendarDays size={13} aria-hidden="true" />{date ?? version}</span>}
+    </span>
   </div>;
 }
 
@@ -101,7 +108,7 @@ function EvidenceText({ hit, inline = false }: { hit: KnowledgeHit; inline?: boo
   if (startOffset == null || endOffset == null || startOffset < 0 || endOffset <= startOffset || endOffset > content.length)
     return <span role="alert">无法确认该版本的原文位置。</span>;
   const passage = stripUserSkillPrefix(content.slice(startOffset, endOffset));
-  if (inline) return <div className="chat-knowledge-excerpt glimpse__body">{passage}</div>;
+  if (inline) return <div className="chat-knowledge-excerpt glimpse__body"><Quote size={16} aria-hidden="true" /><span>{passage}</span></div>;
   return <div role="region" aria-label="知识库原文" className="chat-knowledge-excerpt glimpse__body" tabIndex={0}>
     {stripUserSkillPrefix(content.slice(0, startOffset))}<mark ref={mark}>{passage}</mark>{stripUserSkillPrefix(content.slice(endOffset))}
   </div>;

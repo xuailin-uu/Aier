@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { knowledgeConfigError, removeKnowledgeBase, toggleKnowledgeBase } from "./knowledge-selection";
+import { useAiChatSidebarStore } from "./sidebar-store";
+import { parseKnowledgePreferences, knowledgeConfigError, removeKnowledgeBase, toggleKnowledgeBase } from "./knowledge-selection";
 
 describe("聊天知识库范围和配置", () => {
   it("显式全库、移除、取消最后一项与逐个选满的语义不同", () => {
@@ -31,4 +32,25 @@ describe("聊天知识库范围和配置", () => {
     expect(knowledgeConfigError({ vectorWeight: 1 })).toBeNull();
     expect(knowledgeConfigError({ vectorWeight: 1.5 })).toBeTruthy();
   });
+});
+
+it("仅恢复有效的会话选库和显式撤销，保留零、false 和未设置字段", () => {
+  const all = { scope: { kind: "all" }, options: { threshold: 0, rerank: false } };
+  const selected = { scope: { kind: "selected", ids: ["b"] }, options: {} };
+  expect(parseKnowledgePreferences({
+    a: all, b: selected, c: null, d: { ...all, options: { topK: 0 } },
+    e: { ...all, options: { unknown: true } }, f: { ...all, scope: { kind: "selected", ids: [] } },
+  })).toEqual({ a: all, b: selected, c: null });
+});
+
+it("会话撤掉知识库后显式记为关闭，删除时只清理对应会话", () => {
+  const store = useAiChatSidebarStore;
+  const all = { scope: { kind: "all" as const }, options: {} };
+  store.getState().setKnowledge("one", all);
+  store.getState().setKnowledge("two", all);
+  store.getState().setKnowledge("one", undefined);
+  expect(store.getState().knowledgeByConversation).toEqual({ one: null, two: all });
+  store.getState().removeConversation("one");
+  expect(store.getState().knowledgeByConversation).toEqual({ two: all });
+  store.getState().removeConversation("two");
 });

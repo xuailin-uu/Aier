@@ -111,7 +111,7 @@ import {
   generatedImageHistoryQueryKey,
 } from "./GeneratedImageHistory";
 import { ChatAttachmentMenu, KnowledgeSelectionBar } from "./ChatKnowledgeMenu";
-import { knowledgeSelectionOf } from "./knowledge-selection";
+import { knowledgeSelectionOf, lastKnowledgeSelection } from "./knowledge-selection";
 import { knowledgeReceipts, knowledgeRenderer, type OpenKnowledge } from "./KnowledgeEvidence";
 import { messageSources, WebSearchSources } from "./WebSearchSources";
 import {
@@ -612,9 +612,6 @@ function AiChatContent({ initial, residency }: {
     "/ai/chat", "workspaceView", "conversation",
   );
   const [input, setInput] = useState(initial?.input ?? "");
-  const [knowledge, setKnowledge] = useState<KnowledgeSelection | undefined>(
-    initial?.conversationId === selectedId ? initial?.knowledge ?? undefined : undefined,
-  );
   const [activeCommandId, setActiveCommandId] = useState<ComposerCommandId | null>(initial?.command ?? null);
   const [translationMode, setTranslationMode] = useState(initial?.translationMode ?? false);
   const [translationProvider, setTranslationProvider] =
@@ -837,6 +834,23 @@ function AiChatContent({ initial, residency }: {
     () => messagesQuery.data?.pages.flatMap(page => page.items) ?? [],
     [messagesQuery.data],
   );
+  const [draftKnowledge, setDraftKnowledge] = useState<KnowledgeSelection>();
+  const preference = useAiChatSidebarStore(state => selectedId ? state.knowledgeByConversation[selectedId] : undefined);
+  const saveKnowledge = useAiChatSidebarStore(state => state.setKnowledge);
+  const knowledge = useMemo(() => {
+    if (!selectedId) return draftKnowledge;
+    if (preference !== undefined) return preference ?? undefined;
+    if (initial?.conversationId === selectedId && initial?.knowledge) return initial.knowledge;
+    return lastKnowledgeSelection(storedMessages, selectedId);
+  }, [draftKnowledge, initial, preference, selectedId, storedMessages]);
+  useEffect(() => {
+    // Pin a restored legacy selection before older pages leave the query cache.
+    if (selectedId && preference === undefined && knowledge) saveKnowledge(selectedId, knowledge);
+  }, [knowledge, preference, saveKnowledge, selectedId]);
+  const setKnowledge = (selection: KnowledgeSelection | undefined) => {
+    if (selectedId) saveKnowledge(selectedId, selection);
+    else setDraftKnowledge(selection);
+  };
   useEffect(() => { chatModelsRef.current = chatModels; }, [chatModels]);
   useEffect(() => {
     if (!visible || !initial?.recent?.length || !modelsQuery.isSuccess || didRestoreReceipts.current) return;
@@ -1692,7 +1706,6 @@ function AiChatContent({ initial, residency }: {
         const restoredProjectId = nextSessions.find(session => session.id === restored)?.groupId;
         const project = nextGroups.find(group => group.id === restoredProjectId);
         if (!current && project && restoreProjectOnLoad(project, restored)) return;
-        if (restored !== current) setKnowledge(undefined);
         selectedIdRef.current = restored;
         setSelectedId(restored);
         setLastActiveConversationId(restored);
@@ -1831,7 +1844,8 @@ function AiChatContent({ initial, residency }: {
       setSessions((current) => [session, ...current.filter(item => item.id !== session.id)]);
       if (projectIntent.current !== intent) return null;
       clearDraftAttachments(true);
-      setKnowledge(undefined);
+      if (!selectedIdRef.current && draftKnowledge && !branch) saveKnowledge(session.id, draftKnowledge);
+      setDraftKnowledge(undefined);
       selectedIdRef.current = session.id;
       setSelectedId(session.id);
       setLastActiveConversationId(session.id, session.groupId ?? ungroupedContainerId);
@@ -1845,7 +1859,7 @@ function AiChatContent({ initial, residency }: {
       creatingSessionRef.current = null;
       setCreatingSession(false);
     }
-  }, [chatModels, clearDraftAttachments, queryClient, setLastActiveConversationId]);
+  }, [chatModels, clearDraftAttachments, draftKnowledge, queryClient, saveKnowledge, setLastActiveConversationId]);
 
   const selectSession = (conversation: AiChatConversation, knownProject?: AiChatGroup) => {
     projectIntent.current++;
@@ -1855,12 +1869,12 @@ function AiChatContent({ initial, residency }: {
     const conversationId = conversation.id;
     if (conversationId === selectedIdRef.current) return;
     clearDraftAttachments(true);
+    setDraftKnowledge(undefined);
     setSessions((current) =>
       current.some((session) => session.id === conversationId)
         ? current
         : [conversation, ...current],
     );
-    setKnowledge(undefined);
     selectedIdRef.current = conversationId;
     setSelectedId(conversationId);
     setLastActiveConversationId(conversationId, conversation.groupId ?? ungroupedContainerId);
@@ -2005,7 +2019,6 @@ function AiChatContent({ initial, residency }: {
     setSessions((current) => current.filter((item) => item.id !== session.id));
     if (selectedIdRef.current === session.id) {
       const fallback = restoreConversationId(remaining, null);
-      setKnowledge(undefined);
       selectedIdRef.current = fallback;
       setSelectedId(fallback);
       setLastActiveConversationId(fallback);
@@ -2834,8 +2847,7 @@ function AiChatContent({ initial, residency }: {
     const agentExecution = generationKind === "chat" && !contextCompression
       && !securityReview && !planning
       && (!webSearchEnabled || isAgentWebSearch(content, remoteProject));
-    const requestKnowledge = continuing ? knowledgeSelectionOf(lastMessage?.sourceReply ?? lastMessage)
-      : !contextCompression && supportsKnowledge ? knowledge : undefined;
+    const requestKnowledge = !contextCompression && (continuing || supportsKnowledge) ? knowledge : undefined;
     if (requestKnowledge && !content) {
       toast.warning("请先输入需要检索的问题。");
       return;

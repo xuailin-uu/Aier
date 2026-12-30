@@ -242,6 +242,12 @@
   --chat-knowledge-action-size: var(--space-6);
   --chat-knowledge-config-width: 34rem;
   --chat-knowledge-info-width: 30rem;
+  --chat-knowledge-info-height: 27rem;
+  --chat-knowledge-preview-width: 23rem;
+  --chat-knowledge-model: color-mix(in oklab, var(--decorative-purple) 85%, var(--foreground));
+  --chat-knowledge-warning: color-mix(in oklab, var(--warning) 60%, var(--foreground));
+  --chat-knowledge-surface: color-mix(in oklab, var(--muted) 60%, var(--popover));
+  --chat-knowledge-badge: color-mix(in oklab, var(--primary) 10%, var(--popover));
   --chat-knowledge-highlight: color-mix(in oklab, var(--primary) 18%, var(--card));
   --team-filter-active-foreground: var(--foreground);
   --team-field-label-width: 4.5rem;
