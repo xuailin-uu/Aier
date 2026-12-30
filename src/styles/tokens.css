@@ -8,6 +8,9 @@
   --release-update-available: var(--success);
   --release-update-dialog-width: 45rem;
   --release-update-notes-height: 22rem;
+  --release-update-progress-height: var(--space-2);
+  --release-update-progress-track: color-mix(in oklab, var(--foreground) 12%, transparent);
+  --release-update-progress-fill: var(--primary);
   --titlebar-tool-width: var(--space-6);
   --titlebar-navigation-padding: var(--space-2);
   --titlebar-navigation-gap: 6px;

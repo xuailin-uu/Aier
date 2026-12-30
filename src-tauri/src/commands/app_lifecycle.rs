@@ -278,22 +278,34 @@ pub async fn skip_release_update<R: Runtime>(
     }
 }
 
+#[derive(Clone, serde::Serialize, specta::Type)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum ReleaseUpdateProgress {
+    Downloading { downloaded: u64, total: u64 },
+    Verifying,
+    PreparingInstall,
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn install_release_update<R: Runtime>(
     window: WebviewWindow<R>,
     version: String,
+    on_progress: tauri::ipc::Channel<ReleaseUpdateProgress>,
 ) -> AppResult<()> {
     require_main(&window)?;
     #[cfg(all(windows, feature = "desktop"))]
     return window
         .state::<AppState>()
         .release_checks
-        .install(window.app_handle(), &version)
+        .install(window.app_handle(), &version, |progress| {
+            // A closed progress view must not invalidate a verified installation.
+            let _ = on_progress.send(progress);
+        })
         .await;
     #[cfg(not(all(windows, feature = "desktop")))]
     {
-        let _ = version;
+        let _ = (version, on_progress);
         Err(updates_unavailable())
     }
 }

@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::commands::app_lifecycle::ReleaseUpdateProgress;
 use reqwest::{StatusCode, header};
 use serde::Deserialize;
 use tauri::Url;
@@ -353,6 +355,14 @@ fn create_download_stage(
         .map_err(|_| "update.destination_invalid")
 }
 
+// The HTTP length is nonzero and count never exceeds it. Emit at most one
+// frame per whole percent, regardless of the number of network chunks.
+#[cfg(any(windows, test))]
+fn download_advanced(previous: u64, count: u64, total: u64) -> bool {
+    let percent = |value: u64| u128::from(value) * 100 / u128::from(total);
+    percent(count) > percent(previous)
+}
+
 #[cfg(windows)]
 pub(super) async fn download(
     page: &Url,
@@ -361,6 +371,7 @@ pub(super) async fn download(
     pubkey: &str,
     destination: &std::path::Path,
     cancel: &tokio_util::sync::CancellationToken,
+    on_progress: impl Fn(ReleaseUpdateProgress),
 ) -> Result<String, &'static str> {
     use crate::infrastructure::cloud_document_files::ensure_safe_path;
     use tokio::io::AsyncWriteExt;
@@ -398,6 +409,10 @@ pub(super) async fn download(
         result = github.asset(&installer.url, reqwest::Method::GET) => result?,
     };
     let size = installer_size(&response)?;
+    on_progress(ReleaseUpdateProgress::Downloading {
+        downloaded: 0,
+        total: size,
+    });
     let mut count = 0u64;
     loop {
         let chunk = tokio::select! {
@@ -408,6 +423,7 @@ pub(super) async fn download(
         let Some(bytes) = chunk else {
             break;
         };
+        let previous = count;
         count = count
             .checked_add(bytes.len() as u64)
             .ok_or("update.download_failed")?;
@@ -417,6 +433,12 @@ pub(super) async fn download(
         file.write_all(&bytes)
             .await
             .map_err(|_| "update.download_failed")?;
+        if download_advanced(previous, count, size) {
+            on_progress(ReleaseUpdateProgress::Downloading {
+                downloaded: count,
+                total: size,
+            });
+        }
     }
     if count != size {
         return Err("update.download_failed");
@@ -425,6 +447,7 @@ pub(super) async fn download(
         .await
         .map_err(|_| "update.download_failed")?;
     drop(file);
+    on_progress(ReleaseUpdateProgress::Verifying);
     let key = pubkey.to_owned();
     let verification_signature = signature.clone();
     let destination = destination.to_owned();
@@ -513,6 +536,22 @@ fn verify_file_signature(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn download_reports_only_completed_percentages_including_the_last_byte() {
+        assert!(download_advanced(0, 1, 1));
+        assert!(!download_advanced(0, 99, 10_000));
+        assert!(download_advanced(99, 100, 10_000));
+        assert!(!download_advanced(100, 199, 10_000));
+        assert!(download_advanced(199, 9_999, 10_000));
+        assert!(download_advanced(u64::MAX - 1, u64::MAX, u64::MAX));
+        assert_eq!(
+            (1..=10_000)
+                .filter(|n| download_advanced(n - 1, *n, 10_000))
+                .count(),
+            100
+        );
+    }
 
     #[cfg(windows)]
     #[test]

@@ -2,10 +2,12 @@ import { DialogCloseButton } from "../../components/ui/DialogCloseButton";
 import * as Tabs from "../../components/ui/ResponsiveTabs";
 import XMarkdown from "@ant-design/x-markdown";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { History } from "lucide-react";
+import { Channel } from "@tauri-apps/api/core";
+import { CircleCheck, History, LoaderCircle } from "lucide-react";
 import { Dialog } from "radix-ui";
-import { useState } from "react";
-import { commands, type ReleaseNote, type ReleaseUpdateStatus } from "../../lib/ipc/bindings";
+import { memo, useEffect, useRef, useState } from "react";
+import { commands, type ReleaseNote, type ReleaseUpdateProgress, type ReleaseUpdateStatus } from "../../lib/ipc/bindings";
+import { ReleaseInstallProgress } from "./ReleaseInstallProgress";
 import { installedNote, mergeHistory } from "./release-history";
 import { releaseData, releaseError, releaseStatusKey } from "./ReleaseUpdateControl";
 
@@ -20,16 +22,16 @@ type Props = {
   restoreFocus: () => void;
 };
 
-function ReleaseNotes({ release }: { release: ReleaseNote }) {
+const ReleaseNotes = memo(function ReleaseNotes({ release }: { release: ReleaseNote }) {
   return release.body?.trim() ? (
     <XMarkdown escapeRawHtml disableDefaultStyles
       dompurifyConfig={{ FORBID_TAGS: ["img", "a", "video", "audio", "iframe", "form"], FORBID_ATTR: ["style", "id", "name"] }}>
       {release.body}
     </XMarkdown>
   ) : <p className="release-update-muted">此版本未附更新说明。</p>;
-}
+});
 
-function ReleaseHistory({ status }: { status: ReleaseUpdateStatus }) {
+const ReleaseHistory = memo(function ReleaseHistory({ status }: { status: ReleaseUpdateStatus }) {
   const installed = installedNote(status.currentVersion);
   const [showOthers, setShowOthers] = useState(false);
   const online = showOthers && status.enabled;
@@ -78,15 +80,31 @@ function ReleaseHistory({ status }: { status: ReleaseUpdateStatus }) {
       )}
     </>
   );
-}
+});
 
 export default function ReleaseUpdateDialog({ initialSection, status, checkError, checking, checked, onCheck, onClose, restoreFocus }: Props) {
   const [section, setSection] = useState<string>(initialSection);
   const queryClient = useQueryClient();
   const candidate = status?.available;
+  const [progress, setProgress] = useState<ReleaseUpdateProgress | null>(null);
+  const activeChannel = useRef<Channel<ReleaseUpdateProgress> | null>(null);
+  useEffect(() => () => { activeChannel.current = null; }, []);
+
   const action = useMutation({
     mutationFn: async ({ kind, version }: { kind: "install" | "skip"; version: string }) => {
-      releaseData(kind === "install" ? await commands.installReleaseUpdate(version) : await commands.skipReleaseUpdate(version));
+      if (kind === "skip") return releaseData(await commands.skipReleaseUpdate(version));
+      setProgress(null);
+      const channel = new Channel<ReleaseUpdateProgress>();
+      activeChannel.current = channel;
+      channel.onmessage = frame => {
+        if (activeChannel.current === channel) setProgress(frame);
+      };
+      try {
+        return releaseData(await commands.installReleaseUpdate(version, channel));
+      } finally {
+        // A late frame must not overwrite an error or the start of a retry.
+        if (activeChannel.current === channel) activeChannel.current = null;
+      }
     },
     onSuccess: (_, request) => {
       if (request.kind === "skip") void queryClient.invalidateQueries({ queryKey: releaseStatusKey });
@@ -95,10 +113,15 @@ export default function ReleaseUpdateDialog({ initialSection, status, checkError
   });
   const busy = checking || action.isPending;
   const canInstall = Boolean(candidate && checked && !checkError);
-  const activeMessage = action.isPending
-    ? action.variables?.kind === "install" ? "正在下载并验证安装包…" : "正在保存…"
-    : checking ? "正在检查版本并为可用更新备份数据…" : null;
+  const installing = action.isPending && action.variables.kind === "install";
   const statusError = action.error ?? checkError;
+  const showStatus = section === "update" || action.isError;
+  const message = action.isPending ? "正在保存…"
+    : checking ? "正在检查更新并准备备份…"
+    : statusError != null ? releaseError(statusError)
+    : canInstall ? "数据备份已完成"
+    : checked ? "没有可用的正式版更新。"
+    : status?.enabled ? "点击下方按钮检查新版本。" : "当前安装未配置签名更新源。";
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open && !action.isPending) onClose(); }}>
@@ -118,19 +141,13 @@ export default function ReleaseUpdateDialog({ initialSection, status, checkError
             </div>
             <DialogCloseButton aria-label="关闭" disabled={action.isPending} />
           </div>
-          <Tabs.Root value={section} onValueChange={setSection}>
+          <Tabs.Root className="release-update-content" value={section} onValueChange={setSection}>
             <Tabs.List className="release-update-tabs" aria-label="更新面板">
               <Tabs.Trigger value="update">检查更新</Tabs.Trigger>
               <Tabs.Trigger value="history"><History size={15} aria-hidden="true" />更新日志</Tabs.Trigger>
             </Tabs.List>
-            <Tabs.Content value="update" className="release-update-pane" tabIndex={0}>
-              {activeMessage && <p role="status">{activeMessage}</p>}
-              {statusError != null && !busy && <p className="release-update-error" role="alert">{releaseError(statusError)}</p>}
+            <Tabs.Content value="update" className={candidate ? "release-update-pane" : undefined} tabIndex={candidate ? 0 : -1}>
               {candidate && <ReleaseNotes release={candidate} />}
-              {candidate && canInstall && !busy && <p className="release-update-muted">数据备份已完成。</p>}
-              {!candidate && !busy && statusError == null && (
-                <p>{checked ? "没有可用的正式版更新。" : status?.enabled ? "点击下方按钮检查新版本。" : "当前安装未配置签名更新源。"}</p>
-              )}
             </Tabs.Content>
             <Tabs.Content value="history" className="release-update-pane" tabIndex={0}>
               {status ? <ReleaseHistory status={status} /> : (
@@ -138,6 +155,21 @@ export default function ReleaseUpdateDialog({ initialSection, status, checkError
               )}
             </Tabs.Content>
           </Tabs.Root>
+          {installing ? (
+            <ReleaseInstallProgress progress={progress} />
+          ) : showStatus && (
+            <div className="release-update-feedback">
+              {statusError != null && !busy ? (
+                <span className="release-update-error" role="alert">{message}</span>
+              ) : (
+                <span className="release-update-label" role="status">
+                  {busy && <LoaderCircle className="is-spinning" size={15} aria-hidden="true" />}
+                  {!busy && canInstall && <CircleCheck size={15} aria-hidden="true" />}
+                  {message}
+                </span>
+              )}
+            </div>
+          )}
           <div className="dialog-actions">
             {status?.enabled && section === "update" && <span className="release-update-source">更新源 GitHub Releases</span>}
             {section === "update" && candidate && (

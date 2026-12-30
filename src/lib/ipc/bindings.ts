@@ -96,7 +96,7 @@ export const commands = {
 	checkReleaseUpdate: () => typedError<ReleaseUpdateStatus, AppErrorDto>(__TAURI_INVOKE("check_release_update")),
 	listReleaseHistory: (page: number) => typedError<ReleaseHistory, AppErrorDto>(__TAURI_INVOKE("list_release_history", { page })),
 	skipReleaseUpdate: (version: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("skip_release_update", { version })),
-	installReleaseUpdate: (version: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("install_release_update", { version })),
+	installReleaseUpdate: (version: string, onProgress: Channel<ReleaseUpdateProgress>) => typedError<null, AppErrorDto>(__TAURI_INVOKE("install_release_update", { version, onProgress })),
 	exportAppearance: (settings: PortableAppearance) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("export_appearance", { settings })),
 	readAppearance: () => typedError<{
 	theme: AppearanceTheme,
@@ -5645,6 +5645,8 @@ export type ReleaseNote = {
 export type ReleaseUpdateChanged = {
 	openPanel: boolean,
 };
+
+export type ReleaseUpdateProgress = { phase: "downloading"; downloaded: number; total: number } | { phase: "verifying" } | { phase: "preparingInstall" };
 
 export type ReleaseUpdateStatus = {
 	currentVersion: string,

@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
-    commands::app_lifecycle::{ReleaseUpdateChanged, ReleaseUpdateStatus},
+    commands::app_lifecycle::{ReleaseUpdateChanged, ReleaseUpdateProgress, ReleaseUpdateStatus},
     error::{AppErrorDto, AppResult},
     infrastructure::cloud_document_files::{atomic_json, ensure_safe_path},
     tasks::TaskState,
@@ -115,6 +115,7 @@ impl ReleaseChecks {
         &self,
         app: &AppHandle<R>,
         version: &str,
+        on_progress: impl Fn(ReleaseUpdateProgress),
     ) -> AppResult<()> {
         let operation = self
             .operation
@@ -131,9 +132,10 @@ impl ReleaseChecks {
             .as_ref()
             .is_some_and(|installer| installer.version == version);
         if !prepared {
-            let installer = self.download(app, &page, version).await?;
+            let installer = self.download(app, &page, version, &on_progress).await?;
             self.installer.lock().replace(installer);
         }
+        on_progress(ReleaseUpdateProgress::PreparingInstall);
         // WindowCloseGuard may synchronously drain these operations on the UI thread.
         drop(operation);
         let handle = app.clone();
@@ -243,6 +245,7 @@ impl ReleaseChecks {
         app: &AppHandle<R>,
         page: &Url,
         version: &str,
+        on_progress: impl Fn(ReleaseUpdateProgress),
     ) -> AppResult<handoff::VerifiedInstaller> {
         let services = app.state::<AppState>();
         let root = profile(app)?;
@@ -273,8 +276,16 @@ impl ReleaseChecks {
             .tasks
             .register_hosted_id(id.to_string(), "main", "release_download");
         services.tasks.set_state(&task.id, TaskState::Running);
-        let result =
-            private_github::download(page, version, current, key, &path, &task.cancellation).await;
+        let result = private_github::download(
+            page,
+            version,
+            current,
+            key,
+            &path,
+            &task.cancellation,
+            on_progress,
+        )
+        .await;
         services.tasks.set_state(
             &task.id,
             match &result {

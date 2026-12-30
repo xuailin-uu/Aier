@@ -688,7 +688,8 @@ background
 
 - 默认隐藏更新图标，不预留空位。发现可用版本时，桌面主题按钮左侧显示 Lucide CircleArrowDown，图标使用 `--release-update-available`，映射 `--success`，提示和可访问名称同步显示版本。垂直布局将入口放在侧栏底部主题菜单内，折叠时保留图标入口。
 - 设置 → 通用 → 关于展示当前版本，复用设置分组、设置行与主操作 ElementButton。点击“检查更新”打开同一更新面板。安装版直接读取公开发行记录，不显示登录或凭据配置入口。
-- 更新面板复用 Radix Dialog、Tabs 与全局弹窗按钮。使用 `--release-update-dialog-width`（720px）与 `--release-update-notes-height`（352px），更新说明区域共享滚动条令牌。面板内可查看当前版本、候选说明、备份和下载状态，并分页读取 GitHub 历史更新日志。
+- 更新面板复用 Radix Dialog、Tabs 与全局弹窗按钮。使用 `--release-update-dialog-width`（720px）与 `--release-update-notes-height`（352px），更新说明区域共享滚动条令牌。面板内可查看当前版本、候选说明，并分页读取 GitHub 历史更新日志。
+- 更新说明与历史日志独立滚动。检查、备份、下载、校验、准备重启和错误反馈位于日志与底部操作之间。下载时切换页签仍显示进度，左侧为阶段，右侧以等宽数字显示已写入大小、总大小和百分比。复用 Radix Progress 和 `--release-update-progress-*` 令牌，未获取总量前不显示百分比，减少动态模式下关闭等待动画。
 - Light、Dark 与 System 解析使用现有背景、边框、焦点环和禁用态令牌。当前标签表面使用 `--split-pane-item-selected`，在悬停时保留选中态。
 
 ### 7.8 Tabs / Badge / Status
