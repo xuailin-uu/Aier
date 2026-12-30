@@ -147,6 +147,7 @@ async fn configure(db: &Persistence, data: &Path, root: &Path) -> Value {
             name: "本机隔离测评".into(),
             secret_change: VectorSecretChange::Clear,
             test_receipt: Some(probe.receipt_id),
+            make_default: false,
         })
         .await
         .unwrap();

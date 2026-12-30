@@ -475,10 +475,11 @@ impl TranslationService {
         &self,
         request: TestTranslationProviderRequest,
     ) -> AppResult<TranslationProviderTestResult> {
+        self.repository.drafts.clear(request.provider);
         let settings = self.repository.get_settings().await?;
         let credentials = self
             .repository
-            .provider_credentials(request.provider, false)
+            .credentials_with_changes(request.provider, false, &request.credential_changes)
             .await?;
         let started = Instant::now();
         let result = self
@@ -495,14 +496,22 @@ impl TranslationService {
             Ok(_) => (TranslationProviderTestStatus::Success, None),
             Err(error) => (error.status, Some(error.message)),
         };
-        self.repository
-            .record_provider_test(
+        if request.credential_changes.is_empty() {
+            self.repository
+                .record_provider_test(
+                    request.provider,
+                    status,
+                    latency_ms,
+                    error_message.as_deref(),
+                )
+                .await?;
+        } else if status == TranslationProviderTestStatus::Success {
+            self.repository.drafts.success(
                 request.provider,
-                status,
+                &credentials.bundle.serialized()?,
                 latency_ms,
-                error_message.as_deref(),
-            )
-            .await?;
+            );
+        }
         Ok(TranslationProviderTestResult {
             provider: request.provider,
             status,
@@ -1090,6 +1099,139 @@ fn elapsed_millis(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tests_unsaved_translation_then_enables_matching_credentials() {
+        use crate::infrastructure::{database::Persistence, protection::TestDataProtector};
+        struct Fixture;
+        impl TranslationProviderAdapter for Fixture {
+            fn provider(&self) -> TranslationProviderKind {
+                TranslationProviderKind::Tencent
+            }
+            fn translate<'a>(&'a self, call: TranslationCall<'a>) -> AdapterFuture<'a> {
+                Box::pin(async move {
+                    assert_eq!(
+                        call.credentials
+                            .value(TranslationCredentialField::SecretKey)?,
+                        "draft-key"
+                    );
+                    assert_eq!(
+                        call.credentials.value(TranslationCredentialField::Region)?,
+                        "ap-guangzhou"
+                    );
+                    if call
+                        .credentials
+                        .value(TranslationCredentialField::SecretId)?
+                        == "invalid"
+                    {
+                        return Err(unavailable("fixture"));
+                    }
+                    Ok(AdapterTranslation {
+                        source_language: "en".into(),
+                        translated_text: "测试".into(),
+                    })
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Persistence::for_test(
+            &dir.path().join("draft.sqlite"),
+            Arc::new(TestDataProtector),
+        )
+        .await;
+        let mut service =
+            TranslationService::new(TranslationRepository::from_persistence(&db)).unwrap();
+        let provider = TranslationProviderKind::Tencent;
+        service.adapters.insert(provider, Arc::new(Fixture));
+        let draft = json!({"provider":"tencent","credentialChanges":[
+            {"field":"secretId","valueChange":{"type":"replace","value":"draft-id"}},
+            {"field":"secretKey","valueChange":{"type":"replace","value":"draft-key"}},
+            {"field":"region","valueChange":{"type":"replace","value":"ap-guangzhou"}}
+        ]});
+        let result = service
+            .test_provider(serde_json::from_value(draft.clone()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(result.status, TranslationProviderTestStatus::Success);
+        assert!(
+            !service
+                .get_settings()
+                .await
+                .unwrap()
+                .providers
+                .iter()
+                .find(|p| p.provider == provider)
+                .unwrap()
+                .configured
+        );
+        let mut save = draft.clone();
+        save["enabled"] = json!(false);
+        service
+            .update_provider(serde_json::from_value(save).unwrap())
+            .await
+            .unwrap();
+        service
+            .update_provider(UpdateTranslationProviderRequest {
+                provider,
+                enabled: true,
+                credential_changes: vec![],
+            })
+            .await
+            .unwrap();
+        // A partial test reuses stored fields without saving the new ID.
+        let mut partial = draft;
+        partial["credentialChanges"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        partial["credentialChanges"][0]["valueChange"]["value"] = json!("new-id");
+        service
+            .test_provider(serde_json::from_value(partial.clone()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            service
+                .editor_credential(provider, TranslationCredentialField::SecretId)
+                .await
+                .unwrap(),
+            "draft-id"
+        );
+        let mut invalid = partial.clone();
+        invalid["credentialChanges"][0]["valueChange"]["value"] = json!("invalid");
+        let failed = service
+            .test_provider(serde_json::from_value(invalid).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(failed.status, TranslationProviderTestStatus::Unavailable);
+        let previous = service.get_settings().await.unwrap();
+        assert!(
+            previous
+                .providers
+                .iter()
+                .find(|p| p.provider == provider)
+                .unwrap()
+                .is_eligible()
+        );
+        service
+            .test_provider(serde_json::from_value(partial.clone()).unwrap())
+            .await
+            .unwrap();
+        partial["credentialChanges"][0]["valueChange"]["value"] = json!("other-id");
+        partial["enabled"] = json!(false);
+        let changed = service
+            .update_provider(serde_json::from_value(partial).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            changed
+                .providers
+                .iter()
+                .find(|p| p.provider == provider)
+                .unwrap()
+                .test_status,
+            TranslationProviderTestStatus::Untested
+        );
+    }
 
     #[test]
     fn youdao_v3_input_uses_first_and_last_ten_characters() {

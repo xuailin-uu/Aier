@@ -5,6 +5,7 @@ use sqlx::{Row, SqlitePool};
 use zeroize::Zeroizing;
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::credential_tests::CredentialTests;
 use crate::infrastructure::database::Persistence;
 use crate::infrastructure::protection::DataProtector;
 use crate::modules::web_search::domain::{
@@ -16,6 +17,7 @@ use crate::modules::web_search::domain::{
 
 #[derive(Clone)]
 pub struct WebSearchRepository {
+    pub(crate) drafts: CredentialTests<Option<WebSearchProviderKind>>,
     pool: Option<SqlitePool>,
     protector: Arc<dyn DataProtector>,
 }
@@ -42,9 +44,14 @@ pub struct FirecrawlCredentials {
     pub scrape_timeout_ms: u32,
 }
 
+pub(crate) fn firecrawl_input(key: &str, timeout: u32) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new([timeout.to_le_bytes().as_slice(), key.as_bytes()].concat())
+}
+
 impl WebSearchRepository {
     pub fn from_persistence(persistence: &Persistence) -> Self {
         Self {
+            drafts: CredentialTests::new(),
             pool: persistence.pool_handle(),
             protector: persistence.data_protector(),
         }
@@ -165,12 +172,19 @@ impl WebSearchRepository {
             WebSearchApiKeyChange::Replace { value } => {
                 let value = Zeroizing::new(normalized_api_key(value)?);
                 let protected = self.protector.protect(value.as_bytes())?;
+                let receipt = self.drafts.take(Some(request.provider), value.as_bytes());
                 sqlx::query(
                     "UPDATE web_search_providers SET protected_api_key = ?, enabled = 0, \
-                     test_status = 'untested', last_tested_at = NULL, updated_at = ? \
+                     test_status = ?, last_tested_at = ?, updated_at = ? \
                      WHERE provider = ?",
                 )
                 .bind(protected)
+                .bind(if receipt.is_some() {
+                    "success"
+                } else {
+                    "untested"
+                })
+                .bind(receipt.map(|r| r.tested_at))
                 .bind(&now)
                 .bind(key)
                 .execute(&mut *transaction)
@@ -182,6 +196,7 @@ impl WebSearchRepository {
                 clear_default(&mut transaction, request.provider).await?;
             }
             WebSearchApiKeyChange::Clear => {
+                self.drafts.clear(Some(request.provider));
                 sqlx::query(
                     "UPDATE web_search_providers SET protected_api_key = NULL, enabled = 0, \
                      test_status = 'untested', last_tested_at = NULL, updated_at = ? \
@@ -312,6 +327,28 @@ impl WebSearchRepository {
         let now = Utc::now().to_rfc3339();
         match &request.api_key_change {
             WebSearchApiKeyChange::Unchanged => {
+                // A timeout-only test used the saved key. Recheck that key inside the save transaction.
+                if self.drafts.contains(None) {
+                    let protected: Option<Vec<u8>> = sqlx::query_scalar(
+                        "SELECT firecrawl_protected_api_key FROM web_search_settings WHERE id = 1",
+                    )
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .app_error("web_search.storage_read_failed", "无法检查 Firecrawl 配置")?;
+                    if let Some(protected) = protected {
+                        let key = decrypt_key(&*self.protector, &protected)?;
+                        if let Some(receipt) = self
+                            .drafts
+                            .take(None, &firecrawl_input(&key, request.scrape_timeout_ms))
+                        {
+                            sqlx::query("UPDATE web_search_settings SET firecrawl_test_status = 'success', firecrawl_last_tested_at = ? WHERE id = 1")
+                                .bind(receipt.tested_at)
+                                .execute(&mut *transaction)
+                                .await
+                                .app_error("web_search.storage_write_failed", "无法保存 Firecrawl 测试状态")?;
+                        }
+                    }
+                }
                 if request.enabled {
                     let row = sqlx::query(
                         "SELECT firecrawl_protected_api_key IS NOT NULL AS has_api_key, \
@@ -347,13 +384,22 @@ impl WebSearchRepository {
             WebSearchApiKeyChange::Replace { value } => {
                 let value = Zeroizing::new(normalized_api_key(value)?);
                 let protected = self.protector.protect(value.as_bytes())?;
+                let receipt = self
+                    .drafts
+                    .take(None, &firecrawl_input(&value, request.scrape_timeout_ms));
                 sqlx::query(
                     "UPDATE web_search_settings SET firecrawl_protected_api_key = ?, \
-                     firecrawl_enabled = 0, firecrawl_test_status = 'untested', \
-                     firecrawl_last_tested_at = NULL, firecrawl_concurrency = ?, \
+                     firecrawl_enabled = 0, firecrawl_test_status = ?, \
+                     firecrawl_last_tested_at = ?, firecrawl_concurrency = ?, \
                      scrape_timeout_ms = ?, max_sources_for_llm = ?, updated_at = ? WHERE id = 1",
                 )
                 .bind(protected)
+                .bind(if receipt.is_some() {
+                    "success"
+                } else {
+                    "untested"
+                })
+                .bind(receipt.map(|r| r.tested_at))
                 .bind(request.concurrency)
                 .bind(request.scrape_timeout_ms)
                 .bind(request.max_sources_for_llm)
@@ -366,6 +412,7 @@ impl WebSearchRepository {
                 )?;
             }
             WebSearchApiKeyChange::Clear => {
+                self.drafts.clear(None);
                 sqlx::query(
                     "UPDATE web_search_settings SET firecrawl_protected_api_key = NULL, \
                      firecrawl_enabled = 0, firecrawl_test_status = 'untested', \

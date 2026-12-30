@@ -160,12 +160,25 @@ impl VectorDatabaseRepository {
             .transpose()
     }
 
+    #[cfg(test)]
     pub async fn save_config(
         &self,
         name: &str,
         connection: &VectorDatabaseConnection,
         secret: Option<&str>,
         test_result: Option<&VectorDatabaseTestResult>,
+    ) -> AppResult<VectorDatabaseConfig> {
+        self.save_config_with_default(name, connection, secret, test_result, false)
+            .await
+    }
+
+    pub async fn save_config_with_default(
+        &self,
+        name: &str,
+        connection: &VectorDatabaseConnection,
+        secret: Option<&str>,
+        test_result: Option<&VectorDatabaseTestResult>,
+        make_default: bool,
     ) -> AppResult<VectorDatabaseConfig> {
         let engine = connection.engine();
         let config_json = serde_json::to_string(connection)
@@ -247,10 +260,11 @@ impl VectorDatabaseRepository {
         )?;
         sqlx::query(
             "UPDATE vector_database_preferences SET default_engine = ?, updated_at = ? \
-             WHERE singleton_id = 1 AND default_engine IS NULL",
+             WHERE singleton_id = 1 AND (default_engine IS NULL OR ?)",
         )
         .bind(engine.as_storage_key())
         .bind(&now)
+        .bind(make_default)
         .execute(&mut *transaction)
         .await
         .app_error(
@@ -697,6 +711,23 @@ mod tests {
                 .await
                 .expect("check migrated foreign keys");
         assert!(violations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn checked_engine_becomes_default_on_save() {
+        let repository = repository().await;
+        repository
+            .save_config("Qdrant", &qdrant(), None, None)
+            .await
+            .unwrap();
+        repository
+            .save_config_with_default("PostgreSQL", &postgres(), None, None, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            repository.get_settings().await.unwrap().default_engine,
+            Some(VectorDatabaseEngine::PostgreSql)
+        );
     }
 
     #[tokio::test]

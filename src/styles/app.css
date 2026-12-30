@@ -2344,42 +2344,38 @@ a {
   }
 }
 
-.vector-database-basic-grid {
+.vector-database-name-row {
   display: grid;
-  grid-template-columns: minmax(16rem, 1fr) minmax(12rem, .55fr);
-  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--space-4);
 }
 
 .vector-database-default-control {
-  display: grid;
-  min-height: 4.25rem;
-  align-content: end;
-  justify-items: start;
-  gap: var(--space-2);
-}
-
-.vector-database-default-control .settings-action.el-button {
-  margin: 0;
-}
-
-.vector-database-default-control small {
-  color: var(--muted-foreground);
-  font-size: var(--text-xs);
-}
-
-.vector-database-default-badge {
   display: inline-flex;
-  height: var(--control-height-sm);
   align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  color: var(--accent-foreground);
-  background: var(--accent);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+  gap: var(--space-2);
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+.vector-database-default-control input[type="checkbox"] {
+  width: var(--settings-default-check-size);
+  height: var(--settings-default-check-size);
+  margin: 0;
+  padding: 0;
+  accent-color: var(--settings-primary);
+  cursor: inherit;
+}
+
+.vector-database-default-control:has(:disabled) {
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+}
+
+.vector-database-default-control input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .vector-database-status-icon {
@@ -2518,7 +2514,6 @@ a {
 }
 
 @media (max-width: 900px) {
-  .vector-database-basic-grid,
   .vector-database-field-grid,
   .vector-database-field-grid--three {
     grid-template-columns: minmax(0, 1fr);

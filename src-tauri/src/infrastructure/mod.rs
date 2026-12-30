@@ -15,6 +15,7 @@ pub(crate) mod cloud_document_transfer;
 pub(crate) mod cloud_document_upload;
 pub(crate) mod cloud_sync_rate_limit;
 pub(crate) mod cloud_sync_settings;
+mod credential_tests;
 pub mod database;
 #[cfg(any(feature = "desktop", test))]
 pub(crate) mod desktop_profile;

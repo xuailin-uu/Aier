@@ -84,6 +84,7 @@ export function VectorDatabaseSettingsPage() {
   const [drafts, setDrafts] = useState<VectorDatabaseDrafts>(defaultVectorDatabaseDrafts);
   const [fieldErrors, setFieldErrors] = useState<VectorDatabaseFieldErrors>({});
   const [testResults, setTestResults] = useState<Partial<Record<VectorDatabaseEngine, VectorDatabaseTestResult>>>({});
+  const [makeDefault, setMakeDefault] = useState(false);
   const [editing, setEditing] = useState(false);
   const [localAction, setBusyAction] = useState<BusyAction>(null);
   const [deleteEngine, setDeleteEngine] = useState<VectorDatabaseEngine | null>(null);
@@ -142,6 +143,7 @@ export function VectorDatabaseSettingsPage() {
   const openEditor = (engine: VectorDatabaseEngine) => {
     const config = configs.get(engine);
     updateDraft(engine, () => config ? draftFromVectorDatabaseConfig(config) : defaultVectorDatabaseDraft(engine));
+    setMakeDefault(false);
     setActiveEngine(engine);
     setFieldErrors({});
     setEditing(true);
@@ -186,10 +188,12 @@ export function VectorDatabaseSettingsPage() {
           connection: draft.connection,
           secretChange: secretChangeForDraft(draft),
           testReceipt: draft.testReceipt,
+          makeDefault,
         }),
       );
       queryClient.setQueryData(vectorDatabaseSettingsQueryKey, settings && {
-        ...settings, configs: [...settings.configs.filter(item => item.engine !== activeEngine), config],
+        ...settings, defaultEngine: makeDefault ? activeEngine : settings.defaultEngine ?? activeEngine,
+        configs: [...settings.configs.filter(item => item.engine !== activeEngine), config],
       });
       setEditing(false);
       updateDraft(activeEngine, () => draftFromVectorDatabaseConfig(config));
@@ -349,36 +353,28 @@ export function VectorDatabaseSettingsPage() {
             >
               <div className="vector-database-basic-grid">
                 <Field label="配置名称" required error={fieldErrors.name} htmlFor="vector-database-name">
-                  <input
-                    className="settings-field-control"
-                    id="vector-database-name"
-                    maxLength={80}
-                    value={draft.name}
-                    onChange={(event) => {
-                      updateDraft(activeEngine, (current) => ({ ...current, name: event.target.value }));
-                      setFieldErrors((current) => ({ ...current, name: "" }));
-                    }}
-                  />
+                  <div className="vector-database-name-row">
+                    <input
+                      className="settings-field-control"
+                      id="vector-database-name"
+                      maxLength={80}
+                      value={draft.name}
+                      onChange={(event) => {
+                        updateDraft(activeEngine, (current) => ({ ...current, name: event.target.value }));
+                        setFieldErrors((current) => ({ ...current, name: "" }));
+                      }}
+                    />
+                    <label className="vector-database-default-control">
+                      <input
+                        type="checkbox"
+                        checked={isDefault || !settings?.defaultEngine || makeDefault}
+                        disabled={isBusy || isDefault || !settings?.defaultEngine}
+                        onChange={(event) => setMakeDefault(event.target.checked)}
+                      />
+                      默认引擎
+                    </label>
+                  </div>
                 </Field>
-                <div className="vector-database-default-control">
-                  <span className="field-label__text">默认引擎</span>
-                  {isDefault ? (
-                    <span className="vector-database-default-badge">
-                      <Star size={14} aria-hidden="true" />
-                      当前默认
-                    </span>
-                  ) : (
-                    <Button
-                      className="settings-action settings-action--quiet"
-                      disabled={!savedConfig || isBusy}
-                      onClick={() => void setDefault(activeEngine)}
-                    >
-                      <Star size={14} aria-hidden="true" />
-                      设为默认
-                    </Button>
-                  )}
-                  {!savedConfig && <small>保存配置后可设为默认。</small>}
-                </div>
               </div>
               <ConnectionFields
                 connection={draft.connection}

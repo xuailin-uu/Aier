@@ -239,6 +239,8 @@ pub struct SaveVectorDatabaseConfigRequest {
     pub connection: VectorDatabaseConnection,
     pub secret_change: VectorSecretChange,
     pub test_receipt: Option<String>,
+    #[serde(default)]
+    pub make_default: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Type)]

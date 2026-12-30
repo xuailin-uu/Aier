@@ -262,6 +262,8 @@ pub struct UpdateTranslationPreferencesRequest {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TestTranslationProviderRequest {
+    #[serde(default)]
+    pub credential_changes: Vec<TranslationCredentialChange>,
     pub provider: TranslationProviderKind,
 }
 

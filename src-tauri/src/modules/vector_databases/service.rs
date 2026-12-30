@@ -133,7 +133,13 @@ impl VectorDatabaseService {
             .as_deref()
             .and_then(|receipt| self.consume_receipt(receipt, engine, fingerprint));
         self.repository
-            .save_config(&name, &connection, secret_value, test_result.as_ref())
+            .save_config_with_default(
+                &name,
+                &connection,
+                secret_value,
+                test_result.as_ref(),
+                request.make_default,
+            )
             .await
     }
 

@@ -30,6 +30,7 @@ import {
   type TranslationCredentialField,
   type TranslationProviderConfig,
   type TranslationProviderKind,
+  type TranslationProviderTestResult,
   type TranslationSettings,
 } from "../../lib/ipc/bindings";
 import { AiCommandError, commandData, errorMessage } from "./ipc";
@@ -120,13 +121,19 @@ export function TranslationSettingsPage() {
   });
   const [editor, setEditor] = useState<TranslationProviderKind | null>(null);
   const fields = useRef<Partial<Record<TranslationCredentialField, HTMLInputElement | null>>>({});
+  const [draftReady, setDraftReady] = useState(false);
+  const [hasDraft, setHasDraft] = useState(false);
+  const [preview, setPreview] = useState<TranslationProviderTestResult | null>(null);
+  const draftVersion = useRef(0);
+  const testedVersion = useRef<number | null>(null);
   const [localAction, setBusyAction] = useState<string | null>(null);
   const [editingNumber, setEditingNumber] = useState(false);
   const probe = useSettingsOperation("/settings/ai/translation", ["translationTest"], ({ result, error }) => {
-    void queryClient.invalidateQueries({ queryKey: translationSettingsQueryKey });
+    if (testedVersion.current === null) void queryClient.invalidateQueries({ queryKey: translationSettingsQueryKey });
     if (error) { toast.error(error.message); return; }
     if (result?.kind !== "translationTest") return;
     const value = result.value;
+    if (testedVersion.current === draftVersion.current) setPreview(value);
     setNotice({
       kind: value.status === "success" ? "success" : "error",
       message: value.status === "success"
@@ -182,13 +189,22 @@ export function TranslationSettingsPage() {
     });
   };
 
+  const credentialChangesFor = (provider: TranslationProviderConfig) =>
+    provider.credentialFields.flatMap(({ field }) => {
+      const value = fields.current[field]?.value.trim();
+      return value ? [{ field, valueChange: { type: "replace" as const, value } }] : [];
+    });
+
+  const updateDraft = (provider: TranslationProviderConfig) => {
+    draftVersion.current++;
+    setPreview(null);
+    setHasDraft(provider.credentialFields.some(({ field }) => !!fields.current[field]?.value.trim()));
+    setDraftReady(provider.credentialFields.every(({ field, configured }) =>
+      configured || !!fields.current[field]?.value.trim()));
+  };
+
   const updateProvider = async (provider: TranslationProviderConfig, enabled: boolean, saveDrafts: boolean) => {
-    const credentialChanges = saveDrafts
-      ? provider.credentialFields.flatMap((field) => {
-          const value = fields.current[field.field]?.value.trim();
-          return value ? [{ field: field.field, valueChange: { type: "replace" as const, value } }] : [];
-        })
-      : [];
+    const credentialChanges = saveDrafts ? credentialChangesFor(provider) : [];
     const nextSettings = await commandData(
       commands.updateTranslationProvider({
         provider: provider.provider,
@@ -202,8 +218,7 @@ export function TranslationSettingsPage() {
 
   const saveProvider = async (provider: TranslationProviderConfig) => {
     await runAction(`save-${provider.provider}`, async () => {
-      const hasReplacement = Object.values(fields.current).some((input) => input?.value.trim());
-      await updateProvider(provider, hasReplacement ? false : provider.enabled, true);
+      await updateProvider(provider, hasDraft ? false : provider.enabled, true);
       showSaveSuccessToast(`${translationProviderLabel(provider.provider)}配置已保存。`);
     });
   };
@@ -218,8 +233,12 @@ export function TranslationSettingsPage() {
     });
   };
 
-  const testProvider = async (provider: TranslationProviderConfig) => {
-    if (!busyAction) await probe.start({ kind: "translationTest", request: { provider: provider.provider } });
+  const testProvider = async (provider: TranslationProviderConfig, useDraft = false) => {
+    if (busyAction) return;
+    const credentialChanges = useDraft ? credentialChangesFor(provider) : [];
+    testedVersion.current = credentialChanges.length ? draftVersion.current : null;
+    setPreview(null);
+    await probe.start({ kind: "translationTest", request: { provider: provider.provider, credentialChanges } });
   };
 
   return (
@@ -348,7 +367,9 @@ export function TranslationSettingsPage() {
             {settings.providers.map((provider) => {
               const canEnable = provider.configured && provider.testStatus === "success";
               const providerBusy = busyAction?.endsWith(provider.provider) ?? false;
-              const statusTone = translationStatusTone(provider.testStatus);
+              const status = preview?.status ?? (hasDraft ? "untested" : provider.testStatus);
+              const latency = hasDraft ? preview?.latencyMs : provider.lastTestLatencyMs;
+              const statusTone = translationStatusTone(status);
               const name = translationProviderLabel(provider.provider);
               return (
                 <Fragment key={provider.provider}>
@@ -358,7 +379,7 @@ export function TranslationSettingsPage() {
                     disabled={!!busyAction}
                     isDefault={provider.provider === settings.defaultProvider}
                     detail={translationProviderDescription(provider.provider)}
-                    onEdit={() => setEditor(provider.provider)}
+                    onEdit={() => { updateDraft(provider); setEditor(provider.provider); }}
                     actions={[
                       {
                         label: "测试调用",
@@ -404,9 +425,9 @@ export function TranslationSettingsPage() {
                           </Button>
                           <Button
                             className="settings-action settings-action--quiet"
-                            disabled={busyAction !== null || !provider.configured}
+                            disabled={busyAction !== null || !draftReady}
                             title="使用固定无敏感文本执行一次真实翻译"
-                            onClick={() => void testProvider(provider)}
+                            onClick={() => void testProvider(provider, true)}
                           >
                             {busyAction === `test-${provider.provider}` ? (
                               <LoaderCircle className="is-spinning" size={15} />
@@ -420,15 +441,15 @@ export function TranslationSettingsPage() {
                     >
                       <div className="web-search-status-row translation-status-row">
                         <span className={`web-search-status web-search-status--${statusTone}`}>
-                          {translationTestStatusLabel(provider.testStatus)}
+                          {translationTestStatusLabel(status)}
                         </span>
-                        {provider.configurationStatus !== "ready" && (
+                        {!hasDraft && provider.configurationStatus !== "ready" && (
                           <span>{translationConfigurationStatusLabel(provider.configurationStatus)}</span>
                         )}
-                        {provider.lastTestLatencyMs !== null && <span>{provider.lastTestLatencyMs}ms</span>}
-                        {provider.lastTestedAt && <span>{testedAtLabel(provider.lastTestedAt)}</span>}
+                        {latency != null && <span>{latency}ms</span>}
+                        {!hasDraft && provider.lastTestedAt && <span>{testedAtLabel(provider.lastTestedAt)}</span>}
                       </div>
-                      <div className="translation-credential-grid">
+                      <div className="translation-credential-grid" onChange={() => updateDraft(provider)}>
                         {provider.credentialFields.map((field) => (
                           <div className="web-search-field web-search-key-field" key={field.field}>
                             <span>{field.label}</span>
@@ -458,7 +479,7 @@ export function TranslationSettingsPage() {
                         <span>目标语言：{provider.capabilities.targetLanguages.length} 种</span>
                         <span>单次上限：{provider.capabilities.maxTextLength} 字符</span>
                       </div>
-                      {provider.lastTestError && (
+                      {!hasDraft && provider.lastTestError && (
                         <p className="translation-test-error" role="status">
                           <CircleAlert size={14} aria-hidden="true" />
                           {provider.lastTestError}

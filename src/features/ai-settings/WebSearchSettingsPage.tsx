@@ -136,8 +136,9 @@ export function WebSearchSettingsPage() {
 
   const previewVersion = useRef(0);
   const testedVersion = useRef<number | null>(null);
+  const testingDraft = useRef(false);
   const probe = useSettingsOperation("/settings/ai/web-search", ["searchTest", "firecrawlTest"], ({ result, error }) => {
-    void queryClient.invalidateQueries({ queryKey: webSearchSettingsQueryKey });
+    if (!testingDraft.current) void queryClient.invalidateQueries({ queryKey: webSearchSettingsQueryKey });
     if (error) { toast.error(error.message); return; }
     // Never attach an old probe to credentials edited while it was running.
     const unchanged = previewVersion.current === testedVersion.current;
@@ -161,6 +162,7 @@ export function WebSearchSettingsPage() {
     () => eligibleDefaultProviders(settings?.providers ?? []),
     [settings?.providers],
   );
+  const firecrawlStatus = firecrawlPreview ? "success" : hasDraftKey ? "untested" : settings?.firecrawl.testStatus ?? "untested";
   const firecrawlRangeState = firecrawlDraft
     ? {
         concurrencyInvalid: parseBoundedInteger(firecrawlDraft.concurrency, 1, 10) === null,
@@ -271,6 +273,7 @@ export function WebSearchSettingsPage() {
     setProviderPreview(null);
     if (busyAction) return;
     testedVersion.current = previewVersion.current;
+    testingDraft.current = !!apiKey;
     await probe.start({ kind: "searchTest", request: { provider: provider.provider, apiKey } });
   };
 
@@ -358,6 +361,7 @@ export function WebSearchSettingsPage() {
     setFirecrawlPreview(null);
     if (busyAction) return;
     testedVersion.current = previewVersion.current;
+    testingDraft.current = !!request;
     await probe.start({ kind: "firecrawlTest", request });
   };
 
@@ -440,6 +444,7 @@ export function WebSearchSettingsPage() {
               const requiresApiKey = providerRequiresApiKey(provider.provider);
               const canTest = requiresApiKey && provider.hasApiKey;
               const preview = providerPreview?.provider === provider.provider ? providerPreview : null;
+              const editorStatus = preview ? "success" : hasDraftKey ? "untested" : provider.testStatus;
               const switchLabelId = `web-search-${provider.provider}-switch-label`;
 
               return (
@@ -523,10 +528,10 @@ export function WebSearchSettingsPage() {
                     >
                       {requiresApiKey && (
                         <div className="web-search-status-row">
-                          <span className={`web-search-status web-search-status--${provider.testStatus}`}>
-                            {testStatusLabel(provider.testStatus)}
+                          <span className={`web-search-status web-search-status--${editorStatus}`}>
+                            {testStatusLabel(editorStatus)}
                           </span>
-                          <span>{testedAtLabel(provider.lastTestedAt)}</span>
+                          {!hasDraftKey && <span>{testedAtLabel(provider.lastTestedAt)}</span>}
                         </div>
                       )}
                       {requiresApiKey && (
@@ -539,7 +544,7 @@ export function WebSearchSettingsPage() {
                             ref={keyInput}
                             onChange={(event) => updateDraftKey(event.target.value)}
                           />
-                          <small>保存后测试成功才能启用。</small>
+                          <small>测试成功并保存后即可启用。</small>
                         </div>
                       )}
                       {preview && (
@@ -638,10 +643,10 @@ export function WebSearchSettingsPage() {
               }
             >
               <div className="web-search-status-row">
-                <span className={`web-search-status web-search-status--${settings.firecrawl.testStatus}`}>
-                  {testStatusLabel(settings.firecrawl.testStatus)}
+                <span className={`web-search-status web-search-status--${firecrawlStatus}`}>
+                  {testStatusLabel(firecrawlStatus)}
                 </span>
-                <span>{testedAtLabel(settings.firecrawl.lastTestedAt)}</span>
+                {!hasDraftKey && <span>{testedAtLabel(settings.firecrawl.lastTestedAt)}</span>}
               </div>
               <div className="web-search-field web-search-key-field">
                 <span>API Key</span>
@@ -683,6 +688,7 @@ export function WebSearchSettingsPage() {
                     type="number"
                     value={firecrawlDraft.scrapeTimeoutMs}
                     onChange={(event) => {
+                      previewVersion.current++;
                       setFirecrawlPreview(null);
                       setFirecrawlDraft({ ...firecrawlDraft, scrapeTimeoutMs: event.target.value });
                     }}

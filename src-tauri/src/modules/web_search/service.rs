@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{AppErrorDto, AppResult};
 use crate::infrastructure::web_search_repository::{
-    FirecrawlCredentials, WebSearchProviderCredentials, WebSearchRepository,
+    FirecrawlCredentials, WebSearchProviderCredentials, WebSearchRepository, firecrawl_input,
 };
 use crate::modules::web_search::domain::{
     FirecrawlTestResult, TestFirecrawlRequest, TestWebSearchProviderRequest,
@@ -215,6 +215,7 @@ impl WebSearchService {
                 "DuckDuckGo 可直接启用并设为默认搜索引擎",
             ));
         }
+        self.repository.drafts.clear(Some(request.provider));
         let use_saved = request.api_key.is_none();
         let credentials = if let Some(key) = request.api_key.map(Zeroizing::new) {
             WebSearchProviderCredentials {
@@ -250,6 +251,12 @@ impl WebSearchService {
             self.repository
                 .record_provider_test(request.provider, result.is_ok())
                 .await?;
+        } else if let Ok(test) = &result {
+            self.repository.drafts.success(
+                Some(request.provider),
+                credentials.required_api_key()?.as_bytes(),
+                test.latency_ms,
+            );
         }
         result
     }
@@ -258,6 +265,7 @@ impl WebSearchService {
         &self,
         request: Option<TestFirecrawlRequest>,
     ) -> AppResult<FirecrawlTestResult> {
+        self.repository.drafts.clear(None);
         let use_saved = request.is_none();
         let (api_key, timeout_ms) = if let Some(draft) = request {
             let key = draft.api_key.map(Zeroizing::new);
@@ -279,6 +287,12 @@ impl WebSearchService {
             self.repository
                 .record_firecrawl_test(result.is_ok())
                 .await?;
+        } else if result.is_ok() {
+            self.repository.drafts.success(
+                None,
+                &firecrawl_input(&api_key, timeout_ms),
+                elapsed_millis(started),
+            );
         }
         result.map(|content| FirecrawlTestResult {
             latency_ms: elapsed_millis(started),
@@ -2320,6 +2334,33 @@ mod tests {
             provider.test_status,
             crate::modules::web_search::domain::WebSearchTestStatus::Untested
         );
+        let saved = service
+            .update_provider(UpdateWebSearchProviderRequest {
+                provider: provider.provider,
+                enabled: false,
+                api_key_change: WebSearchApiKeyChange::Replace {
+                    value: "draft-fixture-search-key".into(),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            saved
+                .providers
+                .iter()
+                .find(|p| p.provider == provider.provider)
+                .unwrap()
+                .test_status,
+            crate::modules::web_search::domain::WebSearchTestStatus::Success
+        );
+        service
+            .update_provider(UpdateWebSearchProviderRequest {
+                provider: provider.provider,
+                enabled: true,
+                api_key_change: WebSearchApiKeyChange::Unchanged,
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2343,6 +2384,52 @@ mod tests {
         assert_eq!(
             settings.firecrawl.test_status,
             crate::modules::web_search::domain::WebSearchTestStatus::Untested
+        );
+        let saved = service
+            .update_firecrawl(UpdateFirecrawlConfigRequest {
+                enabled: false,
+                api_key_change: WebSearchApiKeyChange::Replace {
+                    value: "draft-fixture-firecrawl-key".into(),
+                },
+                concurrency: 2,
+                scrape_timeout_ms: 6000,
+                max_sources_for_llm: 3,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.firecrawl.test_status,
+            crate::modules::web_search::domain::WebSearchTestStatus::Success
+        );
+    }
+
+    #[tokio::test]
+    async fn saved_firecrawl_key_can_be_verified_with_a_draft_timeout() {
+        let (endpoint, _) = serve_once("200 OK", FIRECRAWL_FIXTURE, Duration::ZERO).await;
+        let (_directory, service) = service_with_endpoint(&endpoint).await;
+        let mut config = UpdateFirecrawlConfigRequest {
+            enabled: false,
+            api_key_change: WebSearchApiKeyChange::Replace {
+                value: "saved-fixture-key".into(),
+            },
+            concurrency: 2,
+            scrape_timeout_ms: 5000,
+            max_sources_for_llm: 3,
+        };
+        service.update_firecrawl(config.clone()).await.unwrap();
+        service
+            .test_firecrawl(Some(TestFirecrawlRequest {
+                api_key: None,
+                scrape_timeout_ms: 6000,
+            }))
+            .await
+            .unwrap();
+        config.api_key_change = WebSearchApiKeyChange::Unchanged;
+        config.scrape_timeout_ms = 6000;
+        let saved = service.update_firecrawl(config).await.unwrap();
+        assert_eq!(
+            saved.firecrawl.test_status,
+            crate::modules::web_search::domain::WebSearchTestStatus::Success
         );
     }
 

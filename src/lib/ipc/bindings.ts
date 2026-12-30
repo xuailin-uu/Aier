@@ -5949,6 +5949,7 @@ export type SaveVectorDatabaseConfigRequest = {
 	connection: VectorDatabaseConnection,
 	secretChange: VectorSecretChange,
 	testReceipt: string | null,
+	makeDefault?: boolean,
 };
 
 export type SavedWifiProfile = {
@@ -6898,6 +6899,7 @@ export type TestTerminalConnectionRequest = {
 };
 
 export type TestTranslationProviderRequest = {
+	credentialChanges?: TranslationCredentialChange[],
 	provider: TranslationProviderKind,
 };
 

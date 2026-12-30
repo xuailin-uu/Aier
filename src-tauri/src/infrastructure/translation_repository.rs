@@ -7,14 +7,15 @@ use sqlx::{Row, SqlitePool};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{AppErrorDto, AppResult, ResultExt};
+use crate::infrastructure::credential_tests::CredentialTests;
 use crate::infrastructure::database::Persistence;
 use crate::infrastructure::protection::DataProtector;
 use crate::modules::translation::domain::{
-    TranslationCredentialField, TranslationCredentialFieldConfig, TranslationCredentialValueChange,
-    TranslationProviderConfig, TranslationProviderKind, TranslationProviderTestStatus,
-    TranslationSettings, UpdateTranslationPreferencesRequest, UpdateTranslationProviderRequest,
-    configuration_status, provider_capabilities, required_credential_fields,
-    validate_credential_value, validate_preferences,
+    TranslationCredentialChange, TranslationCredentialField, TranslationCredentialFieldConfig,
+    TranslationCredentialValueChange, TranslationProviderConfig, TranslationProviderKind,
+    TranslationProviderTestStatus, TranslationSettings, UpdateTranslationPreferencesRequest,
+    UpdateTranslationProviderRequest, configuration_status, provider_capabilities,
+    required_credential_fields, validate_credential_value, validate_preferences,
 };
 
 const CREDENTIAL_BUNDLE_VERSION: u8 = 1;
@@ -72,6 +73,48 @@ impl TranslationCredentialBundle {
         }
     }
 
+    fn apply(
+        &mut self,
+        provider: TranslationProviderKind,
+        changes: &[TranslationCredentialChange],
+    ) -> AppResult<()> {
+        let mut seen = HashSet::new();
+        for change in changes {
+            if !seen.insert(change.field) {
+                return Err(AppErrorDto::new(
+                    "translation.duplicate_credential_field",
+                    "同一凭证字段不能重复提交",
+                )
+                .with_field(change.field.as_storage_key()));
+            }
+            if !required_credential_fields(provider).contains(&change.field) {
+                return Err(AppErrorDto::new(
+                    "translation.invalid_credential_field",
+                    "该供应商不支持此凭证字段",
+                )
+                .with_field(change.field.as_storage_key()));
+            }
+        }
+
+        for change in changes {
+            match &change.value_change {
+                TranslationCredentialValueChange::Replace { value } => self.insert(
+                    change.field,
+                    validate_credential_value(provider, change.field, value)?,
+                ),
+                TranslationCredentialValueChange::Clear => self.remove(change.field),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn serialized(&self) -> AppResult<Zeroizing<Vec<u8>>> {
+        serde_json::to_vec(self).map(Zeroizing::new).app_error(
+            "translation.credential_serialization_failed",
+            "无法序列化翻译供应商凭证",
+        )
+    }
+
     fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
@@ -84,6 +127,7 @@ pub struct TranslationProviderCredentials {
 
 #[derive(Clone)]
 pub struct TranslationRepository {
+    pub(crate) drafts: CredentialTests<TranslationProviderKind>,
     pool: Option<SqlitePool>,
     protector: Arc<dyn DataProtector>,
 }
@@ -91,6 +135,7 @@ pub struct TranslationRepository {
 impl TranslationRepository {
     pub fn from_persistence(persistence: &Persistence) -> Self {
         Self {
+            drafts: CredentialTests::new(),
             pool: persistence.pool_handle(),
             protector: persistence.data_protector(),
         }
@@ -147,24 +192,6 @@ impl TranslationRepository {
         &self,
         request: &UpdateTranslationProviderRequest,
     ) -> AppResult<TranslationSettings> {
-        let mut seen = HashSet::new();
-        for change in &request.credential_changes {
-            if !seen.insert(change.field) {
-                return Err(AppErrorDto::new(
-                    "translation.duplicate_credential_field",
-                    "同一凭证字段不能重复提交",
-                )
-                .with_field(change.field.as_storage_key()));
-            }
-            if !required_credential_fields(request.provider).contains(&change.field) {
-                return Err(AppErrorDto::new(
-                    "translation.invalid_credential_field",
-                    "该供应商不支持此凭证字段",
-                )
-                .with_field(change.field.as_storage_key()));
-            }
-        }
-
         let pool = self.pool()?;
         let mut transaction = pool
             .begin()
@@ -184,15 +211,7 @@ impl TranslationRepository {
             .try_get("protected_credentials")
             .app_error("translation.invalid_stored_config", "翻译供应商凭证无效")?;
         let mut bundle = self.bundle_from_protected(protected.as_deref())?;
-        for change in &request.credential_changes {
-            match &change.value_change {
-                TranslationCredentialValueChange::Replace { value } => bundle.insert(
-                    change.field,
-                    validate_credential_value(request.provider, change.field, value)?,
-                ),
-                TranslationCredentialValueChange::Clear => bundle.remove(change.field),
-            }
-        }
+        bundle.apply(request.provider, &request.credential_changes)?;
         let changed = !request.credential_changes.is_empty();
         let configured = bundle.is_complete(request.provider);
         let stored_status = test_status(&row, "test_status")?;
@@ -204,19 +223,28 @@ impl TranslationRepository {
                 "请先完整保存凭证并通过测试，再启用该翻译供应商",
             ));
         }
-        let protected = if bundle.is_empty() {
-            None
-        } else {
-            Some(self.protect_bundle(&bundle)?)
-        };
         let now = Utc::now().to_rfc3339();
         if changed {
+            let bytes = bundle.serialized()?;
+            let protected = if bundle.is_empty() {
+                None
+            } else {
+                Some(self.protector.protect(&bytes)?)
+            };
+            let receipt = self.drafts.take(request.provider, &bytes);
             sqlx::query(
                 "UPDATE translation_providers SET protected_credentials = ?, enabled = 0, \
-                 test_status = 'untested', last_tested_at = NULL, last_test_latency_ms = NULL, \
+                 test_status = ?, last_tested_at = ?, last_test_latency_ms = ?, \
                  last_test_error = NULL, updated_at = ? WHERE provider = ?",
             )
             .bind(protected)
+            .bind(if receipt.is_some() {
+                "success"
+            } else {
+                "untested"
+            })
+            .bind(receipt.as_ref().map(|r| r.tested_at.as_str()))
+            .bind(receipt.as_ref().map(|r| r.latency_ms))
             .bind(&now)
             .bind(request.provider.as_storage_key())
             .execute(&mut *transaction)
@@ -400,6 +428,16 @@ impl TranslationRepository {
         provider: TranslationProviderKind,
         require_ready: bool,
     ) -> AppResult<TranslationProviderCredentials> {
+        self.credentials_with_changes(provider, require_ready, &[])
+            .await
+    }
+
+    pub(crate) async fn credentials_with_changes(
+        &self,
+        provider: TranslationProviderKind,
+        require_ready: bool,
+        changes: &[TranslationCredentialChange],
+    ) -> AppResult<TranslationProviderCredentials> {
         let row = sqlx::query(
             "SELECT protected_credentials, enabled, test_status \
              FROM translation_providers WHERE provider = ?",
@@ -411,7 +449,8 @@ impl TranslationRepository {
         let protected: Option<Vec<u8>> = row
             .try_get("protected_credentials")
             .app_error("translation.invalid_stored_config", "翻译供应商凭证无效")?;
-        let bundle = self.bundle_from_protected(protected.as_deref())?;
+        let mut bundle = self.bundle_from_protected(protected.as_deref())?;
+        bundle.apply(provider, changes)?;
         if !bundle.is_complete(provider) {
             return Err(AppErrorDto::new(
                 "translation.credentials_missing",
@@ -502,16 +541,6 @@ impl TranslationRepository {
             ));
         }
         Ok(bundle)
-    }
-
-    fn protect_bundle(&self, bundle: &TranslationCredentialBundle) -> AppResult<Vec<u8>> {
-        let plaintext = Zeroizing::new(serde_json::to_vec(bundle).map_err(|_| {
-            AppErrorDto::new(
-                "translation.credential_serialization_failed",
-                "无法保存翻译供应商凭证",
-            )
-        })?);
-        self.protector.protect(&plaintext)
     }
 }
 
