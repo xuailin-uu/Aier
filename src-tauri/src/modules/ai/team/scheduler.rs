@@ -321,6 +321,19 @@ pub(super) fn recover(t: &mut TeamTurn) {
                 j.status = "failed".into();
                 j.report = "上次执行中断，请核对已发生的操作再重试".into();
             }
+            t.settle_page_recheck(index);
+        }
+    }
+    // A queued check that cannot safely resume must not strand its writer in
+    // the waiting state. Continuing the plan will retry only the read-only check.
+    for index in 0..t.jobs.len() {
+        if t.jobs[index].status == "queued"
+            && t.page_exchange(&t.jobs[index])
+                .is_some_and(|e| e.kind == "recheckPage")
+        {
+            t.jobs[index].status = "failed".into();
+            t.jobs[index].report = RESUME_PENDING.into();
+            t.settle_page_recheck(index);
         }
     }
     if t.jobs.is_empty() {
@@ -497,12 +510,20 @@ impl TeamService {
                             self.import_usage(&mut next, &id, &run, &member, phase)
                                 .await?;
                             let current = next.is_current_plan(next.turn(&id)?);
-                            routing::recover_member(next.turn_mut(&id)?, i, current);
+                            let turn = next.turn_mut(&id)?;
+                            routing::recover_member(turn, i, current);
+                            if current {
+                                turn.request_page_recheck(i);
+                            }
+                            turn.settle_page_recheck(i);
                             next.receive(&id, i)?;
                         }
+                        let current = legitimate && next.is_current_plan(next.turn(&id)?);
                         let turn = next.turn_mut(&id)?;
                         if turn.status == "cancelling" {
                             next.interrupt_cleanup(&id)?;
+                        } else if current && turn.can_resume_page_recheck() {
+                            turn.status = "queued".into();
                         } else {
                             recover(turn);
                         }
@@ -955,6 +976,7 @@ impl TeamService {
                 let mut live = lock.lock().await;
                 let mut next = live.data.clone();
                 next.inherit_jobs(id)?;
+                next.turn_mut(id)?.resume_page_rechecks();
                 let waiting_release = next.reconcile_prior_runs(id, &live.leases)?;
                 let inherited_busy = {
                     let turn = next.turn(id)?;
@@ -1062,6 +1084,16 @@ impl TeamService {
             }
             if let Some(i) = index {
                 let j = &mut t.jobs[i];
+                if !matches!(
+                    j.status.as_str(),
+                    "running" | "paused" | "pausing" | "superseded"
+                ) || result
+                    .as_ref()
+                    .is_ok_and(|m| j.run_ids.last() != Some(&m.conversation_id))
+                {
+                    continue;
+                }
+                let may_recheck = current && j.question.is_none() && result.is_ok();
                 j.question = None;
                 if let Some(run) = j.run_ids.last() {
                     live.leases.remove(run);
@@ -1093,9 +1125,16 @@ impl TeamService {
                         j.report = e.message;
                     }
                 }
-                if current {
+                if current
+                    || t.page_exchange(&t.jobs[i])
+                        .is_some_and(|e| e.kind == "recheckPage")
+                {
                     routing::handle_coordination(t, i);
                 }
+                if may_recheck {
+                    t.request_page_recheck(i);
+                }
+                t.settle_page_recheck(i);
                 next.receive(id, i)?;
             } else if kind == WorkKind::Summary {
                 let content = result

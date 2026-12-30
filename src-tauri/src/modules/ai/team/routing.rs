@@ -482,7 +482,10 @@ pub(super) fn apply_revision(
         )?;
         if j.goal.trim().is_empty()
             || j.acceptance.trim().is_empty()
-            || !matches!(j.proof.as_str(), "command" | "tool" | "text" | "markdown")
+            || !matches!(
+                j.proof.as_str(),
+                "command" | "tool" | "text" | "markdown" | "business" | "businessRestart"
+            )
         {
             return Err(invalid("任务缺少有效的目标、验收条件或证据类型"));
         }
@@ -523,6 +526,8 @@ struct Report {
     completed: bool,
     blocker: String,
     evidence: Vec<String>,
+    #[serde(default)]
+    checks: Vec<evidence::business::Check>,
     coordination: Option<super::cooperation::Request>,
 }
 
@@ -589,8 +594,86 @@ fn check_report(job: &TeamJob, message: &AiChatMessage) -> AppResult<(bool, Stri
         };
         return Ok((false, format!("{}。待协调：{issue}", report.summary.trim())));
     }
-    evidence::verify(job, &report, &message.tool_calls)?;
+    let gaps = evidence::verify(job, &report, &message.tool_calls)?;
+    if let Some(gap) = gaps.first() {
+        if let Some(reason) = gap.request["proofGap"].as_str() {
+            return Err(invalid(reason));
+        }
+        return Err(invalid(&format!(
+            "第 {} 次网页检查失败，缺少同一服务、相同步骤在最终版本上的通过记录",
+            gap.index + 1
+        )));
+    }
     Ok((true, report.summary))
+}
+
+fn outstanding_checks(job: &TeamJob) -> Option<(Vec<evidence::retest::Gap>, String)> {
+    let m = job.attempts.last()?;
+    if Some(&m.conversation_id) != job.run_ids.last()
+        || m.status != AiChatMessageStatus::Completed
+        || m.agent_failure_code.is_some()
+        || !matches!(
+            job.proof.as_str(),
+            "command" | "tool" | "business" | "businessRestart"
+        )
+    {
+        return None;
+    }
+    let report = member_report(m).ok()?;
+    if !report.completed
+        || report.job_id != job.id
+        || report.summary.trim().is_empty()
+        || !report.blocker.trim().is_empty()
+        || report.coordination.is_some()
+    {
+        return None;
+    }
+    let gaps = evidence::verify(job, &report, &m.tool_calls).ok()?;
+    if matches!(job.proof.as_str(), "business" | "businessRestart") {
+        if evidence::publication(&m.tool_calls).is_some()
+            || gaps.is_empty()
+            || gaps.iter().any(|gap| {
+                !gap.request["proofGap"].is_string()
+                    || !gap.request["command"]
+                        .as_str()
+                        .is_some_and(|c| !c.trim().is_empty())
+            })
+        {
+            return None;
+        }
+    } else if gaps.is_empty()
+        || gaps.iter().any(|g| {
+            !g.request["steps"].as_array().is_some_and(|steps| {
+                steps
+                    .iter()
+                    .any(|s| matches!(s["action"].as_str(), Some("visible" | "expectText")))
+            })
+        })
+        || project_readback(job)?.files.is_empty()
+    {
+        return None;
+    }
+    Some((gaps, report.summary))
+}
+
+pub(super) fn missing_page_check(job: &TeamJob) -> Option<(String, String)> {
+    let (gaps, summary) = outstanding_checks(job)?;
+    let mut requests = Vec::new();
+    for gap in gaps {
+        if !requests.contains(&gap.request) {
+            requests.push(gap.request);
+        }
+    }
+    Some((serde_json::to_string(&requests).ok()?, summary))
+}
+
+pub(super) fn fulfilled_page_check(source: &TeamJob, review: &TeamJob, basis: &str) -> bool {
+    outstanding_checks(source).is_some_and(|(gaps, _)| match source.proof.as_str() {
+        "business" | "businessRestart" => {
+            evidence::business::fulfilled(&gaps, review, basis, source.proof == "businessRestart")
+        }
+        _ => evidence::retest::fulfilled(&gaps, review, basis),
+    })
 }
 
 pub(super) fn confirmed_report(job: &TeamJob, message: &AiChatMessage) -> bool {
@@ -618,7 +701,7 @@ pub(super) struct ProjectReadback {
     pub(super) end: Option<u64>,
 }
 
-pub(super) fn project_readback(job: &TeamJob) -> Option<ProjectReadback> {
+fn readback(publish: &AgentToolCall) -> Option<ProjectReadback> {
     #[derive(Deserialize)]
     struct Operation {
         operation: String,
@@ -630,16 +713,9 @@ pub(super) fn project_readback(job: &TeamJob) -> Option<ProjectReadback> {
         readback: std::collections::BTreeMap<String, String>,
         operations: Vec<Operation>,
     }
-    let calls = &job.attempts.last()?.tool_calls;
-    let last = evidence::publication(calls)?;
-    let publish = &calls[last];
     if publish.name != "project_edit"
         || publish.mcp_tool.is_some()
         || publish.id.trim().is_empty()
-        || calls[..last].iter().any(|call| call.id == publish.id)
-        || calls[last + 1..]
-            .iter()
-            .any(|call| call.id == publish.id || evidence::modified(call))
         || !evidence::proved(publish)
     {
         return None;
@@ -669,6 +745,70 @@ pub(super) fn project_readback(job: &TeamJob) -> Option<ProjectReadback> {
             .zip(publish.duration_ms)
             .and_then(|(start, duration)| start.checked_add(duration)),
     })
+}
+
+// Page handoff is scoped to the last verified batch. Only delivery and
+// read-only reconciliation need the per-path history of this attempt.
+fn last_publication(calls: &[AgentToolCall]) -> Option<usize> {
+    let last = evidence::publication(calls)?;
+    let id = &calls[last].id;
+    (!calls[..last].iter().any(|call| call.id == *id)
+        && !calls[last + 1..]
+            .iter()
+            .any(|call| call.id == *id || evidence::modified(call)))
+    .then_some(last)
+}
+
+pub(super) fn project_readback(job: &TeamJob) -> Option<ProjectReadback> {
+    let calls = &job.attempts.last()?.tool_calls;
+    readback(&calls[last_publication(calls)?])
+}
+
+pub(super) struct PathReadback {
+    pub(super) digest: Option<String>,
+    pub(super) start: Option<u64>,
+    pub(super) end: Option<u64>,
+}
+
+pub(super) fn project_readbacks(job: &TeamJob) -> Option<HashMap<String, PathReadback>> {
+    let calls = &job.attempts.last()?.tool_calls;
+    let last = last_publication(calls)?;
+    let terminal = readback(&calls[last])?;
+    let mut ids = HashSet::new();
+    let duplicate: HashSet<_> = calls
+        .iter()
+        .filter_map(|c| (!ids.insert(&c.id)).then_some(&c.id))
+        .collect();
+    let earlier = calls[..last]
+        .iter()
+        .filter(|c| !duplicate.contains(&c.id))
+        .filter_map(readback);
+    let mut paths = HashMap::new();
+    for batch in earlier.chain([terminal]) {
+        let version = |digest| PathReadback {
+            digest,
+            start: batch.start,
+            end: batch.end,
+        };
+        for path in batch.removed {
+            paths.insert(path, version(None));
+        }
+        for (path, hash) in batch.files {
+            paths.insert(path, version(Some(hash)));
+        }
+    }
+    Some(paths)
+}
+
+pub(super) fn published_project_files(
+    job: &TeamJob,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    Some(
+        project_readbacks(job)?
+            .into_iter()
+            .filter_map(|(path, version)| Some((path, version.digest?)))
+            .collect(),
+    )
 }
 
 pub(super) fn document_location(job: &TeamJob, hash: &str) -> String {

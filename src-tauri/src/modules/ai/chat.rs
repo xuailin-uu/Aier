@@ -80,6 +80,10 @@ mod image_export;
 pub(crate) mod agent_tests;
 
 #[cfg(test)]
+#[path = "team/files/revision_tests.rs"]
+mod team_file_revision_tests;
+
+#[cfg(test)]
 #[path = "knowledge_eval.rs"]
 mod knowledge_eval;
 
@@ -3057,7 +3061,7 @@ impl AiChatService {
         Ok(valid.to_owned())
     }
 
-    async fn agent_diff<T: Send + 'static>(
+    pub(super) async fn agent_diff<T: Send + 'static>(
         &self,
         conversation: String,
         message: String,

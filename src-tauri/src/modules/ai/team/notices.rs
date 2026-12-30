@@ -24,7 +24,8 @@ fn public_message(turn: &TeamTurn, message: &TeamMessage) -> bool {
         && match &message.author {
             Some(author) => {
                 message.turn_id == turn.id
-                    && turn.roster.iter().any(|m| m.id == author.id)
+                    && (turn.roster.iter().any(|m| m.id == author.id)
+                        || message.is_delivery_for(turn))
                     && (!message.body.trim().is_empty() || !message.file_ids.is_empty())
             }
             None => message.id == turn.source_id,
@@ -75,6 +76,13 @@ impl TeamState {
     }
 
     fn terminal_already_reported(&self, turn: &TeamTurn) -> bool {
+        if self
+            .messages
+            .iter()
+            .any(|m| m.is_delivery_for(turn) && m.body == turn.summary)
+        {
+            return true;
+        }
         let complete = turn.status == "done";
         let mut attempts = HashSet::new();
         for job in &turn.jobs {

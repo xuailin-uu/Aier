@@ -12,30 +12,26 @@ fn current_run(job: &TeamJob) -> Option<&str> {
     .then_some(id.as_str())
 }
 
-enum Outcome {
-    Accepted,
-    Pending,
-    Removed,
-}
-
-struct Change {
-    start: Option<u64>,
-    end: Option<u64>,
-    outcome: Outcome,
-}
+const HOST_DELIVERY: &str = "host:delivery";
 
 #[derive(Default)]
-struct ProjectFiles {
-    accepted: Vec<String>,
-    pending: Vec<String>,
-    uncertain: Vec<String>,
+pub(in crate::modules::ai::team) struct ProjectFiles {
+    pub(in crate::modules::ai::team) accepted: std::collections::BTreeMap<String, (String, String)>,
+    pub(in crate::modules::ai::team) pending: Vec<String>,
+    pub(in crate::modules::ai::team) uncertain: Vec<String>,
+    pub(in crate::modules::ai::team) predecessors: HashMap<String, Vec<(String, String)>>,
 }
 
-fn project_files(turn: &TeamTurn, jobs: &[&TeamJob]) -> ProjectFiles {
-    let mut paths = std::collections::BTreeMap::<String, Vec<Change>>::new();
+pub(in crate::modules::ai::team) fn project_files(
+    turn: &TeamTurn,
+    jobs: &[&TeamJob],
+) -> ProjectFiles {
+    let mut paths = std::collections::BTreeMap::<String, Vec<_>>::new();
     for job in jobs {
+        let Some(run) = current_run(job) else {
+            continue;
+        };
         if !matches!(job.status.as_str(), "done" | "failed")
-            || current_run(job).is_none()
             || !turn
                 .roster
                 .iter()
@@ -43,48 +39,76 @@ fn project_files(turn: &TeamTurn, jobs: &[&TeamJob]) -> ProjectFiles {
         {
             continue;
         }
-        let Some(receipt) = routing::project_readback(job) else {
+        let Some(receipts) = routing::project_readbacks(job) else {
             continue;
         };
-        let mut record = |path, outcome| {
-            paths.entry(path).or_default().push(Change {
-                start: receipt.start,
-                end: receipt.end,
-                outcome,
-            });
-        };
-        for path in receipt.files.into_keys() {
-            record(
-                path,
-                if job.status == "done" {
-                    Outcome::Accepted
-                } else {
-                    Outcome::Pending
-                },
-            );
-        }
-        for path in receipt.removed {
-            record(path, Outcome::Removed);
+        for (path, version) in receipts {
+            paths
+                .entry(path)
+                .or_default()
+                .push((version, run, job.status == "done"));
         }
     }
     let mut files = ProjectFiles::default();
     for (path, mut changes) in paths {
-        changes.sort_unstable_by_key(|entry| entry.start);
-        let Some(last) = changes.pop() else { continue };
-        if !changes
-            .iter()
-            .all(|other| matches!((other.end, last.start), (Some(end), Some(start)) if end < start))
-        {
-            files.uncertain.push(path);
+        changes.sort_unstable_by_key(|(version, ..)| version.start);
+        let Some((last, run, done)) = changes.pop() else {
             continue;
-        }
-        match last.outcome {
-            Outcome::Accepted => files.accepted.push(path),
-            Outcome::Pending => files.pending.push(path),
-            Outcome::Removed => {}
+        };
+        if !changes.iter().all(|(other, ..)| {
+            matches!((other.end, last.start), (Some(end), Some(start)) if end < start)
+        }) {
+            files.uncertain.push(path);
+        } else if let Some(digest) = last.digest {
+            if done {
+                let mut end = last.start;
+                for (prior, owner, verified) in changes.into_iter().rev() {
+                    let (true, Some(hash), Some(finished), Some(start)) =
+                        (verified, prior.digest, prior.end, end)
+                    else {
+                        break;
+                    };
+                    if finished >= start {
+                        break;
+                    }
+                    files.predecessors.entry(path.clone()).or_default().push((owner.to_owned(), hash));
+                    end = prior.start;
+                }
+                files.accepted.insert(path, (run.to_owned(), digest));
+            } else {
+                files.pending.push(path);
+            }
         }
     }
     files
+}
+
+fn last_executor<'a>(
+    turn: &'a TeamTurn,
+    jobs: &[&'a TeamJob],
+) -> Option<(&'a TeamMember, &'a str)> {
+    jobs.iter()
+        .filter_map(|job| {
+            let run = current_run(job)?;
+            let message = job.attempts.last()?;
+            let at = chrono::DateTime::parse_from_rfc3339(&message.updated_at)
+                .ok()
+                .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
+                .or_else(|| {
+                    message
+                        .tool_calls
+                        .iter()
+                        .filter_map(|call| {
+                            call.started_at_ms?
+                                .checked_add(call.duration_ms.unwrap_or(0))
+                        })
+                        .max()
+                });
+            let member = turn.roster.iter().find(|m| m.id == job.member_id)?;
+            Some((at, member, run))
+        })
+        .max_by_key(|(at, ..)| *at)
+        .map(|(_, member, run)| (member, run))
 }
 
 fn summary(
@@ -92,29 +116,45 @@ fn summary(
     room: &TeamRoom,
     jobs: &[&TeamJob],
     files: &ProjectFiles,
-    published: &str,
+    executor: &TeamMember,
 ) -> String {
     let ProjectFiles {
         accepted,
         pending,
         uncertain,
+        ..
     } = files;
-    let done = turn.jobs.iter().filter(|job| job.status == "done").count();
+    let done = jobs.iter().filter(|job| job.status == "done").count();
     let outcome = match turn.status.as_str() {
         "done" => "本轮已完成",
         "failed" => "本轮未通过验收",
         _ => "本轮部分交付",
     };
-    let mut lines = vec![format!("{outcome}，已验收 {done}/{} 步。", turn.jobs.len())];
+    let mut lines = vec![format!("{outcome}，已验收 {done}/{} 步。", jobs.len())];
+    let who = if room.show_names {
+        &executor.name
+    } else {
+        &executor.position
+    };
+    lines.push(format!(
+        "工具箱自动汇总。最后执行人：{who}。文件以写回时的读回记录为准。"
+    ));
     if !accepted.is_empty() {
-        lines.push(format!("已写回项目并已验收：{}。", accepted.join("、")));
+        lines.push(format!(
+            "已写回项目并已验收：{}。",
+            accepted
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
     }
     if !pending.is_empty() {
         lines.push(format!("已写回项目，待核验：{}。", pending.join("、")));
     }
     if !uncertain.is_empty() {
         lines.push(format!(
-            "多次修改，最终版本尚未核实：{}。",
+            "待复核，最终版本尚未核实：{}。",
             uncertain.join("、")
         ));
     }
@@ -135,18 +175,15 @@ fn summary(
         match job.status.as_str() {
             "failed" | "interrupted" => {
                 let issue = routing::public_issue(job);
-                let reason = if issue.is_empty() || memory::sensitive(issue) {
-                    "缺少可核对的验收结果"
-                } else {
-                    issue.trim_end_matches('。')
-                };
-                let detail = if published.contains(reason) {
+                let reason = if !job.reply.trim().is_empty() {
                     String::new()
+                } else if issue.is_empty() || memory::sensitive(issue) {
+                    "缺少可核对的验收结果。".into()
                 } else {
-                    format!("{reason}。")
+                    format!("{}。", issue.trim_end_matches('。'))
                 };
                 lines.push(format!(
-                    "「{goal}」未通过。{detail}下一步由{who}核对并补齐验收依据。"
+                    "「{goal}」未通过。{reason}下一步由{who}核对并补齐验收依据。"
                 ));
             }
             "blocked" if turn.page_exchange(job).is_some() && !job.report.is_empty() => {
@@ -164,20 +201,21 @@ fn summary(
 }
 
 impl TeamState {
-    pub(super) fn publish_result(&mut self, turn: &TeamTurn) -> AppResult<()> {
+    pub(in crate::modules::ai::team) fn delivery_jobs<'a>(
+        &self,
+        turn: &'a TeamTurn,
+    ) -> Option<(&TeamRoom, Vec<&'a TeamJob>)> {
         if turn.project_id.is_none()
             || !matches!(turn.mode.as_str(), "dispatch" | "selected")
             || !matches!(turn.status.as_str(), "partial" | "failed" | "done")
         {
-            return Ok(());
+            return None;
         }
-        let Some(room) = self.rooms.iter().find(|r| {
+        let room = self.rooms.iter().find(|r| {
             r.id == turn.room_id
                 && r.generation == turn.generation
                 && r.project_id == turn.project_id
-        }) else {
-            return Ok(());
-        };
+        })?;
         if !self.messages.iter().any(|m| {
             m.id == turn.source_id
                 && m.author.is_none()
@@ -185,7 +223,7 @@ impl TeamState {
                 && m.room_id == room.id
                 && m.generation == room.generation
         }) {
-            return Ok(());
+            return None;
         }
         let jobs: Vec<_> = turn
             .jobs
@@ -197,7 +235,17 @@ impl TeamState {
                     && turn.roster.iter().any(|member| member.id == job.member_id)
             })
             .collect();
-        let public = self.messages.iter().rposition(|m| {
+        Some((room, jobs))
+    }
+
+    pub(in crate::modules::ai::team) fn publish_result(
+        &mut self,
+        turn: &TeamTurn,
+    ) -> AppResult<()> {
+        let Some((room, jobs)) = self.delivery_jobs(turn) else {
+            return Ok(());
+        };
+        let public = self.messages.iter().rev().any(|m| {
             !m.legacy
                 && m.turn_id == turn.id
                 && m.room_id == room.id
@@ -212,77 +260,85 @@ impl TeamState {
                         && m.run_id.as_ref() == turn.request_ids.last()
                 })
         });
-        if turn.status == "done" && public.is_some() {
+        let prior = self.messages.iter().rposition(|m| m.is_delivery_for(turn));
+        if turn.status == "done" && public && prior.is_none() {
             return Ok(());
         }
-        let project = project_files(turn, &jobs);
+        let mut project = project_files(turn, &jobs);
         if project.accepted.is_empty() && project.pending.is_empty() && project.uncertain.is_empty()
         {
             return Ok(());
         }
-        let published = public.map_or("", |index| self.messages[index].body.as_str());
-        let body = summary(turn, room, &jobs, &project, published);
-        let files = self
-            .files
-            .iter()
-            .filter(|file| {
-                file.belongs_to(room)
-                    && file.source == TeamFileSource::Artifact
-                    && file.artifact.as_ref().is_some_and(|reference| {
-                        !self.artifact_removed(room, reference)
-                            && jobs.iter().any(|job| job.owns_delivery(turn, reference))
-                    })
-            })
-            .map(|f| f.id.clone())
-            .collect::<Vec<_>>();
-        if let Some(index) = public {
-            let message = &mut self.messages[index];
-            let reported = project
-                .accepted
-                .iter()
-                .chain(&project.pending)
-                .chain(&project.uncertain)
-                .all(|path| message.body.contains(path))
-                && jobs
-                    .iter()
-                    .filter(|job| job.status == "blocked")
-                    .all(|job| message.body.contains(job.goal.trim_end_matches('。')));
-            if !reported && !message.body.ends_with(&body) {
-                message.body.push_str("\n\n");
-                message.body.push_str(&body);
+        let Some((executor, run)) = last_executor(turn, &jobs) else {
+            return Ok(());
+        };
+        let mut files = Vec::new();
+        for file in &self.files {
+            let Some(reference) = &file.artifact else {
+                continue;
+            };
+            if !file.belongs_to(room)
+                || file.source != TeamFileSource::Artifact
+                || self.artifact_removed(room, reference)
+                || !jobs.iter().any(|job| job.owns_delivery(turn, reference))
+            {
+                continue;
             }
-            for file in files {
-                if !message.file_ids.contains(&file) {
-                    message.file_ids.push(file);
+            if reference.path.starts_with("/project/") {
+                let Some((owner, hash)) = project.accepted.get(&reference.path) else {
+                    continue;
+                };
+                if owner != &reference.conversation_id {
+                    continue;
+                }
+                if !hash.eq_ignore_ascii_case(&file.sha256) {
+                    project.accepted.remove(&reference.path);
+                    project.uncertain.push(reference.path.clone());
+                    continue;
                 }
             }
+            files.push(file.id.clone());
+        }
+        let body = summary(turn, room, &jobs, &project, executor);
+        if let Some(index) = prior {
+            let message = &mut self.messages[index];
+            message.body = body.clone();
+            message.run_id = Some(run.to_owned());
+            message.file_ids = files;
         } else {
-            let Some((job, run)) = jobs
-                .iter()
-                .filter_map(|job| current_run(job).map(|run| (*job, run)))
-                .min_by_key(|(job, _)| job.status != "failed")
-            else {
-                return Ok(());
-            };
-            let Some(member) = turn.roster.iter().find(|m| m.id == job.member_id) else {
-                return Ok(());
-            };
-            if let Some(existing) = self.messages.iter_mut().rev().find(|m| {
-                !m.legacy
-                    && m.turn_id == turn.id
-                    && m.room_id == room.id
-                    && m.generation == room.generation
-                    && m.author.as_ref().is_some_and(|a| a.id == member.id)
-                    && m.run_id.as_ref().is_some_and(|id| job.run_ids.contains(id))
-                    && m.body == body
-                    && m.file_ids == files
-            }) {
-                existing.run_id = Some(run.into());
-            } else {
-                self.append_reply(turn, member, &body, run, &files)?;
-            }
+            let seq = increment(self.watermark(&turn.room_id, turn.generation))?;
+            self.messages.push(TeamMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                room_id: turn.room_id.clone(),
+                generation: turn.generation,
+                seq,
+                turn_id: turn.id.clone(),
+                run_id: Some(run.to_owned()),
+                created_at: chrono::Utc::now().to_rfc3339(),
+                author: Some(TeamIdentity {
+                    id: HOST_DELIVERY.into(),
+                    name: "交付汇总".into(),
+                    position: "工具箱".into(),
+                    avatar: String::new(),
+                }),
+                file_ids: files,
+                task_ids: turn.task_id.iter().cloned().collect(),
+                body: body.clone(),
+                unread: !public,
+                ..Default::default()
+            });
         }
         self.turn_mut(&turn.id)?.summary = body;
         Ok(())
+    }
+}
+
+impl TeamMessage {
+    pub(in crate::modules::ai::team) fn is_delivery_for(&self, turn: &TeamTurn) -> bool {
+        !self.legacy
+            && self.turn_id == turn.id
+            && self.room_id == turn.room_id
+            && self.generation == turn.generation
+            && self.author.as_ref().is_some_and(|a| a.id == HOST_DELIVERY)
     }
 }

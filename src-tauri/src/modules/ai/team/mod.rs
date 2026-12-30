@@ -595,11 +595,13 @@ impl TeamState {
                 {
                     t.status = "planning".into();
                 } else {
-                    let job = t
+                    let index = t
                         .jobs
-                        .iter_mut()
-                        .find(|j| j.id == *job_id)
+                        .iter()
+                        .position(|j| j.id == *job_id)
                         .ok_or_else(|| invalid("任务不存在"))?;
+                    let target = t.page_recheck_target(&t.jobs[index]).unwrap_or(index);
+                    let job = &mut t.jobs[target];
                     require(
                         matches!(job.status.as_str(), "failed" | "cancelled"),
                         "当前任务状态已改变",

@@ -307,6 +307,19 @@ impl TeamState {
                             .iter_mut()
                             .find(|job| job.id == old.id && !revised.contains(&old.id))
                         {
+                            if old.status == "waiting"
+                                && let Some(i) = previous.page_recheck_target(old)
+                            {
+                                *job = old.clone();
+                                let check = &previous.jobs[i];
+                                if !turn.exchanges.iter().any(|e| e.to_job == check.id) {
+                                    job.status = "interrupted".into();
+                                    job.report = "原网页补测已被替换，写回结果需重新核对。".into();
+                                } else if check.status != "queued" {
+                                    // Keep the original worker's source until its lease settles.
+                                    continue;
+                                }
+                            }
                             if matches!(
                                 old.status.as_str(),
                                 "done" | "failed" | "blocked" | "interrupted" | "cancelled"
@@ -428,8 +441,17 @@ impl TeamState {
             }
             updates.push((index, next));
         }
+        let turn = self.turn_mut(id)?;
         for (index, job) in updates {
-            self.turn_mut(id)?.jobs[index] = job;
+            let settled = job.status != "inherited"
+                && turn
+                    .page_exchange(&job)
+                    .is_some_and(|e| e.kind == "recheckPage");
+            turn.jobs[index] = job;
+            if settled {
+                routing::handle_coordination(turn, index);
+                turn.settle_page_recheck(index);
+            }
         }
         Ok(())
     }

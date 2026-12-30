@@ -80,7 +80,79 @@ fn pending_deliveries(turn: &TeamTurn) -> impl Iterator<Item = (&TeamJob, &AiCha
     })
 }
 
+#[derive(PartialEq, Eq)]
+struct ProjectRevision {
+    turn_id: String,
+    prior_file_id: String,
+    report: String,
+    newest_first: Vec<(TeamFileArtifact, String)>,
+}
+
 impl TeamState {
+    fn project_revisions(&self, turn: &TeamTurn) -> Vec<ProjectRevision> {
+        let Some((room, jobs)) = self.delivery_jobs(turn) else {
+            return Vec::new();
+        };
+        let project = delivery::project_files(turn, &jobs);
+        let mut revisions = Vec::new();
+        for (path, predecessors) in project.predecessors {
+            let Some(current) = project.accepted.get(&path) else {
+                continue;
+            };
+            let mut newest_first = Vec::new();
+            let mut report = None;
+            for (run, digest) in std::iter::once(current).chain(&predecessors) {
+                let Some((job, message, call_id)) = jobs.iter().find_map(|job| {
+                    let (message, call_id) = job.artifact_call()?;
+                    (message.conversation_id == *run).then_some((job, message, call_id))
+                }) else {
+                    break;
+                };
+                let reference = TeamFileArtifact {
+                    conversation_id: run.clone(),
+                    message_id: message.id.clone(),
+                    call_id: call_id.to_owned(),
+                    path: path.clone(),
+                };
+                if self.artifact_removed(room, &reference) {
+                    break;
+                }
+                let known = self.known_artifact(room, &reference);
+                newest_first.push((reference, digest.clone()));
+                if let Some(file) = known {
+                    if file.source == TeamFileSource::Artifact
+                        && file.sha256.eq_ignore_ascii_case(digest)
+                        && self
+                            .files
+                            .iter()
+                            .rev()
+                            .find(|f| f.same_series(file))
+                            .is_some_and(|latest| latest.id == file.id)
+                        && let Some(report) = report
+                    {
+                        revisions.push(ProjectRevision {
+                            turn_id: turn.id.clone(),
+                            prior_file_id: file.id.clone(),
+                            report,
+                            newest_first,
+                        });
+                    }
+                    break;
+                }
+                if report.is_none() {
+                    let Some(paths) = routing::published_project_files(job) else {
+                        break;
+                    };
+                    if !deliveries(&job.report, &paths.keys().collect::<Vec<_>>()).contains(&path) {
+                        break;
+                    }
+                    report = Some(job.report.clone());
+                }
+            }
+        }
+        revisions
+    }
+
     fn can_recover_files(&self, turn: &TeamTurn) -> bool {
         !turn.legacy
             && self.is_current_plan(turn)
@@ -97,6 +169,7 @@ impl TeamState {
             .filter(|t| {
                 self.can_recover_files(t)
                     && (pending_deliveries(t).next().is_some()
+                        || !self.project_revisions(t).is_empty()
                         || t.jobs
                             .iter()
                             .any(|job| self.missing_document(t, job).is_some()))
@@ -146,6 +219,14 @@ impl TeamState {
                     return Err(unavailable());
                 }
             }
+            if !reference.call_id.is_empty()
+                && self.messages.iter().any(|m| m.is_delivery_for(turn))
+            {
+                let turn = turn.clone();
+                self.files.push(version.clone());
+                self.publish_result(&turn)?;
+                return Ok(version);
+            }
             let location = (reference.call_id.is_empty() && turn.project_id.is_some())
                 .then(|| routing::document_location(job, &file.sha256));
             let turn_id = turn.id.clone();
@@ -157,6 +238,18 @@ impl TeamState {
                         && message.run_id.as_ref() == Some(&reference.conversation_id)
                 })
                 .or_else(|| {
+                    if reference.path.starts_with("/project/")
+                        && let Some((_, jobs)) = self.delivery_jobs(turn)
+                        && !delivery::project_files(turn, &jobs)
+                            .accepted
+                            .get(&reference.path)
+                            .is_some_and(|(owner, hash)| {
+                                owner == &reference.conversation_id
+                                    && hash.eq_ignore_ascii_case(&version.sha256)
+                            })
+                    {
+                        return None;
+                    }
                     self.messages
                         .iter()
                         .rposition(|message| message.turn_id == turn_id && message.author.is_some())
@@ -389,6 +482,17 @@ impl TeamService {
         origin: FileOrigin,
         cancel: CancellationToken,
     ) -> AppResult<TeamFileResult> {
+        self.publish_version(room, id, origin, cancel, None).await
+    }
+
+    async fn publish_version(
+        &self,
+        room: TeamRoom,
+        id: String,
+        origin: FileOrigin,
+        cancel: CancellationToken,
+        revision: Option<&ProjectRevision>,
+    ) -> AppResult<TeamFileResult> {
         let store = &self.0.files.store;
         let report = match &origin {
             FileOrigin::Artifact(_, _, report) => Some(report.clone()),
@@ -403,8 +507,32 @@ impl TeamService {
             {
                 return Err(unavailable());
             }
+            if let Some(revision) = revision {
+                let turn = live.data.turn(&revision.turn_id)?;
+                let (reference, digest) = revision.newest_first.first().ok_or_else(unavailable)?;
+                if !live.data.can_recover_files(turn)
+                    || file.artifact.as_ref() != Some(reference)
+                    || !file.sha256.eq_ignore_ascii_case(digest)
+                {
+                    return Err(unavailable());
+                }
+                if let Some(existing) = live.data.known_artifact(current, reference) {
+                    return Ok(existing.clone());
+                }
+                if !live.data.project_revisions(turn).contains(revision) {
+                    return Err(unavailable());
+                }
+            }
             let mut next = live.data.clone();
             let version = next.register_file_version(current, &file, report.as_deref())?;
+            if let Some(revision) = revision {
+                for message in &mut next.messages {
+                    if message.turn_id == revision.turn_id && message.file_ids.contains(&version.id)
+                    {
+                        message.file_ids.retain(|id| id != &revision.prior_file_id);
+                    }
+                }
+            }
             if version.id != file.id {
                 return Ok(version);
             }
@@ -485,7 +613,7 @@ impl TeamService {
                         .map(|reference| (reference, job.report.clone()))
                 })
                 .collect::<Vec<_>>();
-            if (calls.is_empty() && documents.is_empty()) || !live.data.can_recover_files(turn) {
+            if !live.data.can_recover_files(turn) {
                 return Ok(());
             }
             let room = live.data.file_room(&turn.room_id, turn.generation)?.clone();
@@ -556,6 +684,48 @@ impl TeamService {
                     .indexed_artifact_runs
                     .push(conversation_id);
                 live.save(&self.0.repo, next).await?;
+            }
+        }
+        let revisions = {
+            let live = self.live().await?.lock().await;
+            let turn = live.data.turn(turn_id)?;
+            if !live.data.can_recover_files(turn) {
+                return Ok(());
+            }
+            live.data.project_revisions(turn)
+        };
+        for revision in revisions {
+            let Some((reference, _)) = revision.newest_first.first() else {
+                continue;
+            };
+            let host = self.0.chat.team_host().await?;
+            let mut data = None;
+            for pair in revision.newest_first.windows(2).rev() {
+                let (step, after) = &pair[0];
+                let path = step.path.clone();
+                let before = pair[1].1.clone();
+                let after = after.clone();
+                data = host
+                    .agent_diff(
+                        step.conversation_id.clone(),
+                        step.message_id.clone(),
+                        step.call_id.clone(),
+                        move |snapshot| snapshot.team_project_revision(&path, &before, &after),
+                    )
+                    .await?;
+                if data.is_none() {
+                    break;
+                }
+            }
+            if let Some(data) = data {
+                self.publish_version(
+                    room.clone(),
+                    Uuid::new_v4().to_string(),
+                    FileOrigin::Artifact(reference.clone(), data, revision.report.clone()),
+                    self.0.shutdown.child_token(),
+                    Some(&revision),
+                )
+                .await?;
             }
         }
         Ok(())

@@ -34,6 +34,7 @@ async fn reviewer_runs_only_the_committed_browser_check_in_the_team_host() {
     input.prompt = "TEAM_WEB_HANDOFF".into();
     input.project_id = Some(project);
     input.page_review = Some(PageReview {
+        checks: vec![],
         files: std::collections::BTreeMap::from([(
             "/project/index.html".into(),
             format!("{:x}", Sha256::digest(html.as_bytes())),

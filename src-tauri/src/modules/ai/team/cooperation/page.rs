@@ -1,20 +1,52 @@
 use super::*;
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PageReview {
     pub(crate) files: BTreeMap<String, String>,
     pub(crate) basis: String,
+    pub(crate) checks: Vec<Value>,
 }
 
 impl PageReview {
+    pub(crate) fn check_request(&self, args: &Value) -> AppResult<()> {
+        if self.checks.is_empty()
+            || self.checks.iter().any(|check| {
+                check["action"] == "check"
+                    && args["operation"] == "check"
+                    && check["port"] == args["port"]
+                    && check["command"] == args["command"]
+                    && check["path"].as_str().unwrap_or("/") == args["path"].as_str().unwrap_or("/")
+                    && if check["proofGap"].is_string() {
+                        args["steps"]
+                            .as_array()
+                            .is_some_and(|steps| steps.iter().any(|s| s["action"] == "expectText"))
+                    } else {
+                        check["steps"] == args["steps"]
+                    }
+            })
+        {
+            return Ok(());
+        }
+        Err(AppErrorDto::new(
+            "ai.agent_tool_not_allowed",
+            "请使用交接中的启动命令、端口和页面路径。业务补测需要可见文本断言，原操作复测须保留所有步骤。",
+        ))
+    }
+
     fn published(job: &TeamJob) -> AppResult<Self> {
-        let receipt = routing::project_readback(job)
-            .filter(|r| !r.files.is_empty())
+        Self::from_files(routing::project_readback(job).map(|r| r.files))
+    }
+
+    pub(super) fn from_files(files: Option<BTreeMap<String, String>>) -> AppResult<Self> {
+        let files = files
+            .filter(|files| !files.is_empty())
             .ok_or_else(|| invalid("网页交接需要真实的写回和读回记录"))?;
-        let data = serde_json::to_vec(&receipt.files).map_err(|_| invalid("无法核对交接版本"))?;
+        let data = serde_json::to_vec(&files).map_err(|_| invalid("无法核对交接版本"))?;
         Ok(Self {
-            files: receipt.files,
+            checks: vec![],
+            files,
             basis: format!("{:x}", Sha256::digest(data)),
         })
     }
@@ -27,7 +59,7 @@ impl TeamTurn {
     ) -> Option<&TeamExchange> {
         self.exchanges
             .iter()
-            .find(|e| e.kind == "verifyPage" && e.to_job == job.id)
+            .find(|e| matches!(e.kind.as_str(), "verifyPage" | "recheckPage") && e.to_job == job.id)
     }
 
     pub(in crate::modules::ai::team) fn page_review(
@@ -42,12 +74,28 @@ impl TeamTurn {
             .iter()
             .find(|j| {
                 j.id == exchange.from_job
-                    && j.status == "done"
                     && j.run_ids.last() == Some(&exchange.run_id)
-                    && job.depends_on.contains(&j.id)
+                    && if exchange.kind == "recheckPage" {
+                        j.status == "waiting" && j.member_id == job.member_id
+                    } else {
+                        j.status == "done" && job.depends_on.contains(&j.id)
+                    }
             })
             .ok_or_else(|| invalid("原交接任务或版本已变更，未重放网页检查"))?;
-        let review = PageReview::published(source)?;
+        let review = if exchange.kind == "recheckPage" {
+            let mut review = self.recheck_version(source)?;
+            let (check, _) = routing::missing_page_check(source)
+                .ok_or_else(|| invalid("原网页检查已变化，未重放操作"))?;
+            review.checks =
+                serde_json::from_str(&check).map_err(|_| invalid("原网页检查参数无效"))?;
+            require(
+                !review.checks.is_empty() && exchange.feedback == check,
+                "原网页检查参数已变更",
+            )?;
+            review
+        } else {
+            PageReview::published(source)?
+        };
         require(review.basis == exchange.basis, "原交接文件版本已变更")?;
         Ok(Some(review))
     }

@@ -440,6 +440,7 @@ mod concurrent_parent {
         );
         assert!(restored.is_staging());
         let approved = crate::modules::ai::team::PageReview {
+            checks: vec![],
             files: std::collections::BTreeMap::from([(
                 "/project/index.html".into(),
                 format!("{:x}", Sha256::digest(html.as_bytes())),

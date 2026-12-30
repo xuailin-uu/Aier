@@ -1,6 +1,9 @@
 use super::*;
+use serde_json::Value;
 
+pub(super) mod business;
 mod edits;
+pub(super) mod retest;
 
 #[derive(Deserialize)]
 struct Edit {
@@ -106,6 +109,31 @@ fn browser_check(call: &AgentToolCall) -> Option<(serde_json::Value, serde_json:
     Some((args, result))
 }
 
+fn clean(out: &Value) -> bool {
+    out["scope"] == "isolated_project_copy"
+        && out["reused"] != true
+        && out["executed"] != false
+        && out["partial"] != true
+        && out["metrics"]["remainingTasks"] == 0
+        && out["metrics"]["portClosed"] == true
+        && out["metrics"]["oomKills"] == 0
+}
+
+fn successful_browser(call: &AgentToolCall) -> Option<(Value, Value)> {
+    let (args, out) = browser_check(call)?;
+    let hash = out["screenshotSha256"].as_str()?;
+    (proved(call)
+        && clean(&out)
+        && out["browserVersion"]
+            .as_str()
+            .is_some_and(|v| !v.trim().is_empty())
+        && out["stepsCompleted"] == args["steps"].as_array()?.len()
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && out["screenshot"] == format!("/work/browser-{hash}.png"))
+    .then_some((args, out))
+}
+
 pub(super) fn browser_unavailable(call: &AgentToolCall) -> bool {
     matches!(
         call.status,
@@ -132,33 +160,17 @@ pub(super) fn reviewed(job: &TeamJob, basis: &str) -> bool {
             .rev()
             .find(|c| c.name == "web_preview")
             .is_some_and(|call| {
-                let Some((args, out)) = browser_check(call) else {
+                let Some((args, out)) = successful_browser(call) else {
                     return false;
                 };
-                let Some(steps) = args["steps"].as_array() else {
-                    return false;
-                };
-                let Some(hash) = out["screenshotSha256"].as_str() else {
-                    return false;
-                };
-                proved(call)
-                    && (report.evidence.is_empty() || report.evidence.contains(&call.id))
-                    && out["scope"] == "isolated_project_copy"
+                (report.evidence.is_empty() || report.evidence.contains(&call.id))
                     && out["staging"] == false
-                    && out["browserVersion"]
-                        .as_str()
-                        .is_some_and(|v| !v.trim().is_empty())
                     && out["reviewBasis"] == basis
-                    && out["stepsCompleted"] == steps.len()
-                    && steps
-                        .iter()
-                        .any(|s| matches!(s["action"].as_str(), Some("visible" | "expectText")))
-                    && out["metrics"]["remainingTasks"] == 0
-                    && out["metrics"]["portClosed"] == true
-                    && out["metrics"]["oomKills"] == 0
-                    && hash.len() == 64
-                    && hash.bytes().all(|c| c.is_ascii_hexdigit())
-                    && out["screenshot"] == format!("/work/browser-{hash}.png")
+                    && args["steps"].as_array().is_some_and(|steps| {
+                        steps
+                            .iter()
+                            .any(|s| matches!(s["action"].as_str(), Some("visible" | "expectText")))
+                    })
             })
 }
 
@@ -353,7 +365,12 @@ pub(super) fn modified(call: &AgentToolCall) -> bool {
     call.change_summary.is_some() || matches!(call.name.as_str(), "edit_file" | "write_file")
 }
 
-pub(super) fn verify(job: &TeamJob, report: &Report, calls: &[AgentToolCall]) -> AppResult<()> {
+pub(super) fn verify(
+    job: &TeamJob,
+    report: &Report,
+    calls: &[AgentToolCall],
+) -> AppResult<Vec<retest::Gap>> {
+    let mut gaps = Vec::new();
     let ids = unique(&report.evidence)?;
     let mut found = HashSet::new();
     let mut pending = HashMap::new();
@@ -416,6 +433,15 @@ pub(super) fn verify(job: &TeamJob, report: &Report, calls: &[AgentToolCall]) ->
         {
             continue;
         }
+        if call.name == "web_preview"
+            && !ok
+            && (browser_check(call).is_some() || call.status != AgentToolStatus::Completed)
+        {
+            if let Some(gap) = retest::unresolved(calls, index, edit)? {
+                gaps.push(gap);
+            }
+            continue;
+        }
         let problem = call.status != AgentToolStatus::Completed
             || !ok && (command(call) || browser_check(call).is_some());
         if problem {
@@ -443,6 +469,12 @@ pub(super) fn verify(job: &TeamJob, report: &Report, calls: &[AgentToolCall]) ->
     require(pending.is_empty(), "仍有未收到终态回执的后台命令")?;
     require(found.len() == ids.len(), "回执引用了不存在的工具调用")?;
     let ok = match job.proof.as_str() {
+        "business" | "businessRestart" => {
+            if let Some(gap) = business::gap(job, report, calls)? {
+                gaps.push(gap);
+            }
+            true
+        }
         "command" => command_ok,
         "tool" => tool_ok,
         "text" => true,
@@ -455,5 +487,6 @@ pub(super) fn verify(job: &TeamJob, report: &Report, calls: &[AgentToolCall]) ->
         }
         _ => false,
     };
-    require(ok, "缺少验收所需的成功工具回执或命令零退出码")
+    require(ok, "缺少验收所需的成功工具回执或命令零退出码")?;
+    Ok(gaps)
 }

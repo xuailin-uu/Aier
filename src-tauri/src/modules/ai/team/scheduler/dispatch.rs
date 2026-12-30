@@ -162,6 +162,11 @@ impl Ticket {
                     let prior = index
                         .map(|i| live.data.prior_attempts(t, &t.jobs[i], &self.run_id))
                         .unwrap_or_default();
+                    let review_runs = index
+                        .and_then(|i| t.page_exchange(&t.jobs[i]))
+                        .filter(|e| e.kind == "recheckPage")
+                        .map(|e| t.recheck_runs(e))
+                        .transpose()?;
                     Some((
                         TeamTurn {
                             room_id: t.room_id.clone(),
@@ -173,13 +178,14 @@ impl Ticket {
                             ..Default::default()
                         },
                         prior,
+                        review_runs,
                         index
                             .map(|i| live.data.candidate_runs(t, &t.jobs[i], &self.run_id))
                             .unwrap_or_default(),
                     ))
                 }
             };
-            let Some((info, previous_runs, mut candidate_runs)) = snapshot else {
+            let Some((info, previous_runs, review_runs, mut candidate_runs)) = snapshot else {
                 drop(slot);
                 changes
                     .changed()
@@ -187,6 +193,11 @@ impl Ticket {
                     .map_err(|_| invalid("任务队列已关闭"))?;
                 continue;
             };
+            // Check the original journal for unknown writes, but do not import
+            // its failed browser receipt as the result of this fresh check.
+            if let Some(runs) = review_runs {
+                service.0.chat.verify_team_retry(&runs).await?;
+            }
             let retry = service.0.chat.verify_team_retry(&previous_runs).await;
             if let Err(error) = &retry
                 && (error.code != "ai.agent_operation_uncertain" || candidate_runs.is_empty())
@@ -603,3 +614,6 @@ mod tests {
         assert_eq!(t.jobs[2].status, "blocked");
     }
 }
+
+#[cfg(test)]
+mod recovery;

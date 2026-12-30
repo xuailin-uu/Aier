@@ -1,4 +1,5 @@
 mod result;
+pub(super) use result::project_files;
 
 use super::*;
 use crate::modules::ai::chat::AiChatMessageStatus;

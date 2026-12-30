@@ -1,5 +1,6 @@
 use super::*;
 mod page;
+mod recheck;
 pub(crate) use page::PageReview;
 use sha2::{Digest, Sha256};
 
