@@ -93,3 +93,10 @@
   overflow-wrap: anywhere;
 }
 .terminal-transfer :is(.dialog-heading, .dialog-actions) { flex-shrink: 0; }
+
+.terminal-transfer-stage:not([hidden]) {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  background: var(--split-pane-content-background);
+}

@@ -43,6 +43,7 @@ export type TextEditorOpenRequest = {
   id: number;
   entry: DirectoryEntry;
   remoteSessionId?: string | undefined;
+  takeInitialRead?: () => ReturnType<typeof commands.readRemoteTextFile> | undefined;
 };
 
 
@@ -270,7 +271,7 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
     setActiveEntryRef(tabKey);
     const loadGeneration = loadGenerationRef.current;
     const readCommand = request.remoteSessionId
-      ? commands.readRemoteTextFile({
+      ? request.takeInitialRead?.() ?? commands.readRemoteTextFile({
           sessionId: request.remoteSessionId,
           entryPath: entry.entryRef,
         })
@@ -468,7 +469,7 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
                 const buffer = buffersRef.current.get(key);
                 if (!tab || !buffer) return tab?.status === "error"
                   ? <div className="text-editor__state is-error"><AlertTriangle /><strong>无法打开文件</strong><span>{tab.message}</span></div>
-                  : <div className="text-editor__state"><LoaderCircle className="is-spinning" />正在读取文件…</div>;
+                  : <div className="text-editor__state" aria-busy="true"><LoaderCircle className="is-spinning" /></div>;
                 if (supportsMarkup(tab.entry.name) && !sourceKeys.has(key))
                   return <FileMarkupPreview name={tab.entry.name} content={buffer.state.doc.toString()} />;
                 return <TerminalBuffer key={key} id={key} buffer={buffer} views={views.current} />;
@@ -480,7 +481,7 @@ export function TextEditorDialog({ request, fileTreeWidth, onSaved }: TextEditor
                   {activeTab?.entry.displayPath ?? "未打开文件"}
                 </span>
               </Dialog.Description>
-              {activeTab && <span>{statusLabel(activeTab.status)}</span>}
+              {activeTab && activeTab.status !== "loading" && <span>{statusLabel(activeTab.status)}</span>}
               {activeTab && activeBuffer && (
                 <span>
                   {fileLanguage(activeTab.entry.name)?.name ?? "纯文本"} · {activeBuffer.encoding === "utf8Bom" ? "UTF-8 BOM" : "UTF-8"}

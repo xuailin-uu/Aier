@@ -1066,17 +1066,26 @@ impl FileBrowserService {
         Ok(())
     }
 
-    pub fn reveal(&self, entry_ref: &str) -> AppResult<()> {
-        let (handle, scope) = self.resolve(entry_ref)?;
-        let path = validate_in_scope(&scope, &handle.path, false)?;
+    pub fn reveal(&self, entry_ref: &str, open_directory: bool) -> AppResult<()> {
+        let path = if open_directory {
+            self.terminal_transfer_path(entry_ref, false, false)?
+        } else {
+            let (handle, scope) = self.resolve(entry_ref)?;
+            validate_in_scope(&scope, &handle.path, false)?
+        };
         #[cfg(windows)]
         {
             let executable = PathBuf::from(
                 std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()),
             )
             .join("explorer.exe");
-            Command::new(executable)
-                .arg(format!("/select,{}", path.to_string_lossy()))
+            let mut explorer = Command::new(executable);
+            if open_directory {
+                explorer.arg(path);
+            } else {
+                explorer.arg(format!("/select,{}", path.to_string_lossy()));
+            }
+            explorer
                 .spawn()
                 .app_error("file.reveal_failed", "无法在资源管理器中定位项目")?;
             Ok(())
@@ -1230,6 +1239,34 @@ impl FileBrowserService {
             return Err(AppErrorDto::new("file.entry_ref_invalid", "目录引用已失效，请重新选择"));
         }
         Ok(())
+    }
+
+    pub(crate) fn terminal_transfer_path(
+        &self,
+        entry_ref: &str,
+        upload: bool,
+        is_directory: bool,
+    ) -> AppResult<PathBuf> {
+        let (handle, scope) = self.resolve(entry_ref)?;
+        if !scope.session_id.starts_with("file-manager:") || scope.cancellation.is_cancelled() {
+            return Err(AppErrorDto::new(
+                "file.entry_ref_invalid",
+                "本机引用已失效，请重新选择",
+            ));
+        }
+        let (path, metadata) = validate_in_scope_with_metadata(&scope, &handle.path, !upload)?;
+        let matches_type = if upload && !is_directory {
+            metadata.is_file()
+        } else {
+            metadata.is_dir()
+        };
+        if !matches_type {
+            return Err(AppErrorDto::new(
+                "file.entry_type_changed",
+                "本机项目类型已变更，请刷新目录",
+            ));
+        }
+        Ok(path)
     }
 
     pub(crate) fn recheck_manager_entry(&self, id: &str) -> AppResult<DirectoryEntry> {
@@ -2029,6 +2066,112 @@ mod tests {
     };
     use crate::modules::terminal::TerminalService;
     use crate::tasks::TaskRegistry;
+
+    #[test]
+    fn entry_transfer_reveal_requires_an_explicit_directory_action() {
+        use crate::contracts::RevealEntryRequest;
+        use serde_json::{from_value, json};
+
+        let old = from_value::<RevealEntryRequest>(json!({"entryRef":"ref"})).unwrap();
+        assert!(!old.open_directory);
+        let open = from_value::<RevealEntryRequest>(json!({
+            "entryRef":"ref", "openDirectory":true
+        }))
+        .unwrap();
+        assert!(open.open_directory);
+        assert!(
+            from_value::<RevealEntryRequest>(json!({
+                "entryRef":"ref", "path":"untrusted", "openDirectory":true
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn entry_transfer_requires_fresh_manager_refs_and_local_target_directory() {
+        let dir = tempdir().expect("temporary directory");
+        let root = dunce::canonicalize(dir.path()).expect("root");
+        let file = root.join("upload.txt");
+        std::fs::write(&file, "text").unwrap();
+        let terminal = TerminalService::new(TaskRegistry::default()).unwrap();
+        let files = FileBrowserService::new(terminal);
+        let open = |owner| {
+            files
+                .open_rooted_scope(
+                    owner,
+                    root.clone(),
+                    root.clone(),
+                    root.clone(),
+                    FileProviderKind::Windows,
+                    false,
+                )
+                .unwrap()
+        };
+        let scope = open("file-manager:drive");
+        let local = files.insert_entry(&scope.id, file.clone()).unwrap();
+        assert_eq!(
+            files.terminal_transfer_path(&local, true, false).unwrap(),
+            file
+        );
+        assert_eq!(
+            files
+                .terminal_transfer_path(&scope.root_ref, false, false)
+                .unwrap(),
+            root
+        );
+        assert!(
+            files
+                .terminal_transfer_path(&scope.root_ref, true, true)
+                .is_err()
+        );
+        assert!(files.terminal_transfer_path(&local, false, false).is_err());
+        assert!(files.terminal_transfer_path(&local, true, true).is_err());
+        assert!(
+            files
+                .terminal_transfer_path(file.to_str().unwrap(), true, false)
+                .is_err()
+        );
+        assert!(
+            files
+                .terminal_transfer_path(&open("pty").root_ref, false, false)
+                .is_err()
+        );
+        assert_eq!(
+            files.reveal(&local, true).unwrap_err().code,
+            "file.entry_type_changed"
+        );
+        assert_eq!(
+            files.reveal(&scope.root_ref, false).unwrap_err().code,
+            "file.scope_root_denied"
+        );
+        let outside = tempdir().unwrap();
+        let escaped = files
+            .insert_entry(&scope.id, outside.path().to_owned())
+            .unwrap();
+        assert_eq!(
+            files
+                .terminal_transfer_path(&escaped, false, false)
+                .unwrap_err()
+                .code,
+            "file.scope_escape"
+        );
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            let linked = files.insert_entry(&scope.id, link).unwrap();
+            assert_eq!(
+                files
+                    .terminal_transfer_path(&linked, true, false)
+                    .unwrap_err()
+                    .code,
+                "file.reparse_point_denied"
+            );
+        }
+        files.close_session_scopes("file-manager:drive");
+        assert!(files.terminal_transfer_path(&local, true, false).is_err());
+        assert!(files.reveal(&scope.root_ref, true).is_err());
+    }
 
     #[test]
     fn file_browser_handles_are_stable_bounded_and_session_owned() {

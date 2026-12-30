@@ -87,6 +87,7 @@ const MAX_REMOTE_TRANSFER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_REMOTE_TRANSFER_DEPTH: usize = 64;
 const MAX_SCP_LINE_BYTES: usize = 4096;
 const MAX_REMOTE_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const TEXT_READ_WINDOW: usize = 8;
 const REMOTE_METRICS_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_REMOTE_METRICS_OUTPUT_BYTES: usize = 16 * 1024;
 const REMOTE_PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1041,18 +1042,116 @@ where
                 Ok(())
             })
             .await?;
-        let mut status_reader = SftpReader::new(&response);
-        if status_reader.read_u8()? == SFTP_STATUS {
-            if status_reader.read_u32()? != id {
-                return Err(SftpError::Protocol);
-            }
-            return match status_reader.read_u32()? {
-                SFTP_STATUS_EOF => Ok(None),
-                status => Err(SftpError::Status(status)),
-            };
+        Self::file_data(&response, id, length)
+    }
+
+    fn file_data(response: &[u8], id: u32, length: u32) -> Result<Option<Vec<u8>>, SftpError> {
+        let mut reader = match response_reader(response, id, SFTP_DATA) {
+            Err(SftpError::Status(SFTP_STATUS_EOF)) => return Ok(None),
+            result => result?,
+        };
+        let bytes = reader.read_string_bytes()?;
+        if bytes.is_empty() || bytes.len() > length as usize || reader.remaining() != 0 {
+            return Err(SftpError::Protocol);
         }
-        let mut reader = response_reader(&response, id, SFTP_DATA)?;
-        Ok(Some(reader.read_string_bytes()?.to_vec()))
+        Ok(Some(bytes.to_vec()))
+    }
+
+    // Metadata only schedules reads. Always prove EOF on the open handle.
+    // At most 512 KiB of requested data plus a one-byte growth probe per window.
+    async fn read_text_window(
+        &mut self,
+        handle: &[u8],
+        offset: u64,
+        size: Option<u64>,
+        chunk: u32,
+    ) -> Result<Vec<Option<Vec<u8>>>, SftpError> {
+        if self.awaiting_response {
+            return Err(SftpError::Protocol);
+        }
+        let mut requests = Vec::with_capacity(TEXT_READ_WINDOW + 1);
+        let mut next = offset;
+        self.awaiting_response = true;
+        for index in 0..=TEXT_READ_WINDOW {
+            let remaining = size.map(|end| end.saturating_sub(next));
+            if index == TEXT_READ_WINDOW && remaining != Some(0) {
+                break;
+            }
+            let length = remaining.map_or(chunk, |n| n.clamp(1, u64::from(chunk)) as u32);
+            let id = self.next_id();
+            let mut packet = vec![SFTP_READ];
+            put_u32(&mut packet, id);
+            put_string(&mut packet, handle)?;
+            put_u64(&mut packet, next);
+            put_u32(&mut packet, length);
+            self.send_packet(&packet).await?;
+            requests.push((id, length, None));
+            if remaining.is_none() || remaining == Some(0) {
+                break;
+            }
+            next += u64::from(length);
+        }
+        // Drain even an error reply before CLOSE. An interrupted frame or
+        // unexpected ID poisons the stream just as it does for READDIR.
+        for _ in 0..requests.len() {
+            let packet = self.read_packet().await?;
+            let mut header = SftpReader::new(&packet);
+            header.read_u8()?;
+            let id = header.read_u32()?;
+            let (_, length, reply) = requests
+                .iter_mut()
+                .find(|(expected, _, slot)| *expected == id && slot.is_none())
+                .ok_or(SftpError::Protocol)?;
+            *reply = Some(Self::file_data(&packet, id, *length));
+        }
+        self.awaiting_response = false;
+        let replies = requests
+            .into_iter()
+            .map(|(_, _, reply)| reply.ok_or(SftpError::Protocol)?)
+            .collect::<Result<Vec<_>, _>>()?;
+        if replies
+            .windows(2)
+            .any(|pair| pair[0].is_none() && pair[1].is_some())
+        {
+            return Err(SftpError::Protocol);
+        }
+        Ok(replies)
+    }
+
+    async fn read_text_bytes(
+        &mut self,
+        handle: &[u8],
+        mut size: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> AppResult<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(size.unwrap_or_default() as usize);
+        let mut chunk = REMOTE_TRANSFER_CHUNK_BYTES as u32;
+        loop {
+            check_transfer_cancelled(cancellation)?;
+            let replies = self
+                .read_text_window(handle, bytes.len() as u64, size, chunk)
+                .await
+                .map_err(|error| error.app_error("无法读取远程文本文件"))?;
+            check_transfer_cancelled(cancellation)?;
+            for reply in replies {
+                let Some(data) = reply else { return Ok(bytes) };
+                let offset = bytes.len() as u64;
+                if offset + data.len() as u64 > MAX_REMOTE_TEXT_FILE_BYTES {
+                    return Err(remote_text_too_large());
+                }
+                bytes.extend_from_slice(&data);
+                if let Some(end) = size {
+                    if offset >= end {
+                        // The file grew. Continue from the probe without trusting stale size.
+                        size = None;
+                    } else if (data.len() as u64) < (end - offset).min(u64::from(chunk)) {
+                        // Short DATA is legal. Later offsets would leave a hole.
+                        chunk = data.len() as u32;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     async fn write_file_chunk(
@@ -1079,14 +1178,52 @@ where
         Ok(reader.read_string_bytes()?.to_vec())
     }
 
-    async fn read_directory(
+    // SFTP v3 processes requests in order but may deliver replies out of order.
+    // A pair covers the common single NAME packet and its EOF in one round trip.
+    async fn read_directory_pair(
         &mut self,
         handle: &[u8],
-    ) -> Result<Vec<SftpDirectoryEntry>, SftpError> {
-        let (id, response) = self
-            .send_request(SFTP_READDIR, |payload| put_string(payload, handle))
-            .await?;
-        let mut reader = response_reader(&response, id, SFTP_NAME)?;
+    ) -> Result<[Option<Vec<SftpDirectoryEntry>>; 2], SftpError> {
+        if self.awaiting_response {
+            return Err(SftpError::Protocol);
+        }
+        let ids = [self.next_id(), self.next_id()];
+        self.awaiting_response = true;
+        for id in ids {
+            let mut request = vec![SFTP_READDIR];
+            put_u32(&mut request, id);
+            put_string(&mut request, handle)?;
+            self.send_packet(&request).await?;
+        }
+
+        // Drain both frames before interpreting a status. A cancelled or partial
+        // exchange must leave the channel unusable, just like send_request.
+        let mut replies = [self.read_packet().await?, self.read_packet().await?];
+        if replies[0].get(1..5) == Some(&ids[1].to_be_bytes()) {
+            replies.swap(0, 1);
+        }
+        for (reply, id) in replies.iter().zip(ids) {
+            if reply.get(1..5) != Some(&id.to_be_bytes()) {
+                return Err(SftpError::Protocol);
+            }
+        }
+        self.awaiting_response = false;
+        let first = Self::directory_batch(&replies[0], ids[0])?;
+        let second = Self::directory_batch(&replies[1], ids[1])?;
+        if first.is_none() && second.is_some() {
+            return Err(SftpError::Protocol);
+        }
+        Ok([first, second])
+    }
+
+    fn directory_batch(
+        response: &[u8],
+        id: u32,
+    ) -> Result<Option<Vec<SftpDirectoryEntry>>, SftpError> {
+        let mut reader = match response_reader(response, id, SFTP_NAME) {
+            Err(SftpError::Status(SFTP_STATUS_EOF)) => return Ok(None),
+            result => result?,
+        };
         let count = usize::try_from(reader.read_u32()?).map_err(|_| SftpError::Protocol)?;
         if count > MAX_REMOTE_DIRECTORY_ENTRIES || count > reader.remaining() / 12 {
             return Err(SftpError::Limit);
@@ -1101,7 +1238,7 @@ where
             };
             entries.push(SftpDirectoryEntry { name, attributes });
         }
-        Ok(entries)
+        Ok(Some(entries))
     }
 
     async fn close_handle(&mut self, handle: &[u8]) -> Result<(), SftpError> {
@@ -1201,6 +1338,7 @@ fn put_string(payload: &mut Vec<u8>, value: &[u8]) -> Result<(), SftpError> {
 }
 
 pub struct SshRemoteFiles {
+    reader: Option<ChannelStream<client::Msg>>,
     client: SftpClient<ChannelStream<client::Msg>>,
 }
 
@@ -1248,7 +1386,10 @@ impl SshRemoteFiles {
             .initialize()
             .await
             .map_err(|error| error.app_error("无法初始化 SSH 远程文件浏览"))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            reader: None,
+        })
     }
 
     pub async fn canonical_directory(&mut self, path: &str) -> AppResult<String> {
@@ -1273,27 +1414,39 @@ impl SshRemoteFiles {
         Ok(canonical)
     }
 
-    pub async fn validate_entry(&mut self, path: &str, expected_directory: bool) -> AppResult<()> {
-        validate_remote_path(path, true)?;
-        let attributes = self
-            .client
-            .lstat(path)
-            .await
-            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
-        validate_remote_entry_attributes(&attributes, expected_directory)
-    }
-
     pub async fn validate_download_tree(
         &mut self,
         path: &str,
         expected_directory: bool,
         cancellation: &CancellationToken,
     ) -> AppResult<()> {
+        self.download_size(
+            path,
+            expected_directory,
+            &TransferRun::new(cancellation, None),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn download_size(
+        &mut self,
+        path: &str,
+        expected_directory: bool,
+        run: &TransferRun<'_>,
+    ) -> AppResult<Option<u64>> {
         validate_canonical_remote_directory_path(remote_parent(path).as_deref().unwrap_or("/"))?;
-        self.validate_entry(path, expected_directory).await?;
+        validate_remote_path(path, true)?;
+        let attributes = self
+            .client
+            .lstat(path)
+            .await
+            .map_err(|error| error.app_error("无法读取远程项目属性"))?;
+        validate_remote_entry_attributes(&attributes, expected_directory)?;
         if !expected_directory {
-            return Ok(());
+            return Ok(attributes.size);
         }
+        let mut exact = true;
 
         let mut budget = RemoteTransferBudget {
             entries: 1,
@@ -1301,7 +1454,7 @@ impl SshRemoteFiles {
         };
         let mut pending = vec![(path.to_string(), 0_usize)];
         while let Some((directory, depth)) = pending.pop() {
-            check_transfer_cancelled(cancellation)?;
+            run.checkpoint().await?;
             if depth >= MAX_REMOTE_TRANSFER_DEPTH {
                 return Err(AppErrorDto::new(
                     "ssh.transfer_depth_limit",
@@ -1310,7 +1463,7 @@ impl SshRemoteFiles {
             }
             let listing = self.list_directory(&directory).await?;
             for entry in listing.entries {
-                check_transfer_cancelled(cancellation)?;
+                run.checkpoint().await?;
                 if entry.is_symlink {
                     return Err(AppErrorDto::new(
                         "ssh.remote_symlink_unsupported",
@@ -1331,10 +1484,12 @@ impl SshRemoteFiles {
                     entry.size_bytes.and_then(|size| u64::try_from(size).ok())
                 {
                     budget.record_bytes(size)?;
+                } else {
+                    exact = false;
                 }
             }
         }
-        Ok(())
+        Ok(exact.then_some(budget.bytes))
     }
 
     pub async fn resolve_directory(&mut self, current: &str, requested: &str) -> AppResult<String> {
@@ -1372,15 +1527,10 @@ impl SshRemoteFiles {
         let result = async {
             let mut entries = Vec::new();
             loop {
-                let batch = match self.client.read_directory(&handle).await {
-                    Ok(batch) => {
-                        batches = batches.saturating_add(1);
-                        batch
-                    }
-                    Err(SftpError::Status(SFTP_STATUS_EOF)) => break,
-                    Err(error) => return Err(error),
-                };
-                for entry in batch {
+                let pair = self.client.read_directory_pair(&handle).await?;
+                let finished = pair[1].is_none();
+                batches += pair.iter().flatten().count();
+                for entry in pair.into_iter().flatten().flatten() {
                     if !valid_remote_name(&entry.name) {
                         continue;
                     }
@@ -1415,6 +1565,9 @@ impl SshRemoteFiles {
                         user_id: entry.attributes.user_id,
                         group_id: entry.attributes.group_id,
                     });
+                }
+                if finished {
+                    break;
                 }
             }
             Ok::<_, SftpError>(entries)
@@ -1553,72 +1706,12 @@ impl SshRemoteFiles {
             entries: 0,
             bytes: 0,
         };
-        let mut pending = Vec::new();
-
+        let mut run = TransferRun::new(cancellation, None);
         for local_path in local_paths {
-            check_transfer_cancelled(cancellation)?;
-            let metadata = tokio::fs::symlink_metadata(local_path)
-                .await
-                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地项目"))?;
-            if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
-                return Err(AppErrorDto::new(
-                    "ssh.local_entry_unsupported",
-                    "不支持上传符号链接或特殊文件",
-                ));
-            }
             let name = local_file_name(local_path)?;
             let remote_path = self.available_remote_path(&target_directory, name).await?;
-            budget.record_entry()?;
-            if metadata.is_dir() {
-                self.create_remote_directory(&remote_path).await?;
-                pending.push((local_path.clone(), remote_path, 0_usize));
-            } else {
-                self.upload_file(local_path, &remote_path, cancellation, &mut budget)
-                    .await?;
-            }
-        }
-
-        while let Some((local_directory, remote_directory, depth)) = pending.pop() {
-            check_transfer_cancelled(cancellation)?;
-            if depth >= MAX_REMOTE_TRANSFER_DEPTH {
-                return Err(AppErrorDto::new(
-                    "ssh.transfer_depth_limit",
-                    "本地目录层级过深",
-                ));
-            }
-            let mut entries = tokio::fs::read_dir(&local_directory)
-                .await
-                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地目录"))?;
-            while let Some(entry) = entries
-                .next_entry()
-                .await
-                .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地目录"))?
-            {
-                check_transfer_cancelled(cancellation)?;
-                let local_path = entry.path();
-                let metadata = tokio::fs::symlink_metadata(&local_path)
-                    .await
-                    .map_err(|_| {
-                        AppErrorDto::new("ssh.local_read_failed", "无法读取本地项目属性")
-                    })?;
-                if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir())
-                {
-                    return Err(AppErrorDto::new(
-                        "ssh.local_entry_unsupported",
-                        "上传目录中包含符号链接或特殊文件，操作已停止",
-                    ));
-                }
-                let name = local_file_name(&local_path)?;
-                let remote_path = join_remote_path(&remote_directory, name);
-                budget.record_entry()?;
-                if metadata.is_dir() {
-                    self.create_remote_directory(&remote_path).await?;
-                    pending.push((local_path, remote_path, depth + 1));
-                } else {
-                    self.upload_file(&local_path, &remote_path, cancellation, &mut budget)
-                        .await?;
-                }
-            }
+            self.upload_tree(local_path, &remote_path, None, &mut budget, &mut run)
+                .await?;
         }
         Ok(budget.entries)
     }
@@ -1892,7 +1985,7 @@ impl SshRemoteFiles {
             return Err(remote_text_too_large());
         }
         let bytes = self
-            .read_remote_file_bytes(entry_path, MAX_REMOTE_TEXT_FILE_BYTES, cancellation)
+            .read_remote_file_bytes(entry_path, attributes.size, cancellation)
             .await?;
         decode_remote_text_file(bytes)
     }
@@ -2137,7 +2230,7 @@ impl SshRemoteFiles {
     async fn read_remote_file_bytes(
         &mut self,
         path: &str,
-        limit: u64,
+        size: Option<u64>,
         cancellation: &CancellationToken,
     ) -> AppResult<Vec<u8>> {
         let handle = self
@@ -2145,34 +2238,10 @@ impl SshRemoteFiles {
             .open_file(path, SFTP_OPEN_READ, 0)
             .await
             .map_err(|error| error.app_error("无法打开远程文本文件"))?;
-        let result = async {
-            let mut bytes = Vec::new();
-            let mut offset = 0_u64;
-            loop {
-                check_transfer_cancelled(cancellation)?;
-                let Some(data) = self
-                    .client
-                    .read_file_chunk(&handle, offset, REMOTE_TRANSFER_CHUNK_BYTES as u32)
-                    .await
-                    .map_err(|error| error.app_error("无法读取远程文本文件"))?
-                else {
-                    break;
-                };
-                if data.is_empty() {
-                    return Err(AppErrorDto::new(
-                        "ssh.sftp_failed",
-                        "远程文本文件返回了无效数据",
-                    ));
-                }
-                if offset.saturating_add(data.len() as u64) > limit {
-                    return Err(remote_text_too_large());
-                }
-                bytes.extend_from_slice(&data);
-                offset = offset.saturating_add(data.len() as u64);
-            }
-            Ok(bytes)
-        }
-        .await;
+        let result = self
+            .client
+            .read_text_bytes(&handle, size, cancellation)
+            .await;
         let close_result = self.client.close_handle(&handle).await;
         let bytes = result?;
         close_result.map_err(|error| error.app_error("无法关闭远程文本文件"))?;
@@ -2249,20 +2318,22 @@ impl SshRemoteFiles {
         &mut self,
         local_path: &Path,
         remote_path: &str,
-        cancellation: &CancellationToken,
-        budget: &mut RemoteTransferBudget,
+        size: u64,
+        run: &mut TransferRun<'_>,
     ) -> AppResult<()> {
         validate_remote_path(remote_path, true)?;
         let metadata = tokio::fs::symlink_metadata(local_path)
             .await
             .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取本地文件"))?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
+        if !metadata.is_file() || transfer::linked(&metadata) {
             return Err(AppErrorDto::new(
                 "ssh.local_entry_unsupported",
                 "所选项目不是普通文件",
             ));
         }
-        budget.record_bytes(metadata.len())?;
+        if metadata.len() != size {
+            return Err(transfer::size_changed());
+        }
         let parent = remote_parent(remote_path)
             .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程目标路径无效"))?;
         let temporary = join_remote_path(
@@ -2273,7 +2344,7 @@ impl SshRemoteFiles {
             .client
             .open_file(
                 &temporary,
-                SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_TRUNCATE,
+                SFTP_OPEN_WRITE | SFTP_OPEN_CREATE | SFTP_OPEN_EXCLUSIVE,
                 0o644,
             )
             .await
@@ -2285,19 +2356,26 @@ impl SshRemoteFiles {
             let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
             let mut offset = 0_u64;
             loop {
-                check_transfer_cancelled(cancellation)?;
+                run.checkpoint().await?;
                 let count = file
                     .read(&mut buffer)
                     .await
                     .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "读取本地文件失败"))?;
                 if count == 0 {
+                    if offset != size {
+                        return Err(transfer::size_changed());
+                    }
                     break;
+                }
+                if offset + count as u64 > size {
+                    return Err(transfer::size_changed());
                 }
                 self.client
                     .write_file_chunk(&handle, offset, &buffer[..count])
                     .await
                     .map_err(|error| error.app_error("写入远程文件失败"))?;
-                offset = offset.saturating_add(count as u64);
+                offset += count as u64;
+                run.advance(count as u64);
             }
             Ok(())
         }
@@ -2315,13 +2393,14 @@ impl SshRemoteFiles {
     }
 
     async fn close(&mut self) {
+        self.stop_reader().await;
         self.client.close().await;
     }
 }
 
 fn check_transfer_cancelled(cancellation: &CancellationToken) -> AppResult<()> {
     if cancellation.is_cancelled() {
-        Err(AppErrorDto::new("ssh.transfer_cancelled", "文件传输已取消"))
+        Err(transfer::cancelled_transfer())
     } else {
         Ok(())
     }
@@ -2409,7 +2488,7 @@ async fn validate_local_directory(path: &Path) -> AppResult<PathBuf> {
     let metadata = tokio::fs::symlink_metadata(path)
         .await
         .map_err(|_| AppErrorDto::new("ssh.local_path_invalid", "所选本地保存目录无效"))?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.is_dir() || transfer::linked(&metadata) {
         return Err(AppErrorDto::new(
             "ssh.local_path_invalid",
             "所选本地保存位置不是普通目录",
@@ -3112,6 +3191,24 @@ pub(crate) async fn scp_download_entry(
     local_parent: &Path,
     cancellation: &CancellationToken,
 ) -> AppResult<PathBuf> {
+    download_scp(
+        session,
+        remote_path,
+        expected_directory,
+        local_parent,
+        &mut TransferRun::new(cancellation, None),
+    )
+    .await
+}
+
+async fn download_scp(
+    session: &SharedSshSession,
+    remote_path: &str,
+    expected_directory: bool,
+    local_parent: &Path,
+    run: &mut TransferRun<'_>,
+) -> AppResult<PathBuf> {
+    let cancellation = run.cancellation;
     validate_remote_path(remote_path, true)?;
     validate_canonical_remote_directory_path(remote_parent(remote_path).as_deref().unwrap_or("/"))?;
     let name = remote_file_name(remote_path)?;
@@ -3123,7 +3220,7 @@ pub(crate) async fn scp_download_entry(
         if expected_directory { "-r " } else { "" },
         shell_single_quote(remote_path)
     );
-    let mut stream = open_exec_stream(session, &command, cancellation).await?;
+    let mut stream = run.open_scp(session, &command).await?;
     stream
         .write_all(&[0])
         .await
@@ -3133,7 +3230,11 @@ pub(crate) async fn scp_download_entry(
         entries: 0,
         bytes: 0,
     };
-    let result = async {
+    let staging = local_parent.join(format!(".tools-desktop-{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::create_dir(&staging)
+        .await
+        .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地暂存目录"))?;
+    let receive = async {
         let record = read_scp_record(&mut stream).await?;
         let record_matches = match &record {
             ScpRecord::File {
@@ -3148,28 +3249,23 @@ pub(crate) async fn scp_download_entry(
                 "SCP 下载项目类型或名称已变化，请刷新后重试",
             ));
         }
-        receive_scp_record(
-            &mut stream,
-            &local_parent,
-            record,
-            Some(target.clone()),
-            &mut budget,
-            cancellation,
-            0,
-        )
-        .await
+        receive_scp_record(&mut stream, &staging, record, &mut budget, run, 0).await?;
+        run.checkpoint().await?;
+        run.verify_size()
+    };
+    let result = tokio::select! {
+        _ = cancellation.cancelled() => Err(transfer::cancelled_transfer()),
+        result = receive => result,
+    };
+    drop(stream);
+    let result = match result {
+        Ok(()) => transfer::publish_local(staging.join(name), target).await,
+        Err(error) => Err(error),
+    };
+    if tokio::fs::remove_dir_all(&staging).await.is_err() {
+        return Err(run.cleanup_error(&result, false));
     }
-    .await;
-    let _ = stream.shutdown().await;
-    if let Err(error) = result {
-        if expected_directory {
-            let _ = tokio::fs::remove_dir_all(&target).await;
-        } else {
-            let _ = tokio::fs::remove_file(&target).await;
-        }
-        return Err(error);
-    }
-    Ok(target)
+    result
 }
 
 enum ScpRecord {
@@ -3182,9 +3278,8 @@ fn receive_scp_record<'a, S>(
     stream: &'a mut S,
     parent: &'a Path,
     record: ScpRecord,
-    target_override: Option<PathBuf>,
     budget: &'a mut RemoteTransferBudget,
-    cancellation: &'a CancellationToken,
+    run: &'a mut TransferRun<'_>,
     depth: usize,
 ) -> Pin<Box<dyn Future<Output = AppResult<PathBuf>> + Send + 'a>>
 where
@@ -3197,10 +3292,10 @@ where
                 "远程目录层级过深",
             ));
         }
-        check_transfer_cancelled(cancellation)?;
-        let (name, size, is_directory) = match record {
-            ScpRecord::File { name, size } => (name, Some(size), false),
-            ScpRecord::Directory { name } => (name, None, true),
+        run.checkpoint().await?;
+        let (name, size) = match record {
+            ScpRecord::File { name, size } => (name, Some(size)),
+            ScpRecord::Directory { name } => (name, None),
             ScpRecord::End => {
                 return Err(AppErrorDto::new("ssh.scp_protocol", "SCP 目录响应无效"));
             }
@@ -3209,7 +3304,7 @@ where
         if let Some(size) = size {
             budget.record_bytes(size)?;
         }
-        let target = target_override.unwrap_or_else(|| parent.join(&name));
+        let target = parent.join(&name);
         if target.parent() != Some(parent) {
             return Err(AppErrorDto::new(
                 "ssh.local_path_invalid",
@@ -3232,7 +3327,7 @@ where
             }
         }
 
-        if is_directory {
+        let Some(size) = size else {
             tokio::fs::create_dir(&target)
                 .await
                 .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地目录"))?;
@@ -3241,73 +3336,53 @@ where
                 return Err(error);
             }
             loop {
-                check_transfer_cancelled(cancellation)?;
+                run.checkpoint().await?;
                 let child = read_scp_record(stream).await?;
                 if matches!(&child, ScpRecord::End) {
                     write_scp_ack(stream).await?;
                     break;
                 }
-                receive_scp_record(
-                    stream,
-                    &target,
-                    child,
-                    None,
-                    budget,
-                    cancellation,
-                    depth + 1,
-                )
-                .await?;
+                receive_scp_record(stream, &target, child, budget, run, depth + 1).await?;
             }
             return Ok(target);
+        };
+        if depth == 0 {
+            run.file_size(size)?;
         }
-
-        let size = size.unwrap_or(0);
-        let temporary = temporary_local_path(&target);
+        let mut file = tokio::fs::File::create_new(&target)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地文件"))?;
         write_scp_ack(stream).await?;
-        let result = async {
-            let mut file = tokio::fs::File::create(&temporary)
-                .await
-                .map_err(|_| AppErrorDto::new("ssh.local_create_failed", "无法创建本地文件"))?;
-            let mut remaining = size;
-            let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
-            while remaining > 0 {
-                check_transfer_cancelled(cancellation)?;
-                let count =
-                    usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
-                stream
-                    .read_exact(&mut buffer[..count])
-                    .await
-                    .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 文件数据不完整"))?;
-                file.write_all(&buffer[..count])
-                    .await
-                    .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
-                remaining -= count as u64;
-            }
-            let mut terminator = [0_u8; 1];
+        let mut remaining = size;
+        let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
+        while remaining > 0 {
+            run.checkpoint().await?;
+            let count = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
             stream
-                .read_exact(&mut terminator)
+                .read_exact(&mut buffer[..count])
                 .await
-                .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 下载未正常结束"))?;
-            if terminator[0] != 0 {
-                return Err(AppErrorDto::new(
-                    "ssh.scp_failed",
-                    "远程服务器报告 SCP 下载失败",
-                ));
-            }
-            file.flush()
+                .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 文件数据不完整"))?;
+            file.write_all(&buffer[..count])
                 .await
                 .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
-            write_scp_ack(stream).await?;
-            tokio::fs::rename(&temporary, &target)
-                .await
-                .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "无法完成本地文件保存"))?;
-            Ok(())
+            remaining -= count as u64;
+            run.advance(count as u64);
         }
-        .await;
-        if let Err(error) = result {
-            let _ = tokio::fs::remove_file(&temporary).await;
-            return Err(error);
+        let mut terminator = [0_u8; 1];
+        stream
+            .read_exact(&mut terminator)
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.scp_failed", "SCP 下载未正常结束"))?;
+        if terminator[0] != 0 {
+            return Err(AppErrorDto::new(
+                "ssh.scp_failed",
+                "远程服务器报告 SCP 下载失败",
+            ));
         }
+        file.flush()
+            .await
+            .map_err(|_| AppErrorDto::new("ssh.local_write_failed", "写入本地文件失败"))?;
+        write_scp_ack(stream).await?;
         Ok(target)
     })
 }
@@ -3318,12 +3393,27 @@ pub(crate) async fn scp_upload_file(
     remote_path: &str,
     cancellation: &CancellationToken,
 ) -> AppResult<()> {
+    send_scp(
+        session,
+        local_path,
+        remote_path,
+        &mut TransferRun::new(cancellation, None),
+    )
+    .await
+}
+
+async fn send_scp(
+    session: &SharedSshSession,
+    local_path: &Path,
+    remote_path: &str,
+    run: &mut TransferRun<'_>,
+) -> AppResult<()> {
     validate_remote_path(remote_path, true)?;
     let metadata = tokio::fs::symlink_metadata(local_path)
         .await
         .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地文件"))?;
     if !metadata.is_file()
-        || metadata.file_type().is_symlink()
+        || transfer::linked(&metadata)
         || metadata.len() > MAX_REMOTE_TRANSFER_BYTES
     {
         return Err(AppErrorDto::new(
@@ -3331,11 +3421,12 @@ pub(crate) async fn scp_upload_file(
             "所选项目不是可上传的普通文件",
         ));
     }
+    run.start(Some(metadata.len()));
     let remote_parent = remote_parent(remote_path)
         .ok_or_else(|| AppErrorDto::new("ssh.remote_path_invalid", "远程目标路径无效"))?;
     let remote_name = remote_file_name(remote_path)?;
     let command = format!("scp -t -- {}", shell_single_quote(&remote_parent));
-    let mut stream = open_exec_stream(session, &command, cancellation).await?;
+    let mut stream = run.open_scp(session, &command).await?;
     read_scp_ack(&mut stream).await?;
     let header = format!("C0644 {} {remote_name}\n", metadata.len());
     stream
@@ -3348,18 +3439,23 @@ pub(crate) async fn scp_upload_file(
         .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "无法读取所选本地文件"))?;
     let mut buffer = vec![0_u8; REMOTE_TRANSFER_CHUNK_BYTES];
     loop {
-        check_transfer_cancelled(cancellation)?;
+        run.checkpoint().await?;
         let count = file
             .read(&mut buffer)
             .await
             .map_err(|_| AppErrorDto::new("ssh.local_read_failed", "读取本地文件失败"))?;
         if count == 0 {
+            run.verify_size()?;
             break;
+        }
+        if run.done + count as u64 > metadata.len() {
+            return Err(transfer::size_changed());
         }
         stream
             .write_all(&buffer[..count])
             .await
             .map_err(|_| AppErrorDto::new("ssh.scp_failed", "写入 SCP 文件数据失败"))?;
+        run.advance(count as u64);
     }
     stream
         .write_all(&[0])
@@ -3498,7 +3594,11 @@ exec "${{SHELL:-/bin/sh}}" -i"#,
     format!("exec sh -c {}", shell_single_quote(&bootstrap))
 }
 
+mod directory;
 pub mod modem;
+mod transfer;
+use transfer::TransferRun;
+pub(crate) use transfer::{TransferProgress, transfer_between};
 
 pub struct SshShell {
     pending_output: Vec<u8>,
@@ -3844,12 +3944,16 @@ pub async fn open_ssh_shell(
         let initial_cwd = if let Some(files) = remote_files.as_mut()
             && let Ok(home) = files.canonical_directory(".").await
         {
-            let requested = starting_directory.as_deref().unwrap_or(&home);
-            let directory = files
-                .resolve_directory(&home, requested)
-                .await
-                .unwrap_or_else(|_| home.clone());
-            Some(directory)
+            // The home path was just canonicalized and checked above.
+            match starting_directory.as_deref() {
+                Some(requested) if requested != home => Some(
+                    files
+                        .resolve_directory(&home, requested)
+                        .await
+                        .unwrap_or(home),
+                ),
+                _ => Some(home),
+            }
         } else {
             None
         };
@@ -4933,9 +5037,8 @@ ps() {
             &mut receiver,
             temporary.path(),
             record,
-            Some(target.clone()),
             &mut budget,
-            &CancellationToken::new(),
+            &mut TransferRun::new(&CancellationToken::new(), None),
             0,
         )
         .await
@@ -5026,6 +5129,237 @@ ps() {
         std::fs::remove_file(home.join(".bashrc")).unwrap();
         std::fs::remove_dir(start).unwrap();
         std::fs::remove_dir(home).unwrap();
+    }
+
+    fn directory_status(id: u32, status: u32) -> Vec<u8> {
+        let mut packet = vec![SFTP_STATUS];
+        put_u32(&mut packet, id);
+        put_u32(&mut packet, status);
+        packet
+    }
+
+    fn directory_name(id: u32, name: &[u8]) -> Vec<u8> {
+        let mut packet = vec![SFTP_NAME];
+        put_u32(&mut packet, id);
+        put_u32(&mut packet, 1);
+        put_string(&mut packet, name).unwrap();
+        put_string(&mut packet, b"").unwrap();
+        put_u32(&mut packet, 0);
+        packet
+    }
+
+    fn text_data(id: u32, bytes: &[u8]) -> Vec<u8> {
+        let mut packet = vec![SFTP_DATA];
+        put_u32(&mut packet, id);
+        put_string(&mut packet, bytes).unwrap();
+        packet
+    }
+
+    #[tokio::test]
+    async fn text_window_orders_data_and_probes_eof_even_at_request_id_wrap() {
+        let (stream, server) = tokio::io::duplex(256);
+        let mut client = SftpClient::new(stream);
+        client.next_request_id = u32::MAX;
+        let mut peer = SftpClient::new(server);
+        let serve = async {
+            for (id, offset, len) in [(u32::MAX, 0, 3), (1, 3, 2), (2, 5, 1)] {
+                let packet = peer.read_packet().await.unwrap();
+                let mut reader = response_reader(&packet, id, SFTP_READ).unwrap();
+                assert_eq!(reader.read_string_bytes().unwrap(), b"h");
+                assert_eq!(reader.read_u64().unwrap(), offset);
+                assert_eq!(reader.read_u32().unwrap(), len);
+            }
+            peer.send_packet(&directory_status(2, SFTP_STATUS_EOF))
+                .await
+                .unwrap();
+            peer.send_packet(&text_data(1, b"de")).await.unwrap();
+            peer.send_packet(&text_data(u32::MAX, b"abc"))
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(client.read_text_window(b"h", 0, Some(5), 3), serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result.unwrap(),
+            vec![Some(b"abc".to_vec()), Some(b"de".to_vec()), None]
+        );
+    }
+
+    #[tokio::test]
+    async fn text_reads_recover_short_data_and_growth_without_gaps() {
+        let (stream, server) = tokio::io::duplex(512);
+        let mut client = SftpClient::new(stream);
+        let mut peer = SftpClient::new(server);
+        // Short first block invalidates the speculative probe. Retry at byte 2,
+        // then include the growth discovered at byte 4 and read to actual EOF.
+        for (id, data) in [
+            (1, &b"ab"[..]),
+            (2, b"e"),
+            (3, b"cd"),
+            (4, b"e"),
+            (5, b"fg"),
+        ] {
+            peer.send_packet(&text_data(id, data)).await.unwrap();
+        }
+        peer.send_packet(&directory_status(6, SFTP_STATUS_EOF))
+            .await
+            .unwrap();
+        let data = client
+            .read_text_bytes(b"h", Some(4), &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(data, b"abcdefg");
+        for (id, offset) in [(1, 0), (2, 4), (3, 2), (4, 4), (5, 5), (6, 7)] {
+            let packet = peer.read_packet().await.unwrap();
+            let mut reader = response_reader(&packet, id, SFTP_READ).unwrap();
+            assert_eq!(reader.read_string_bytes().unwrap(), b"h");
+            assert_eq!(reader.read_u64().unwrap(), offset);
+        }
+    }
+
+    #[tokio::test]
+    async fn text_window_drains_errors_before_close_and_rejects_duplicate_or_cancelled_replies() {
+        let (stream, server) = tokio::io::duplex(256);
+        let mut client = SftpClient::new(stream);
+        let mut peer = SftpClient::new(server);
+        peer.send_packet(&directory_status(1, SFTP_STATUS_EOF))
+            .await
+            .unwrap();
+        peer.send_packet(&text_data(2, b"x")).await.unwrap();
+        assert!(client.read_text_window(b"h", 0, Some(1), 1).await.is_err());
+        for duplicate in [false, true] {
+            let (stream, server) = tokio::io::duplex(256);
+            let mut client = SftpClient::new(stream);
+            let mut peer = SftpClient::new(server);
+            peer.send_packet(&directory_status(1, SFTP_STATUS_PERMISSION_DENIED))
+                .await
+                .unwrap();
+            peer.send_packet(&directory_status(
+                if duplicate { 1 } else { 2 },
+                SFTP_STATUS_EOF,
+            ))
+            .await
+            .unwrap();
+            peer.send_packet(&directory_status(3, SFTP_STATUS_OK))
+                .await
+                .unwrap();
+            assert!(client.read_text_window(b"h", 0, Some(4), 4).await.is_err());
+            assert_eq!(client.close_handle(b"h").await.is_err(), duplicate);
+        }
+        let (stream, server) = tokio::io::duplex(256);
+        let mut client = SftpClient::new(stream);
+        let mut peer = SftpClient::new(server);
+        peer.send_packet(&text_data(1, b"x")).await.unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                client.read_text_window(b"h", 0, Some(1), 1)
+            )
+            .await
+            .is_err()
+        );
+        assert!(client.close_handle(b"h").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn sftp_readdir_sends_both_requests_before_waiting_and_orders_replies() {
+        let (stream, server) = tokio::io::duplex(256);
+        let mut client = SftpClient::new(stream);
+        client.next_request_id = u32::MAX;
+        let mut peer = SftpClient::new(server);
+        let serve = async {
+            for id in [u32::MAX, 1] {
+                let packet = peer.read_packet().await.unwrap();
+                let mut reader = response_reader(&packet, id, SFTP_READDIR).unwrap();
+                assert_eq!(reader.read_string_bytes().unwrap(), b"dir");
+            }
+            peer.send_packet(&directory_name(1, b"b")).await.unwrap();
+            peer.send_packet(&directory_name(u32::MAX, b"a"))
+                .await
+                .unwrap();
+        };
+        let pair = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(client.read_directory_pair(b"dir"), serve)
+                .0
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let [Some(first), Some(second)] = pair else {
+            panic!("missing batch")
+        };
+        assert_eq!(first[0].name, "a");
+        assert_eq!(second[0].name, "b");
+    }
+
+    #[tokio::test]
+    async fn sftp_readdir_drains_both_frames_before_close_even_on_error() {
+        for status in [SFTP_STATUS_EOF, SFTP_STATUS_PERMISSION_DENIED] {
+            let (stream, server) = tokio::io::duplex(256);
+            let mut client = SftpClient::new(stream);
+            let mut peer = SftpClient::new(server);
+            peer.send_packet(&directory_status(2, SFTP_STATUS_EOF))
+                .await
+                .unwrap();
+            peer.send_packet(&directory_status(1, status))
+                .await
+                .unwrap();
+            peer.send_packet(&directory_status(3, SFTP_STATUS_OK))
+                .await
+                .unwrap();
+            let result = client.read_directory_pair(b"dir").await;
+            if status == SFTP_STATUS_EOF {
+                assert!(matches!(result, Ok([None, None])));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(SftpError::Status(SFTP_STATUS_PERMISSION_DENIED))
+                ));
+            }
+            client.close_handle(b"dir").await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn sftp_readdir_rejects_duplicate_ids_and_data_after_eof() {
+        for id in [1, 2, 3] {
+            let (stream, server) = tokio::io::duplex(256);
+            let mut client = SftpClient::new(stream);
+            let mut peer = SftpClient::new(server);
+            peer.send_packet(&directory_status(1, SFTP_STATUS_EOF))
+                .await
+                .unwrap();
+            peer.send_packet(&directory_name(id, b"late"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                client.read_directory_pair(b"dir").await,
+                Err(SftpError::Protocol)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn sftp_readdir_cancelled_after_first_reply_rejects_reuse() {
+        let (stream, server) = tokio::io::duplex(256);
+        let mut client = SftpClient::new(stream);
+        let mut peer = SftpClient::new(server);
+        peer.send_packet(&directory_name(1, b"a")).await.unwrap();
+        tokio::select! {
+            biased;
+            _ = client.read_directory_pair(b"dir") => panic!("second reply not sent"),
+            _ = tokio::task::yield_now() => {}
+        }
+        peer.send_packet(&directory_status(2, SFTP_STATUS_EOF))
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.real_path(".").await,
+            Err(SftpError::Protocol)
+        ));
     }
 
     #[tokio::test]

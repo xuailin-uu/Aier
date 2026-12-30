@@ -1,5 +1,7 @@
+mod entry_transfers;
 mod remote_projects;
 mod transfers;
+pub use entry_transfers::*;
 pub use remote_projects::*;
 pub use transfers::TerminalTransferSnapshot;
 
@@ -105,6 +107,7 @@ struct SshTerminalSession {
     port: u16,
     remote_files: tokio::sync::Mutex<Option<ssh::SharedSshRemoteFiles>>,
     transfer: Mutex<Option<Arc<transfers::Transfer>>>,
+    entry_transfer: Mutex<Option<Arc<entry_transfers::EntryTransfer>>>,
     cwd: RwLock<Option<String>>,
     cwd_synchronized: AtomicBool,
     finished: AtomicBool,
@@ -504,6 +507,7 @@ impl TerminalConnectionService {
         &self,
         session_id: &str,
         path: &str,
+        accelerated: bool,
     ) -> AppResult<DirectoryListing> {
         let started = Instant::now();
         let (session, remote_files, _permit) = self.remote_file_context(session_id).await?;
@@ -512,6 +516,12 @@ impl TerminalConnectionService {
         let path = path.to_string();
         let operation = async {
             let mut remote_files = remote_files.lock().await;
+            if accelerated {
+                return remote_files
+                    .list_accelerated(&session.ssh_session, &path)
+                    .await;
+            }
+            remote_files.stop_reader().await;
             let first = remote_files.list_directory(&path).await;
             if matches!(&first, Err(error) if error.code == "ssh.sftp_failed") {
                 *remote_files = ssh::SshRemoteFiles::connect(&session.ssh_session).await?;
@@ -533,6 +543,7 @@ impl TerminalConnectionService {
         tracing::info!(
             target: "file_browser::performance",
             operation = "list_remote_directory",
+            accelerated,
             entries = result.as_ref().map(|listing| listing.entries.len()).unwrap_or(0),
             context_ms,
             sftp_ms = elapsed_millis(operation_started),
@@ -900,7 +911,7 @@ impl TerminalConnectionService {
                 remote_files
                     .lock()
                     .await
-                    .read_text_file(&request.entry_path, &cancellation)
+                    .open_text_file(&request.entry_path, &cancellation)
                     .await
             },
         )
@@ -1216,6 +1227,7 @@ impl TerminalConnectionService {
             port,
             remote_files: tokio::sync::Mutex::new(remote_files),
             transfer: Mutex::new(None),
+            entry_transfer: Mutex::new(None),
             cwd: RwLock::new(initial_cwd.clone()),
             cwd_synchronized: AtomicBool::new(false),
             finished: AtomicBool::new(false),
@@ -1877,6 +1889,10 @@ async fn run_ssh_terminal(
     // Reject new jobs and release the result sender of any job stranded in
     // the queue before waiting for its owner. No lock spans the await.
     drop(commands);
+    let entry_transfer = session.entry_transfer.lock().clone();
+    if let Some(entry_transfer) = entry_transfer {
+        entry_transfer.stop_and_drain().await;
+    }
     let transfer = session.transfer.lock().clone();
     if let Some(transfer) = transfer {
         transfer.drain().await;
@@ -2452,6 +2468,158 @@ mod tests {
             "ssh.host_key_untrusted"
         );
         assert!(service.0.sessions.lock().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires python3 with asyncssh"]
+    async fn entry_transfer_round_trip_through_terminal_service() {
+        use crate::modules::{file_browser::FileBrowserService, terminal::TerminalService};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use uuid::Uuid;
+
+        let remote = tempfile::tempdir().unwrap();
+        let mut server = tokio::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/infrastructure/ssh/loopback.py"
+            ))
+            .arg(remote.path())
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let connection = BufReader::new(server.stdout.take().unwrap())
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap();
+        let (address, key) = connection.split_once(' ').unwrap();
+        let (_data, repository, service) = setup();
+        let mut asset = input(SshAuthentication::None);
+        let TerminalAssetTarget::Ssh {
+            port,
+            host_key_fingerprint,
+            ..
+        } = &mut asset.target
+        else {
+            unreachable!();
+        };
+        *port = address.parse().unwrap();
+        *host_key_fingerprint = Some(key.into());
+        let library = repository
+            .mutate(MutateTerminalAssetRequest {
+                expected_revision: 0,
+                mutation: TerminalAssetMutation::Create { input: asset },
+                password: None,
+            })
+            .unwrap();
+        let session = service
+            .start_terminal(
+                StartTerminalSessionRequest {
+                    database_connection_id: None,
+                    database_cli_database: None,
+                    pane_id: Uuid::new_v4().to_string(),
+                    shell_kind: crate::contracts::ShellKind::Bash,
+                    starting_directory: None,
+                    separate_wsl_prompt: false,
+                    terminal_asset_id: Some(library.assets[0].id.clone()),
+                    columns: 80,
+                    rows: 24,
+                },
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .unwrap();
+        let session_id = session.session_id;
+        let remote_dir = service
+            .open_remote_directory_scope(&session_id)
+            .await
+            .unwrap();
+        let files = FileBrowserService::new(TerminalService::new(TaskRegistry::default()).unwrap());
+        let local = tempfile::tempdir().unwrap();
+        let payload = vec![0x52; 1024 * 1024 + 17];
+        std::fs::write(local.path().join("sample.bin"), &payload).unwrap();
+        let root = files.open_computer_scope("root").unwrap();
+        let folder = files
+            .resolve_directory_path(&root.root_ref, local.path().to_str().unwrap())
+            .unwrap();
+        let file = files
+            .list_entries(&folder.directory_ref)
+            .unwrap()
+            .entries
+            .remove(0);
+        let upload = || TerminalEntryTransferRequest {
+            session_id: session_id.clone(),
+            transfer_id: Uuid::new_v4().to_string(),
+            local_ref: file.entry_ref.clone(),
+            remote_path: remote_dir.initial_ref.clone(),
+            upload: true,
+            is_directory: false,
+        };
+        let uploaded = service
+            .transfer_terminal_entry(files.clone(), upload(), Channel::new(|_| Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(uploaded.done_bytes, payload.len() as u64);
+        assert_eq!(
+            std::fs::read(remote.path().join("sample.bin")).unwrap(),
+            payload
+        );
+        let listing = service
+            .list_remote_directory(&session_id, &remote_dir.initial_ref, false)
+            .await
+            .unwrap();
+        assert_eq!(listing.entries[0].display_path, uploaded.output_path);
+        let downloaded = service
+            .transfer_terminal_entry(
+                files.clone(),
+                TerminalEntryTransferRequest {
+                    upload: false,
+                    local_ref: folder.directory_ref,
+                    remote_path: uploaded.output_path,
+                    ..upload()
+                },
+                Channel::new(|_| Ok(())),
+            )
+            .await
+            .unwrap();
+        assert_eq!(downloaded.done_bytes, payload.len() as u64);
+        assert_ne!(downloaded.output_path, file.display_path);
+        assert_eq!(std::fs::read(&downloaded.output_path).unwrap(), payload);
+
+        let request = upload();
+        let transfer_id = request.transfer_id.clone();
+        let control_session = session_id.clone();
+        let paused = Arc::new(Notify::new());
+        let signal = paused.clone();
+        let controller = service.clone();
+        let channel = Channel::new(move |_| {
+            controller
+                .control_terminal_entry(TerminalEntryControlRequest {
+                    session_id: control_session.clone(),
+                    transfer_id: transfer_id.clone(),
+                    action: TerminalEntryAction::Pause,
+                })
+                .unwrap();
+            signal.notify_one();
+            Ok(())
+        });
+        let running = service.transfer_terminal_entry(files, request, channel);
+        tokio::pin!(running);
+        tokio::select! {
+            _ = &mut running => panic!("paused transfer completed"),
+            _ = paused.notified() => {}
+        }
+        service
+            .close_terminal(TerminalSessionRequest { session_id })
+            .await
+            .unwrap();
+        assert_eq!(running.await.err().unwrap().code, "ssh.transfer_cancelled");
+        assert!(service.0.tasks.active_counts().is_empty());
+        assert_eq!(std::fs::read_dir(remote.path()).unwrap().count(), 1);
+        server.kill().await.unwrap();
     }
 
     #[cfg(unix)]

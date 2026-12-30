@@ -2,7 +2,8 @@ mod service;
 pub use service::{
     RemoteProjectBinding, RemoteProjectCommand, RemoteProjectCommandResult,
     RemoteProjectConnection, RemoteProjectDirectoriesRequest, RemoteProjectDirectoryListing,
-    TerminalConnectionService, TerminalTransferSnapshot,
+    TerminalConnectionService, TerminalEntryControlRequest, TerminalEntryProgress,
+    TerminalEntryTransferRequest, TerminalEntryTransferResult, TerminalTransferSnapshot,
 };
 
 use super::terminal_assets::TerminalAssetInput;

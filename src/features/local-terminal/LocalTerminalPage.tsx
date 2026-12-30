@@ -11,12 +11,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Files, RefreshCw,
+  ArrowLeftRight, Files, RefreshCw,
   List,
   PanelRightClose,
   PanelRightOpen,
@@ -54,6 +55,8 @@ import { ShellIcon } from "./ShellIcon";
 import { SshSessionStatus } from "./SshSessionStatus";
 import type { TextEditorOpenRequest } from "./TextEditorDialog";
 import { TerminalTransferDialog } from "./TerminalTransferDialog";
+import { RemoteDirectories } from "./remote-directories";
+import { EntryTransfers } from "./entry-transfers";
 import { TransferObserver } from "./terminal-transfer";
 import { TextPromptDialog } from "./TerminalDialogs";
 import type { PaneSessionState } from "./TerminalPane";
@@ -64,6 +67,8 @@ import { shellLabel, type WorkspaceAction } from "./workspace-model";
 import { TerminalAssets } from "./TerminalAssets";
 
 import { menuColorOptions } from "../../lib/menu-colors";
+const TransferBrowser = lazy(() => import("./TransferBrowser").then(module => ({ default: module.TransferBrowser })));
+const TransferCenter = lazy(() => import("./TransferCenter").then(module => ({ default: module.TransferCenter })));
 const TerminalPane = lazy(() => import("./TerminalPane").then((module) => ({ default: module.TerminalPane })));
 const TextEditorDialog = lazy(async () => {
   const module = await import("./TextEditorDialog");
@@ -90,13 +95,22 @@ export function LocalTerminalPage() {
   const [temporaryMode, setTemporaryMode] = useState(false);
   const [overviewOpen, setOverviewOpen] = useState(true);
   const [renameTab, setRenameTab] = useState<TerminalTabSnapshot | null>(null);
-  type Tool = "history" | "files" | "broadcast";
+  type Tool = "history" | "files" | "broadcast" | "transfer";
   const [tool, setTool] = useState<Tool | null>(null);
   const lastTool = useRef<Tool>("files");
   const toggle = (next: Tool) => {
     lastTool.current = next;
     setTool(tool === next ? null : next);
   };
+  const [transfers] = useState(() => new EntryTransfers(sessionId => {
+    for (const session of sessionsRef.current.values()) {
+      if (session.sessionId === sessionId) session.directories.invalidate();
+    }
+  }));
+  const [centerOpen, setCenterOpen] = useState(false);
+  const transferVisible = tool === "transfer" && !overviewOpen;
+  const transferCount = useSyncExternalStore(transfers.subscribe, transfers.activeCount);
+  const transferRevision = useSyncExternalStore(transfers.subscribe, transfers.completedRevision);
   const fileTreeVisible = tool === "files";
   const inputs = useRef(new Map<string, (value: string) => void>());
   const registerInput = useCallback((id: string, insert: ((value: string) => void) | null) => {
@@ -108,7 +122,7 @@ export function LocalTerminalPage() {
   const [historyTarget, setHistoryTarget] = useState<HTMLDivElement | null>(null);
   const [startedTabs, setStartedTabs] = useState<Set<string>>(() => new Set());
   const [transfer, setTransfer] = useState<{ paneId: string; sessionId: string; observer: TransferObserver } | null>(null);
-  const [sessions, setSessions] = useState<Map<string, PaneSessionState>>(() => new Map());
+  const [sessions, setSessions] = useState<Map<string, BrowserSession>>(() => new Map());
   useWorkspaceLease("/terminal/local", startedTabs.size > 0 || sessions.size > 0 || !overviewOpen);
   const sessionsRef = useRef(sessions);
   const [openedFileTreePanes, setOpenedFileTreePanes] = useState<Set<string>>(
@@ -145,6 +159,23 @@ export function LocalTerminalPage() {
       shellKind: pane.shellKind, cwd: pane.lastKnownCwd, terminalAssetId: pane.terminalAssetId ?? null });
   };
   const activePaneIsRemote = Boolean(activePane?.terminalAssetId);
+  const sshId = activePaneIsRemote ? currentSession?.sessionId ?? null : null;
+  const { data: connectedHost } = useQuery({
+    queryKey: ["ssh-session-metrics", sshId],
+    queryFn: () => commandData(commands.getSshSessionMetrics({ sessionId: sshId! })),
+    enabled: showing && transferVisible && !!sshId,
+    staleTime: Infinity,
+    retry: false,
+    select: metrics => {
+      const host = metrics.host.includes(":") && !metrics.host.startsWith("[") ? `[${metrics.host}]` : metrics.host;
+      return `${metrics.username}@${host}:${metrics.port}`;
+    },
+  });
+  const transferHost = connectedHost ?? (sshId ? "当前 SSH 会话" : "服务器");
+  const [browserPane, setBrowserPane] = useState<string>();
+  useEffect(() => {
+    if (transferVisible) setBrowserPane(activePane?.id);
+  }, [activePane?.id, transferVisible]);
   const panesById = useMemo(
     () => new Map(workspace.tabs.flatMap((tab) => tab.panes.map((pane) => [pane.id, pane] as const))),
     [workspace.tabs],
@@ -232,6 +263,7 @@ export function LocalTerminalPage() {
   useEffect(
     () => () => {
       for (const session of sessionsRef.current.values()) {
+        session.directories.invalidate();
         clearSessionQueries(session.sessionId);
       }
     },
@@ -243,10 +275,15 @@ export function LocalTerminalPage() {
       const previous = sessionsRef.current.get(paneId);
       if (previous && previous.sessionId !== sessionId) {
         setSelected(ids => ids.filter(id => id !== previous.sessionId));
+        previous.directories.invalidate();
         clearSessionQueries(previous.sessionId);
+        transfers.disconnect(previous.sessionId);
       }
       const next = new Map(sessionsRef.current);
-      if (sessionId && capabilities) next.set(paneId, { sessionId, capabilities });
+      if (sessionId && capabilities) next.set(paneId, {
+        sessionId, capabilities,
+        directories: previous?.sessionId === sessionId ? previous.directories : new RemoteDirectories(queryClient, sessionId),
+      });
       else next.delete(paneId);
       sessionsRef.current = next;
       setSessions(next);
@@ -272,7 +309,7 @@ export function LocalTerminalPage() {
         });
       }
     },
-    [clearSessionQueries],
+    [clearSessionQueries, queryClient, transfers],
   );
   const onPaneCwdChange = useCallback(
     (paneId: string, cwd: string | null) => {
@@ -286,10 +323,23 @@ export function LocalTerminalPage() {
   const ignoreFileTaskEvent = useCallback(() => undefined, []);
   const openTextEditor = useCallback(
     (paneId: string, entry: DirectoryEntry, remoteSessionId?: string) => {
-      editorRequestIdRef.current += 1;
+      const id = ++editorRequestIdRef.current;
+      const request: TextEditorOpenRequest = { id, entry, remoteSessionId };
+      // Only the first open is guaranteed to have no existing (possibly dirty)
+      // tab. Overlap its SSH read with loading CodeMirror, then drop the result.
+      if (id === 1 && remoteSessionId) {
+        let pending: ReturnType<typeof commands.readRemoteTextFile> | undefined =
+          commands.readRemoteTextFile({ sessionId: remoteSessionId, entryPath: entry.entryRef });
+        void pending.catch(() => undefined); // The dialog handles the original rejection.
+        request.takeInitialRead = () => {
+          const read = pending;
+          pending = undefined;
+          return read;
+        };
+      }
       setEditorRequest({
         paneId,
-        request: { id: editorRequestIdRef.current, entry, remoteSessionId },
+        request,
       });
     },
     [],
@@ -304,6 +354,7 @@ export function LocalTerminalPage() {
     } else {
       dispatch({ type: "addTab", shellKind: "bash", title: asset.input.name, terminalAssetId: asset.id });
     }
+    if (tool === "transfer") setTool(null);
     setOverviewOpen(false);
     return null;
   };
@@ -448,7 +499,7 @@ export function LocalTerminalPage() {
           {[...startedTabs].map((tabId) => {
             const tab = workspace.tabs.find((item) => item.id === tabId);
             if (!tab) return null;
-            const visible = showing && !overviewOpen && tab.id === workspace.activeTabId;
+            const visible = showing && !overviewOpen && !transferVisible && tab.id === workspace.activeTabId;
             return (
               <TerminalTabView
                 key={tab.id}
@@ -473,8 +524,32 @@ export function LocalTerminalPage() {
               />
             );
           })}
+          {activeTab && activePane && (transferVisible || browserPane === activePane.id) && (
+            <div className="terminal-transfer-stage" hidden={!transferVisible}>
+              <Suspense fallback={<div role="status" className="terminal-loading">正在打开文件传输…</div>}>
+                <TransferBrowser
+                  key={activePane.id}
+                  visible={showing && transferVisible}
+                  sessionId={sshId}
+                  directories={currentSession?.directories}
+                  host={transferHost}
+                  activeCount={transferCount}
+                  revision={transferRevision}
+                  onOpenCenter={() => setCenterOpen(true)}
+                  onTransfer={entry => {
+                    if (!sshId || sessionsRef.current.get(activePane.id)?.sessionId !== sshId) {
+                      toast.warning("SSH 连接已断开，请重新连接后再传输");
+                      return;
+                    }
+                    const name = assets.find(asset => asset.id === activePane.terminalAssetId)?.input.name;
+                    transfers.enqueue(sshId, name ? name + " · " + transferHost : transferHost, entry);
+                  }}
+                />
+              </Suspense>
+            </div>
+          )}
         </main>
-        {tool && !overviewOpen && (
+        {tool && !transferVisible && !overviewOpen && (
           <PanelResizer
             label="调整终端面板宽度"
             onMove={(delta) => dispatch({ type: "setFileTreeWidth", width: workspace.fileTreeWidth - delta })}
@@ -496,7 +571,7 @@ export function LocalTerminalPage() {
                 remote={Boolean(pane.terminalAssetId)}
                 session={session}
                 cwdRevision={cwdRevision.get(paneId) ?? 0}
-                refreshRevision={fileTreeRevisions.get(paneId) ?? 0}
+                refreshRevision={(fileTreeRevisions.get(paneId) ?? 0) + (pane.terminalAssetId ? 0 : transferRevision)}
                 visible={showing && fileTreeVisible && !overviewOpen && paneId === activePane?.id}
                 onOpenEditor={openTextEditor}
                 onTaskEvent={ignoreFileTaskEvent}
@@ -550,6 +625,7 @@ export function LocalTerminalPage() {
           <nav className="terminal-tools" aria-label="终端工具">
             <button type="button" className="icon-button" title="历史命令" aria-pressed={tool === "history"} onClick={() => toggle("history")}><History size={17} /></button>
             <button type="button" className="icon-button" title={activePaneIsRemote ? "远程文件" : "本地文件"} aria-pressed={fileTreeVisible} onClick={() => toggle("files")}><Files size={17} /></button>
+            <button type="button" className="icon-button" title="文件传输" aria-label="文件传输" aria-pressed={transferVisible} onClick={() => toggle("transfer")}><ArrowLeftRight size={17} /></button>
             <button type="button" className="icon-button" title="上下分屏" disabled={activeTab.panes.length >= 8} onClick={() => split(activeTab, activePane, true)}><SplitSquareVertical size={17} /></button>
             <button type="button" className="icon-button" title="左右分屏" disabled={activeTab.panes.length >= 8} onClick={() => split(activeTab, activePane, false)}><SplitSquareHorizontal size={17} /></button>
             <button type="button" className="icon-button" title="广播输入" aria-pressed={tool === "broadcast"} onClick={() => toggle("broadcast")}><Radio size={17} /></button>
@@ -560,6 +636,11 @@ export function LocalTerminalPage() {
         )}
       </div>
 
+      {centerOpen && showing && (
+        <Suspense fallback={null}>
+          <TransferCenter transfers={transfers} onClose={() => setCenterOpen(false)} />
+        </Suspense>
+      )}
       <TextPromptDialog
         open={renameTab !== null}
         title="重命名会话标签"
@@ -581,8 +662,7 @@ export function LocalTerminalPage() {
           sessionId={transfer.sessionId}
           observer={transfer.observer}
           onClose={() => setTransfer(null)}
-          onSent={() => setFileTreeRevisions((current) =>
-            new Map(current).set(transfer.paneId, (current.get(transfer.paneId) ?? 0) + 1))}
+          onSent={() => sessionsRef.current.get(transfer.paneId)?.directories.invalidate()}
         />
       )}
       {editorRequest && (
@@ -590,11 +670,18 @@ export function LocalTerminalPage() {
           <TextEditorDialog
             request={editorRequest.request}
             fileTreeWidth={fileTreeVisible ? workspace.fileTreeWidth : 0}
-            onSaved={() => setFileTreeRevisions((current) =>
-              new Map(current).set(
-                editorRequest.paneId,
-                (current.get(editorRequest.paneId) ?? 0) + 1,
-              ))}
+            onSaved={() => {
+              const session = sessionsRef.current.get(editorRequest.paneId);
+              if (editorRequest.request.remoteSessionId) {
+                if (session?.sessionId === editorRequest.request.remoteSessionId) session.directories.invalidate();
+                return;
+              }
+              setFileTreeRevisions((current) =>
+                new Map(current).set(
+                  editorRequest.paneId,
+                  (current.get(editorRequest.paneId) ?? 0) + 1,
+                ));
+            }}
           />
         </Suspense>
       )}
@@ -604,10 +691,12 @@ export function LocalTerminalPage() {
   );
 }
 
+type BrowserSession = PaneSessionState & { directories: RemoteDirectories };
+
 type SessionFileTreeProps = {
   paneId: string;
   remote: boolean;
-  session: PaneSessionState;
+  session: BrowserSession;
   cwdRevision: number;
   refreshRevision: number;
   visible: boolean;
@@ -661,6 +750,7 @@ const SessionFileTree = memo(function SessionFileTree({
           scopeError={scopeQuery.isRefetchError ? errorMessage(scopeQuery.error) : undefined}
           onRetryScope={() => void refetchScope()}
           sessionId={session.sessionId}
+          directories={session.directories}
           capabilities={session.capabilities}
           refreshRevision={refreshRevision}
           onOpenEditor={(entry, remoteSessionId) =>

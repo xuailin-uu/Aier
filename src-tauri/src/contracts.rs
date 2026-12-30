@@ -400,6 +400,8 @@ pub struct ResolveDirectoryPathRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDirectoryRequest {
+    #[serde(default)]
+    pub accelerated: bool,
     pub session_id: String,
     pub path: String,
 }
@@ -915,10 +917,12 @@ pub struct FileRecoveryEntry {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct EntryRefRequest {
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevealEntryRequest {
     pub entry_ref: String,
+    #[serde(default)]
+    pub open_directory: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

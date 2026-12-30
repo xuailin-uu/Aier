@@ -1,0 +1,159 @@
+.dialog-content.transfer-center {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  width: min(var(--terminal-transfer-center-width), calc(100vw - 2 * var(--space-4)));
+  font-size: var(--text-sm);
+}
+.transfer-center .dialog-heading,
+.transfer-center__summary,
+.transfer-row__direction,
+.transfer-row__actions,
+.transfer-row__progress > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.transfer-center .dialog-heading { justify-content: flex-start; }
+.transfer-center .dialog-heading > svg { color: var(--terminal-transfer-highlight); }
+.transfer-center .dialog-heading p { margin: 0; color: var(--muted-foreground); }
+.transfer-center .dialog-heading button, .transfer-center__summary .button:first-of-type { margin-left: auto; }
+.transfer-center__summary {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+  background: var(--split-pane-sidebar-background);
+  flex-wrap: wrap;
+}
+.transfer-center__summary > span { color: var(--terminal-transfer-highlight); }
+.transfer-center > [data-orientation] { min-width: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.transfer-center .tab-strip > .ui-segments[role=tablist] {
+  display: grid;
+  grid-auto-columns: minmax(max-content, 1fr);
+  flex: 1;
+  height: var(--control-height);
+  background: var(--split-pane-sidebar-background);
+}
+.transfer-center .ui-segments::after { display: none; }
+.transfer-center .ui-segments > button {
+  width: auto;
+  margin-inline: var(--space-1);
+  font-size: var(--text-sm);
+}
+.transfer-center .ui-segments > button[aria-selected=true] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.transfer-center .ui-segments > button > span {
+  padding-inline: var(--space-1);
+  font-size: var(--text-xs);
+  border-radius: var(--radius-full);
+  background: color-mix(in oklab, currentColor 12%, transparent);
+}
+.transfer-center__filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(7rem, 1fr) minmax(8rem, 2fr) auto;
+  gap: var(--space-2);
+}
+.transfer-center__filters > * { min-width: 0; width: 100%; }
+.transfer-center__filters [data-slot=select-trigger] > span,
+.transfer-row__identity > *, .transfer-row__progress > span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.transfer-center__list {
+  min-height: 0;
+  max-height: min(22rem, 45vh);
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.transfer-center__list:focus-visible, .transfer-center button:focus-visible, .transfer-row:focus-visible {
+  outline: var(--focus-ring-width) solid var(--ring);
+  outline-offset: var(--focus-ring-inset-offset);
+}
+.transfer-center__empty { margin: var(--space-6); color: var(--muted-foreground); text-align: center; }
+.transfer-center__group.toolbar-button {
+  width: 100%;
+  height: 100%;
+  gap: var(--space-2);
+  justify-content: start;
+  color: var(--foreground);
+  font-weight: var(--weight-semibold);
+}
+.transfer-center__group[aria-expanded=true] > svg:first-child { transform: rotate(90deg); }
+.transfer-center__group svg + svg { color: var(--terminal-transfer-highlight); }
+.transfer-center__group[data-group=ended] svg + svg, .transfer-row[data-phase=completed] .transfer-row__progress > svg { color: var(--success); }
+.transfer-center__group[data-group=failed] svg + svg, .transfer-row[data-phase=failed] .transfer-row__progress strong, .transfer-row[data-phase=failed] .transfer-row__progress > span { color: var(--destructive); }
+.transfer-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1.9fr) auto;
+  gap: var(--space-3);
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.transfer-row:hover { background: var(--split-pane-item-hover); }
+.transfer-row__identity, .transfer-row__progress { display: grid; min-width: 0; gap: var(--space-1); }
+.transfer-row__identity > span, .transfer-row__progress, .transfer-center > small {
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+.transfer-row__progress > div:first-child { gap: var(--space-2); flex-wrap: wrap; }
+.transfer-row__progress strong { color: var(--foreground); }
+.transfer-row[data-phase=completed] .transfer-row__progress {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 var(--space-2);
+}
+.transfer-row[data-phase=completed] .transfer-row__progress > svg { grid-row: span 2; align-self: center; }
+.transfer-row[data-phase=completed] .transfer-row__progress > span { color: var(--foreground); font-size: var(--text-sm); }
+.transfer-row__direction {
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--terminal-transfer-highlight);
+  background: var(--terminal-transfer-direction);
+  font-size: var(--text-xs);
+}
+.transfer-row__direction[data-upload=false] {
+  color: var(--terminal-transfer-download-foreground);
+  background: var(--terminal-transfer-download);
+}
+.transfer-row__actions { min-width: calc(2 * var(--control-height) + var(--space-2)); justify-content: flex-end; }
+.transfer-row__actions .icon-button:has(.lucide-trash-2) {
+  color: var(--delete-action-foreground);
+  background: var(--delete-action-background);
+}
+.transfer-row__actions .icon-button:has(.lucide-trash-2):hover { box-shadow: inset 0 0 0 1px currentColor; }
+.transfer-center button:enabled:active { filter: brightness(.92); }
+.transfer-meter {
+  overflow: hidden;
+  height: var(--space-1);
+  background: var(--terminal-transfer-track);
+  border-radius: var(--radius-full);
+}
+.transfer-meter > div { height: 100%; background: var(--primary); }
+.transfer-row[data-phase=paused] .transfer-meter > div { background: var(--muted-foreground); }
+
+.glimpse.transfer-details {
+  --glimpse-width: var(--terminal-transfer-details-width);
+  pointer-events: auto;
+}
+.transfer-details dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-8);
+  margin: var(--space-2) 0 0;
+}
+.transfer-details dt {
+  display: flex;
+  align-items: center;
+  align-self: start;
+  gap: var(--space-2);
+  color: var(--muted-foreground);
+}
+.transfer-details dt > svg { width: var(--space-4); height: var(--space-4); }
+.transfer-details dd { margin: 0; user-select: text; }

@@ -8,19 +8,22 @@ use tokio::sync::Semaphore;
 use crate::app::AppState;
 use crate::contracts::{
     CalculateDirectorySizeRequest, CreateEntryRequest, DirectoryEntry, DirectoryListing,
-    DirectoryLocation, DirectoryScope, DirectorySize, EmptyResponse, EntryRefRequest,
-    EntryRefsRequest, FileMutationResult, FileOperationEvent, FileOperationKind,
-    FileOperationPayload, FileOperationResponse, FileRecoveryEntry, FormatEntryForTerminalRequest,
-    FormattedTerminalPath, ListDirectoryEntriesRequest, OpenDirectoryScopeRequest,
-    ReadTextFileRequest, RemoteArchiveRequest, RemoteCreateEntryRequest, RemoteDirectoryRequest,
+    DirectoryLocation, DirectoryScope, DirectorySize, EmptyResponse, EntryRefsRequest,
+    FileMutationResult, FileOperationEvent, FileOperationKind, FileOperationPayload,
+    FileOperationResponse, FileRecoveryEntry, FormatEntryForTerminalRequest, FormattedTerminalPath,
+    ListDirectoryEntriesRequest, OpenDirectoryScopeRequest, ReadTextFileRequest,
+    RemoteArchiveRequest, RemoteCreateEntryRequest, RemoteDirectoryRequest,
     RemoteEntryOperationRequest, RemoteFileOperationResult, RemoteReadTextFileRequest,
     RemoteRenameEntryRequest, RemoteSaveTextFileRequest, RemoteTransferEntryRequest,
     RemoteUploadRequest, RenameEntryRequest, ResolveDirectoryPathRequest,
-    ResolveRemoteDirectoryPathRequest, RestoreTrashedEntryRequest, SaveTextFileRequest,
-    SaveTextFileResponse, TextFileContent, TransferEntriesRequest,
+    ResolveRemoteDirectoryPathRequest, RestoreTrashedEntryRequest, RevealEntryRequest,
+    SaveTextFileRequest, SaveTextFileResponse, TextFileContent, TransferEntriesRequest,
 };
 use crate::error::{AppErrorDto, AppResult};
-use crate::modules::terminal_connections::TerminalTransferSnapshot;
+use crate::modules::terminal_connections::{
+    TerminalEntryControlRequest, TerminalEntryProgress, TerminalEntryTransferRequest,
+    TerminalEntryTransferResult, TerminalTransferSnapshot,
+};
 use crate::tasks::TaskState;
 
 async fn blocking<T, F>(slots: Arc<Semaphore>, message: &'static str, operation: F) -> AppResult<T>
@@ -106,13 +109,20 @@ pub async fn list_directory_entries(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_remote_directory_entries(
+pub async fn list_remote_directory_entries<R: tauri::Runtime>(
+    window: tauri::Window<R>,
     state: State<'_, AppState>,
     request: RemoteDirectoryRequest,
 ) -> AppResult<DirectoryListing> {
+    if request.accelerated && window.label() != "main" {
+        return Err(AppErrorDto::new(
+            "app.owner_mismatch",
+            "仅主窗口可启用高速目录",
+        ));
+    }
     state
         .terminal_connections
-        .list_remote_directory(&request.session_id, &request.path)
+        .list_remote_directory(&request.session_id, &request.path, request.accelerated)
         .await
 }
 
@@ -533,13 +543,13 @@ pub async fn list_file_recoveries(state: State<'_, AppState>) -> AppResult<Vec<F
 #[specta::specta]
 pub async fn reveal_entry(
     state: State<'_, AppState>,
-    request: EntryRefRequest,
+    request: RevealEntryRequest,
 ) -> AppResult<EmptyResponse> {
     let service = state.files.clone();
     blocking(
         Arc::clone(&state.blocking_slots),
         "无法定位项目",
-        move || service.reveal(&request.entry_ref),
+        move || service.reveal(&request.entry_ref, request.open_directory),
     )
     .await?;
     Ok(EmptyResponse { ok: true })
@@ -682,6 +692,39 @@ fn finish_file_failure<T>(
     state.tasks.set_state(&task_id, TaskState::Failed);
     state.tasks.remove(&task_id);
     Err(error)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn transfer_terminal_entry<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: TerminalEntryTransferRequest,
+    on_progress: Channel<TerminalEntryProgress>,
+) -> AppResult<TerminalEntryTransferResult> {
+    if window.label() != "main" {
+        return Err(AppErrorDto::new("app.owner_mismatch", "仅主窗口可传输文件"));
+    }
+    state
+        .terminal_connections
+        .transfer_terminal_entry(state.files.clone(), request, on_progress)
+        .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn control_terminal_entry<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, AppState>,
+    request: TerminalEntryControlRequest,
+) -> AppResult<()> {
+    if window.label() != "main" {
+        return Err(AppErrorDto::new(
+            "app.owner_mismatch",
+            "仅主窗口可控制文件传输",
+        ));
+    }
+    state.terminal_connections.control_terminal_entry(request)
 }
 
 #[tauri::command]

@@ -337,6 +337,16 @@
   --terminal-asset-row-height: 52px;
   --terminal-asset-table-min-width: 57.5rem;
   --terminal-transfer-width: 40rem;
+  --terminal-transfer-center-width: 56rem;
+  --terminal-transfer-details-width: 28rem;
+  --terminal-transfer-download: color-mix(in oklab, var(--success) 14%, var(--popover));
+  --terminal-transfer-download-foreground: color-mix(in oklab, var(--success) 82%, var(--foreground));
+  --terminal-transfer-folder: var(--decorative-yellow);
+  --terminal-transfer-row-divider: transparent;
+  --terminal-transfer-track: var(--split-pane-item-selected);
+  --terminal-transfer-direction: color-mix(in oklab, var(--primary) 12%, var(--popover));
+  --terminal-transfer-highlight: color-mix(in oklab, var(--primary) 70%, var(--foreground));
+  --terminal-file-icon-size: var(--feature-sidebar-tree-icon-size);
   --terminal-file-row-height: 32px;
   --terminal-scrollbar-width: calc(var(--ui-scrollbar-size) + var(--ui-scrollbar-content-gap));
   --ui-scrollbar-size: 8px;

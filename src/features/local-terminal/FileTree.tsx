@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type FormEvent,
   type ReactNode,
@@ -66,6 +67,7 @@ import {
 import { commands } from "../../lib/ipc/bindings";
 import type {
   DirectoryEntry,
+  DirectoryListing,
   DirectoryScope,
   FileOperationEvent,
   FileRecoveryEntry,
@@ -83,6 +85,7 @@ import {
   type FileSortKey,
   type SortDirection,
 } from "./file-browser-model";
+import { MAX_DIRECTORY_HISTORY, type RemoteDirectories } from "./remote-directories";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { commandData, errorMessage } from "./ipc";
 import { TextPromptDialog } from "./TerminalDialogs";
@@ -105,6 +108,7 @@ type FileTableColumn = {
 
 type FileTreeProps = {
   scope: DirectoryScope;
+  directories: RemoteDirectories;
   scopeError?: string | undefined;
   onRetryScope?: () => void;
   sessionId: string;
@@ -115,7 +119,6 @@ type FileTreeProps = {
   onTaskEvent: (event: FileOperationEvent) => void;
 };
 
-const MAX_DIRECTORY_HISTORY = 50;
 const FILE_ROW_HEIGHT = 32;
 const FILE_TREE_SKELETON_MIN_ROWS = 8;
 const FILE_TREE_SKELETON_INITIAL_ROWS = 16;
@@ -173,8 +176,7 @@ function FileTreeRowsSkeleton({
   }, []);
 
   return (
-    <div className="file-tree__skeleton" ref={skeletonRef} role="status">
-      <span className="sr-only">正在读取目录</span>
+    <div className="file-tree__skeleton" ref={skeletonRef} role="status" aria-label="目录加载中">
       {Array.from({ length: rowCount }, (_, index) => {
         const widths = FILE_TREE_SKELETON_WIDTHS[index % FILE_TREE_SKELETON_WIDTHS.length]!;
         return (
@@ -208,7 +210,7 @@ export function FileTreeLoadingPlaceholder() {
       <div className="file-tree__summary">
         <Skeleton.Input active block size="small" style={{ width: "14rem" }} />
       </div>
-      <div className="file-table" role="table" aria-label="正在读取当前目录内容">
+      <div className="file-table" role="table" aria-label="当前目录内容">
         <div className="file-table__header" role="row">
           <span>名称</span>
           <span>修改时间</span>
@@ -224,6 +226,7 @@ export function FileTreeLoadingPlaceholder() {
 
 export function FileTree({
   scope,
+  directories,
   scopeError,
   onRetryScope,
   sessionId,
@@ -245,6 +248,10 @@ export function FileTree({
   const [pathDraft, setPathDraft] = useState(initialLocation.displayPath);
   const [entries, setEntries] = useState<DirectoryEntry[]>([]);
   const [parentLocation, setParentLocation] = useState<DirectoryLocation | null>(null);
+  const [confirmReader, setConfirmReader] = useState(false);
+  const [menuRef, setMenuRef] = useState<string>();
+  const [refreshing, setRefreshing] = useState(false);
+  const revision = useSyncExternalStore(directories.subscribe, directories.revision) + refreshRevision;
   const [loading, setLoading] = useState(false);
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<FileSortKey>("name");
@@ -265,7 +272,7 @@ export function FileTree({
   const [sessionRecoveries, setSessionRecoveries] = useState<FileRecoveryEntry[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const requestSequenceRef = useRef(0);
-  const handledRefreshRevisionRef = useRef(refreshRevision);
+  const handledRefreshRevisionRef = useRef(revision);
   const queryClient = useQueryClient();
   const currentLocation = history[historyIndex] ?? initialLocation;
   const remote = scope.providerKind === "ssh";
@@ -317,37 +324,55 @@ export function FileTree({
     getItemKey: (index) => visibleEntries[index]?.entryRef ?? "parent-directory",
   });
 
-  const loadLocation = useCallback(async (location: DirectoryLocation): Promise<boolean> => {
+  const loadLocation = useCallback(async (location: DirectoryLocation, useSnapshot = true): Promise<boolean> => {
     const sequence = ++requestSequenceRef.current;
-    setLoading(true);
-    try {
-      const listing = await commandData(
-        remote
-          ? commands.listRemoteDirectoryEntries({
-              sessionId,
-              path: location.directoryRef,
-            })
-          : commands.listDirectoryEntries({ directoryRef: location.directoryRef }),
-      );
-      if (requestSequenceRef.current !== sequence) return false;
+    const generation = directories.revision();
+    const current = () => requestSequenceRef.current === sequence && directories.revision() === generation;
+    const cached = remote && useSnapshot ? directories.snapshot(location.directoryRef) : undefined;
+    setLoading(!cached);
+    setRefreshing(!!cached);
+    function display(listing: DirectoryListing, navigating: boolean) {
       setEntries(listing.entries);
       setParentLocation(listing.parent ? {
         directoryRef: listing.parent.directoryRef,
         displayPath: displayBrowserPath(listing.parent.displayPath, scope.providerKind),
       } : null);
-      setDirectorySizes(new Map());
-      setSelectedRef(null);
-      setPathDraft(location.displayPath);
-      setMessage(null);
-      if (scrollRef.current) scrollRef.current.scrollTop = 0;
-      return true;
-    } catch (error) {
-      if (requestSequenceRef.current === sequence) setMessage(errorMessage(error));
-      return false;
-    } finally {
-      if (requestSequenceRef.current === sequence) setLoading(false);
+      if (navigating) {
+        setDirectorySizes(new Map());
+        setSelectedRef(null);
+        setPathDraft(location.displayPath);
+        setMessage(null);
+        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+      }
     }
-  }, [remote, scope.providerKind, sessionId]);
+    async function fetchListing() {
+      try {
+        const listing = remote ? await directories.read(location.directoryRef)
+          : await commandData(commands.listDirectoryEntries({ directoryRef: location.directoryRef }));
+        if (!current()) return false;
+        display(listing, !cached);
+        return true;
+      } catch (error) {
+        if (current()) {
+          if (cached || (remote && !useSnapshot)) {
+            setEntries([]);
+            setSelectedRef(null);
+          }
+          setMessage(errorMessage(error));
+        }
+        return false;
+      } finally {
+        if (current()) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    }
+    if (!cached) return fetchListing();
+    display(cached, true);
+    void fetchListing();
+    return true;
+  }, [directories, remote, scope.providerKind]);
 
   useEffect(() => {
     setHistory([initialLocation]);
@@ -451,28 +476,29 @@ export function FileTree({
   const refreshCurrent = useCallback(
     () => {
       if (scopeError && onRetryScope) onRetryScope();
-      return loadLocation(currentLocation);
+      return loadLocation(currentLocation, false);
     },
     [currentLocation, loadLocation, onRetryScope, scopeError],
   );
 
   useEffect(() => {
-    if (!visible || handledRefreshRevisionRef.current === refreshRevision) return;
-    handledRefreshRevisionRef.current = refreshRevision;
+    if (!visible || handledRefreshRevisionRef.current === revision) return;
+    handledRefreshRevisionRef.current = revision;
     void refreshCurrent();
-  }, [refreshCurrent, refreshRevision, visible]);
+  }, [refreshCurrent, revision, visible]);
 
   const mutate = useCallback(
     async (operation: () => Promise<unknown>) => {
       try {
         await operation();
         setMessage(null);
-        await refreshCurrent();
+        if (remote) directories.invalidate();
+        else await refreshCurrent();
       } catch (error) {
         setMessage(errorMessage(error));
       }
     },
-    [refreshCurrent],
+    [directories, refreshCurrent, remote],
   );
 
   const runFileOperation = useCallback(
@@ -592,7 +618,7 @@ export function FileTree({
       try {
         const result = await operation();
         if (!result) return;
-        if (refreshAfter) await refreshCurrent();
+        if (refreshAfter) directories.invalidate();
         setMessage(null);
         toast.success(`${label}完成`, result.outputPath ? { description: result.outputPath } : undefined);
       } catch (error) {
@@ -601,7 +627,7 @@ export function FileTree({
         setRemoteOperation(null);
       }
     },
-    [refreshCurrent, remoteOperation],
+    [directories, remoteOperation],
   );
 
   const contextContent = (entry: DirectoryEntry) => {
@@ -613,7 +639,7 @@ export function FileTree({
       entryPath: entry.entryRef,
       isDirectory: entry.isDirectory,
     };
-    const busy = remote && remoteOperation !== null;
+    const busy = remote && (refreshing || remoteOperation !== null);
     return (
       <ContextMenuContent className="file-tree-context-menu terminal-scroll-surface">
         <div className="file-tree-context-menu__shortcuts" role="group" aria-label="常用文件操作">
@@ -978,7 +1004,7 @@ export function FileTree({
         </DropdownMenu>
         <button className="icon-button" type="button" title="刷新" aria-label="刷新"
           disabled={loading || Boolean(remoteOperation)} onClick={() => void refreshCurrent()}>
-          <RefreshCw size={16} className={loading ? "is-spinning" : undefined} />
+          <RefreshCw size={16} className={loading || refreshing ? "is-spinning" : undefined} />
         </button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -995,6 +1021,19 @@ export function FileTree({
               >
                 显示隐藏文件
               </DropdownMenuCheckboxItem>
+              {remote && (
+                <DropdownMenuCheckboxItem
+                  className="file-tree__visibility-option"
+                  checked={directories.accelerated}
+                  disabled={loading || Boolean(remoteOperation)}
+                  onCheckedChange={checked => {
+                    if (checked === true) setConfirmReader(true);
+                    else directories.setAccelerated(false);
+                  }}
+                >
+                  高速目录（当前会话）
+                </DropdownMenuCheckboxItem>
+              )}
               {remote && (
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger>远程显示列</DropdownMenuSubTrigger>
@@ -1023,9 +1062,7 @@ export function FileTree({
       </div>
 
       <div className="file-tree__summary" aria-live="polite">
-        {loading ? (
-          <span><RefreshCw className="is-spinning" size={15} />正在读取目录…</span>
-        ) : (
+        {!loading && (
           <span>
             <span>共 <strong>{summary.fileCount}</strong> 个文件，</span>
             <span><strong>{summary.directoryCount}</strong> 个文件夹，</span>
@@ -1057,7 +1094,7 @@ export function FileTree({
         className="file-table"
         role="table"
         style={tableLayoutStyle}
-        aria-busy={loading}
+        aria-busy={loading || refreshing}
         aria-label="当前目录内容"
         aria-colcount={tableColumns.length}
         aria-rowcount={loading ? undefined : visibleEntries.length}
@@ -1142,7 +1179,11 @@ export function FileTree({
                     ? `重新统计文件夹大小：${formatFileSize(calculatedSize.sizeBytes)}${calculatedSize.skippedEntries > 0 ? `，已跳过 ${calculatedSize.skippedEntries} 项` : ""}`
                     : "统计文件夹大小";
                   return (
-                    <ContextMenu key={entry.entryRef}>
+                    <ContextMenu
+                      key={entry.entryRef}
+                      onOpenChange={open => setMenuRef(previous =>
+                        open ? entry.entryRef : previous === entry.entryRef ? undefined : previous)}
+                    >
                       <ContextMenuTrigger asChild>
                         <div
                           className={classNames}
@@ -1195,7 +1236,7 @@ export function FileTree({
                           ))}
                         </div>
                       </ContextMenuTrigger>
-                      {contextContent(entry)}
+                      {menuRef === entry.entryRef && contextContent(entry)}
                     </ContextMenu>
                   );
                 })}
@@ -1275,6 +1316,19 @@ export function FileTree({
               ? commandData(commands.createDirectory(request))
               : commandData(commands.createFile(request));
           });
+        }}
+      />
+      <ConfirmDialog
+        open={confirmReader}
+        contentClassName="terminal-dialog"
+        title="启用高速目录？"
+        description="本次 SSH 连接会在远端 Linux x86-64 的 /tmp 下临时运行只读程序，用于浏览目录和打开文本文件。保存和传输文件仍使用 SFTP。需要 gzip、GNU dd 和执行权限。请确认 Shell 与 SFTP 使用相同路径。关闭高速目录或断开会话后程序退出。"
+        confirmLabel="启用"
+        confirmVariant="primary"
+        onOpenChange={setConfirmReader}
+        onConfirm={() => {
+          setConfirmReader(false);
+          directories.setAccelerated(true);
         }}
       />
       <ConfirmDialog

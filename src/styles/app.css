@@ -7503,6 +7503,12 @@ button.ai-chat-load-earlier { border:1px solid var(--border); background:var(--c
   font-weight: var(--weight-normal);
 }
 
+.file-row__name > .file-type-icon {
+  flex: none;
+  width: var(--terminal-file-icon-size);
+  height: var(--terminal-file-icon-size);
+}
+
 .file-row__name span {
   min-width: 0;
   overflow: hidden;

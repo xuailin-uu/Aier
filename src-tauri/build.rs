@@ -315,6 +315,8 @@ fn main() {
         "resolve_directory_path",
         "resolve_remote_directory_path",
         "download_remote_entry",
+        "transfer_terminal_entry",
+        "control_terminal_entry",
         "transfer_terminal_file",
         "cancel_terminal_transfer",
         "upload_remote_files",

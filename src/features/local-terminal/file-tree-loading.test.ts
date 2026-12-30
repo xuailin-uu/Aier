@@ -12,12 +12,20 @@ const localTerminalPageSource = readFileSync(
 const appStyles = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
 
 describe("终端文件树加载过渡", () => {
+  it("刷新保留文件统计，拖动分栏时名称让位给固定尺寸图标", () => {
+    const summary = fileTreeSource.slice(fileTreeSource.lastIndexOf('className="file-tree__summary"'), fileTreeSource.indexOf("{!remote && !scope.synchronized"));
+    expect(summary).toContain("!loading &&");
+    expect(summary).toContain("summary.directoryCount");
+    expect(summary).not.toMatch(/缓存|刷新|读取|refreshing/);
+    expect(appStyles).toMatch(/\.file-row__name > \.file-type-icon \{[^}]*flex: none;[^}]*width: var\(--terminal-file-icon-size\);[^}]*height: var\(--terminal-file-icon-size\);/s);
+  });
+
   it("复用 Ant Design Skeleton 显示目录列表与目录范围加载状态", () => {
     expect(fileTreeSource).toContain('import Skeleton from "antd/es/skeleton";');
     expect(fileTreeSource).toContain("function FileTreeRowsSkeleton({");
     expect(fileTreeSource).toContain("export function FileTreeLoadingPlaceholder()");
     expect(fileTreeSource).toContain('<Skeleton.Input active block size="small"');
-    expect(fileTreeSource).toContain("aria-busy={loading}");
+    expect(fileTreeSource).toContain("aria-busy={loading || refreshing}");
     expect(localTerminalPageSource).toContain("<FileTreeLoadingPlaceholder />");
   });
 

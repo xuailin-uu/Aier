@@ -45,7 +45,7 @@ describe("通用弹窗操作按钮", () => {
     expect(terminalDialogs.match(/terminal-dialog/g)).toHaveLength(2);
     expect(terminalDialogs).not.toContain("NewSessionDialog");
     expect(assetEditor).toContain("terminal-asset-editor terminal-dialog");
-    expect(fileTree.match(/contentClassName="terminal-dialog"/g)).toHaveLength(1);
+    expect(fileTree.match(/contentClassName="terminal-dialog"/g)).toHaveLength(2);
     expect(terminalAssets).toContain('contentClassName="terminal-dialog"');
     expect(textEditorDialog.match(/terminal-dialog/g)).toHaveLength(2);
     expect(appStyles).not.toMatch(/terminal-dialog[^\n]*menu/i);

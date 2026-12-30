@@ -495,6 +495,8 @@ export const commands = {
 	changedEntries: number,
 	outputPath: string | null,
 } | null, AppErrorDto>(__TAURI_INVOKE("download_remote_entry", { request })),
+	transferTerminalEntry: (request: TerminalEntryTransferRequest, onProgress: Channel<TerminalEntryProgress>) => typedError<TerminalEntryTransferResult, AppErrorDto>(__TAURI_INVOKE("transfer_terminal_entry", { request, onProgress })),
+	controlTerminalEntry: (request: TerminalEntryControlRequest) => typedError<null, AppErrorDto>(__TAURI_INVOKE("control_terminal_entry", { request })),
 	transferTerminalFile: (sessionId: string, protocol: TerminalTransferProtocol, receive: boolean) => typedError<TerminalTransferSnapshot, AppErrorDto>(__TAURI_INVOKE("transfer_terminal_file", { sessionId, protocol, receive })),
 	cancelTerminalTransfer: (sessionId: string, transferId: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("cancel_terminal_transfer", { sessionId, transferId })),
 	uploadRemoteFiles: (request: RemoteUploadRequest) => typedError<{
@@ -533,7 +535,7 @@ export const commands = {
 	trashEntries: (request: EntryRefsRequest) => typedError<FileMutationResult_Serialize, AppErrorDto>(__TAURI_INVOKE("trash_entries", { request })),
 	restoreTrashedEntry: (request: RestoreTrashedEntryRequest, onEvent: Channel<FileOperationEvent>) => typedError<FileOperationResponse_Serialize, AppErrorDto>(__TAURI_INVOKE("restore_trashed_entry", { request, onEvent })),
 	listFileRecoveries: () => typedError<FileRecoveryEntry[], AppErrorDto>(__TAURI_INVOKE("list_file_recoveries")),
-	revealEntry: (request: EntryRefRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reveal_entry", { request })),
+	revealEntry: (request: RevealEntryRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("reveal_entry", { request })),
 	formatEntryForTerminal: (request: FormatEntryForTerminalRequest) => typedError<FormattedTerminalPath, AppErrorDto>(__TAURI_INVOKE("format_entry_for_terminal", { request })),
 	listFileDrives: () => typedError<FileDrive[], AppErrorDto>(__TAURI_INVOKE("list_file_drives")),
 	listFileFavorites: () => typedError<string[], AppErrorDto>(__TAURI_INVOKE("list_file_favorites")),
@@ -3579,10 +3581,6 @@ export type EmptyResponse = {
 	ok: boolean,
 };
 
-export type EntryRefRequest = {
-	entryRef: string,
-};
-
 export type EntryRefsRequest = {
 	entryRefs: string[],
 };
@@ -5673,6 +5671,7 @@ export type RemoteCreateEntryRequest = {
 };
 
 export type RemoteDirectoryRequest = {
+	accelerated?: boolean,
 	sessionId: string,
 	path: string,
 };
@@ -5797,6 +5796,11 @@ export type ResolveRemoteDirectoryPathRequest = {
 
 export type RestoreTrashedEntryRequest = {
 	recoveryId: string,
+};
+
+export type RevealEntryRequest = {
+	entryRef: string,
+	openDirectory?: boolean,
 };
 
 export type RevealedAiProviderApiKey = {
@@ -6799,6 +6803,33 @@ export type TerminalAssetLibrary = {
 export type TerminalAssetMutation = { type: "create"; input: TerminalAssetInput } | { type: "update"; id: string; input: TerminalAssetInput } | { type: "rename"; id: string; name: string } | { type: "clone"; id: string } | { type: "delete"; id: string };
 
 export type TerminalAssetTarget = { kind: "directory" } | { kind: "localTerminal"; shellKind: ShellKind; startingDirectory: string | null } | { kind: "ssh"; host: string; port: number; username: string; authentication?: SshAuthentication; hostKeyFingerprint?: string | null };
+
+export type TerminalEntryAction = "pause" | "resume" | "cancel" | "ack";
+
+export type TerminalEntryControlRequest = {
+	sessionId: string,
+	transferId: string,
+	action: TerminalEntryAction,
+};
+
+export type TerminalEntryProgress = {
+	doneBytes: number,
+	totalBytes: number | null,
+};
+
+export type TerminalEntryTransferRequest = {
+	sessionId: string,
+	transferId: string,
+	localRef: string,
+	remotePath: string,
+	upload: boolean,
+	isDirectory: boolean,
+};
+
+export type TerminalEntryTransferResult = {
+	doneBytes: number,
+	outputPath: string,
+};
 
 export type TerminalPaneSnapshot = {
 	localAssetId?: string | null,
