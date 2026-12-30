@@ -240,7 +240,7 @@ export class DesktopSandbox extends BaseSandbox {
   webPreviewTool(allowCommand = false, checkOnly = false) {
     const selector = z.string().min(1);
     const step = z.union([
-      z.strictObject({ action: z.literal("reload") }),
+      z.strictObject({ action: z.enum(["reload", "restart"]) }),
       z.strictObject({ action: z.enum(["click", "visible", "check", "uncheck"]), selector }),
       z.strictObject({ action: z.enum(["fill", "select", "press", "expectText"]), selector, value: z.string() }),
     ]);
@@ -251,6 +251,9 @@ export class DesktopSandbox extends BaseSandbox {
         }
         if (check.command !== undefined && (!allowCommand || !check.command.trim())) {
           throw new SandboxError("Custom foreground services need command permission. Omit command for a static site.");
+        }
+        if (check.steps?.some(step => step.action === "restart") && !check.command) {
+          throw new SandboxError("Restart needs an authorized foreground service command.");
         }
         const result = z.looseObject({ status: z.string(), verified: z.boolean() })
           .parse(await this.request("check", { path, ...check }));
@@ -274,7 +277,7 @@ export class DesktopSandbox extends BaseSandbox {
         assets: z.boolean().optional(),
         port: z.int().min(1).max(65535).optional().describe("Required for check. Private to this call."),
         command: z.string().optional(),
-        steps: z.array(step).optional().describe("Playwright selectors. expectText waits for visible text containing value."),
+        steps: z.array(step).optional().describe("Playwright selectors. expectText waits for visible text containing value. reload refreshes the page. restart needs command and reopens the original route with a new service and browser on the same project copy. Only project data survives restart. Use synthetic data."),
         timeoutMs: z.int().positive().max(COMMAND_TIMEOUT_MAX_MS).optional(),
         recheckEnvironment: z.boolean().optional().describe("Set only after the unavailable browser environment has changed."),
       }),

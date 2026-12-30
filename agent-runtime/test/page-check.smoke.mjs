@@ -4,7 +4,9 @@ import { config, provider, runSidecar, sse } from "./fixture.mjs";
 
 const page = { action: "check", port: 8392, command: "python3 app.py", path: "/board",
   steps: [{ action: "fill", selector: "#name", value: "纪南" }, { action: "click", selector: "button" },
-    { action: "reload" }, { action: "expectText", selector: "li", value: "纪南" }] };
+    { action: "expectText", selector: "li", value: "纪南" },
+    { action: "reload" }, { action: "expectText", selector: "li", value: "纪南" },
+    { action: "restart" }, { action: "expectText", selector: "li", value: "纪南" }] };
 
 async function run(t, input, reply, writable = true) {
   const server = await provider((_, n) => sse("chatCompletions", n === 1
@@ -34,6 +36,11 @@ test("preview check forwards only a scoped service and ordered page actions", as
   const { action, ...params } = page;
   assert.deepEqual(requests, [{ operation: action, ...params }]);
   assert.match(next, /browser-test\.png/);
+});
+
+test("restart without a service command never reaches the host", async t => {
+  const { requests } = await run(t, { action: "check", port: page.port, steps: [{ action: "restart" }] }, {});
+  assert.deepEqual(requests, []);
 });
 
 test("an unavailable browser stays failed even when its diagnostic was reused", async t => {

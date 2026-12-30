@@ -12,6 +12,7 @@ enum Step {
     Select { selector: String, value: String },
     ExpectText { selector: String, value: String },
     Reload {},
+    Restart {},
 }
 
 #[derive(Deserialize)]
@@ -58,6 +59,7 @@ impl Page {
             })
             || page.steps.iter().any(|step| match step {
                 Step::Reload {} => false,
+                Step::Restart {} => page.command.is_none(),
                 Step::Visible { selector }
                 | Step::Click { selector }
                 | Step::Check { selector }
@@ -204,6 +206,9 @@ impl Sandbox {
         }
         let project = scope.project.ok_or_else(argument)?;
         let page = Page::parse(&args, project.writable_mount("project"))?;
+        if let Some(review) = review {
+            review.check_request(&args)?;
+        }
         scope.store.verify_owner(true).await?;
         self.initialize(scope).await?;
         if let Some(review) = review
@@ -248,6 +253,8 @@ impl Sandbox {
             .await?
             .result);
         }
+        let project_basis = project_basis(&self.files)?;
+        let command_hash = page.command.as_deref().map(|s| digest(s.as_bytes()));
         let mut shell = TaskShell::default();
         let response = tokio::select! {
             biased;
@@ -283,6 +290,10 @@ impl Sandbox {
         };
         if let Some(review) = review {
             record.result["reviewBasis"] = json!(review.basis);
+        }
+        record.result["projectBasis"] = json!(project_basis);
+        if let Some(hash) = command_hash {
+            record.result["commandSha256"] = json!(hash);
         }
         record.result["partial"] = json!(self.partial);
         record.result["staging"] = json!(self.is_staging());

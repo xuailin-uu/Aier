@@ -128,9 +128,8 @@ def browser_failure(status, message, completed=0):
     return {"status": status, "message": message, "stepsCompleted": completed}
 
 
-def observe_browser(poll, controller, service, deadline, steps):
+def observe_browser(poll, controller, service, deadline, completed, end):
     poll.register(controller.stdout, selectors.EVENT_READ, "controller")
-    completed = 0
     phase = "launch"
     pending = bytearray()
     while True:
@@ -159,7 +158,7 @@ def observe_browser(poll, controller, service, deadline, steps):
                     if result["status"] == "passed":
                         png = base64.b64decode(result["screenshot"], validate=True)
                         if (phase != "capture" or not result["browserVersion"] or not isinstance(result["title"], str)
-                                or completed != len(steps) or not png.startswith(b"\x89PNG\r\n\x1a\n")):
+                                or completed != end or not png.startswith(b"\x89PNG\r\n\x1a\n")):
                             raise ValueError("evidence")
                     return dict(result, phase=phase)
                 except (ValueError, TypeError, KeyError):
@@ -182,7 +181,6 @@ def browser_session(group, transaction, request):
     controls = transaction / "check"
     controls.mkdir()
     (controls / "controller.cjs").write_text(sys.argv[1])
-    (controls / "input.json").write_text(json.dumps(check))
     service_args = [*browser_sandbox(), "--remount-ro", "/proc",
                     "--bind", str(transaction / "project"), "/project", "--remount-ro", "/", "--chdir", "/project",
                     "/bin/bash", "--noprofile", "--norc", "-o", "pipefail", "-c", request["command"]]
@@ -193,21 +191,52 @@ def browser_session(group, transaction, request):
                     "--ro-bind", "/run/tools-desktop-chromium", "/opt/chromium",
                     "--ro-bind-try", "/etc/fonts", "/etc/fonts", "--ro-bind-try", "/usr/share/fonts", "/usr/share/fonts",
                     "--remount-ro", "/", "--chdir", "/tmp", "/usr/local/bin/node", "/check/controller.cjs"]
+    # The project copy alone survives a restart. Reap the old service and the
+    # entire browser first, then use the original command and shared deadline.
+    steps = check["steps"]
+    offset = 0
+    writes, readbacks, restarts, changed = [], [], [], []
+    proofs = []
+    for end in range(len(steps) + 1):
+        if end != len(steps) and steps[end]["action"] != "restart":
+            continue
+        segment = dict(check, steps=steps[offset:end], offset=offset, proofs=proofs, laterRestart=end < len(steps))
+        (controls / "input.json").write_text(json.dumps(segment))
+        result = browser_segment(group, segment, service_args, browser_args, deadline)
+        if local_listener(check["port"]):
+            raise ValueError("cleanup")
+        if result["status"] != "passed":
+            return result
+        proofs = result.pop("proofs")
+        if offset:
+            restarts.append(offset)
+        changed.extend(result["changed"])
+        writes.extend(result["writes"])
+        readbacks.extend(result["readbacks"])
+        offset = end + 1
+    return dict(result, writes=writes, readbacks=readbacks,
+                restarts=restarts, changed=changed)
+
+
+def browser_segment(group, check, service_args, browser_args, deadline):
+    # A restart completes only when Chromium has loaded the new service.
+    completed = max(0, check["offset"] - 1)
+    end = check["offset"] + len(check["steps"])
     with selectors.DefaultSelector() as poll:
         poll.register(0, selectors.EVENT_READ, "disconnect")
         if poll.select(0):
-            return browser_failure("cancelled", "宿主已取消页面检查。")
+            return browser_failure("cancelled", "宿主已取消页面检查。", completed)
         with isolated_process(group / "service", service_args, subprocess.DEVNULL) as service:
             while not local_listener(check["port"]):
                 if service.poll() is not None:
-                    return browser_failure("service_failed", f"本地服务启动失败，退出码 {service.returncode}。请检查前台命令。")
+                    return browser_failure("service_failed", f"本地服务启动失败，退出码 {service.returncode}。请检查前台命令。", completed)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    return browser_failure("timed_out", "等待本地服务监听指定端口超时。")
+                    return browser_failure("timed_out", "等待本地服务监听指定端口超时。", completed)
                 if poll.select(min(remaining, 0.05)):
-                    return browser_failure("cancelled", "宿主已取消页面检查。")
+                    return browser_failure("cancelled", "宿主已取消页面检查。", completed)
             with isolated_process(group / "browser", browser_args, subprocess.PIPE) as controller:
-                return observe_browser(poll, controller, service, deadline, check["steps"])
+                return observe_browser(poll, controller, service, deadline, completed, end)
 
 
 def browser_command():
@@ -238,8 +267,6 @@ def browser_command():
                 or not os.access("/usr/bin/bwrap", os.X_OK)):
             return browser_failure("environment_unavailable", "WSL 缺少可用的 Node、Playwright、匹配的无头 Chromium 或 bwrap，页面未测。")
         result = browser_session(group, transaction, request)
-        if local_listener(check["port"]):
-            raise ValueError("cleanup")
         metrics = {"oomKills": memory_kills(group), "portClosed": True, "remainingTasks": 0}
         # Peak counters appeared in different kernel releases.
         for name, counter in (("tasksPeak", "pids.peak"), ("memoryPeakBytes", "memory.peak"),

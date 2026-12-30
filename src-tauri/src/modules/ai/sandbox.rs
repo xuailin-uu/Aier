@@ -417,6 +417,16 @@ pub(super) fn mutation_key(id: &str) -> String {
     format!("native-{}", digest(id.as_bytes()))
 }
 
+fn project_basis(files: &Files) -> AppResult<String> {
+    let project = files
+        .iter()
+        .filter(|(k, _)| k.starts_with("/project/"))
+        .collect::<BTreeMap<_, _>>();
+    Ok(digest(
+        &serde_json::to_vec(&project).map_err(|_| invalid())?,
+    ))
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -1106,6 +1116,35 @@ impl Sandbox {
             return Err(diff_unavailable());
         }
         Ok(file.new)
+    }
+
+    pub(super) fn team_project_revision(
+        &self,
+        path: &str,
+        before: &str,
+        after: &str,
+    ) -> AppResult<Option<String>> {
+        if !path.starts_with("/project/") || path_scope(path).is_err() {
+            return Err(diff_unavailable());
+        }
+        let Some(file) = self.file_changes().changed_file(path)? else {
+            return Ok(None);
+        };
+        let (AgentDiffKind::Modified, Some(new)) = (file.kind, file.new) else {
+            return Ok(None);
+        };
+        let base = match file.old {
+            Some(old) => digest(&decode(old)?),
+            None => match self.origin_catalog.get(path) {
+                Some(entry) => entry.version.clone(),
+                None => return Ok(None),
+            },
+        };
+        if !base.eq_ignore_ascii_case(before) || !digest(&decode(new)?).eq_ignore_ascii_case(after)
+        {
+            return Ok(None);
+        }
+        Ok(Some(new.clone()))
     }
 
     pub(super) fn diff_preview(
@@ -2752,6 +2791,9 @@ impl Sandbox {
                     .collect::<Vec<_>>()
             );
             ui["status"] = json!("written_and_verified");
+            if explicit_verify && self.team_project {
+                ui["projectBasis"] = json!(project_basis(&next)?);
+            }
             ui["readback"] = json!(
                 changes
                     .iter()

@@ -32,7 +32,13 @@ fn only_local_steps_and_authorized_services_get_a_private_project_copy() {
     service["command"] = json!("python3 serve.py");
     assert!(Page::parse(&service, false).is_err());
     assert!(Page::parse(&service, true).is_ok());
+    service["steps"] = json!([{"action":"restart"}]);
+    assert!(Page::parse(&service, true).is_ok());
+    assert!(Page::parse(&service, false).is_err());
+    service["steps"] = json!([{"action":"restart","command":"other"}]);
+    assert!(Page::parse(&service, true).is_err());
     for (key, v) in [
+        ("steps", json!([{"action":"restart"}])),
         ("port", json!(0)),
         ("port", json!(65536)),
         ("port", json!("x")),
