@@ -1,3 +1,4 @@
+import { attachmentVideoType, videoExtensions } from "../../lib/attachment-video-type";
 import type { AiApiFormat, AiChatAttachmentKind } from "../../lib/ipc/bindings";
 import catalog from "./attachment-types.json";
 
@@ -28,8 +29,13 @@ export function chatAttachmentAccept(format?: AiApiFormat) {
   return format ? accept(mime => allowed(mime, format)) : CHAT_ATTACHMENT_INPUT_ACCEPT;
 }
 
+export function agentAttachmentAccept(format?: AiApiFormat) {
+  return [chatAttachmentAccept(format), ...videoExtensions].join(",");
+}
+
 export function inferAttachmentMediaType(fileName: string, reportedMediaType: string): string {
   const reported = reportedMediaType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (attachmentVideoType(fileName)) return "application/x-toolbox-binary";
   if (/(?:^|__)(?:dockerfile|makefile|jenkinsfile|procfile|gemfile|rakefile|cmakelists\.txt)$/i.test(fileName)) return "text/plain";
   const inferred = fileName.includes(".") ? extensions.get(fileName.split(".").at(-1)?.toLowerCase() ?? "") : undefined;
   if (inferred && (kinds.get(inferred) === "file" || reported === "application/x-yaml")) return inferred;

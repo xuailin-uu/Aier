@@ -28,3 +28,19 @@ it("常用语言别名使用本地图标，未知语言不请求外部地址", (
   }
   expect(languageIcon("https://example.org/file.svg")).toBeUndefined();
 });
+
+it("仅从当前回复的成果快照匹配下载路径，不回退到项目或其他会话", async () => {
+  const read = vi.spyOn(commands, "readAiAgentArtifacts").mockResolvedValueOnce({ status: "ok", data: {
+    summary: { files: 0, added: 0, removed: 0, uncounted: 0 },
+    files: ["/outputs/图纸/en.pdf", "/project/outputs/private.pdf"], images: ["/outputs/logo.png"],
+  } }).mockRejectedValue(new Error("forbidden"));
+  const project = vi.spyOn(commands, "availableAiReplyFiles");
+  const receipt = { messageId: "reply", callId: "write" };
+  const check = replyFileChecker("chat", receipt);
+  expect(await Promise.all([check("/outputs/图纸/en.pdf"), check("/outputs/logo.png"), check("/outputs/private.pdf")]))
+    .toEqual([true, true, false]);
+  expect(read).toHaveBeenCalledExactlyOnceWith("chat", "reply", "write");
+  expect(await replyFileChecker("other", receipt)("/outputs/图纸/en.pdf")).toBe(false);
+  expect(await replyFileChecker("chat")("/outputs/图纸/en.pdf")).toBe(false);
+  expect(project).not.toHaveBeenCalled();
+});

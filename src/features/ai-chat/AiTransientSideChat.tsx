@@ -1,4 +1,5 @@
 import { ListX } from "lucide-react";
+import { attachmentVideoType } from "../../lib/attachment-video-type";
 import { fileBase64 } from "./prepare-chat-files";
 import { showAiTextGenerationFailureToast, showStartFailure } from "./generation-failure-toast";
 import { useQuery } from "@tanstack/react-query";
@@ -150,6 +151,9 @@ function AttachmentCard({
     id: attachment.id,
     type: "file",
     filename: attachment.fileName,
+    byteSize: attachment.byteSize,
+    ...(attachment.dataBase64 && attachmentVideoType(attachment.fileName)
+      ? { readVideo: async () => attachment.dataBase64 } : {}),
     mediaType: attachment.mediaType,
     url: attachment.previewUrl ?? "",
     ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),
@@ -703,6 +707,9 @@ export function AiTransientSideChat({
                     id: attachment.id,
                     type: "file",
                     filename: attachment.fileName,
+                    byteSize: attachment.byteSize,
+                    ...(attachment.dataBase64 && attachmentVideoType(attachment.fileName)
+                      ? { readVideo: async () => attachment.dataBase64 } : {}),
                     mediaType: attachment.mediaType,
                     url: attachment.previewUrl ?? "",
                     ...(attachment.previewUrl ? { previewUrl: attachment.previewUrl } : {}),

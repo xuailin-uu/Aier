@@ -38,6 +38,10 @@ describe("本机文件标记", () => {
   );
 
   it("保留文件名、空格和绝对路径，剥离行号", () => {
+    expect(readReplyFileFragment(replyFileFragment("sandbox:/outputs/图纸%201.pdf") ?? "")).toBe("/outputs/图纸 1.pdf");
+    expect(replyFilePath("/work/outputs/图纸.pdf")).toBe("/outputs/图纸.pdf");
+    expect(replyFilePath("sandbox:/outputs/../private.pdf")).toBeNull();
+    expect(replyFilePath("sandbox:/project/private.pdf")).toBeNull();
     expect(replyFilePath("src/app.ts:2:3")).toBe("src/app.ts");
     expect(replyFilePath("file:///D:/proj/file%20name.ts#L7")).toBe("D:/proj/file name.ts");
     expect(replyFilePath("D:\\proj\\说明.md")).toBe("D:/proj/说明.md");

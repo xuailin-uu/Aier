@@ -1,6 +1,7 @@
 import AntImage from "antd/es/image";
 import { clsx } from "clsx";
-import { FileText, Image, Paperclip, X } from "lucide-react";
+import { File, FileText, Image, Paperclip, Play, Video, X } from "lucide-react";
+import { Tooltip } from "radix-ui";
 import {
   createContext,
   forwardRef,
@@ -12,11 +13,18 @@ import {
   type ReactNode,
 } from "react";
 
+import { resolveVscodeFileIconKey, VscodeFileIcon } from "../file-icons";
+import { attachmentVideoType } from "../../lib/attachment-video-type";
+import { useAttachmentFrame } from "./attachment-video";
+import { attachmentName, attachmentSize } from "./attachment-label";
+
 export type AttachmentData = {
   id: string;
   type: "file";
   mediaType: string;
   filename?: string;
+  byteSize?: number;
+  readVideo?: () => Promise<string>;
   url: string;
   previewUrl?: string;
 };
@@ -71,7 +79,11 @@ export function Attachments({
       {children}
     </div>
   );
-  return <AttachmentsContext.Provider value={context}>{content}</AttachmentsContext.Provider>;
+  return (
+    <AttachmentsContext.Provider value={context}>
+      {variant === "grid" ? <Tooltip.Provider delayDuration={200} disableHoverableContent>{content}</Tooltip.Provider> : content}
+    </AttachmentsContext.Provider>
+  );
 }
 
 export type AttachmentProps = HTMLAttributes<HTMLDivElement> & {
@@ -86,6 +98,7 @@ export const Attachment = forwardRef<HTMLDivElement, AttachmentProps>(function A
   onRemove,
   className,
   children,
+  title,
   ...props
 }, ref) {
   const { variant } = useContext(AttachmentsContext);
@@ -94,11 +107,37 @@ export const Attachment = forwardRef<HTMLDivElement, AttachmentProps>(function A
     [data, onPreview, onRemove, variant],
   );
 
+  const grid = variant === "grid";
+  const filename = data.filename || "附件";
+  const size = data.byteSize == null ? null : attachmentSize(data.byteSize);
+  const tile = (
+    <div
+      className={clsx("ai-element-attachment", className)}
+      ref={ref}
+      title={grid ? undefined : title}
+      role={grid ? "group" : undefined}
+      aria-label={grid ? filename : undefined}
+      tabIndex={grid && !onPreview && !(context.mediaCategory === "image" && data.url) ? 0 : undefined}
+      {...props}
+    >
+      {children}
+    </div>
+  );
   return (
     <AttachmentContext.Provider value={context}>
-      <div className={clsx("ai-element-attachment", className)} ref={ref} {...props}>
-        {children}
-      </div>
+      {grid ? (
+        <Tooltip.Root>
+          <Tooltip.Trigger asChild>{tile}</Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Content className="ai-attachment-tooltip" sideOffset={6} collisionPadding={8}>
+              <span>{attachmentName(filename)}</span>
+              {size && <span>· {size}</span>}
+              {title && <span className="ai-attachment-tooltip__error">{title}</span>}
+              <Tooltip.Arrow />
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        </Tooltip.Root>
+      ) : tile}
     </AttachmentContext.Provider>
   );
 });
@@ -113,7 +152,22 @@ export function AttachmentPreview({
   ...props
 }: AttachmentPreviewProps) {
   const { data, mediaCategory, onPreview, variant } = useAttachmentContext();
+  const videoType = data.readVideo ? attachmentVideoType(data.filename ?? "") : undefined;
+  const { ref, frame } = useAttachmentFrame(data.id, videoType, data.readVideo);
   const Icon = mediaCategory === "image" ? Image : mediaCategory === "document" ? FileText : Paperclip;
+
+  if (videoType) {
+    return (
+      <div className="ai-element-attachment__preview" ref={ref} aria-busy={frame === undefined}>
+        {frame ? (
+          <>
+            <img src={frame} alt={data.filename} draggable={false} />
+            <span className="ai-attachment-video-mark" aria-label="视频"><Play size={10} fill="currentColor" /></span>
+          </>
+        ) : <Video size={28} aria-label={frame === "" ? "视频帧不可用" : "视频"} />}
+      </div>
+    );
+  }
 
   if (mediaCategory === "image" && data.url) {
     return (
@@ -130,9 +184,26 @@ export function AttachmentPreview({
     );
   }
 
+  if (variant === "grid" && !onPreview && mediaCategory !== "image") {
+    const name = data.filename ?? "";
+    const badge = /\.(pdf|xlsx?|docx?|pptx?|csv)$/i.exec(name)?.[1]?.toUpperCase();
+    return (
+      <div className={clsx("ai-element-attachment__preview", className)} {...props}>
+        {fallbackIcon ?? (badge ? (
+          <span className="ai-attachment-document" data-format={badge} aria-hidden="true">
+            <File size={48} strokeWidth={1} />
+            <strong>{badge}</strong>
+          </span>
+        ) : resolveVscodeFileIconKey(name, false) === "file" ? (
+          <File size={40} strokeWidth={1.5} aria-hidden="true" />
+        ) : <VscodeFileIcon name={name} isDirectory={false} size={40} />)}
+      </div>
+    );
+  }
+
   return (
     <button
-      aria-label={onPreview ? `预览 ${data.filename ?? "图片附件"}` : undefined}
+      aria-label={props["aria-label"] ?? (onPreview ? `预览 ${data.filename ?? "图片附件"}` : undefined)}
       className={clsx("ai-element-attachment__preview", className)}
       disabled={!onPreview}
       onClick={onPreview}

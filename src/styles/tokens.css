@@ -272,6 +272,15 @@
   --team-sync-warning: var(--warning);
   --team-separator: var(--border);
   --team-target-highlight: color-mix(in oklab, var(--primary) 14%, transparent);
+  --ai-attachment-size: 72px;
+  --ai-attachment-surface: color-mix(in oklab, var(--primary) 5%, var(--muted));
+  --ai-attachment-tooltip: var(--foreground);
+  --ai-attachment-tip-text: var(--background);
+  --ai-attachment-paper-edge: color-mix(in oklab, var(--border) 65%, var(--muted-foreground));
+  --ai-attachment-pdf: oklch(from var(--destructive) min(l, 0.54) c h);
+  --ai-attachment-sheet: oklch(from var(--success) min(l, 0.51) c h);
+  --ai-attachment-word: var(--primary);
+  --ai-attachment-slide: oklch(from var(--warning) 0.51 c 45);
   --ai-chat-composer-selector-height: var(--control-height-sm);
   --ai-chat-command-permission-padding: var(--space-1);
   --ai-chat-scope-picker-width: 16rem;
@@ -669,6 +678,8 @@
 }
 
 [data-theme="dark"] {
+  --ai-attachment-tooltip: color-mix(in oklab, var(--popover) 84%, var(--foreground));
+  --ai-attachment-tip-text: var(--foreground);
   --file-space-used: oklch(0.73 0.177 355);
   color-scheme: dark;
 

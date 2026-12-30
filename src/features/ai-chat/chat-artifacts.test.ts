@@ -98,6 +98,21 @@ describe("conversation artifacts", () => {
     expect(page.items.map(file => file.name)).toEqual(["index.html", "movie 1.mp4", "归档.zip", "data.json"]);
   });
 
+  it("uses the current reply output even with a same-named project file", async () => {
+    const content = "[PDF](sandbox:/outputs/图纸/en.pdf) [旧版](/work/outputs/old.pdf) [不存在](/outputs/fake.pdf)";
+    vi.spyOn(commands, "readAiAgentArtifacts").mockResolvedValue({ status: "ok", data: {
+      summary, files: ["/project/outputs/图纸/en.pdf", "/outputs/图纸/en.pdf", "/outputs/old.pdf", "/project/outputs/fake.pdf"],
+      images: [],
+    } });
+    const page = await artifactPage("chat", 30, null, new AbortController().signal, {
+      items: [{ ...reply, content }], hasMore: false, nextBeforeSequence: null,
+    });
+    expect(page.items.map(file => file.path)).toEqual(["/outputs/图纸/en.pdf", "/outputs/old.pdf"]);
+    const save = vi.spyOn(commands, "saveAiChatArtifact").mockResolvedValue({ status: "ok", data: true });
+    await downloadArtifact(page.items[0]!);
+    expect(save).toHaveBeenCalledWith("chat", "reply", "write", "/outputs/图纸/en.pdf");
+  });
+
   it("preserves older deliverables when one snapshot is unavailable", async () => {
     const output = JSON.stringify({ exitCode: 0, error: null, artifacts: [
       { role: "deliverable", path: "old.txt", text: "ok" }, { role: "script", path: "temp.txt", text: "ignore" },

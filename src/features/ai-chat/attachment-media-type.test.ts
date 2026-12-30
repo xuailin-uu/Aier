@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  attachmentMediaKind, attachmentUsage, chatAttachmentAccept,
+  agentAttachmentAccept, attachmentMediaKind, attachmentUsage, chatAttachmentAccept,
   CHAT_ATTACHMENT_INPUT_ACCEPT,
   IMAGE_ATTACHMENT_INPUT_ACCEPT,
   inferAttachmentMediaType,
@@ -32,6 +32,14 @@ const supportedExtensions = [
 ] as const;
 
 describe("inferAttachmentMediaType", () => {
+  it.each(["mp4", "webm", "m4v", "mov", "avi", "mkv", "ogv"])("keeps %s video on the Agent binary path", ext => {
+    const name = "录屏." + ext.toUpperCase();
+    expect(agentAttachmentAccept("responses").split(",")).toContain("." + ext);
+    expect(IMAGE_ATTACHMENT_INPUT_ACCEPT.split(",")).not.toContain("." + ext);
+    expect(inferAttachmentMediaType(name, "video/" + ext)).toBe("application/x-toolbox-binary");
+    expect(attachmentMediaKind(name, "")).toBe("file");
+  });
+
   it("offers local archives on every chat interface and keeps them out of image editing", () => {
     for (const ext of [".zip", ".tar", ".gz", ".tgz"]) {
       const fileName = "upload" + ext;

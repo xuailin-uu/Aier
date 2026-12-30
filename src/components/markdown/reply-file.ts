@@ -10,6 +10,7 @@ export function replyFilePath(raw: string, inline = false): string | null {
     value = value.replace(/^file:\/\/\/(?=[a-z]:[\\/])/iu, "").replace(/^file:\/\/(?=\/)/iu, "");
   }
   value = value.replace(/\\/gu, "/").replace(/:\d+(?::\d+)?$/u, "");
+  value = value.replace(/^(?:sandbox:)?(?:\/work)?(?=\/outputs\/)/u, "");
   if (!value || value.startsWith("//") && !/^\/\/wsl(?:\$|\.localhost)\//iu.test(value)
     || /[:<>"|?*\u0000-\u001f]/u.test(value.replace(/^[a-z]:\//iu, ""))
     || value.split("/").includes("..")) return null;

@@ -1,13 +1,14 @@
 import { beginChatDrag, endChatDrag } from "../../lib/chat-drag";
-import { imageFile, scopedFile } from "./chat-drop-files";
-import { Copy, ExternalLink, FolderOpen, MessageSquareText, PanelRightOpen, TextCursorInput } from "lucide-react";
+import { decodedFile, imageFile, scopedFile } from "./chat-drop-files";
+import { Copy, Download, ExternalLink, FolderOpen, MessageSquareText, PanelRightOpen, TextCursorInput } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { toast } from "sonner";
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../../components/ui";
 import { ReplyFileContext } from "../../components/ai-elements";
 import { useChatPreferences } from "../../stores/chat-preferences";
-import { commands, type ReplyFileTarget } from "../../lib/ipc/bindings";
+import { commands, type AiChatMessage, type ReplyFileTarget } from "../../lib/ipc/bindings";
+import { latestAgentFileChange } from "./agent-execution-model";
 import { commandData } from "../local-terminal/ipc";
 import { maxReplySelectionBytes, replyLinkUrl, selectedReplyText } from "./message-context-actions";
 
@@ -21,27 +22,51 @@ export type ReplyContextActions = {
   onAskSideChat: (text: string) => void;
 };
 
+type OutputReceipt = { messageId: string; callId: string };
+
+function isOutput(path: string) {
+  return path.startsWith("/outputs/");
+}
+
 // Merge the inline-code and Markdown paths mounted in one render. Results
 // are never shared between conversations or retained after a message unmounts.
-export function replyFileChecker(conversationId: string) {
+export function replyFileChecker(conversationId: string, output?: OutputReceipt | null) {
+  // The completed reply is immutable. Keep only names here. Saving and dragging
+  // independently re-check the message and call against the host journal.
+  let retained: Promise<Set<string>> | undefined;
   let pending = new Map<string, Array<(available: boolean) => void>>();
-  return (path: string) => new Promise<boolean>(resolve => {
-    if (!pending.size) queueMicrotask(async () => {
-      const batch = pending;
-      pending = new Map();
-      const found = await commandData(commands.availableAiReplyFiles(conversationId, [...batch.keys()]))
-        .then(paths => new Set(paths), () => new Set<string>());
-      for (const [name, callbacks] of batch) for (const done of callbacks) done(found.has(name));
+  return (path: string) => {
+    if (isOutput(path)) {
+      if (!output) return Promise.resolve(false);
+      retained ??= commandData(commands.readAiAgentArtifacts(conversationId, output.messageId, output.callId))
+        .then(snapshot => new Set([...snapshot.files, ...snapshot.images].filter(isOutput)));
+      return retained.then(paths => paths.has(path), () => {
+        retained = undefined;
+        return false;
+      });
+    }
+    return new Promise<boolean>(resolve => {
+      if (!pending.size) queueMicrotask(async () => {
+        const batch = pending;
+        pending = new Map();
+        const found = await commandData(commands.availableAiReplyFiles(conversationId, [...batch.keys()]))
+          .then(paths => new Set(paths), () => new Set<string>());
+        for (const [name, callbacks] of batch) for (const done of callbacks) done(found.has(name));
+      });
+      const callbacks = pending.get(path) ?? [];
+      callbacks.push(resolve);
+      pending.set(path, callbacks);
     });
-    const callbacks = pending.get(path) ?? [];
-    callbacks.push(resolve);
-    pending.set(path, callbacks);
-  });
+  };
 }
 
 export function ReplyContextMenu({
-  children, enabled = true, fileConversationId, onPreviewFile, onAppendToComposer, onOpenSideBrowser, onAskSideChat,
-}: ReplyContextActions & { children: ReactElement; enabled?: boolean }) {
+  children, enabled = true, reply, fileConversationId, onPreviewFile, onAppendToComposer, onOpenSideBrowser, onAskSideChat,
+}: ReplyContextActions & { children: ReactElement; enabled?: boolean; reply?: AiChatMessage }) {
+  const messageId = enabled && reply?.role === "assistant" && reply.status === "completed"
+    && reply.conversationId === fileConversationId ? reply.id : null;
+  const callId = messageId && reply ? latestAgentFileChange(reply.toolCalls)?.callId : null;
+  const output = useMemo(() => messageId && callId ? { messageId, callId } : null, [messageId, callId]);
   const [target, setTarget] = useState<Target | null>(null);
   const actionSelected = useRef(false);
   const run = useCallback((action: () => unknown) => {
@@ -52,12 +77,16 @@ export function ReplyContextMenu({
   }, []);
   const openFile = useCallback((path: string, mode: ReplyFileTarget = useChatPreferences.getState().fileTarget) => {
     if (!fileConversationId) return;
+    if (isOutput(path)) {
+      if (output) run(() => commandData(commands.saveAiChatArtifact(fileConversationId, output.messageId, output.callId, path)));
+      return;
+    }
     run(() => mode === "preview"
       ? onPreviewFile(fileConversationId, path)
       : commandData(commands.openAiMessageFile(fileConversationId, path, mode)));
-  }, [fileConversationId, onPreviewFile, run]);
-  const check = useMemo(() => enabled && fileConversationId ? replyFileChecker(fileConversationId) : null,
-    [enabled, fileConversationId]);
+  }, [fileConversationId, onPreviewFile, output, run]);
+  const check = useMemo(() => enabled && fileConversationId ? replyFileChecker(fileConversationId, output) : null,
+    [enabled, fileConversationId, output]);
   const fileContext = useMemo(() => check ? { check, openFile } : null, [check, openFile]);
   return (
     <ReplyFileContext.Provider value={fileContext}>
@@ -78,6 +107,14 @@ export function ReplyContextMenu({
           const path = event.target.closest<HTMLElement>("button[data-reply-path]")?.dataset.replyPath;
           if (path && fileConversationId) {
             const name = path.split(/[\\/]/u).at(-1) || path;
+            if (isOutput(path)) {
+              if (output) beginChatDrag(event, name, {
+                load: async () => decodedFile(name, await commandData(commands.readAiAgentArtifactBytes(
+                  fileConversationId, output.messageId, output.callId, path,
+                ))),
+              });
+              return;
+            }
             beginChatDrag(event, name, { load: () => scopedFile(name, { kind: "reply", conversationId: fileConversationId, path }) });
             return;
           }
@@ -138,7 +175,11 @@ export function ReplyContextMenu({
               if (actionSelected.current) event.preventDefault();
             }}
           >
-            {target.kind === "file" ? (
+            {target.kind === "file" && isOutput(target.path) ? (
+              <ContextMenuItem onSelect={() => openFile(target.path)}>
+                <Download size={14} aria-hidden="true" />下载文件
+              </ContextMenuItem>
+            ) : target.kind === "file" ? (
               <>
                 <ContextMenuItem onSelect={() => openFile(target.path, "preview")}>
                   <PanelRightOpen size={14} aria-hidden="true" />在右侧预览

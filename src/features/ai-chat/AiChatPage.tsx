@@ -131,10 +131,11 @@ import { isSendKey, useComposerPreferences } from "./composer-preferences";
 import { ContextUsagePopup } from "./ContextUsagePopup";
 import {
   attachmentMediaKind,
-  attachmentUsage, chatAttachmentAccept, inputFile, EDIT_ATTACHMENT_INPUT_ACCEPT,
+  attachmentUsage, agentAttachmentAccept, inputFile, EDIT_ATTACHMENT_INPUT_ACCEPT,
   inferAttachmentMediaType,
   pastedAttachmentFiles,
 } from "./attachment-media-type";
+import { attachmentVideoType } from "../../lib/attachment-video-type";
 import { fileBase64 } from "./prepare-chat-files";
 import { messageAnchorId } from "./chat-navigation";
 import { observeElementNearViewport } from "./image-lazy-visibility";
@@ -223,6 +224,7 @@ type LiveChatTask = AiChatTask & { preparingSsh?: boolean };
 type DraftAttachment = {
   localId: string;
   file: Pick<File, "name" | "type" | "size">;
+  videoUpload?: Promise<string> | undefined;
   previewUrl: string | null;
   remote: AiChatAttachment | null;
   uploading: boolean;
@@ -354,6 +356,15 @@ const historyImageSkeletonStyles = {
   content: { width: "100%", height: "100%" },
 } as const;
 
+function videoReader(name: string, id: string, draft?: DraftAttachment) {
+  if (!attachmentVideoType(name)) return {};
+  return {
+    readVideo: async () => draft?.file instanceof File
+      ? draft.videoUpload ?? fileBase64(draft.file)
+      : (await commandData(commands.readAiChatAttachment({ attachmentId: id }))).dataBase64,
+  };
+}
+
 function StoredMessageAttachmentCard({
   fromAssistant,
   attachment,
@@ -411,6 +422,8 @@ function StoredMessageAttachmentCard({
     id: attachment.id,
     type: "file",
     filename: attachment.fileName,
+    byteSize: attachment.byteSize,
+    ...videoReader(attachment.fileName, attachment.id),
     mediaType: attachment.mediaType,
     url: thumbnailUrl,
     previewUrl: originalUrl || thumbnailUrl,
@@ -427,7 +440,7 @@ function StoredMessageAttachmentCard({
       aria-busy={showImageSkeleton}
       data={data}
       ref={cardRef}
-      title={thumbnailError ?? attachment.fileName}
+      title={thumbnailError ?? undefined}
       {...previewProps}
     >
       {showImageSkeleton ? (
@@ -2101,7 +2114,9 @@ function AiChatContent({ initial, residency }: {
           continue;
         }
         accepted.push(file);
+        const videoUpload = attachmentVideoType(file.name) ? fileBase64(file) : undefined;
         const draft: DraftAttachment = {
+          videoUpload,
           localId: crypto.randomUUID(),
           file,
           previewUrl: mediaKind === "image" ? URL.createObjectURL(file) : null,
@@ -2116,7 +2131,7 @@ function AiChatContent({ initial, residency }: {
               conversationId: target.id,
               fileName: file.name,
               mediaType,
-              dataBase64: await fileBase64(file),
+              dataBase64: await (videoUpload ?? fileBase64(file)),
             }),
           );
           if (
@@ -2136,7 +2151,7 @@ function AiChatContent({ initial, residency }: {
           }
           setAttachments((current) =>
             current.map((item) =>
-              item.localId === draft.localId ? { ...item, remote, uploading: false } : item,
+              item.localId === draft.localId ? { ...item, remote, uploading: false, videoUpload: undefined } : item,
             ),
           );
         } catch (error) {
@@ -3197,6 +3212,8 @@ function AiChatContent({ initial, residency }: {
                   id: attachment.localId,
                   type: "file",
                   filename: attachment.file.name,
+                  byteSize: attachment.file.size,
+                  ...videoReader(attachment.file.name, attachment.localId, attachment),
                   mediaType: inferAttachmentMediaType(
                     attachment.file.name,
                     attachment.file.type,
@@ -3320,7 +3337,7 @@ function AiChatContent({ initial, residency }: {
               hidden
               accept={isImageCommand
                 ? EDIT_ATTACHMENT_INPUT_ACCEPT
-                : chatAttachmentAccept(format)}
+                : agentAttachmentAccept(format)}
               onChange={(event) => void changeAttachments(event)}
             />
             {selected?.agentMode && !translationMode && (
@@ -3873,7 +3890,7 @@ function AiChatContent({ initial, residency }: {
                       && message.webSearch && (
                         <WebSearchSources search={message.webSearch} />
                       )}
-                      <ReplyContextMenu {...replyContextActions} enabled={message.role === "assistant"}>
+                      <ReplyContextMenu {...replyContextActions} reply={message} enabled={message.role === "assistant"}>
                         <MessageContent>
                           {!showAgentExecution && (reasoningSegments?.length ? reasoningSegments.map(seg => (
                             <ReasoningText

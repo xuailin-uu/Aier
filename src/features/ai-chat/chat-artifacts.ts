@@ -53,11 +53,18 @@ function deliveredFiles(result: string, files: Map<string, Source>, add: (path: 
   }
   const hits = new Map<string, boolean>();
   function resolve(raw: string, explicit = false) {
+    raw = raw.replace(/^\/work(?=\/outputs\/)/u, "");
     const parts = normalize(raw).split("/").filter(part => part && part !== ".");
     if (parts.includes("..")) return;
     const group = byName.get(parts.at(-1) ?? "");
     if (!group) return;
     const reference = "/" + parts.join("/");
+    // A public output link cannot fall back to a similarly named project file.
+    if (reference.startsWith("/outputs/") && raw.startsWith("/")) {
+      const exact = group.find(path => path === raw);
+      if (exact) hits.set(exact, explicit || !!hits.get(exact));
+      return;
+    }
     const matches = group.filter(path => {
       const candidate = "/" + normalize(path).replace(/^\/+/u, "");
       return candidate.endsWith(reference) || reference.endsWith(candidate);
