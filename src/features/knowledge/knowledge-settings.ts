@@ -45,18 +45,26 @@ export function resolveKnowledgeMinerU(
 export type KnowledgeSection = "general" | KnowledgeSettingsPatch["section"];
 export const knowledgeSections: { id: KnowledgeSection; label: string; description: string }[] = [
   { id: "general", label: "基本信息", description: "设置知识库名称、描述与封面。" },
-  { id: "models", label: "模型配置", description: "选择大语言模型、Embedding 模型及可选重排序模型。" },
-  { id: "storage", label: "向量存储", description: "选择已成功测试并保存的向量存储连接。" },
-  { id: "parsing", label: "解析引擎", description: "为不同类型的文件指定解析引擎。" },
+  { id: "models", label: "模型配置", description: "选择大语言模型和 Embedding 模型，设置向量生成的批次和并发数。" },
+  { id: "storage", label: "向量存储", description: "新知识库自动使用默认向量数据库，已绑定的连接保持不变。" },
+  { id: "parsing", label: "解析引擎", description: "查看各类文件使用的解析引擎，调整 PDF 与 MinerU 解析选项。" },
   { id: "chunking", label: "分块设置", description: "设置文档分块策略、父子分块及 AI 问题生成。" },
 ];
 
 export const parserFileLabels: Record<string, string> = {
-  docx: "Word · .docx", pptx: "PowerPoint · .pptx", pdf: "普通 PDF · .pdf",
+  doc: "Word · .doc", docx: "Word · .docx", xlsx: "Excel · .xlsx", xls: "Excel · .xls", pptx: "PowerPoint · .pptx", pdf: "普通 PDF · .pdf",
   html: "网页 · .html", htm: "网页 · .htm", txt: "纯文本 · .txt", md: "Markdown · .md",
   csv: "表格数据 · .csv", json: "JSON · .json", xml: "XML · .xml",
-  image: "图片", scannedPdf: "扫描 PDF", complexPdf: "复杂 PDF",
+  code: "代码文件", jsonl: "JSON Lines · .jsonl", image: "图片", scannedPdf: "扫描 PDF", complexPdf: "复杂 PDF",
 };
+export function defaultParser(type: string) {
+  return ["image", "pdf", "complexPdf", "scannedPdf"].includes(type) ? "mineru" : "markitdown";
+}
+
+export function embeddingDimension(dimensions: readonly number[], current: number | null) {
+  return current !== null && dimensions.includes(current) ? current : dimensions[0] ?? null;
+}
+
 export const minerULanguages = [
   { value: "ch", label: "中文（ch）" },
   { value: "ch_server", label: "中文增强（ch_server）" },
@@ -94,6 +102,8 @@ export function knowledgePatch(section: KnowledgeSettingsPatch["section"], setti
 
 export function validateKnowledgeSettings(settings: KnowledgeSettings): string | null {
   const { models, storage, parsing, chunking: c } = settings;
+  const concurrency = models.embeddingConcurrency ?? 1;
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) return "向量模型并发数必须为 1–16 的整数";
   if (!Number.isInteger(models.embeddingBatchSize) || models.embeddingBatchSize < 1 || models.embeddingBatchSize > 256) return "向量模型单次批次必须为 1–256";
   if (models.embeddingDimensions && storage.dimensions && models.embeddingDimensions !== storage.dimensions) return "Embedding 模型维度与向量存储维度不一致";
   const minerU = resolveKnowledgeMinerU(parsing.minerU);

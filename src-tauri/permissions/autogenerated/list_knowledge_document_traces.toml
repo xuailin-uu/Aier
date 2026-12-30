@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-knowledge-document-traces"
+description = "Enables the list_knowledge_document_traces command without any pre-configured scope."
+commands.allow = ["list_knowledge_document_traces"]
+
+[[permission]]
+identifier = "deny-list-knowledge-document-traces"
+description = "Denies the list_knowledge_document_traces command without any pre-configured scope."
+commands.deny = ["list_knowledge_document_traces"]

@@ -125,6 +125,7 @@ permissions = [
   "allow-get-knowledge-base-settings",
   "allow-save-knowledge-base-settings",
   "allow-get-knowledge-document-traces",
+  "allow-list-knowledge-document-traces",
   "allow-move-knowledge-document",
   "allow-download-knowledge-document",
   "allow-move-knowledge-documents",

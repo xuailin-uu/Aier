@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::{
     ai::domain::AiModelPurpose,
-    knowledge::{chunks, document_parser, settings::KnowledgeSettings},
+    knowledge::{chunks, document_parser},
     vector_databases::domain::VectorDatabaseEngine,
 };
 use document_index::{DocumentIndexTarget, IndexRevision, Publication};
@@ -212,7 +212,7 @@ impl KnowledgeDocumentService {
             if cancellation.is_cancelled() { return Err(cancelled()); }
             trace.step(KnowledgeTraceStage::Storage,vec![detail("复用分块",matching.iter().flatten().count()),
                 detail("共计分块",matching.len())],document_index::create(&self.client,&self.storage,&target,dimensions)).await?;
-            let batches = self.write_revision(&next,&settings,&previous,&target,&text,&matching,trace);
+            let batches = self.write_batches(&next,&settings,&target,&text,Some((&previous,&matching)),trace);
             tokio::select! { _ = cancellation.cancelled() => return Err(cancelled()), result = batches => result? };
             let _guard = self.mutations.lock().await;
             if cancellation.is_cancelled() { return Err(cancelled()); }
@@ -236,95 +236,5 @@ impl KnowledgeDocumentService {
             tracing::warn!(code = error.code, "inactive revision cleanup pending");
         }
         result
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn write_revision(
-        &self,
-        doc: &KnowledgeDocument,
-        settings: &KnowledgeSettings,
-        previous: &DocumentIndexTarget,
-        target: &DocumentIndexTarget,
-        text: &str,
-        matching: &[Option<usize>],
-        trace: &mut DocumentTrace,
-    ) -> AppResult<()> {
-        let index = target.index.as_ref().ok_or_else(index_missing)?;
-        let dimensions = index.dimensions as usize;
-        let batch_size = (settings.models.embedding_batch_size as usize)
-            .clamp(1, 16)
-            .min((262144 / dimensions).max(1));
-        for (batch, ranges) in index.offsets.chunks(batch_size).enumerate() {
-            let start = batch * batch_size;
-            let chunks: Vec<_> = ranges.iter().map(|r| text[r.clone()].to_owned()).collect();
-            let mut reused = HashMap::new();
-            let mut changed = vec![];
-            for (i, chunk) in chunks.iter().enumerate() {
-                if let Some(key) = matching[start + i] {
-                    reused.insert(key, chunk.as_str());
-                } else {
-                    changed.push(chunk.clone());
-                }
-            }
-            let existing = document_index::read_reusable(
-                &self.client,
-                &self.storage,
-                previous,
-                doc,
-                &reused,
-                dimensions,
-            )
-            .await?;
-            let mut fresh = if changed.is_empty() {
-                Vec::new()
-            } else {
-                trace
-                    .step(
-                        KnowledgeTraceStage::Embedding,
-                        vec![
-                            detail("批次", batch + 1),
-                            detail("新增向量数", changed.len()),
-                        ],
-                        document_index::embed(
-                            &self.client,
-                            &self.models,
-                            settings,
-                            &changed,
-                            &index.model_revision,
-                        ),
-                    )
-                    .await?
-            }
-            .into_iter();
-            let mut vectors = Vec::with_capacity(chunks.len());
-            for i in 0..chunks.len() {
-                vectors.push(
-                    match matching[start + i] {
-                        Some(key) => existing.get(&key).cloned(),
-                        None => fresh.next(),
-                    }
-                    .ok_or_else(index_missing)?,
-                );
-            }
-            trace
-                .step(
-                    KnowledgeTraceStage::Write,
-                    vec![
-                        detail("批次", batch + 1),
-                        detail("写入向量数", vectors.len()),
-                    ],
-                    document_index::write(
-                        &self.client,
-                        &self.storage,
-                        target,
-                        doc,
-                        start,
-                        &chunks,
-                        &vectors,
-                    ),
-                )
-                .await?;
-        }
-        Ok(())
     }
 }

@@ -265,6 +265,7 @@ async fn ingest(
             loop {
                 let result = docs
                     .upload(UploadKnowledgeDocumentRequest {
+                        process_after_upload: true,
                         expected_revision: None,
                         knowledge_base_id: base.into(),
                         document_id: id.clone(),
@@ -787,6 +788,7 @@ async fn revision_probe(docs: &Arc<KnowledgeDocumentService>, ids: &Value, root:
     let id = uid();
     let path = format!("更新验证-{id}.txt");
     let request = |expected: Option<String>, content: &[u8]| UploadKnowledgeDocumentRequest {
+        process_after_upload: true,
         knowledge_base_id: base.clone(),
         document_id: id.clone(),
         relative_path: path.clone(),

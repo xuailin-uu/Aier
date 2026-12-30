@@ -390,6 +390,7 @@ fn main() {
         "get_knowledge_base_settings",
         "save_knowledge_base_settings",
         "get_knowledge_document_traces",
+        "list_knowledge_document_traces",
         "move_knowledge_document",
         "download_knowledge_document",
         "move_knowledge_documents",

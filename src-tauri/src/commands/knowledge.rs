@@ -98,7 +98,8 @@ pub async fn duplicate_knowledge_base(
 
 use crate::modules::knowledge::documents::{
     KnowledgeDocument, KnowledgeDocumentPreview, KnowledgeDocumentRequest,
-    KnowledgeDocumentTagsRequest, UploadKnowledgeDocumentRequest,
+    KnowledgeDocumentTagsRequest, KnowledgeDocumentTracePage, ListKnowledgeDocumentTracesRequest,
+    UploadKnowledgeDocumentRequest,
 };
 
 #[tauri::command]
@@ -193,6 +194,7 @@ mod permission_tests {
         assert!(capability.contains("\"default\""));
         for command in [
             "get-knowledge-document-traces",
+            "list-knowledge-document-traces",
             "move-knowledge-document",
             "download-knowledge-document",
             "move-knowledge-documents",
@@ -213,6 +215,15 @@ mod permission_tests {
             );
         }
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_knowledge_document_traces(
+    state: State<'_, AppState>,
+    request: ListKnowledgeDocumentTracesRequest,
+) -> AppResult<KnowledgeDocumentTracePage> {
+    state.knowledge_documents.list_traces(request).await
 }
 
 #[tauri::command]

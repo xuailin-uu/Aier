@@ -591,6 +591,7 @@ export const commands = {
 	getKnowledgeBaseSettings: (request: KnowledgeBaseIdRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("get_knowledge_base_settings", { request })),
 	saveKnowledgeBaseSettings: (request: SaveKnowledgeSettingsRequest) => typedError<KnowledgeSettings, AppErrorDto>(__TAURI_INVOKE("save_knowledge_base_settings", { request })),
 	getKnowledgeDocumentTraces: (request: KnowledgeDocumentRequest) => typedError<KnowledgeDocumentTrace[], AppErrorDto>(__TAURI_INVOKE("get_knowledge_document_traces", { request })),
+	listKnowledgeDocumentTraces: (request: ListKnowledgeDocumentTracesRequest) => typedError<KnowledgeDocumentTracePage, AppErrorDto>(__TAURI_INVOKE("list_knowledge_document_traces", { request })),
 	moveKnowledgeDocument: (request: MoveKnowledgeDocumentRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("move_knowledge_document", { request })),
 	downloadKnowledgeDocument: (request: KnowledgeDocumentRequest) => typedError<boolean, AppErrorDto>(__TAURI_INVOKE("download_knowledge_document", { request })),
 	moveKnowledgeDocuments: (request: MoveKnowledgeDocumentsRequest) => typedError<EmptyResponse, AppErrorDto>(__TAURI_INVOKE("move_knowledge_documents", { request })),
@@ -4139,7 +4140,7 @@ export type KnowledgeDocumentRequest = {
 	documentId: string,
 };
 
-export type KnowledgeDocumentStatus = "waiting" | "processing" | "completed" | "failed" | "cancelled";
+export type KnowledgeDocumentStatus = "uploaded" | "waiting" | "processing" | "completed" | "failed" | "cancelled";
 
 export type KnowledgeDocumentTagsRequest = {
 	knowledgeBaseId: string,
@@ -4160,6 +4161,24 @@ export type KnowledgeDocumentTrace = {
 	errorCode: string | null,
 	errorMessage: string | null,
 	requestId: string | null,
+};
+
+export type KnowledgeDocumentTracePage = {
+	total: number,
+	items: KnowledgeDocumentTraceSummary[],
+};
+
+export type KnowledgeDocumentTraceSummary = {
+	id: string,
+	knowledgeBaseId: string,
+	knowledgeBaseName: string,
+	documentId: string,
+	documentName: string,
+	attempt: number,
+	status: KnowledgeDocumentStatus,
+	startedAt: string,
+	finishedAt: string | null,
+	durationMs: number,
 };
 
 export type KnowledgeDocumentsHandoff = {
@@ -4259,6 +4278,7 @@ export type KnowledgeModelSettings = {
 	rerankModelId: string | null,
 	embeddingDimensions: number | null,
 	embeddingBatchSize: number,
+	embeddingConcurrency?: number,
 };
 
 export type KnowledgeParserRule = {
@@ -4438,6 +4458,11 @@ export type ListCollectionWsMessagesRequest = {
 
 export type ListDirectoryEntriesRequest = {
 	directoryRef: string,
+};
+
+export type ListKnowledgeDocumentTracesRequest = {
+	page: number,
+	pageSize: number,
 };
 
 export type ListMcpPluginsRequest = {
@@ -7231,6 +7256,7 @@ export type UploadCloudDocumentsRequest = {
 };
 
 export type UploadKnowledgeDocumentRequest = {
+	processAfterUpload?: boolean,
 	/**  Only an explicit update may replace a completed document. */
 	expectedRevision?: string | null,
 	knowledgeBaseId: string,

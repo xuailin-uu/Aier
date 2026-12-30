@@ -6,7 +6,9 @@ use crate::infrastructure::database::Persistence;
 use crate::modules::knowledge::domain::{
     KnowledgeBase, KnowledgeCoverKind, MAX_KNOWLEDGE_BASES, ValidatedKnowledgeInput,
 };
-use crate::modules::knowledge::settings::{KnowledgeSettings, KnowledgeSettingsPatch};
+use crate::modules::knowledge::settings::{
+    KnowledgeSettings, KnowledgeSettingsPatch, KnowledgeStorageSettings,
+};
 
 #[derive(Clone)]
 pub struct KnowledgeRepository {
@@ -195,7 +197,7 @@ impl KnowledgeRepository {
         .app_error("knowledge.read_failed", "无法读取知识库配置")?;
         match json {
             Some(json) => {
-                let settings: KnowledgeSettings = serde_json::from_str(&json)
+                let settings = KnowledgeSettings::from_storage(&json)
                     .app_error("knowledge.invalid_stored_settings", "知识库配置无效")?;
                 settings.validate()?;
                 Ok(settings)
@@ -208,6 +210,15 @@ impl KnowledgeRepository {
         &self,
         id: &str,
         patch: KnowledgeSettingsPatch,
+    ) -> AppResult<KnowledgeSettings> {
+        self.save_settings_with_default(id, patch, None).await
+    }
+
+    pub async fn save_settings_with_default(
+        &self,
+        id: &str,
+        patch: KnowledgeSettingsPatch,
+        default_storage: Option<KnowledgeStorageSettings>,
     ) -> AppResult<KnowledgeSettings> {
         // Acquire the write lock before reading to merge independent sections without lost updates.
         let mut tx = self
@@ -232,11 +243,16 @@ impl KnowledgeRepository {
         .await
         .app_error("knowledge.read_failed", "无法读取知识库配置")?;
         let mut settings = match json {
-            Some(json) => serde_json::from_str::<KnowledgeSettings>(&json)
+            Some(json) => KnowledgeSettings::from_storage(&json)
                 .app_error("knowledge.invalid_stored_settings", "知识库配置无效")?,
             None => KnowledgeSettings::default(),
         };
         settings.apply(patch);
+        if settings.storage.engine.is_none()
+            && let Some(storage) = default_storage
+        {
+            settings.storage = storage;
+        }
         settings.validate()?;
         let json = serde_json::to_string(&settings)
             .app_error("knowledge.write_failed", "无法编码知识库配置")?;

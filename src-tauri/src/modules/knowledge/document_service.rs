@@ -32,6 +32,7 @@ use std::{
 use tokio::sync::{Mutex, OnceCell, RwLock, Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
+mod embedding;
 mod revision;
 
 struct ActiveDocument {
@@ -48,6 +49,7 @@ pub struct KnowledgeDocumentService {
     tasks: TaskRegistry,
     pub(super) blocking: Arc<Semaphore>,
     processing: Arc<Semaphore>,
+    embedding_slots: embedding::EmbeddingSlots,
     pub(super) retrieval_slots: Semaphore,
     pub(super) retrieval_shutdown: CancellationToken,
     pub(super) preview_slots: Semaphore,
@@ -88,6 +90,7 @@ impl KnowledgeDocumentService {
             tasks,
             blocking,
             processing: Arc::new(Semaphore::new(2)),
+            embedding_slots: embedding::EmbeddingSlots::default(),
             retrieval_slots: Semaphore::new(super::retrieval::DOCUMENT_PARALLELISM),
             retrieval_shutdown: CancellationToken::new(),
             preview_slots: Semaphore::new(1),
@@ -245,7 +248,13 @@ impl KnowledgeDocumentService {
         .map_err(|_| document_error("invalid_upload", "无法校验上传文件"))??;
         let _guard = self.mutations.lock().await;
         self.bases.get_settings(&request.knowledge_base_id).await?;
-        if self.active.lock().await.len() >= 64 {
+        if expected_revision.is_some() && !request.process_after_upload {
+            return Err(document_error(
+                "invalid_state",
+                "更新文档版本需要完成处理后才能发布",
+            ));
+        }
+        if request.process_after_upload && self.active.lock().await.len() >= 64 {
             return Err(document_error(
                 "queue_full",
                 "处理队列已满（64 项），请稍后重试",
@@ -276,8 +285,9 @@ impl KnowledgeDocumentService {
                 .await
                 .map_err(|_| document_error("interrupted", "文档更新中断，请重新检查文档版本"))?;
         }
+        let process = request.process_after_upload;
         let doc = self.repository.upload(request).await?;
-        if doc.status == KnowledgeDocumentStatus::Waiting {
+        if process && doc.status == KnowledgeDocumentStatus::Waiting {
             self.enqueue(&doc).await?;
         }
         Ok(doc)
@@ -528,17 +538,13 @@ impl KnowledgeDocumentService {
             .acquire_owned()
             .await
             .map_err(|_| document_error("shutdown", "应用正在退出"))?;
-        let (chunks, offsets, parents) = trace
+        let (text, offsets, parents) = trace
             .step(KnowledgeTraceStage::Chunking, vec![], async {
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let super::chunks::ChunkPlan { offsets, parents } =
                         super::chunks::index_plan(&text, &options)?;
-                    let chunks = offsets
-                        .iter()
-                        .map(|r| text[r.clone()].to_owned())
-                        .collect::<Vec<_>>();
-                    Ok::<_, crate::error::AppErrorDto>((chunks, offsets, parents))
+                    Ok::<_, crate::error::AppErrorDto>((text, offsets, parents))
                 })
                 .await
                 .map_err(|_| document_error("chunking_failed", "文档分块失败"))?
@@ -547,6 +553,7 @@ impl KnowledgeDocumentService {
         if cancellation.is_cancelled() {
             return Err(document_error("cancelled", "文档处理已取消"));
         }
+        let chunk_count = offsets.len() as u32;
         let target = trace.step(KnowledgeTraceStage::Storage,
             vec![detail("存储类型", format!("{:?}",settings.storage.engine)), detail("向量维度",settings.models.embedding_dimensions.unwrap_or(0))], async {
                 let mut target=document_index::resolve_target(&self.storage,&settings,&doc.id).await?;
@@ -566,21 +573,13 @@ impl KnowledgeDocumentService {
             KnowledgeDocumentStatus::Processing,
             "embedding",
             None,
-            Some(chunks.len() as u32),
+            Some(chunk_count),
         )
         .await?;
-        let batch_size = (settings.models.embedding_batch_size as usize).clamp(1, 16);
-        let dimensions = settings.models.embedding_dimensions.unwrap_or(1) as usize;
-        let batch_size = batch_size.min((262144 / dimensions).max(1));
-        let revision = target
-            .index
-            .as_ref()
-            .ok_or_else(|| document_error("index_missing", "文档索引版本缺失"))?;
-        for (batch_index, batch) in chunks.chunks(batch_size).enumerate() {
-            let vectors = tokio::select! { _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")), result = trace.step(KnowledgeTraceStage::Embedding, vec![detail("模型", settings.models.embedding_model_id.as_deref().unwrap_or_default()), detail("批次", batch_index+1), detail("批次分块数", batch.len()), detail("向量维度", dimensions)], document_index::embed(&self.client, &self.models, &settings, batch, &revision.model_revision)) => result? };
-            tokio::select! { _ = cancellation.cancelled() => return Err(document_error("cancelled", "文档处理已取消")), result = trace.step(KnowledgeTraceStage::Write, vec![detail("批次", batch_index+1), detail("写入向量数", vectors.len())], document_index::write(&self.client, &self.storage, &target, doc, batch_index * batch_size, batch, &vectors)) => result? };
+        tokio::select! {
+            _ = cancellation.cancelled() => Err(document_error("cancelled", "文档处理已取消")),
+            result = self.write_batches(doc, &settings, &target, &text, None, trace) => result,
         }
-        Ok(())
     }
     async fn clear_index(&self, base: &str, id: &str) -> AppResult<()> {
         if let Some(target) = self.clear_pending(base, id).await? {
@@ -731,6 +730,20 @@ impl KnowledgeDocumentService {
             "当前环境不支持文件保存窗口",
         ))
     }
+    pub async fn list_traces(
+        &self,
+        request: ListKnowledgeDocumentTracesRequest,
+    ) -> AppResult<KnowledgeDocumentTracePage> {
+        if request.page == 0 || !(1..=50).contains(&request.page_size) {
+            return Err(document_error(
+                "invalid_trace_page",
+                "Trace 页码从 1 开始，每页可读取 1 至 50 条记录",
+            ));
+        }
+        self.ready().await?;
+        let offset = i64::from(request.page - 1) * i64::from(request.page_size);
+        self.repository.trace_page(offset, request.page_size).await
+    }
     pub async fn traces(
         &self,
         request: KnowledgeDocumentRequest,
@@ -772,8 +785,12 @@ impl KnowledgeDocumentService {
         {
             return Err(document_error("path_exists", "目标目录已有同名文件"));
         }
-        if target != base {
-            if existing.len() >= 4096 || self.active.lock().await.len() >= 64 {
+        let reprocess = target != base && doc.status != KnowledgeDocumentStatus::Uploaded;
+        if target != base && existing.len() >= 4096 {
+            return Err(document_error("capacity", "目标知识库已满"));
+        }
+        if reprocess {
+            if self.active.lock().await.len() >= 64 {
                 return Err(document_error("capacity", "目标知识库或处理队列已满"));
             }
             self.clear_index(&base, &id).await?;
@@ -787,7 +804,7 @@ impl KnowledgeDocumentService {
         doc.relative_path = path;
         doc.updated_at = Utc::now().to_rfc3339();
         self.repository.move_document(&doc).await?;
-        if base != doc.knowledge_base_id {
+        if reprocess {
             self.enqueue(&doc).await?;
         }
         Ok(EmptyResponse { ok: true })
@@ -831,7 +848,8 @@ impl KnowledgeDocumentService {
         }
         if !matches!(
             doc.status,
-            KnowledgeDocumentStatus::Failed
+            KnowledgeDocumentStatus::Uploaded
+                | KnowledgeDocumentStatus::Failed
                 | KnowledgeDocumentStatus::Cancelled
                 | KnowledgeDocumentStatus::Completed
         ) {
@@ -900,8 +918,8 @@ impl KnowledgeDocumentService {
             .try_acquire()
             .map_err(|_| document_error("preview_busy", "已有文档正在预览，请稍后重试"))?;
         let doc = self.repository.get(&base, &id).await?;
-        if doc.file_type == "image" {
-            if doc.size > 8 * 1024 * 1024 {
+        if matches!(doc.file_type.as_str(), "image" | "pdf") {
+            if doc.file_type == "image" && doc.size > 8 * 1024 * 1024 {
                 return Err(document_error("preview_limit", "图片预览上限为 8 MiB"));
             }
             let bytes = self.repository.bytes(&base, &id).await?;
@@ -911,12 +929,14 @@ impl KnowledgeDocumentService {
                 .next()
                 .unwrap_or("png")
                 .to_ascii_lowercase();
-            let mime = if matches!(extension.as_str(), "jpg" | "jpeg") {
-                "jpeg"
+            let mime = if doc.file_type == "pdf" {
+                "application/pdf"
+            } else if matches!(extension.as_str(), "jpg" | "jpeg") {
+                "image/jpeg"
             } else if extension == "webp" {
-                "webp"
+                "image/webp"
             } else {
-                "png"
+                "image/png"
             };
             let permit = self
                 .blocking
@@ -927,23 +947,24 @@ impl KnowledgeDocumentService {
             let content = tokio::task::spawn_blocking(move || {
                 use base64::Engine;
                 let _permit = permit;
-                format!(
-                    "data:image/{mime};base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                )
+                let mut url = format!("data:{mime};base64,");
+                base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut url);
+                url
             })
             .await
-            .map_err(|_| document_error("preview_failed", "无法生成图片预览"))?;
+            .map_err(|_| document_error("preview_failed", "无法生成文档预览"))?;
             return Ok(KnowledgeDocumentPreview {
                 content,
                 truncated: false,
-                format: "image".into(),
+                format: doc.file_type,
             });
         }
         let text = if let Some(text) = self.repository.parsed(&base, &id).await? {
             text
-        } else if ["txt", "md", "csv", "json", "xml", "html", "htm"]
-            .contains(&doc.file_type.as_str())
+        } else if [
+            "txt", "md", "csv", "json", "jsonl", "xml", "html", "htm", "code",
+        ]
+        .contains(&doc.file_type.as_str())
         {
             String::from_utf8_lossy(&self.repository.bytes(&base, &id).await?).into_owned()
         } else {
@@ -1083,6 +1104,133 @@ mod pipeline_tests {
             true
         }
     }
+
+    async fn install_fixture_parser(service: &KnowledgeDocumentService) {
+        use crate::modules::parser_engines::domain::MarkItDownConfig;
+        #[cfg(unix)]
+        let (name, script) = (
+            "markitdown",
+            "#!/bin/sh\nset -e\ntest \"$2\" = -o\ncase \"$1\" in *.doc) exit 1;; esac\ncat \"$1\" > \"$3\"\ntouch \"$0.called\"\n",
+        );
+        #[cfg(windows)]
+        let (name, script) = (
+            "markitdown.cmd",
+            "@echo off\r\nif not \"%~2\"==\"-o\" exit /b 1\r\nif \"%~x1\"==\".doc\" exit /b 1\r\ntype \"%~1\" > \"%~3\"\r\ntype nul > \"%~f0.called\"\r\n",
+        );
+        let path = service.app_data.join(name);
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        service
+            .parsers
+            .save_markitdown(&MarkItDownConfig {
+                executable_path: path.to_string_lossy().into_owned(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn saved_documents_stay_in_upload_order_and_process_only_on_request() {
+        let root = tempfile::tempdir().unwrap();
+        let persistence =
+            Persistence::for_test(&root.path().join("save-only.sqlite"), Arc::new(Protector)).await;
+        let service = KnowledgeDocumentService::new(
+            &persistence,
+            root.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        )
+        .unwrap();
+        let base = uuid::Uuid::new_v4().to_string();
+        service
+            .bases
+            .create(
+                validate_input(SaveKnowledgeBaseRequest {
+                    knowledge_base_id: base.clone(),
+                    name: "仅上传".into(),
+                    description: String::new(),
+                    cover: None,
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = || KnowledgeDocumentRequest {
+            knowledge_base_id: base.clone(),
+            document_id: id.clone(),
+        };
+        let original = STANDARD.encode(b"%PDF-1.7\n%\xff\xfe\n%%EOF");
+        let mut input = json!({
+            "knowledgeBaseId": base,
+            "documentId": id,
+            "relativePath": "资料/原件.pdf",
+            "tags": [],
+            "engine": "markitdown",
+            "contentBase64": original
+        });
+        assert!(
+            serde_json::from_value::<UploadKnowledgeDocumentRequest>(input.clone())
+                .unwrap()
+                .process_after_upload
+        );
+        input["processAfterUpload"] = json!(false);
+        let upload =
+            || serde_json::from_value::<UploadKnowledgeDocumentRequest>(input.clone()).unwrap();
+        for _ in 0..2 {
+            let doc = service.upload(upload()).await.unwrap();
+            assert_eq!(doc.status, KnowledgeDocumentStatus::Uploaded);
+        }
+        let preview = service.preview(request()).await.unwrap();
+        assert_eq!(
+            preview.content,
+            format!("data:application/pdf;base64,{original}")
+        );
+        assert_eq!(preview.format, "pdf");
+        assert!(!preview.truncated);
+        let mut conflict = upload();
+        conflict.expected_revision = Some("old".into());
+        assert_eq!(
+            service.upload(conflict).await.unwrap_err().code,
+            "knowledge.document.invalid_state"
+        );
+        let mut other = upload();
+        other.document_id = uuid::Uuid::new_v4().to_string();
+        other.relative_path = "资料/附件.pdf".into();
+        service.upload(other).await.unwrap();
+        service.repository.recover().await.unwrap();
+        let list = || {
+            service.list(KnowledgeBaseIdRequest {
+                knowledge_base_id: base.clone(),
+            })
+        };
+        let docs = list().await.unwrap();
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].id, id);
+        assert_eq!(docs[0].status, KnowledgeDocumentStatus::Uploaded);
+        assert_eq!(service.queue_progress().await.unwrap().total, 0);
+        assert!(service.traces(request()).await.unwrap().is_empty());
+        let permits = service.processing.acquire_many(2).await.unwrap();
+        service.retry(request()).await.unwrap();
+        assert_eq!(service.queue_progress().await.unwrap().waiting, 1);
+        assert_eq!(service.traces(request()).await.unwrap().len(), 1);
+        service.cancel(request()).await.unwrap();
+        drop(permits);
+        let docs = list().await.unwrap();
+        assert_eq!(docs[0].id, id);
+        assert_eq!(docs[0].status, KnowledgeDocumentStatus::Cancelled);
+        assert_eq!(docs[1].status, KnowledgeDocumentStatus::Uploaded);
+        assert_eq!(service.queue_progress().await.unwrap().cancelled, 1);
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
+    }
+
     #[tokio::test]
     async fn global_queue_counts_other_bases_and_excludes_historical_rows() {
         let root = tempfile::tempdir().unwrap();
@@ -1098,6 +1246,7 @@ mod pipeline_tests {
             Arc::new(Semaphore::new(4)),
         )
         .unwrap();
+        install_fixture_parser(&service).await;
         let first = uuid::Uuid::new_v4().to_string();
         let second = uuid::Uuid::new_v4().to_string();
         for base in [&first, &second] {
@@ -1118,6 +1267,7 @@ mod pipeline_tests {
         service
             .repository
             .upload(ValidatedDocumentUpload {
+                process_after_upload: true,
                 knowledge_base_id: first.clone(),
                 document_id: uuid::Uuid::new_v4().to_string(),
                 relative_path: "old.txt".into(),
@@ -1129,13 +1279,14 @@ mod pipeline_tests {
             .unwrap();
         assert_eq!(service.queue_progress().await.unwrap().total, 0);
         let permits = service.processing.acquire_many(2).await.unwrap();
-        for base in [&first, &second] {
+        for (base, name) in [(&first, "new.txt"), (&second, "legacy.doc")] {
             service
                 .upload(UploadKnowledgeDocumentRequest {
+                    process_after_upload: true,
                     expected_revision: None,
                     knowledge_base_id: base.clone(),
                     document_id: uuid::Uuid::new_v4().to_string(),
-                    relative_path: "new.txt".into(),
+                    relative_path: name.into(),
                     tags: vec![],
                     engine: ParserEngineKind::MarkItDown,
                     content_base64: STANDARD.encode("new work"),
@@ -1163,10 +1314,31 @@ mod pipeline_tests {
         assert_eq!(ended.total, 2);
         assert_eq!(ended.failed, 2);
         assert_eq!(ended.waiting + ended.processing, 0);
+        let failed = service
+            .repository
+            .list(&second)
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(
+            failed.error_code.as_deref(),
+            Some("knowledge.document.parser_failed")
+        );
+        assert!(failed.error_message.as_deref().unwrap().contains(".docx"));
+        assert!(
+            service
+                .repository
+                .parsed(&second, &failed.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let permits = service.processing.acquire_many(2).await.unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         service
             .upload(UploadKnowledgeDocumentRequest {
+                process_after_upload: true,
                 expected_revision: None,
                 knowledge_base_id: first.clone(),
                 document_id: id.clone(),
@@ -1228,6 +1400,7 @@ mod pipeline_tests {
             service
                 .repository
                 .upload(ValidatedDocumentUpload {
+                    process_after_upload: true,
                     knowledge_base_id: base.clone(),
                     document_id: id.clone(),
                     relative_path: path.into(),
@@ -1387,6 +1560,7 @@ mod pipeline_tests {
             Arc::new(Semaphore::new(4)),
         )
         .unwrap();
+        install_fixture_parser(&service).await;
         let source = uuid::Uuid::new_v4().to_string();
         let target = uuid::Uuid::new_v4().to_string();
         let id = uuid::Uuid::new_v4().to_string();
@@ -1408,6 +1582,7 @@ mod pipeline_tests {
         service
             .repository
             .upload(ValidatedDocumentUpload {
+                process_after_upload: true,
                 knowledge_base_id: source.clone(),
                 document_id: id.clone(),
                 relative_path: "old/test.txt".into(),
@@ -1502,6 +1677,7 @@ mod pipeline_tests {
             let mut doc = service
                 .repository
                 .upload(ValidatedDocumentUpload {
+                    process_after_upload: true,
                     knowledge_base_id: base.clone(),
                     document_id: doc_id.clone(),
                     relative_path: "同名.md".into(),
@@ -1628,6 +1804,12 @@ mod pipeline_tests {
             KnowledgeScope, KnowledgeSearchMode, KnowledgeSearchOptions, KnowledgeSelection,
             PreparedKnowledgeSearch,
         };
+        let directory = tempfile::tempdir().unwrap();
+        let persistence = Persistence::for_test(
+            &directory.path().join("pipeline.sqlite"),
+            Arc::new(Protector),
+        )
+        .await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let fake = tokio::spawn(async move {
@@ -1693,12 +1875,6 @@ mod pipeline_tests {
             }
             paths
         });
-        let directory = tempfile::tempdir().unwrap();
-        let persistence = Persistence::for_test(
-            &directory.path().join("pipeline.sqlite"),
-            Arc::new(Protector),
-        )
-        .await;
         let service = KnowledgeDocumentService::new(
             &persistence,
             directory.path(),
@@ -1706,6 +1882,7 @@ mod pipeline_tests {
             Arc::new(Semaphore::new(4)),
         )
         .unwrap();
+        install_fixture_parser(&service).await;
         let base = uuid::Uuid::new_v4().to_string();
         service
             .bases
@@ -1804,6 +1981,7 @@ mod pipeline_tests {
         let id = uuid::Uuid::new_v4().to_string();
         service
             .upload(UploadKnowledgeDocumentRequest {
+                process_after_upload: true,
                 expected_revision: None,
                 knowledge_base_id: base.clone(),
                 document_id: id.clone(),
@@ -1834,6 +2012,8 @@ mod pipeline_tests {
             "{:?}",
             doc.error_message
         );
+        let parser = service.parsers.get_markitdown().await.unwrap().config;
+        assert!(Path::new(&format!("{}.called", parser.executable_path)).exists());
         assert_eq!(doc.chunk_count, 1);
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {

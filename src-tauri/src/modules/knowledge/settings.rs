@@ -7,7 +7,7 @@ use crate::modules::parser_engines::domain::{
 };
 use crate::modules::vector_databases::domain::VectorDatabaseEngine;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KnowledgeModelSettings {
     pub llm_model_id: Option<String>,
@@ -15,6 +15,37 @@ pub struct KnowledgeModelSettings {
     pub rerank_model_id: Option<String>,
     pub embedding_dimensions: Option<u32>,
     pub embedding_batch_size: u16,
+    #[serde(default = "default_embedding_concurrency")]
+    pub embedding_concurrency: u8,
+}
+
+fn default_embedding_concurrency() -> u8 {
+    1
+}
+
+impl KnowledgeModelSettings {
+    pub(super) fn embedding_limit(&self) -> AppResult<u8> {
+        if !(1..=16).contains(&self.embedding_concurrency) {
+            return Err(settings_error(
+                "invalid_embedding_concurrency",
+                "向量模型调用并发数必须为 1–16",
+            ));
+        }
+        Ok(self.embedding_concurrency)
+    }
+}
+
+impl Default for KnowledgeModelSettings {
+    fn default() -> Self {
+        Self {
+            llm_model_id: None,
+            embedding_model_id: None,
+            rerank_model_id: None,
+            embedding_dimensions: None,
+            embedding_batch_size: 32,
+            embedding_concurrency: default_embedding_concurrency(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -129,21 +160,45 @@ impl Default for KnowledgeChunkSettings {
     }
 }
 
-pub const KNOWLEDGE_FILE_TYPES: [&str; 13] = [
+pub const KNOWLEDGE_FILE_TYPES: &[&str] = &[
     "docx",
+    "doc",
     "pptx",
-    "pdf",
+    "xlsx",
+    "xls",
+    "csv",
+    "image",
+    "code",
     "html",
     "htm",
-    "txt",
-    "md",
-    "csv",
     "json",
+    "jsonl",
     "xml",
-    "image",
-    "scannedPdf",
+    "md",
+    "txt",
     "complexPdf",
+    "scannedPdf",
+    "pdf",
 ];
+
+fn default_engine(file_type: &str) -> ParserEngineKind {
+    match file_type {
+        "image" | "scannedPdf" | "complexPdf" | "pdf" => ParserEngineKind::MinerU,
+        _ => ParserEngineKind::MarkItDown,
+    }
+}
+
+fn default_parser(file_type: &str) -> KnowledgeParserRule {
+    KnowledgeParserRule {
+        file_type: file_type.into(),
+        engine: default_engine(file_type),
+    }
+}
+
+pub(super) fn supports_parser(file_type: &str, engine: ParserEngineKind) -> bool {
+    engine == default_engine(file_type) || file_type == "pdf"
+}
+
 pub const KNOWLEDGE_SEPARATORS: [&str; 8] = ["\n\n", "\n", "。", "！", "?", "；", ";", " "];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -160,22 +215,12 @@ impl Default for KnowledgeSettings {
     fn default() -> Self {
         Self {
             schema_version: 1,
-            models: KnowledgeModelSettings {
-                embedding_batch_size: 32,
-                ..Default::default()
-            },
+            models: KnowledgeModelSettings::default(),
             storage: KnowledgeStorageSettings::default(),
             parsing: KnowledgeParsingSettings {
                 rules: KNOWLEDGE_FILE_TYPES
                     .iter()
-                    .map(|file_type| KnowledgeParserRule {
-                        file_type: (*file_type).into(),
-                        engine: if matches!(*file_type, "image" | "scannedPdf" | "complexPdf") {
-                            ParserEngineKind::MinerU
-                        } else {
-                            ParserEngineKind::MarkItDown
-                        },
-                    })
+                    .map(|file_type| default_parser(file_type))
                     .collect(),
                 miner_u: KnowledgeMinerUSettings::default(),
             },
@@ -210,6 +255,21 @@ pub fn settings_error(code: &str, message: &str) -> AppErrorDto {
 }
 
 impl KnowledgeSettings {
+    pub(crate) fn from_storage(json: &str) -> serde_json::Result<Self> {
+        let mut settings: Self = serde_json::from_str(json)?;
+        // Old snapshots always contained all 13 original rules. Never fill in a partial IPC patch.
+        let added = ["doc", "xlsx", "xls", "jsonl", "code"];
+        let rules = &mut settings.parsing.rules;
+        if rules.len() + added.len() == KNOWLEDGE_FILE_TYPES.len()
+            && rules
+                .iter()
+                .all(|rule| !added.contains(&rule.file_type.as_str()))
+        {
+            rules.extend(added.into_iter().map(default_parser));
+        }
+        Ok(settings)
+    }
+
     pub fn validate(&self) -> AppResult<()> {
         if self.schema_version != 1 {
             return Err(settings_error("invalid_schema", "知识库配置版本不受支持"));
@@ -220,6 +280,7 @@ impl KnowledgeSettings {
                 "向量模型单次批次必须为 1–256",
             ));
         }
+        self.models.embedding_limit()?;
         for dimensions in [self.models.embedding_dimensions, self.storage.dimensions]
             .into_iter()
             .flatten()
@@ -307,12 +368,7 @@ impl KnowledgeSettings {
                     "解析规则包含未知或重复文件类型",
                 ));
             }
-            let miner_only = matches!(file_type, "image" | "scannedPdf" | "complexPdf");
-            if (miner_only && rule.engine != ParserEngineKind::MinerU)
-                || (!miner_only
-                    && file_type != "pdf"
-                    && rule.engine != ParserEngineKind::MarkItDown)
-            {
+            if !supports_parser(file_type, rule.engine) {
                 return Err(settings_error(
                     "unsupported_parser",
                     "所选解析引擎不支持该文件类型",
@@ -354,7 +410,14 @@ impl KnowledgeSettings {
 
     pub fn apply(&mut self, patch: KnowledgeSettingsPatch) {
         match patch {
-            KnowledgeSettingsPatch::Models(value) => self.models = value,
+            KnowledgeSettingsPatch::Models(value) => {
+                // A model change configures new indexes. Clearing it must not drop the
+                // storage binding used by existing documents.
+                if value.embedding_dimensions.is_some() && self.storage.engine.is_some() {
+                    self.storage.dimensions = value.embedding_dimensions;
+                }
+                self.models = value;
+            }
             KnowledgeSettingsPatch::Storage(value) => self.storage = value,
             KnowledgeSettingsPatch::Parsing(value) => self.parsing = value,
             KnowledgeSettingsPatch::Chunking(value) => self.chunking = value,
@@ -365,6 +428,30 @@ impl KnowledgeSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedding_concurrency_preserves_legacy_defaults_and_validates_limits() {
+        let mut legacy = serde_json::to_value(KnowledgeSettings::default()).unwrap();
+        legacy["models"]
+            .as_object_mut()
+            .unwrap()
+            .remove("embeddingConcurrency");
+        let mut settings: KnowledgeSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(settings.models.embedding_concurrency, 1);
+        for concurrency in [1, 16] {
+            settings.models.embedding_concurrency = concurrency;
+            settings.validate().unwrap();
+            let saved = serde_json::to_value(&settings).unwrap();
+            assert_eq!(saved["models"]["embeddingConcurrency"], concurrency);
+        }
+        for concurrency in [0, 17] {
+            settings.models.embedding_concurrency = concurrency;
+            assert_eq!(
+                settings.validate().unwrap_err().code,
+                "knowledge.invalid_embedding_concurrency"
+            );
+        }
+    }
 
     #[test]
     fn defaults_and_boundary_settings_are_valid() {
@@ -425,6 +512,34 @@ mod tests {
         );
         value.chunking.separators = vec!["。".into(), "。".into()];
         assert!(value.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_parser_rules_keep_the_saved_pdf_engine_and_gain_new_types() {
+        let mut settings = KnowledgeSettings::default();
+        let rules = &mut settings.parsing.rules;
+        rules.retain(|r| !["doc", "xlsx", "xls", "jsonl", "code"].contains(&r.file_type.as_str()));
+        rules
+            .iter_mut()
+            .find(|r| r.file_type == "pdf")
+            .unwrap()
+            .engine = ParserEngineKind::MarkItDown;
+        assert_eq!(
+            settings.validate().unwrap_err().code,
+            "knowledge.invalid_parser_rules"
+        );
+        let upgraded =
+            KnowledgeSettings::from_storage(&serde_json::to_string(&settings).unwrap()).unwrap();
+        upgraded.validate().unwrap();
+        for rule in &upgraded.parsing.rules {
+            if ["pdf", "doc", "xlsx", "xls", "jsonl", "code"].contains(&rule.file_type.as_str()) {
+                assert_eq!(rule.engine, ParserEngineKind::MarkItDown);
+            }
+        }
+        assert_eq!(
+            KnowledgeSettings::from_storage(&serde_json::to_string(&upgraded).unwrap()).unwrap(),
+            upgraded
+        );
     }
 
     #[test]

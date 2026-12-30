@@ -95,10 +95,14 @@ pub async fn resolve_target(
     settings: &KnowledgeSettings,
     id: &str,
 ) -> AppResult<DocumentIndexTarget> {
-    let engine = settings
-        .storage
-        .engine
-        .ok_or_else(|| document_error("storage_required", "请先配置知识库向量存储"))?;
+    let engine = match settings.storage.engine {
+        Some(engine) => engine,
+        None => storage
+            .get_settings()
+            .await?
+            .default_engine
+            .ok_or_else(|| document_error("storage_required", "请先在设置中配置默认向量数据库"))?,
+    };
     let config = storage
         .get_config(engine)
         .await?
@@ -646,7 +650,7 @@ pub async fn embed(
     client: &Client,
     models: &AiRepository,
     settings: &KnowledgeSettings,
-    texts: &[String],
+    texts: &[&str],
     expected_revision: &str,
 ) -> AppResult<Vec<Vec<f32>>> {
     let model_id = settings.models.embedding_model_id.as_ref().ok_or_else(|| {
@@ -944,6 +948,228 @@ mod tests {
         storage
     }
     #[tokio::test]
+    async fn embedding_groups_obey_shared_limit_and_write_in_source_order() {
+        use crate::{
+            infrastructure::ai_repository::AiModelInput,
+            modules::{
+                ai::domain::{AiApiFormat, AiModelCategory, AiModelConfig},
+                knowledge::{
+                    document_service::KnowledgeDocumentService,
+                    document_trace::DocumentTrace,
+                    documents::ValidatedDocumentUpload,
+                    domain::{SaveKnowledgeBaseRequest, validate_input},
+                },
+            },
+            tasks::TaskRegistry,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            Persistence::for_test(&dir.path().join("groups.sqlite"), Arc::new(Protector)).await;
+        let service = KnowledgeDocumentService::new(
+            &db,
+            dir.path(),
+            TaskRegistry::default(),
+            Arc::new(tokio::sync::Semaphore::new(4)),
+        )
+        .unwrap();
+        let base = uuid::Uuid::new_v4().to_string();
+        service
+            .bases
+            .create(
+                validate_input(SaveKnowledgeBaseRequest {
+                    knowledge_base_id: base.clone(),
+                    name: "并发".into(),
+                    description: String::new(),
+                    cover: None,
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let doc = service
+            .repository
+            .upload(ValidatedDocumentUpload {
+                process_after_upload: true,
+                knowledge_base_id: base.clone(),
+                document_id: uuid::Uuid::new_v4().to_string(),
+                relative_path: "并发.md".into(),
+                tags: vec![],
+                engine: ParserEngineKind::MarkItDown,
+                bytes: b"abcdefghijklmnop".to_vec(),
+            })
+            .await
+            .unwrap();
+        let provider = service
+            .models
+            .create_provider(
+                "隔离服务",
+                None,
+                &format!("http://{address}/v1"),
+                AiApiFormat::ChatCompletions,
+                "test-key",
+            )
+            .await
+            .unwrap();
+        let model = service
+            .models
+            .create_model(AiModelInput {
+                provider_id: &provider.id,
+                api_key_id: None,
+                model_id: "embedding",
+                display_name: "Embedding",
+                icon: None,
+                category: AiModelCategory::Embedding,
+                is_default: false,
+                config: &AiModelConfig {
+                    embedding_dimensions: vec![1],
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        let revision = revision(&provider, &model.model_id);
+        let mut settings = KnowledgeSettings::default();
+        settings.models.embedding_model_id = Some(model.id);
+        settings.models.embedding_dimensions = Some(1);
+        settings.models.embedding_batch_size = 1;
+        let storage = repository(&db, &connection(VectorDatabaseEngine::Qdrant, address)).await;
+        let mut target = resolve_target(&storage, &settings, &doc.id).await.unwrap();
+        for limit in [1, 16] {
+            settings.models.embedding_concurrency = limit;
+            target.index = Some(IndexRevision {
+                model_revision: revision.clone(),
+                dimensions: 1,
+                offsets: (0..usize::from(limit)).map(|i| i..i + 1).collect(),
+                parents: vec![],
+                publication: Publication::default(),
+            });
+            let mut trace = DocumentTrace::new(service.repository.clone(), doc.id.clone())
+                .await
+                .unwrap();
+            trace.start().await.unwrap();
+            let write = service.write_batches(
+                &doc,
+                &settings,
+                &target,
+                "abcdefghijklmnop",
+                None,
+                &mut trace,
+            );
+            let server = async {
+                let mut pending = vec![];
+                for _ in 0..limit {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_request(&mut socket).await;
+                    assert!(request.starts_with("POST /v1/embeddings"));
+                    let body: Value =
+                        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                    let byte = body["input"][0].as_str().unwrap().as_bytes()[0];
+                    pending.push((byte, socket));
+                }
+                // An overlapping query cannot start until an indexing request exits.
+                let query = ["probe"];
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_millis(50),
+                        service.embed(&base, &settings, &query, &revision)
+                    )
+                    .await
+                    .is_err()
+                );
+                pending.sort_by_key(|(byte, _)| *byte);
+                for (byte, mut socket) in pending.into_iter().rev() {
+                    send(
+                        &mut socket,
+                        &json!({"data":[{"index":0,"embedding":[byte]}]}),
+                    )
+                    .await;
+                }
+                for i in 0..limit {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_request(&mut socket).await;
+                    assert!(request.contains("/points?wait=true"));
+                    let body: Value =
+                        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                    assert_eq!(body["points"][0]["id"], i);
+                    assert_eq!(
+                        body["points"][0]["vector"][0].as_f64(),
+                        Some(f64::from(b'a' + i))
+                    );
+                    send(&mut socket, &json!({"status":"ok","result":true})).await;
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(write, server)
+            })
+            .await
+            .unwrap();
+            result.unwrap();
+            trace
+                .finish(KnowledgeDocumentStatus::Completed, None)
+                .await
+                .unwrap();
+        }
+        // A failed request cancels the rest of its group before any vector is written.
+        settings.models.embedding_concurrency = 2;
+        let mut trace = DocumentTrace::new(service.repository.clone(), doc.id.clone())
+            .await
+            .unwrap();
+        trace.start().await.unwrap();
+        let write = service.write_batches(
+            &doc,
+            &settings,
+            &target,
+            "abcdefghijklmnop",
+            None,
+            &mut trace,
+        );
+        let failure = async {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let (mut second, _) = listener.accept().await.unwrap();
+            assert!(
+                read_request(&mut first)
+                    .await
+                    .starts_with("POST /v1/embeddings")
+            );
+            assert!(
+                read_request(&mut second)
+                    .await
+                    .starts_with("POST /v1/embeddings")
+            );
+            send(&mut first, &json!({"data":[{"index":0,"embedding":[1,2]}]})).await;
+            second
+        };
+        let (result, _pending_response) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(write, failure)
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "knowledge.document.embedding_dimensions");
+        trace
+            .finish(KnowledgeDocumentStatus::Failed, Some(&error))
+            .await
+            .unwrap();
+
+        settings.models.embedding_concurrency = 1;
+        let probe = service.embed(&base, &settings, &["probe"], &revision);
+        let reply = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            assert!(request.starts_with("POST /v1/embeddings") && request.contains("probe"));
+            send(&mut socket, &json!({"data":[{"index":0,"embedding":[9]}]})).await;
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(probe, reply) })
+                .await
+                .unwrap();
+        assert_eq!(result.unwrap(), vec![vec![9.0]]);
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn all_http_engines_create_write_and_delete_with_their_own_protocols() {
         for engine in [
             VectorDatabaseEngine::Qdrant,
@@ -951,6 +1177,12 @@ mod tests {
             VectorDatabaseEngine::Weaviate,
             VectorDatabaseEngine::Elasticsearch,
         ] {
+            let directory = tempfile::tempdir().unwrap();
+            let persistence = Persistence::for_test(
+                &directory.path().join("adapter.sqlite"),
+                Arc::new(Protector),
+            )
+            .await;
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let doc = document();
@@ -1006,12 +1238,6 @@ mod tests {
                 }
                 requests
             });
-            let directory = tempfile::tempdir().unwrap();
-            let persistence = Persistence::for_test(
-                &directory.path().join("adapter.sqlite"),
-                Arc::new(Protector),
-            )
-            .await;
             let connection = connection(engine, address);
             let storage = repository(&persistence, &connection).await;
             let mut settings = KnowledgeSettings::default();

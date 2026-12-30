@@ -1,7 +1,7 @@
 import { environmentManager, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commands, type KnowledgeDocument } from "../../lib/ipc/bindings";
-import { documentListOptions, documentQueueOptions, queueKey } from "./document-queries";
+import { documentListOptions } from "./document-queries";
 
 const file: KnowledgeDocument = {
   id: "doc", knowledgeBaseId: "base", name: "draft.md", relativePath: "draft.md",
@@ -20,29 +20,19 @@ afterEach(() => {
   environmentManager.setIsServer(() => isServer);
 });
 
-it("reads the queue in the visible pane, stops in a retained pane and releases the last observer", async () => {
+it("leaves uploaded documents idle until the user starts processing", async () => {
   const client = new QueryClient();
-  const queue = vi.spyOn(commands, "getKnowledgeDocumentQueueProgress").mockResolvedValue({
-    status: "ok", data: { total: 1, processing: 1, completed: 0, waiting: 0, failed: 0, cancelled: 0 },
+  const list = vi.spyOn(commands, "listKnowledgeDocuments").mockResolvedValue({
+    status: "ok", data: [{ ...file, status: "uploaded", stage: "uploaded" }],
   });
-  const visible = new QueryObserver(client, documentQueueOptions(true));
-  const stop = visible.subscribe(() => {});
+  const observer = new QueryObserver(client, documentListOptions("base", true));
+  const detach = observer.subscribe(() => {});
   await vi.advanceTimersByTimeAsync(6000);
-  expect(queue).toHaveBeenCalledTimes(4);
-  visible.setOptions(documentQueueOptions(false));
-  await vi.advanceTimersByTimeAsync(6000);
-  expect(queue).toHaveBeenCalledTimes(4);
-  const split = new QueryObserver(client, documentQueueOptions(true));
-  const detach = split.subscribe(() => {});
-  stop();
-  await vi.advanceTimersByTimeAsync(6000);
-  expect(queue).toHaveBeenCalledTimes(8);
-  expect(client.getQueryData(queueKey)).toMatchObject({ processing: 1 });
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(observer.getCurrentResult().data?.[0]?.status).toBe("uploaded");
   detach();
-  await vi.advanceTimersByTimeAsync(6000);
-  expect(queue).toHaveBeenCalledTimes(8);
-  expect(client.getQueryState(queueKey)).toBeUndefined();
-  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(client.getQueryCache().getAll()).toHaveLength(0);
   client.clear();
 });
 

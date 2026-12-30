@@ -1,6 +1,6 @@
 import type { KnowledgeDocument } from "../../lib/ipc/bindings";
 
-export const documentStatuses = { waiting: "等待中", processing: "处理中", completed: "已完成", failed: "失败", cancelled: "已取消" } as const;
+export const documentStatuses = { uploaded: "已上传", waiting: "等待中", processing: "处理中", completed: "已完成", failed: "失败", cancelled: "已取消" } as const;
 export const documentStages: Record<string, string> = { uploaded: "已上传", parsing: "解析中", chunking: "分块中", embedding: "向量化中", completed: "已完成", cancelled: "已取消" };
 export const documentPageSizes = [10, 20, 50] as const;
 export const maxUploadFiles = 256;
@@ -9,18 +9,26 @@ export type PendingDocument = { id: string; file: File; path: string; type: stri
 export type DocumentFilters = { search: string; tag: string; type: string; status: string; start: string; end: string };
 export const emptyDocumentFilters: DocumentFilters = { search: "", tag: "all", type: "all", status: "all", start: "", end: "" };
 
-export const uploadDocumentExtensions = ["docx", "pptx", "pdf", "html", "htm", "txt", "md", "csv", "json", "xml", "png", "jpg", "jpeg", "webp"] as const;
+const codeExtensions = new Set([
+  "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyw", "rs", "go", "java", "kt", "kts", "scala",
+  "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx", "cs", "swift", "m", "mm", "rb", "php", "lua", "pl", "r",
+  "dart", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql", "css", "scss", "sass", "less", "vue", "svelte",
+  "groovy", "gradle", "ex", "exs", "erl", "hrl", "hs", "clj", "fs", "fsx", "vb", "zig", "sol", "asm", "proto", "graphql",
+]);
+export const uploadDocumentExtensions = ["doc", "xlsx", "xls", "jsonl", "docx", "pptx", "pdf", "html", "htm", "txt", "md", "csv", "json", "xml", "png", "jpg", "jpeg", "webp", ...codeExtensions] as const;
 export const documentUploadAccept = uploadDocumentExtensions.map((extension) => `.${extension}`).join(",");
 export function documentExtension(path: string) { return path.split(".").at(-1)?.toLowerCase() ?? ""; }
 export function documentProcessingProgress(documents: readonly KnowledgeDocument[]) {
-  const counts = { total: documents.length, waiting: 0, processing: 0, completed: 0, failed: 0, cancelled: 0 };
+  const counts = { uploaded: 0, waiting: 0, processing: 0, completed: 0, failed: 0, cancelled: 0 };
   for (const doc of documents) counts[doc.status]++;
+  const total = documents.length - counts.uploaded;
   const ended = counts.completed + counts.failed + counts.cancelled;
-  return { ...counts, ended, percent: counts.total ? Math.round(ended / counts.total * 100) : 0 };
+  return { ...counts, total, ended, percent: total ? Math.round(ended / total * 100) : 0 };
 }
 
 export function documentType(path: string) {
   const extension = documentExtension(path);
+  if (codeExtensions.has(extension)) return "code";
   return ["png", "jpg", "jpeg", "webp"].includes(extension) ? "image" : extension;
 }
 export function formatDocumentSize(bytes: number) {
@@ -57,11 +65,12 @@ export function prepareRevision(file: File, previous: KnowledgeDocument): Pendin
   return { ...entry, previous, id: previous.id, path: previous.relativePath };
 }
 
-export function prepareDocuments(files: FileList | readonly File[]): PendingDocument[] {
+export function prepareDocuments(files: FileList | readonly File[], folder = ""): PendingDocument[] {
   if (files.length > maxUploadFiles) throw new Error(`每次最多选择 ${maxUploadFiles} 个文件`);
   const paths = new Set<string>();
   return Array.from(files).map((file) => {
-    const path = file.webkitRelativePath || file.name;
+    const relativePath = file.webkitRelativePath || file.name;
+    const path = folder ? `${folder}/${relativePath}` : relativePath;
     const type = documentType(path);
     if (!uploadDocumentExtensions.some((extension) => extension === documentExtension(path))) throw new Error(`不支持的文件类型：${path}`);
     if (!file.size || file.size > maxDocumentBytes) throw new Error(`文件需非空且不超过 32 MiB：${path}`);

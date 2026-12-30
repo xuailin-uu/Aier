@@ -799,14 +799,9 @@ impl KnowledgeDocumentService {
                         .acquire()
                         .await
                         .map_err(|_| shutdown())?;
-                    let mut encoded = document_index::embed(
-                        &self.client,
-                        &self.models,
-                        &snapshot.settings,
-                        &[query.to_string()],
-                        revision,
-                    )
-                    .await?;
+                    let mut encoded = self
+                        .embed(&lib.id, &snapshot.settings, &[query], revision)
+                        .await?;
                     entry.insert(encoded.pop().ok_or_else(stale)?);
                     receipt.embedding_ms += elapsed(embed_started);
                 }

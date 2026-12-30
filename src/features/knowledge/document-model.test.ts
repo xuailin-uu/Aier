@@ -11,6 +11,18 @@ describe("knowledge document navigation and filters", () => {
     expect(() => prepareRevision(new File(["x"], "修订.pdf"), doc)).toThrow();
     expect(() => prepareRevision(file, document("草稿.md"))).toThrow();
   });
+  it("places files and whole directory trees under the current folder", () => {
+    const single = new File(["a"], "说明.md");
+    const nested = new File(["b"], "说明.md");
+    Object.defineProperty(nested, "webkitRelativePath", { value: "附件/子目录/说明.md" });
+    expect(prepareDocuments([single, nested], "产品/草稿").map(item => item.path)).toEqual([
+      "产品/草稿/说明.md", "产品/草稿/附件/子目录/说明.md",
+    ]);
+    expect(prepareDocuments([single, nested], "").map(item => item.path)).toEqual([
+      "说明.md", "附件/子目录/说明.md",
+    ]);
+    expect(() => prepareDocuments([single, single], "产品/草稿")).toThrow("产品/草稿/说明.md");
+  });
   it("keeps an uploaded folder as a navigable root and avoids prefix collisions", () => {
     const files = [document("文档/a.md"), document("文档/子目录/b.md"), document("文档2/c.md"), document("readme.md")];
     expect(folderContents(files, "").folders).toEqual(["文档", "文档2"]);
@@ -32,9 +44,14 @@ describe("knowledge document navigation and filters", () => {
 describe("document processing progress and upload extensions", () => {
  it("uses terminal states for progress and reports failed and cancelled jobs separately", () => {
   const docs = [document("a.md",{status:"completed"}),document("b.md",{status:"failed"}),document("c.md",{status:"cancelled"}),document("d.md",{status:"processing"}),document("e.md")];
-  expect(documentProcessingProgress(docs)).toEqual({total:5,completed:1,failed:1,cancelled:1,processing:1,waiting:1,ended:3,percent:60});
+  expect(documentProcessingProgress(docs)).toEqual({total:5,uploaded:0,completed:1,failed:1,cancelled:1,processing:1,waiting:1,ended:3,percent:60});
   expect(documentProcessingProgress([]).percent).toBe(0);
   expect(documentProcessingProgress([document("done.md",{status:"failed"})])).toMatchObject({ended:1,failed:1,completed:0,percent:100});
+ });
+ it("keeps unprocessed uploads visible without counting them as queued work", () => {
+  const uploads = [document("a.md", { status: "uploaded" }), document("b.md", { status: "completed" })];
+  expect(documentProcessingProgress(uploads)).toMatchObject({ uploaded: 1, waiting: 0, total: 1, ended: 1, percent: 100 });
+  expect(filterDocuments(uploads, { ...emptyDocumentFilters, status: "uploaded" }).map(file => file.name)).toEqual(["a.md"]);
  });
  it("filters image suffixes separately despite the shared image parser type", () => {
   const docs=[document("scan.PNG",{fileType:"image"}),document("photo.jpg",{fileType:"image"}),document("scan.pdf",{fileType:"pdf"})];
@@ -54,4 +71,11 @@ describe("cascading folder destinations", () => {
   expect(documentFolderEntries(docs,"资料")).toEqual([{name:"产品",path:"资料/产品",hasChildren:false}]);
   expect(documentFolderEntries(docs,"资料/产品")).toEqual([]);
  });
+});
+
+it("上传预览按扩展名选择解析规则并保留源文件名称", () => {
+  const names = ["表格.XLSX", "旧版.Doc", "记录.jsonl", "代码.TS", "main.py", "photo.WebP", "论文.PDF"];
+  const result = prepareDocuments(names.map(name => new File(["content"], name)));
+  expect(result.map(file => file.type)).toEqual(["xlsx", "doc", "jsonl", "code", "code", "image", "pdf"]);
+  expect(result.map(file => file.path)).toEqual(names);
 });

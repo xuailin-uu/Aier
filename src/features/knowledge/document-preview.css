@@ -1,0 +1,25 @@
+.dialog-overlay.knowledge-document-backdrop,
+.dialog-content.knowledge-document-drawer {
+  position: absolute;
+  inset: 0;
+}
+
+.dialog-content.knowledge-document-drawer {
+  left: auto;
+  display: flex;
+  width: min(var(--knowledge-preview-width), 82%);
+  max-height: none;
+  flex-direction: column;
+  gap: var(--space-4);
+  overflow: hidden;
+  border-radius: 0;
+  transform: none;
+}
+
+.knowledge-document-preview-surface .file-content-preview--pdf {
+  display: block;
+}
+
+.knowledge-document-details-popover {
+  max-width: var(--radix-hover-card-content-available-width);
+}

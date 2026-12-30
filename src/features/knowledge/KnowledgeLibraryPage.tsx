@@ -1,5 +1,6 @@
 import { SearchField } from "../../components/ui/SearchField";
-import { PageControls } from "../../components/ui/PageControls";
+import { KnowledgeTraceHistory } from "./KnowledgeTraceHistory";
+import { KnowledgeCardGrid } from "./KnowledgeCardGrid";
 import { useWorkspaceLease, useWorkspaceTabLease, usePageValue, useWorkspaceVisible } from "../../lib/workspace-resources";
 import ConfigProvider from "antd/es/config-provider";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -7,7 +8,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { notificationKnowledgeBaseParam } from "../../lib/task-completion-navigation";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
-import {  BookOpen, ChevronLeft, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, SlidersHorizontal, Star, Trash2 } from "lucide-react";
+import { ChartNoAxesColumn, BookOpen, ChevronLeft, Copy, Database, FileScan, Info, Layers, MoreHorizontal, Pin, PinOff, Plus, SlidersHorizontal, Star, Trash2 } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { toast } from "sonner";
 
@@ -22,7 +23,7 @@ import { KnowledgeDocumentsPage } from "./KnowledgeDocumentsPage";
 import { KnowledgeConfiguration } from "./KnowledgeConfiguration";
 import { knowledgeSections, type KnowledgeSection } from "./knowledge-settings";
 import { commandData, knowledgeErrorMessage } from "./ipc";
-import { applyKnowledgeFavorite, filterKnowledgeBases, knowledgePageSize } from "./knowledge-model";
+import { applyKnowledgeFavorite, filterKnowledgeBases } from "./knowledge-model";
 import { useKnowledgePreferences } from "../../stores/knowledge-preferences";
 import "./knowledge.css";
 
@@ -44,7 +45,7 @@ export function KnowledgeLibraryPage() {
   const [search, setSearch] = usePageValue("/ai/knowledge", "search", "");
   const deferredSearch = useDeferredValue(search);
   const [filter, setFilter] = usePageValue("/ai/knowledge", "filter", "all");
-  const [page, setPage] = usePageValue("/ai/knowledge", "page", 0);
+  const [tracesOpen, setTracesOpen] = useState(false);
   const [selectedId, setSelectedId] = usePageValue<string | null>("/ai/knowledge", "baseId", null);
   const [creating, setCreating] = useState(false);
   const [managementPage, setManagementPage] = usePageValue<"documents" | "configuration">("/ai/knowledge", "managementPage", "documents");
@@ -66,10 +67,6 @@ export function KnowledgeLibraryPage() {
   const selected = bases.find((base) => base.id === selectedId);
   const sectionMeta = knowledgeSections.find((entry) => entry.id === section)!;
   const filtered = useMemo(() => filterKnowledgeBases(bases, deferredSearch, filter === "favorites").sort((a, b) => Number(pinnedIds.includes(b.id)) - Number(pinnedIds.includes(a.id))), [bases, deferredSearch, filter, pinnedIds]);
-  const pages = Math.max(1, Math.ceil(filtered.length / knowledgePageSize));
-  const safePage = Math.min(page, pages - 1);
-  const visible = filtered.slice(safePage * knowledgePageSize, (safePage + 1) * knowledgePageSize);
-
   const mutation = useMutation({
     mutationFn: async (action: Mutation): Promise<KnowledgeBase | null> => {
       switch (action.kind) {
@@ -88,7 +85,7 @@ export function KnowledgeLibraryPage() {
       });
       if (action.kind === "create") { setCreating(false); setManagementPage("configuration"); setSection("general"); setSelectedId(result!.id); setDirty(false); }
       if (action.kind === "update") setDirty(false);
-      if (action.kind === "duplicate") { setPage(0); setSearch(""); setFilter("all"); }
+      if (action.kind === "duplicate") { setSearch(""); setFilter("all"); }
       if (action.kind === "delete") {
         setPinnedIds(pinnedIds.filter((id) => id !== action.id));
         setDeleteTarget(null);
@@ -157,8 +154,10 @@ export function KnowledgeLibraryPage() {
       {selected && managementPage === "documents" ? <KnowledgeDocumentsPage key={selected.id} base={selected} onBack={() => setSelectedId(null)} onConfigure={() => { setSection("general"); setManagementPage("configuration"); }} /> : selected ? (
         <div className="knowledge-detail">
           <aside className="knowledge-navigation" aria-label="知识库配置">
-            <button type="button" className="icon-button knowledge-back" title="返回知识库" aria-label="返回知识库" disabled={pending} onClick={back}><ChevronLeft size={18} aria-hidden="true" /></button>
-            <strong className="knowledge-navigation-title" title={selected.name}>{selected.name}</strong>
+            <div className="knowledge-navigation-header">
+              <button type="button" className="icon-button knowledge-back" title="返回知识库" aria-label="返回知识库" disabled={pending} onClick={back}><ChevronLeft size={18} aria-hidden="true" /></button>
+              <strong className="knowledge-navigation-title" title={selected.name}>{selected.name}</strong>
+            </div>
             <div className="knowledge-navigation-group">
               <span>基础</span>
               {knowledgeSections.slice(0, 3).map((entry, index) => {
@@ -174,7 +173,7 @@ export function KnowledgeLibraryPage() {
               })}
             </div>
           </aside>
-          <div className="knowledge-detail-content">
+          <div key={section} className="knowledge-detail-content">
             <header className="knowledge-detail-header"><div><h2>{sectionMeta.label}</h2><p>{sectionMeta.description}</p></div>
               {section === "general" && <Button className="settings-action settings-action--delete" disabled={pending} onClick={() => setDeleteTarget(selected)}><Trash2 size={15} aria-hidden="true" />删除知识库</Button>}
             </header>
@@ -185,7 +184,7 @@ export function KnowledgeLibraryPage() {
       ) : active ? (
         <div className="knowledge-library">
           <aside className="knowledge-filters" aria-label="知识库筛选">
-            <ToggleGroup type="single" orientation="vertical" value={filter} onValueChange={(value) => { if (value) { setFilter(value); setPage(0); } }} aria-label="知识库筛选">
+            <ToggleGroup type="single" orientation="vertical" value={filter} onValueChange={value => { if (value) setFilter(value); }} aria-label="知识库筛选">
               <ToggleGroupItem value="all"><BookOpen size={16} aria-hidden="true" />全部</ToggleGroupItem>
               <ToggleGroupItem value="favorites"><Star size={16} aria-hidden="true" />收藏</ToggleGroupItem>
             </ToggleGroup>
@@ -197,18 +196,22 @@ export function KnowledgeLibraryPage() {
               aria-label="搜索知识库"
               placeholder="搜索知识库名称或描述" maxLength={200}
               value={search}
-              onValueChange={value => { setSearch(value); setPage(0); }}
+              onValueChange={setSearch}
             />
             <Button className="settings-action settings-action--primary" disabled={pending || query.isPending || query.isError || bases.length >= 256} onClick={() => setCreating(true)}><Plus size={15} aria-hidden="true" />新建知识库</Button>
+            <button type="button" className="icon-button" aria-label="全部知识库 Trace" title="全部知识库 Trace" onClick={() => setTracesOpen(true)}>
+              <ChartNoAxesColumn size={17} aria-hidden="true" />
+            </button>
           </header>
+          {tracesOpen && <KnowledgeTraceHistory onClose={() => setTracesOpen(false)} />}
           <div className="knowledge-list" aria-busy={query.isPending}><ConfigProvider theme={knowledgeSkeletonTheme}><AnimatePresence mode="wait">
             {query.isPending ? <motion.div key="loading" initial={false} exit={{ opacity: 0 }} transition={{ duration: 0 }}><KnowledgeCardSkeletons /></motion.div> : query.isError ? (
               <motion.div key="error" className="empty-panel knowledge-empty" role="alert" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><p>{knowledgeErrorMessage(query.error)}</p><Button className="settings-action" onClick={() => void query.refetch()}>重试</Button></motion.div>
-            ) : visible.length === 0 ? (
+            ) : filtered.length === 0 ? (
               <motion.div key="empty" className="empty-panel knowledge-empty" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}><BookOpen size={32} aria-hidden="true" /><h2>{search || filter === "favorites" ? "没有符合条件的知识库" : "还没有知识库"}</h2><p>{search || filter === "favorites" ? "调整搜索条件，或切换到全部知识库。" : "新建知识库，设置名称、描述与封面。"}</p></motion.div>
             ) : (
-              <motion.div key={`cards:${safePage}`} className="knowledge-grid" initial={false} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeTransition}>
-                {visible.map((base) => (
+              <KnowledgeCardGrid key={JSON.stringify([filter, deferredSearch])} bases={filtered} filter={filter} search={deferredSearch}>
+                {base => (
                   <Card className="knowledge-card" key={base.id} bodyStyle={{ padding: 0 }}>
                     <button className="knowledge-card-open" type="button" disabled={pending} aria-label={`打开知识库：${base.name}`} onClick={() => open(base)}>
                       <KnowledgeCover base={base} background><span className="knowledge-card-copy"><h3 title={base.name}>{base.name}</h3><p>{base.description || "暂无简介"}</p></span></KnowledgeCover>
@@ -227,16 +230,10 @@ export function KnowledgeLibraryPage() {
                       </DropdownMenu>
                     </div>
                   </Card>
-                ))}
-              </motion.div>
+                )}
+              </KnowledgeCardGrid>
             )}
           </AnimatePresence></ConfigProvider></div>
-          {!query.isPending && !query.isError && <nav className="knowledge-pagination" aria-label="知识库分页"><span>{filtered.length} 个知识库 · {safePage + 1} / {pages}</span>
-            <PageControls
-              previous={{ disabled: safePage === 0, onClick: () => setPage(safePage - 1) }}
-              next={{ disabled: safePage + 1 >= pages, onClick: () => setPage(safePage + 1) }}
-            />
-          </nav>}
           </div>
         </div>
       ) : null}

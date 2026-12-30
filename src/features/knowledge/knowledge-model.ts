@@ -1,7 +1,5 @@
 import type { KnowledgeBase, SaveKnowledgeBaseRequest } from "../../lib/ipc/bindings";
 
-export const knowledgePageSize = 24;
-
 export function knowledgeCoverSource(value: string | null | undefined): string | null {
   if (!value) return null;
   if (/^data:image\/(png|jpeg|webp);base64,/u.test(value)) return value;

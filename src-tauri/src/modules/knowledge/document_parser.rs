@@ -250,14 +250,6 @@ pub async fn parse_document(
     cancellation: &CancellationToken,
     slots: Arc<Semaphore>,
 ) -> AppResult<String> {
-    if ["txt", "md", "csv", "json", "xml", "html", "htm"].contains(&document.file_type.as_str()) {
-        if bytes.len() as u64 > MAX_PARSED_BYTES {
-            return Err(document_error("text_too_large", "解析文本超过 4 MiB 预算"));
-        }
-        let text = String::from_utf8(bytes.to_vec())
-            .map_err(|_| document_error("encoding", "文本文件需使用 UTF-8 编码"))?;
-        return Ok(text);
-    }
     let config = repo.get_settings().await?;
     let miner = document.engine == ParserEngineKind::MinerU;
     let extension = document
@@ -358,7 +350,15 @@ pub async fn parse_document(
         };
         let status = tokio::select! {
             _ = cancellation.cancelled() => Err(document_error("cancelled", "文档处理已取消")),
-            result = tokio::time::timeout(Duration::from_secs(timeout as u64), child.wait()) => match result { Ok(Ok(status)) if status.success() => Ok(()), Ok(_) => Err(document_error("parser_failed", "解析引擎运行失败，请检查文件格式与引擎配置")), Err(_) => Err(document_error("parser_timeout", "文档解析超时")) }
+            result = tokio::time::timeout(Duration::from_secs(timeout as u64), child.wait()) => match result {
+                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(Ok(_)) if !miner && extension == "doc" => Err(document_error(
+                    "parser_failed",
+                    "MarkItDown 未能解析旧版 .doc 文档，请检查引擎是否支持该格式，或另存为 .docx 后重新上传",
+                )),
+                Ok(_) => Err(document_error("parser_failed", "解析引擎运行失败，请检查文件格式与引擎配置")),
+                Err(_) => Err(document_error("parser_timeout", "文档解析超时")),
+            }
         };
         let _ = child.kill().await;
         let _ = child.wait().await;

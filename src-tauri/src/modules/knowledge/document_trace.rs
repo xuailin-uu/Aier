@@ -212,6 +212,123 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn trace_pages_include_each_attempt_across_bases_and_link_to_scoped_details() {
+        use crate::{
+            modules::knowledge::document_service::KnowledgeDocumentService, tasks::TaskRegistry,
+        };
+        use tokio::sync::Semaphore;
+
+        let root = tempfile::tempdir().unwrap();
+        let persistence =
+            Persistence::for_test(&root.path().join("pages.sqlite"), Arc::new(Protector)).await;
+        let service = KnowledgeDocumentService::new(
+            &persistence,
+            root.path(),
+            TaskRegistry::default(),
+            Arc::new(Semaphore::new(4)),
+        )
+        .unwrap();
+        let page = |page, page_size| {
+            service.list_traces(ListKnowledgeDocumentTracesRequest { page, page_size })
+        };
+        for (index, size) in [(0, 1), (1, 0), (1, 51)] {
+            assert_eq!(
+                page(index, size).await.unwrap_err().code,
+                "knowledge.document.invalid_trace_page"
+            );
+        }
+        assert_eq!(page(1, 50).await.unwrap().total, 0);
+        for name in ["资料", "项目"] {
+            let base = uuid::Uuid::new_v4().to_string();
+            service
+                .bases
+                .create(
+                    validate_input(SaveKnowledgeBaseRequest {
+                        knowledge_base_id: base.clone(),
+                        name: name.into(),
+                        description: String::new(),
+                        cover: None,
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            service
+                .repository
+                .upload(ValidatedDocumentUpload {
+                    process_after_upload: true,
+                    knowledge_base_id: base,
+                    document_id: id.clone(),
+                    relative_path: format!("{name}.md"),
+                    tags: vec![],
+                    engine: ParserEngineKind::MarkItDown,
+                    bytes: b"text".to_vec(),
+                })
+                .await
+                .unwrap();
+            let mut trace = DocumentTrace::new(service.repository.clone(), id.clone())
+                .await
+                .unwrap();
+            trace
+                .finish(KnowledgeDocumentStatus::Failed, None)
+                .await
+                .unwrap();
+            if name == "项目" {
+                DocumentTrace::new(service.repository.clone(), id)
+                    .await
+                    .unwrap()
+                    .start()
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let first = page(1, 2).await.unwrap();
+        assert_eq!(first.total, 3);
+        assert_eq!(first.items.len(), 2);
+        let active = &first.items[0];
+        assert_eq!(active.status, KnowledgeDocumentStatus::Processing);
+        assert!(active.finished_at.is_none());
+        assert_eq!(active.knowledge_base_name, "项目");
+        assert_eq!(active.document_name, "项目.md");
+        assert_eq!(active.attempt, 2);
+        let old = &first.items[1];
+        assert_eq!(old.attempt, 1);
+        assert_eq!(old.status, KnowledgeDocumentStatus::Failed);
+        let details = service
+            .traces(KnowledgeDocumentRequest {
+                knowledge_base_id: old.knowledge_base_id.clone(),
+                document_id: old.document_id.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(details[0].id, active.id);
+        assert_eq!(details[1].id, old.id);
+        assert_eq!(details[1].finished_at, old.finished_at);
+        assert_eq!(details[1].duration_ms, old.duration_ms);
+        assert!(serde_json::to_value(old).unwrap().get("spans").is_none());
+
+        let last = page(2, 2).await.unwrap();
+        assert_eq!(last.total, 3);
+        assert_eq!(last.items.len(), 1);
+        assert_eq!(last.items[0].knowledge_base_name, "资料");
+        assert_eq!(last.items[0].document_name, "资料.md");
+        let beyond = page(u32::MAX, 50).await.unwrap();
+        assert_eq!(beyond.total, 3);
+        assert!(beyond.items.is_empty());
+        service
+            .bases
+            .delete(&active.knowledge_base_id)
+            .await
+            .unwrap();
+        assert_eq!(page(1, 1).await.unwrap().total, 1);
+        service.shutdown();
+        service.wait_for_shutdown().await;
+        persistence.close().await;
+    }
+
+    #[tokio::test]
     async fn trace_persists_failure_stage_history_scope_recovery_and_cascade() {
         let root = tempfile::tempdir().unwrap();
         let persistence =
@@ -233,6 +350,7 @@ mod tests {
         let repo = KnowledgeDocumentRepository::new(&persistence);
         let id = uuid::Uuid::new_v4().to_string();
         repo.upload(ValidatedDocumentUpload {
+            process_after_upload: true,
             knowledge_base_id: base.clone(),
             document_id: id.clone(),
             relative_path: "trace.md".into(),

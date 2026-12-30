@@ -13,6 +13,7 @@ pub const MAX_KNOWLEDGE_DOCUMENTS: i64 = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum KnowledgeDocumentStatus {
+    Uploaded,
     Waiting,
     Processing,
     Completed,
@@ -42,6 +43,9 @@ pub struct KnowledgeDocument {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UploadKnowledgeDocumentRequest {
+    #[serde(default = "process_by_default")]
+    #[specta(optional)]
+    pub process_after_upload: bool,
     /// Only an explicit update may replace a completed document.
     #[serde(default)]
     #[specta(optional)]
@@ -54,7 +58,13 @@ pub struct UploadKnowledgeDocumentRequest {
     pub content_base64: String,
 }
 
+// Existing clients enqueue on upload when they omit the option.
+fn process_by_default() -> bool {
+    true
+}
+
 pub struct ValidatedDocumentUpload {
+    pub process_after_upload: bool,
     pub knowledge_base_id: String,
     pub document_id: String,
     pub relative_path: String,
@@ -117,13 +127,21 @@ pub fn validate_tags(tags: Vec<String>) -> AppResult<Vec<String>> {
     Ok(result)
 }
 
+pub const KNOWLEDGE_CODE_EXTENSIONS: &[&str] = &[
+    "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "py", "pyw", "rs", "go", "java", "kt",
+    "kts", "scala", "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx", "cs", "swift", "m", "mm",
+    "rb", "php", "lua", "pl", "r", "dart", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql",
+    "css", "scss", "sass", "less", "vue", "svelte", "groovy", "gradle", "ex", "exs", "erl", "hrl",
+    "hs", "clj", "fs", "fsx", "vb", "zig", "sol", "asm", "proto", "graphql",
+];
+
 pub fn file_type(path: &str) -> AppResult<String> {
     let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match extension.as_str() {
-        "docx" | "pptx" | "pdf" | "html" | "htm" | "txt" | "md" | "csv" | "json" | "xml" => {
-            Ok(extension)
-        }
         "png" | "jpg" | "jpeg" | "webp" => Ok("image".into()),
+        ext if KNOWLEDGE_CODE_EXTENSIONS.contains(&ext) => Ok("code".into()),
+        "docx" | "doc" | "pptx" | "xlsx" | "xls" | "csv" | "pdf" | "html" | "htm" | "txt"
+        | "md" | "json" | "jsonl" | "xml" => Ok(extension),
         _ => Err(document_error("unsupported_type", "不支持此文件类型")),
     }
 }
@@ -145,9 +163,7 @@ pub fn validate_upload(
         return Err(document_error("invalid_path", "文档相对路径无效"));
     }
     let kind = file_type(path)?;
-    if (kind == "image" && request.engine != ParserEngineKind::MinerU)
-        || (kind != "image" && kind != "pdf" && request.engine != ParserEngineKind::MarkItDown)
-    {
+    if !super::settings::supports_parser(&kind, request.engine) {
         return Err(document_error(
             "invalid_parser",
             "所选解析引擎不支持该文件类型",
@@ -166,6 +182,7 @@ pub fn validate_upload(
     }
     request.tags = validate_tags(request.tags)?;
     Ok(ValidatedDocumentUpload {
+        process_after_upload: request.process_after_upload,
         knowledge_base_id: request.knowledge_base_id,
         document_id: request.document_id,
         relative_path: request.relative_path,
@@ -180,6 +197,7 @@ mod tests {
     use super::*;
     fn upload(path: &str) -> UploadKnowledgeDocumentRequest {
         UploadKnowledgeDocumentRequest {
+            process_after_upload: true,
             expected_revision: None,
             knowledge_base_id: uuid::Uuid::new_v4().to_string(),
             document_id: uuid::Uuid::new_v4().to_string(),
@@ -203,6 +221,69 @@ mod tests {
             assert!(validate_upload(upload(path)).is_err(), "{path}");
         }
         assert!(validate_upload(upload("我的目录/子目录/规范.md")).is_ok());
+    }
+    #[test]
+    fn default_parsers_match_upload_types_and_reject_unsupported_overrides() {
+        use super::super::settings::KnowledgeSettings;
+        let rules = KnowledgeSettings::default().parsing.rules;
+        for (extension, expected_type) in [
+            ("DOCX", "docx"),
+            ("doc", "doc"),
+            ("pptx", "pptx"),
+            ("XLSX", "xlsx"),
+            ("xls", "xls"),
+            ("csv", "csv"),
+            ("png", "image"),
+            ("JPG", "image"),
+            ("jpeg", "image"),
+            ("webp", "image"),
+            ("py", "code"),
+            ("rs", "code"),
+            ("TSX", "code"),
+            ("c", "code"),
+            ("java", "code"),
+            ("html", "html"),
+            ("htm", "htm"),
+            ("json", "json"),
+            ("JSONL", "jsonl"),
+            ("xml", "xml"),
+            ("md", "md"),
+            ("txt", "txt"),
+            ("PDF", "pdf"),
+        ] {
+            let path = format!("docs/file.{extension}");
+            assert_eq!(file_type(&path).unwrap(), expected_type);
+            let engine = rules
+                .iter()
+                .find(|rule| rule.file_type == expected_type)
+                .unwrap()
+                .engine;
+            let mut request = upload(&path);
+            request.engine = engine;
+            assert!(validate_upload(request.clone()).is_ok(), "{path}");
+            if matches!(expected_type, "image" | "pdf") {
+                assert_eq!(engine, ParserEngineKind::MinerU);
+                request.engine = ParserEngineKind::MarkItDown;
+            } else {
+                assert_eq!(engine, ParserEngineKind::MarkItDown);
+                request.engine = ParserEngineKind::MinerU;
+            }
+            assert_eq!(
+                validate_upload(request).is_ok(),
+                expected_type == "pdf",
+                "{path}"
+            );
+        }
+        for special in ["scannedPdf", "complexPdf"] {
+            assert_eq!(
+                rules
+                    .iter()
+                    .find(|rule| rule.file_type == special)
+                    .unwrap()
+                    .engine,
+                ParserEngineKind::MinerU
+            );
+        }
     }
     #[test]
     fn rejects_empty_unsupported_and_invalid_tags() {
@@ -285,6 +366,35 @@ pub struct KnowledgeDocumentTrace {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListKnowledgeDocumentTracesRequest {
+    pub page: u32,
+    pub page_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeDocumentTraceSummary {
+    pub id: String,
+    pub knowledge_base_id: String,
+    pub knowledge_base_name: String,
+    pub document_id: String,
+    pub document_name: String,
+    pub attempt: u32,
+    pub status: KnowledgeDocumentStatus,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeDocumentTracePage {
+    pub total: u32,
+    pub items: Vec<KnowledgeDocumentTraceSummary>,
 }
 
 pub fn validate_document_folder(folder: &str) -> AppResult<()> {

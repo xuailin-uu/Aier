@@ -3,21 +3,24 @@ import { useWorkspaceLease, useWorkspaceVisible } from "../../lib/workspace-reso
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowUp, Save } from "lucide-react";
+import { Save } from "lucide-react";
 import { toast } from "sonner";
 
 import { ElementButton as Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, showSaveSuccessToast } from "../../components/ui";
 import { commands, type AiModel, type KnowledgeSettings, type KnowledgeSettingsPatch } from "../../lib/ipc/bindings";
 import { AgentModelSelector } from "../ai-settings/chat";
 import { commandData, knowledgeErrorMessage } from "./ipc";
-import { knowledgePatch, knowledgeSeparators, minerULanguages, parserFileLabels, resolveKnowledgeMinerU, validateKnowledgeSettings, type ResolvedKnowledgeMinerUSettings } from "./knowledge-settings";
+import { SeparatorOrder } from "./SeparatorOrder";
+import { embeddingDimension, knowledgePatch, minerULanguages, resolveKnowledgeMinerU, validateKnowledgeSettings, type ResolvedKnowledgeMinerUSettings } from "./knowledge-settings";
 
 type Section = KnowledgeSettingsPatch["section"];
 type Option = { value: string; label: string; disabled?: boolean };
 
+const requiredMark = <span className="knowledge-required" aria-hidden="true">*</span>;
+
 function ConfigurationSelect({ label, value, options, onChange, help }: { label: string; value: string; options: Option[]; onChange: (value: string) => void; help?: ReactNode }) {
   const missing = value !== "none" && !options.some((option) => option.value === value);
-  return <div className="knowledge-field"><span>{label}</span><Select value={value} onValueChange={onChange}>
+  return <div className="knowledge-field"><span>{label} {requiredMark}</span><Select required value={value} onValueChange={onChange}>
     <SelectTrigger aria-label={label}><SelectValue /></SelectTrigger><SelectContent>
       {missing && <SelectItem value={value} disabled>已失效的配置</SelectItem>}
       {options.map((option) => <SelectItem key={option.value} value={option.value} disabled={option.disabled ?? false}>{option.label}</SelectItem>)}
@@ -26,7 +29,7 @@ function ConfigurationSelect({ label, value, options, onChange, help }: { label:
 }
 
 function NumericField({ label, value, min, max, onChange, help }: { label: string; value: number; min: number; max: number; onChange: (value: number) => void; help?: string }) {
-  return <label className="knowledge-field"><span>{label}</span><input type="number" required step={1} min={min} max={max} value={Number.isNaN(value) ? "" : value} onChange={(event) => onChange(event.target.valueAsNumber)} />{help && <small>{help}</small>}</label>;
+  return <label className="knowledge-field"><span>{label} {requiredMark}</span><input aria-label={label} type="number" required step={1} min={min} max={max} value={Number.isNaN(value) ? "" : value} onChange={(event) => onChange(event.target.valueAsNumber)} />{help && <small>{help}</small>}</label>;
 }
 
 export function KnowledgeConfiguration({ id, section, onDirtyChange, onPendingChange }: { id: string; section: Section; onDirtyChange: (value: boolean) => void; onPendingChange: (value: boolean) => void }) {
@@ -69,12 +72,12 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
   const [picker, setPicker] = useState<AiModel["purpose"] | null>(null);
   const modelField = (purpose: AiModel["purpose"], title: string, value: string | null, select: (id: string | null) => void) => (
     <div className="knowledge-field">
-      <span>{title}</span>
+      <span>{title} {(purpose === "embedding" || draft.chunking.generateQuestions) && requiredMark}</span>
       <AgentModelSelector
         title={title}
         models={allModels.filter(model => model.purpose === purpose)}
         value={value}
-        clearLabel={purpose === "rerank" ? "不使用重排序模型" : "暂不选择"}
+        clearLabel="暂不选择"
         disabled={mutation.isPending || isLoading || Boolean(loadError)}
         open={picker === purpose}
         onOpenChange={open => setPicker(open ? purpose : null)}
@@ -83,6 +86,12 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
     </div>
   );
   const embedding = allModels.find((model) => model.id === draft.models.embeddingModelId);
+  const dimensions = embeddingDimension(embedding?.config.embeddingDimensions ?? [], draft.models.embeddingDimensions);
+  const storageEngine = draft.storage.engine ?? storage.data?.defaultEngine;
+  const connection = storage.data?.configs.find(config => config.engine === storageEngine);
+  const defaultStorage = storage.data?.configs.find(config => config.engine === storage.data?.defaultEngine);
+  const dimensionChanged = section === "models" && !!dimensions && dimensions !== draft.models.embeddingDimensions;
+  const pdf = draft.parsing.rules.find(rule => rule.fileType === "pdf");
   const update = <K extends Section>(key: K, value: KnowledgeSettings[K]) => { setError(null); setDraft((current) => ({ ...current, [key]: value })); };
   const chunks = draft.chunking;
   const chunk = <K extends keyof typeof chunks>(key: K, value: typeof chunks[K]) => update("chunking", { ...chunks, [key]: value });
@@ -91,10 +100,19 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
 
   return <form className="knowledge-form knowledge-settings-form" onSubmit={(event) => {
     event.preventDefault();
-    if (mutation.isPending) return;
-    const invalid = validateKnowledgeSettings(draft);
+    if (mutation.isPending || section === "storage") return;
+    if (section === "models" && draft.models.embeddingModelId && !dimensions) {
+      setError("请在模型池配置所选 Embedding 模型的向量维度。");
+      return;
+    }
+    const settings = section === "models" ? {
+      ...draft,
+      models: { ...draft.models, embeddingDimensions: dimensions },
+      storage: { ...draft.storage, dimensions },
+    } : draft;
+    const invalid = validateKnowledgeSettings(settings);
     if (invalid) { setError(invalid); return; }
-    mutation.mutate(knowledgePatch(section, draft));
+    mutation.mutate(knowledgePatch(section, settings));
   }}>
     {loadError && <div role="alert" className="knowledge-error">{knowledgeErrorMessage(loadError)} <Button className="settings-action" onClick={() => { if (section === "models") void models.refetch(); if (section === "storage") void storage.refetch(); if (section === "parsing") void parsers.refetch(); }}>重试</Button></div>}
     {isLoading && <p role="status">正在读取可用配置…</p>}
@@ -108,24 +126,55 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
             embeddingModelId,
             embeddingDimensions: allModels.find(model => model.id === embeddingModelId)?.config.embeddingDimensions[0] ?? null,
           }))}
-        <ConfigurationSelect label="向量维度" value={draft.models.embeddingDimensions?.toString() ?? "none"} options={[{ value: "none", label: "请选择模型支持的维度" }, ...(embedding?.config.embeddingDimensions ?? []).map((value) => ({ value: String(value), label: `${value} 维` }))]} onChange={(value) => update("models", { ...draft.models, embeddingDimensions: value === "none" ? null : Number(value) })} help="维度来自模型池配置，必须与向量存储一致。更换 Embedding 模型后，已有文档需要重新索引。" />
-        {modelField("rerank", "重排序模型（可选）", draft.models.rerankModelId, rerankModelId =>
-          update("models", { ...draft.models, rerankModelId }))}
-        <NumericField label="Embedding 单次最大批次" value={draft.models.embeddingBatchSize} min={1} max={256} onChange={(value) => update("models", { ...draft.models, embeddingBatchSize: value })} help="单次调用的文本数量上限；同时遵守模型提供方的限制。" />
-        <p className="knowledge-help">没有可用模型或维度？前往<Link to="/settings/ai/models">模型池</Link>配置。</p>
+        <label className="knowledge-field">
+          <span>向量维度</span>
+          <input readOnly value={dimensions ? `${dimensions} 维` : draft.models.embeddingModelId ? "模型未配置向量维度" : "选择 Embedding 模型后自动显示"} />
+          <small>向量维度来自模型池。更换模型后，已有文档需要重新索引。</small>
+        </label>
+        <div className="knowledge-settings-grid">
+          <NumericField label="Embedding 单次最大批次" value={draft.models.embeddingBatchSize} min={1} max={256} onChange={(value) => update("models", { ...draft.models, embeddingBatchSize: value })} help="单次请求最多 16 条文本，向量维度较高时会进一步分批。" />
+          <NumericField label="Embedding 并发数" value={draft.models.embeddingConcurrency ?? 1} min={1} max={16}
+            onChange={embeddingConcurrency => update("models", { ...draft.models, embeddingConcurrency })}
+            help="本知识库同时调用向量模型的请求数上限，范围为 1–16。" />
+        </div>
+        <p className="knowledge-help">向量索引需要 Embedding 模型。没有可用模型或维度？前往<Link to="/settings/ai/models">模型池</Link>配置。</p>
       </>}
       {section === "storage" && <>
-        <ConfigurationSelect label="向量存储连接" value={draft.storage.engine ?? "none"} options={[{ value: "none", label: "暂不选择" }, ...(storage.data?.configs ?? []).map((config) => ({ value: config.engine, label: `${config.name} · ${config.engine}${["healthy", "warning"].includes(config.testStatus) ? "" : "（未通过连接测试）"}`, disabled: !["healthy", "warning"].includes(config.testStatus) }))]} onChange={(value) => update("storage", { ...draft.storage, engine: value === "none" ? null : value as NonNullable<KnowledgeSettings["storage"]["engine"]>, dimensions: value === "none" ? null : draft.models.embeddingDimensions, connectionUpdatedAt: null })} help="仅可选择连接成功并已保存的数据库配置。" />
-        {draft.storage.engine && <NumericField label="索引向量维度" value={draft.storage.dimensions ?? draft.models.embeddingDimensions ?? 0} min={1} max={65536} onChange={(value) => update("storage", { ...draft.storage, dimensions: value })} help="创建索引时使用此维度，必须与所选 Embedding 模型一致。" />}
+        <label className="knowledge-field">
+          <span>向量存储连接</span>
+          <input readOnly value={connection ? `${connection.name} · ${connection.engine}${storageEngine === storage.data?.defaultEngine ? "（默认）" : ""}` : storageEngine ? "原连接已失效" : "尚未设置默认向量数据库"} />
+          {connection && !["healthy", "warning"].includes(connection.testStatus) && <small role="alert">连接尚未通过测试，请前往向量数据库设置检查。</small>}
+        </label>
+        <label className="knowledge-field"><span>索引向量维度</span>
+          <input readOnly value={draft.models.embeddingDimensions ? `${draft.models.embeddingDimensions} 维` : "请先配置 Embedding 模型"} />
+        </label>
+        {draft.storage.engine && defaultStorage && defaultStorage.engine !== draft.storage.engine && !!draft.models.embeddingDimensions &&
+          <div className="knowledge-inline-actions">
+            <Button nativeType="button" className="settings-action" disabled={mutation.isPending || !["healthy", "warning"].includes(defaultStorage.testStatus)}
+              onClick={() => mutation.mutate({ section: "storage", value: { engine: defaultStorage.engine, dimensions: draft.models.embeddingDimensions, connectionUpdatedAt: null } })}>
+              改用默认连接（{defaultStorage.name}）
+            </Button>
+            <small className="knowledge-help">切换后，已有文档需要重新索引。</small>
+          </div>}
         <p className="knowledge-help">连接地址、凭据与测试在<Link to="/settings/ai/vector-databases">向量数据库设置</Link>中管理。</p>
       </>}
       {section === "parsing" && <>
         <p className="knowledge-help">MarkItDown：{parsers.data?.markItDown.test.status === "healthy" ? "测试通过" : "尚未通过测试"}；MinerU：{parsers.data?.minerU.test.status === "healthy" ? "测试通过" : "尚未通过测试"}（{parsers.data?.minerU.config.mode === "api" ? "API 批量/单文件" : "本地 CLI"}）。<Link to="/settings/ai/parser-engines">配置与测试解析引擎</Link></p>
-        <div className="knowledge-parser-grid">{draft.parsing.rules.map((rule, index) => {
-          const minerOnly = ["image", "scannedPdf", "complexPdf"].includes(rule.fileType);
-          const options = minerOnly ? [{ value: "mineru", label: "MinerU" }] : rule.fileType === "pdf" ? [{ value: "markitdown", label: "MarkItDown" }, { value: "mineru", label: "MinerU" }] : [{ value: "markitdown", label: "MarkItDown" }];
-          return <ConfigurationSelect key={rule.fileType} label={parserFileLabels[rule.fileType] ?? rule.fileType} value={rule.engine} options={options} onChange={(value) => update("parsing", { ...draft.parsing, rules: draft.parsing.rules.map((entry, i) => i === index ? { ...entry, engine: value as typeof entry.engine } : entry) })} />;
-        })}</div>
+        <div className="knowledge-parser-grid">
+          {[
+            ["Office 文档", "docx、doc、pptx、xlsx、xls、csv", "MarkItDown"],
+            ["图片", "png、jpg、jpeg、webp", "MinerU"],
+            ["其他", "代码、html、htm、json、jsonl、xml、md、txt", "MarkItDown"],
+            ["PDF", "复杂 PDF、扫描 PDF", "MinerU"],
+          ].map(([title, types, engine]) => <div className="knowledge-parser-rule" key={title}>
+            <strong>{title}</strong><span>{engine}</span><small>{types}</small>
+          </div>)}
+        </div>
+        {pdf && <ConfigurationSelect label="其他 PDF" value={pdf.engine}
+          options={[{ value: "mineru", label: "MinerU" }, { value: "markitdown", label: "MarkItDown" }]}
+          onChange={engine => update("parsing", {
+            ...draft.parsing, rules: draft.parsing.rules.map(rule => rule === pdf ? { ...rule, engine: engine as typeof pdf.engine } : rule),
+          })} />}
         <div className="knowledge-switch-field">
           <div>
             <strong>MinerU 批量解析（v4 API）</strong>
@@ -191,11 +240,10 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
       {section === "chunking" && <>
         <ConfigurationSelect label="分块策略" value={chunks.strategy} options={[{ value: "auto", label: "自动" }, { value: "heading", label: "按标题切分" }, { value: "structure", label: "结构感知" }, { value: "length", label: "按长度切分" }]} onChange={(value) => chunk("strategy", value as typeof chunks.strategy)} help="自动根据文档结构选择策略；按标题保留章节边界；结构感知识别段落、列表与表格；按长度遵循字符上限与分隔符切分。" />
         <div className="knowledge-settings-grid"><NumericField label="分块大小（字符）" value={chunks.chunkSize} min={100} max={4000} onChange={(value) => chunk("chunkSize", value)} help="默认 512；FAQ 可用 200–400，叙述性长文档可用 1000–2000。" /><NumericField label="分块重叠（字符）" value={chunks.overlap} min={0} max={500} onChange={(value) => chunk("overlap", value)} help="默认 80；必须小于分块大小。结构化数据可用 0。" /></div>
-        <div className="knowledge-field"><span>分隔符（按列表顺序优先尝试）</span><div className="knowledge-separators">{chunks.separators.map((value, index) => <div className="knowledge-separator" key={value}>
-          <label><input type="checkbox" checked onChange={() => chunk("separators", chunks.separators.filter((entry) => entry !== value))} />{knowledgeSeparators.find((entry) => entry.value === value)?.label}</label>
-          <button type="button" className="icon-button" aria-label={`上移${knowledgeSeparators.find((entry) => entry.value === value)?.label}`} disabled={index === 0} onClick={() => { const next = [...chunks.separators]; [next[index - 1], next[index]] = [next[index]!, next[index - 1]!]; chunk("separators", next); }}><ArrowUp size={14} aria-hidden="true" /></button>
-          <button type="button" className="icon-button" aria-label={`下移${knowledgeSeparators.find((entry) => entry.value === value)?.label}`} disabled={index === chunks.separators.length - 1} onClick={() => { const next = [...chunks.separators]; [next[index], next[index + 1]] = [next[index + 1]!, next[index]!]; chunk("separators", next); }}><ArrowDown size={14} aria-hidden="true" /></button>
-        </div>)}{knowledgeSeparators.filter((entry) => !chunks.separators.includes(entry.value)).map((entry) => <label className="knowledge-separator" key={entry.value}><input type="checkbox" checked={false} onChange={() => chunk("separators", [...chunks.separators, entry.value])} />{entry.label}</label>)}</div></div>
+        <div className="knowledge-field">
+          <span>分隔符 {requiredMark}（拖动调整优先级）</span>
+          <SeparatorOrder values={chunks.separators} disabled={mutation.isPending} onChange={values => chunk("separators", values)} />
+        </div>
         <div className="knowledge-switch-field"><div><strong>父子分块</strong><p>开启后按父块大小和重叠切分原文，在父块内按子块大小建立索引，替代普通分块大小。旧文档需重建。相邻数留空返回父块，填 0 只取命中子块。</p></div><Switch aria-label="父子分块" checked={chunks.parentChild} onCheckedChange={(value) => chunk("parentChild", value)} /></div>
         {chunks.parentChild && <div className="knowledge-settings-grid"><NumericField label="父块大小" value={chunks.parentSize} min={512} max={8192} onChange={(value) => chunk("parentSize", value)} help="默认 4096，返回给 LLM 的上下文块大小。" /><NumericField label="子块大小" value={chunks.childSize} min={64} max={2048} onChange={(value) => chunk("childSize", value)} help="默认 384，用于向量匹配，必须小于父块大小。" /></div>}
         <div className="knowledge-switch-field"><div><strong>AI 问题生成</strong><p>解析时为每个分块生成相关问题，提高检索召回率。启用后会增加解析耗时，需配置 LLM。</p></div><Switch aria-label="AI 问题生成" checked={chunks.generateQuestions} onCheckedChange={(value) => chunk("generateQuestions", value)} /></div>
@@ -203,6 +251,6 @@ function KnowledgeSettingsEditor({ id, section, initial, onDirtyChange, onPendin
       </>}
     </fieldset>
     {error && <p role="alert" className="knowledge-error">{error}</p>}
-    <div className="knowledge-inline-actions"><Button className="settings-action settings-action--primary" nativeType="submit" disabled={!dirty || mutation.isPending || isLoading || Boolean(loadError)}><Save size={15} aria-hidden="true" />{mutation.isPending ? "保存中…" : "保存"}</Button></div>
+    {section !== "storage" && <div className="knowledge-inline-actions"><Button className="settings-action settings-action--primary" nativeType="submit" disabled={(!dirty && !dimensionChanged) || mutation.isPending || isLoading || Boolean(loadError)}><Save size={15} aria-hidden="true" />{mutation.isPending ? "保存中…" : "保存"}</Button></div>}
   </form>;
 }

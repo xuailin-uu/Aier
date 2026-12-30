@@ -903,6 +903,13 @@
 }
 
 :root {
+  --knowledge-required: var(--destructive);
+  --knowledge-filter-width: 26rem;
+  --knowledge-file-card-min-width: 18rem;
+  --knowledge-preview-width: 48rem;
+  --knowledge-preview-paper: #fff;
+  --knowledge-preview-ink: #1f2328;
+  --knowledge-trace-height: min(75vh, 44rem);
   --knowledge-card-title-size: calc(var(--text-lg) + 1px);
   --knowledge-card-title-weight: 700;
   --knowledge-card-title-gap: 3px;

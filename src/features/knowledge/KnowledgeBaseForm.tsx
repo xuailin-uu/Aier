@@ -57,7 +57,7 @@ export function KnowledgeBaseForm({ base, pending, onSave, onDirtyChange, dialog
     <form className="knowledge-form" onSubmit={(event) => void submit(event)}>
       <fieldset disabled={pending}>
         <label className="knowledge-field">
-          <span>知识库名称 <span aria-hidden="true">*</span></span>
+          <span>知识库名称 <span className="knowledge-required" aria-hidden="true">*</span></span>
           <input name="name" required autoFocus maxLength={120} value={name} onChange={(event) => { setName(event.target.value); changed(); }} />
         </label>
         <label className="knowledge-field">

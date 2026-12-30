@@ -1,5 +1,6 @@
 use super::settings::{
-    KnowledgeSettings, KnowledgeSettingsPatch, SaveKnowledgeSettingsRequest, settings_error,
+    KnowledgeSettings, KnowledgeSettingsPatch, KnowledgeStorageSettings,
+    SaveKnowledgeSettingsRequest, settings_error,
 };
 use crate::contracts::EmptyResponse;
 use crate::error::AppResult;
@@ -137,12 +138,25 @@ impl KnowledgeService {
     ) -> AppResult<KnowledgeSettings> {
         let id = validate_id(request.knowledge_base_id)?;
         let mut patch = request.patch;
-        if let KnowledgeSettingsPatch::Models(value) = &patch {
+        if let KnowledgeSettingsPatch::Models(value) = &mut patch {
+            // The old reranker can have been removed from the model pool.
+            // Validate newly supplied IDs but allow an unchanged legacy binding.
+            let inherited_rerank = value.rerank_model_id.is_some()
+                && self
+                    .repository
+                    .get_settings(&id)
+                    .await?
+                    .models
+                    .rerank_model_id
+                    == value.rerank_model_id;
             for (id, category) in [
                 (&value.llm_model_id, AiModelPurpose::Chat),
                 (&value.embedding_model_id, AiModelPurpose::Embedding),
                 (&value.rerank_model_id, AiModelPurpose::Rerank),
             ] {
+                if category == AiModelPurpose::Rerank && inherited_rerank {
+                    continue;
+                }
                 if let Some(id) = id {
                     let model = self.models.get_model(id).await?;
                     if model.purpose != category {
@@ -152,9 +166,16 @@ impl KnowledgeService {
                         ));
                     }
                     if category == AiModelPurpose::Embedding {
-                        let dimensions = value.embedding_dimensions.ok_or_else(|| {
-                            settings_error("dimensions_required", "请选择 Embedding 向量维度")
-                        })?;
+                        let dimensions = value
+                            .embedding_dimensions
+                            .or_else(|| model.config.embedding_dimensions.first().copied())
+                            .ok_or_else(|| {
+                                settings_error(
+                                    "dimensions_required",
+                                    "请先在模型池配置该 Embedding 模型的向量维度",
+                                )
+                            })?;
+                        value.embedding_dimensions = Some(dimensions);
                         if !model.config.embedding_dimensions.contains(&dimensions) {
                             return Err(settings_error(
                                 "unsupported_dimensions",
@@ -169,6 +190,26 @@ impl KnowledgeService {
                     "embedding_required",
                     "设置向量维度前请选择 Embedding 模型",
                 ));
+            }
+            if let Some(dimensions) = value.embedding_dimensions {
+                let storage = self.storage.get_settings().await?;
+                if let Some(config) = storage.configs.into_iter().find(|config| {
+                    Some(config.engine) == storage.default_engine
+                        && matches!(
+                            config.test_status,
+                            VectorDatabaseTestStatus::Healthy | VectorDatabaseTestStatus::Warning
+                        )
+                }) {
+                    let binding = KnowledgeStorageSettings {
+                        engine: Some(config.engine),
+                        dimensions: Some(dimensions),
+                        connection_updated_at: Some(config.updated_at),
+                    };
+                    return self
+                        .repository
+                        .save_settings_with_default(&id, patch, Some(binding))
+                        .await;
+                }
             }
         }
         if let KnowledgeSettingsPatch::Storage(value) = &mut patch {
@@ -200,7 +241,7 @@ mod tests {
     use crate::infrastructure::database::Persistence;
     use crate::infrastructure::protection::DataProtector;
     use crate::modules::ai::domain::{AiApiFormat, AiModelCategory, AiModelConfig};
-    use crate::modules::knowledge::settings::{KnowledgeModelSettings, KnowledgeStorageSettings};
+    use crate::modules::knowledge::settings::KnowledgeModelSettings;
     use crate::modules::vector_databases::domain::{
         VectorDatabaseConnection, VectorDatabaseEngine, VectorDatabaseTestResult,
     };
@@ -295,7 +336,7 @@ mod tests {
             "knowledge.unsupported_dimensions"
         );
         model_settings.embedding_dimensions = Some(1024);
-        model_settings.llm_model_id = Some(embedding.id);
+        model_settings.llm_model_id = Some(embedding.id.clone());
         assert_eq!(
             service
                 .save_settings(SaveKnowledgeSettingsRequest {
@@ -348,6 +389,84 @@ mod tests {
         };
         let stored = storage
             .save_config("Qdrant", &connection, None, Some(&tested))
+            .await
+            .unwrap();
+        let mut inherited = KnowledgeModelSettings {
+            embedding_model_id: Some(embedding.id.clone()),
+            embedding_dimensions: Some(1024),
+            rerank_model_id: Some("deleted-model".into()),
+            ..Default::default()
+        };
+        service
+            .repository
+            .save_settings(&id, KnowledgeSettingsPatch::Models(inherited.clone()))
+            .await
+            .unwrap();
+        inherited.embedding_concurrency = 8;
+        let saved = service
+            .save_settings(SaveKnowledgeSettingsRequest {
+                knowledge_base_id: id.clone(),
+                patch: KnowledgeSettingsPatch::Models(inherited.clone()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(saved.models, inherited);
+        inherited.rerank_model_id = Some(embedding.id.clone());
+        let rejected = service
+            .save_settings(SaveKnowledgeSettingsRequest {
+                knowledge_base_id: id.clone(),
+                patch: KnowledgeSettingsPatch::Models(inherited),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, "knowledge.model_category_mismatch");
+        let mut automatic = KnowledgeModelSettings {
+            embedding_model_id: Some(embedding.id),
+            embedding_concurrency: 16,
+            ..Default::default()
+        };
+        let selected = service
+            .save_settings(SaveKnowledgeSettingsRequest {
+                knowledge_base_id: id.clone(),
+                patch: KnowledgeSettingsPatch::Models(automatic.clone()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(selected.models.embedding_dimensions, Some(1024));
+        assert_eq!(selected.storage.engine, Some(VectorDatabaseEngine::Qdrant));
+        assert_eq!(selected.storage.dimensions, Some(1024));
+        assert_eq!(
+            selected.storage.connection_updated_at.as_ref(),
+            Some(&stored.updated_at)
+        );
+        assert_eq!(
+            service.repository.get_settings(&id).await.unwrap(),
+            selected
+        );
+
+        automatic.embedding_dimensions = Some(1536);
+        let switched = service
+            .save_settings(SaveKnowledgeSettingsRequest {
+                knowledge_base_id: id.clone(),
+                patch: KnowledgeSettingsPatch::Models(automatic),
+            })
+            .await
+            .unwrap();
+        assert_eq!(switched.storage.dimensions, Some(1536));
+        let cleared = service
+            .save_settings(SaveKnowledgeSettingsRequest {
+                knowledge_base_id: id.clone(),
+                patch: KnowledgeSettingsPatch::Models(KnowledgeModelSettings::default()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(cleared.storage, switched.storage);
+        assert_eq!(cleared.models.embedding_dimensions, None);
+        service
+            .save_settings(SaveKnowledgeSettingsRequest {
+                knowledge_base_id: id.clone(),
+                patch: KnowledgeSettingsPatch::Models(selected.models),
+            })
             .await
             .unwrap();
         let saved = service

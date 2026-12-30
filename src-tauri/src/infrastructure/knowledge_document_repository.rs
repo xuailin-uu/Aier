@@ -5,6 +5,18 @@ use crate::modules::knowledge::documents::*;
 use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 
+fn trace_duration(started_at: &str, finished_at: Option<&str>, stored_ms: u32) -> u32 {
+    if finished_at.is_none()
+        && let Ok(start) = chrono::DateTime::parse_from_rfc3339(started_at)
+    {
+        return Utc::now()
+            .signed_duration_since(start)
+            .num_milliseconds()
+            .clamp(0, i64::from(u32::MAX)) as u32;
+    }
+    stored_ms
+}
+
 #[derive(Clone)]
 pub struct KnowledgeDocumentRepository {
     pool: Option<SqlitePool>,
@@ -21,7 +33,7 @@ impl KnowledgeDocumentRepository {
             .ok_or_else(|| document_error("storage_unavailable", "本地文档存储不可用"))
     }
     pub async fn list(&self, base: &str) -> AppResult<Vec<KnowledgeDocument>> {
-        let rows = sqlx::query("SELECT metadata_json FROM knowledge_documents WHERE knowledge_base_id=? ORDER BY updated_at DESC, id LIMIT 4096").bind(base).fetch_all(self.pool()?).await.app_error("knowledge.document.read_failed", "无法加载文档列表")?;
+        let rows = sqlx::query("SELECT metadata_json FROM knowledge_documents WHERE knowledge_base_id=? ORDER BY rowid ASC LIMIT 4096").bind(base).fetch_all(self.pool()?).await.app_error("knowledge.document.read_failed", "无法加载文档列表")?;
         rows.iter()
             .map(|row| {
                 serde_json::from_str(
@@ -65,7 +77,11 @@ impl KnowledgeDocumentRepository {
             relative_path: request.relative_path,
             tags: request.tags,
             size: request.bytes.len() as u32,
-            status: KnowledgeDocumentStatus::Waiting,
+            status: if request.process_after_upload {
+                KnowledgeDocumentStatus::Waiting
+            } else {
+                KnowledgeDocumentStatus::Uploaded
+            },
             stage: "uploaded".into(),
             engine: request.engine,
             error_code: None,
@@ -233,14 +249,70 @@ impl KnowledgeDocumentRepository {
         .app_error("knowledge.document.write_failed", "无法保存向量位置")?;
         Ok(())
     }
+    pub async fn trace_page(
+        &self,
+        offset: i64,
+        limit: u32,
+    ) -> AppResult<KnowledgeDocumentTracePage> {
+        // Count and page must see the same attempts even while uploads prune older traces.
+        let mut tx = self.pool()?.begin().await.app_error(
+            "knowledge.document.trace_read_failed",
+            "无法打开 Trace 列表",
+        )?;
+        let total = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_document_traces")
+            .fetch_one(&mut *tx)
+            .await
+            .app_error("knowledge.document.trace_read_failed", "无法统计 Trace")?;
+        let rows = sqlx::query_scalar::<_, sqlx::types::Json<KnowledgeDocumentTraceSummary>>(
+            "WITH page AS (
+                SELECT rowid FROM knowledge_document_traces
+                ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?
+             )
+             SELECT json_object(
+                'id', t.id, 'knowledgeBaseId', b.id, 'knowledgeBaseName', b.name,
+                'documentId', d.id, 'documentName', json_extract(d.metadata_json, '$.name'),
+                'attempt', t.attempt, 'status', t.status, 'startedAt', t.created_at,
+                'finishedAt', json_extract(t.trace_json, '$.finishedAt'),
+                'durationMs', json_extract(t.trace_json, '$.durationMs')
+             )
+             FROM page
+             JOIN knowledge_document_traces t ON t.rowid = page.rowid
+             JOIN knowledge_documents d ON d.id = t.document_id
+             JOIN knowledge_bases b ON b.id = d.knowledge_base_id
+             ORDER BY t.created_at DESC, t.rowid DESC",
+        )
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
+        .await
+        .app_error(
+            "knowledge.document.trace_read_failed",
+            "无法读取 Trace 列表",
+        )?;
+        tx.commit().await.app_error(
+            "knowledge.document.trace_read_failed",
+            "无法结束 Trace 查询",
+        )?;
+        let items = rows
+            .into_iter()
+            .map(|sqlx::types::Json(mut item)| {
+                item.duration_ms = trace_duration(
+                    &item.started_at,
+                    item.finished_at.as_deref(),
+                    item.duration_ms,
+                );
+                item
+            })
+            .collect();
+        Ok(KnowledgeDocumentTracePage { total, items })
+    }
+
     pub async fn traces(&self, base: &str, id: &str) -> AppResult<Vec<KnowledgeDocumentTrace>> {
         self.get(base, id).await?;
         let rows: Vec<String> = sqlx::query_scalar("SELECT trace_json FROM knowledge_document_traces WHERE document_id=? ORDER BY attempt DESC LIMIT 5").bind(id).fetch_all(self.pool()?).await.app_error("knowledge.document.trace_read_failed", "无法读取文档 Trace")?;
         rows.into_iter().map(|json| {
             let mut trace: KnowledgeDocumentTrace=serde_json::from_str(&json).map_err(|_| document_error("invalid_trace", "文档 Trace 数据无效"))?;
-            if let Ok(start)=chrono::DateTime::parse_from_rfc3339(&trace.started_at) && trace.finished_at.is_none() {
-                trace.duration_ms=Utc::now().signed_duration_since(start).num_milliseconds().clamp(0,u32::MAX as i64) as u32;
-            }
+            trace.duration_ms = trace_duration(&trace.started_at, trace.finished_at.as_deref(), trace.duration_ms);
             for span in &mut trace.spans {
                 if span.status==crate::modules::knowledge::documents::KnowledgeTraceStatus::Running {
                     span.end_ms=trace.duration_ms;
@@ -279,6 +351,9 @@ impl KnowledgeDocumentRepository {
         let json = serde_json::to_string(trace)
             .app_error("knowledge.document.trace_write_failed", "无法编码 Trace")?;
         let status = match trace.status {
+            KnowledgeDocumentStatus::Uploaded => {
+                return Err(document_error("invalid_state", "尚未处理的文档没有 Trace"));
+            }
             KnowledgeDocumentStatus::Waiting => "waiting",
             KnowledgeDocumentStatus::Processing => "processing",
             KnowledgeDocumentStatus::Completed => "completed",
@@ -388,6 +463,7 @@ mod tests {
             .unwrap();
         let mut original = repository
             .upload(ValidatedDocumentUpload {
+                process_after_upload: true,
                 knowledge_base_id: base.clone(),
                 document_id: id.clone(),
                 relative_path: "货架.md".into(),
@@ -494,6 +570,7 @@ mod tests {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let upload = || ValidatedDocumentUpload {
+            process_after_upload: true,
             knowledge_base_id: base.clone(),
             document_id: id.clone(),
             relative_path: "文件夹/规范.md".into(),

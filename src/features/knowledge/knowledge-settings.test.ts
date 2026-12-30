@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { KnowledgeSettings } from "../../lib/ipc/bindings";
-import { knowledgePatch, validateKnowledgeSettings } from "./knowledge-settings";
+import { defaultParser, embeddingDimension, knowledgePatch, validateKnowledgeSettings } from "./knowledge-settings";
 
 function settings(): KnowledgeSettings {
   return {
     schemaVersion: 1,
-    models: { llmModelId: null, embeddingModelId: null, rerankModelId: null, embeddingDimensions: null, embeddingBatchSize: 32 },
+    models: { llmModelId: null, embeddingModelId: null, rerankModelId: null, embeddingDimensions: null, embeddingConcurrency: 1, embeddingBatchSize: 32 },
     storage: { engine: null, dimensions: null, connectionUpdatedAt: null },
     parsing: {
       rules: [],
@@ -82,4 +82,28 @@ describe("知识库配置", () => {
     draft.parsing.minerU.pageRanges = "abc";
     expect(validateKnowledgeSettings(draft)).toContain("页码范围");
   });
+});
+
+it("向量并发仅允许 1 至 16 的整数，显式 0 不回退", () => {
+  const draft = settings();
+  for (const limit of [1, 8, 16]) {
+    draft.models.embeddingConcurrency = limit;
+    expect(validateKnowledgeSettings(draft)).toBeNull();
+    expect(knowledgePatch("models", draft).value).toMatchObject({ embeddingConcurrency: limit });
+  }
+  for (const limit of [0, -1, 1.5, 17, NaN]) {
+    draft.models.embeddingConcurrency = limit;
+    expect(validateKnowledgeSettings(draft)).toContain("并发数");
+  }
+});
+
+it("优先保留已支持的维度，无维度时不虚构值", () => {
+  expect(embeddingDimension([1024, 768], 768)).toBe(768);
+  expect(embeddingDimension([1024, 768], 512)).toBe(1024);
+  expect(embeddingDimension([], 512)).toBeNull();
+});
+
+it("图片和所有 PDF 默认 MinerU，Office 和其他文本默认 MarkItDown", () => {
+  for (const kind of ["image", "pdf", "complexPdf", "scannedPdf"]) expect(defaultParser(kind)).toBe("mineru");
+  for (const kind of ["doc", "docx", "pptx", "xlsx", "xls", "csv", "code", "html", "json", "jsonl", "xml", "md", "txt"]) expect(defaultParser(kind)).toBe("markitdown");
 });
