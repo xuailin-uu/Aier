@@ -111,6 +111,7 @@ try {
  const usageOnly = label.includes('usage-settings');
  if (aboutOnly || agentSettingsOnly || developerSettingsOnly || notificationsOnly || usageOnly) {
   const path = aboutOnly ? '/settings/about' : notificationsOnly ? '/settings/notifications' : usageOnly ? '/settings/ai/usage' : developerSettingsOnly ? '/settings/developer' : '/settings/ai/agent';
+  if (developerSettingsOnly) await ev(`localStorage.setItem("developer-toolbox.developer-entry.v1","unlocked")`);
   await ev(`document.querySelector('a[href="/settings"]')?.click()`);
   await wait(`!!document.querySelector('[data-workspace-path="\${path}"]')`,17000);
  }

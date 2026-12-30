@@ -308,6 +308,9 @@ async function run(i){
      await restore(true);await nav(settings[0]);await home();await state('after');return;
    }
    await connect();await ready('home');await isolateServices();
+   if(['smoke','settings','sleep','tray'].includes(mode)||startRoute==='/settings/developer'){
+     await call(()=>localStorage.setItem('developer-toolbox.developer-entry.v1','unlocked'));
+   }
    await state('baseline');
    if(mode==='fallback'){
      await until(()=>r.status.some(x=>x.line.startsWith('MEASURE status true true false 1 ')),8000,'visible fallback after tray creation failure');

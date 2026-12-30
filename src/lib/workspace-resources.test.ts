@@ -168,8 +168,21 @@ it("counts owners instead of paths, tolerates late cleanup and notifies on final
   expect(observed).toHaveLength(3);
 });
 
+it("restores a locked developer page as About and completes the handoff without diagnostic state", () => {
+  const path = "/settings/developer";
+  const positions = new Map([[path, new Map<string, unknown>([["expandedIds", [12]]])]]);
+  const resume = createResumeTransaction((route, pane) => route === "/settings/about" && pane === "settings", positions);
+  expect(resume.prepare(path, first)).toBe(true);
+  positions.clear();
+  expect(resume.restore(first)).toBe("/settings/about");
+  expect(positions.size).toBe(0);
+  expect(resume.confirm()).toBe(true);
+  expect(storage.has(key)).toBe(false);
+});
+
 it("keeps only validated diagnostic IDs and rejects out-of-range or duplicate IDs", () => {
   const path = "/settings/developer";
+  storage.set("developer-toolbox.developer-entry.v1", "unlocked");
   const values = new Map<string, unknown>([
     ["before", 18], ["expandedIds", [1, 18]], ["secret", "token"], ["text", "log-body"],
   ]);
@@ -232,6 +245,8 @@ it.each([
   tabs.splitTab("/api", "down");
   tabs.focusPane("split");
   tabs.setSplitRatio(68);
+  if (path === "/settings/developer") storage.set("developer-toolbox.developer-entry.v1", "unlocked");
+  const initialStorage = new Map(storage);
   const position = { ...common, ...entry };
   const values = new Map<string, unknown>(Object.entries(position));
   for (const field of ["apiKey", "body", "password", "search", "commandLine", "authorization", "confirmationToken"]) {
@@ -252,7 +267,7 @@ it.each([
     split: { direction: "down", path: "/api", ratio: 68 },
   });
   expect(resume.confirm()).toBe(true);
-  expect(storage.size).toBe(0);
+  expect(storage).toEqual(initialStorage);
 });
 
 it("rejects invalid metadata on both write and read, including nested fields, ranges and cross-page shape", () => {

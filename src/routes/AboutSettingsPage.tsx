@@ -17,7 +17,7 @@ export default function AboutSettingsPage() {
   return (
     <section className="about-settings" aria-labelledby="about-heading" data-ready={Boolean(status)}>
       <div className="setting-description">
-        <h2 id="about-heading">关于</h2>
+        <h2 id="about-heading"><button type="button" aria-label="关于 Aier">关于</button></h2>
         <p>Aier{status && ` · 当前版本 ${status.currentVersion}`}</p>
       </div>
       <SettingsGroup title="软件更新">

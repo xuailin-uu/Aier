@@ -25,10 +25,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 
 import { SearchField } from "../components/ui/SearchField";
 import { locateSetting, matchSettingsPage, type SettingsMatch } from "./settings-search";
+import { developerEntryKey, readDeveloperEntry } from "../lib/developer-entry";
 import { beginUiNavigation } from "../lib/ui-performance";
 
 import "element-theme-default/lib/button.css";
@@ -36,6 +38,8 @@ import "../styles/settings.css";
 import {
   ElementButton as Button,
   SettingsFooterTarget,
+  TextEntryDialog,
+  showSaveSuccessToast,
   ToggleGroup,
   ToggleGroupItem,
   SettingsRow,
@@ -136,18 +140,35 @@ const settingsNavigationGroups = [
   },
 ] as const;
 
+type DeveloperEntry = "locked" | "prompt" | "verifying" | "unlocked";
+
+async function matchesDeveloperPassword(password: string) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const digest = await crypto.subtle.deriveBits({
+    name: "PBKDF2",
+    hash: "SHA-256",
+    iterations: 600_000,
+    salt: Uint8Array.from(atob("egioVuzfgt50FIBOnNIRzg=="), char => char.charCodeAt(0)),
+  }, key, 256);
+  return btoa(String.fromCharCode(...new Uint8Array(digest))) === "6iE8yUCsbSDap8l16pa5IEyq40C/m3O8S0OYDheVCug=";
+}
+
 export function SettingsPage() {
   const protection = useWorkspaceProtection();
   const location = useLocation();
   const navigate = useNavigate();
   const lastWorkPath = useWorkspaceTabsStore((state) => state.lastWorkPath);
+  const developerRoute = useMatch("/settings/developer");
+  const [entry, setEntry] = useState<DeveloperEntry>(readDeveloperEntry);
+  const aboutClicks = useRef(0);
   const [menuSearch, setMenuSearch] = useState("");
   const [category, setCategory] = usePageValue(location.pathname, "navCategory", "全部");
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const visible = useWorkspaceVisible();
   const detached = useDetachedSettings(location.pathname);
-  useWorkspaceLease(location.pathname, menuSearch !== "", "dirty");
+  useWorkspaceLease(location.pathname, menuSearch !== "" || entry === "prompt", "dirty");
+  useWorkspaceLease(location.pathname, entry === "verifying", "pending");
   usePageScroll(location.pathname, "scrollTop", content);
   useEffect(() => {
     if (!visible) return;
@@ -156,6 +177,32 @@ export function SettingsPage() {
       return locateSetting(content.current, target);
     }
   }, [location.key, location.state, visible]);
+
+  useEffect(() => {
+    if (!visible || location.pathname !== "/settings/about") aboutClicks.current = 0;
+  }, [location.pathname, visible]);
+
+  const unlockDeveloperEntry = async (password: string) => {
+    setEntry("verifying");
+    try {
+      const matches = await matchesDeveloperPassword(password);
+      if (!content.current) return;
+      if (!matches) {
+        setEntry("prompt");
+        toast.error("密码错误，请重试");
+        return;
+      }
+      localStorage.setItem(developerEntryKey, "unlocked");
+      setEntry("unlocked");
+      setMenuSearch("");
+      showSaveSuccessToast("已显示开发者模式入口");
+    } catch {
+      setEntry("prompt");
+      toast.error("无法验证或保存开发者模式入口，请重试");
+    }
+  };
+
+  if (developerRoute && entry !== "unlocked") return <Navigate replace to="/settings/about" />;
 
   const openSetting = (match: SettingsMatch) => {
     void protection.request([location.pathname], () => {
@@ -168,6 +215,7 @@ export function SettingsPage() {
     .map((group) => ({
       ...group,
       items: group.items.flatMap((item) => {
+        if (item.path === "/settings/developer" && entry !== "unlocked") return [];
         const match = matchSettingsPage(group.label, item.label, item.path, menuSearch);
         return match ? [{ ...item, match }] : [];
       }).sort((a, b) => b.match.priority - a.match.priority),
@@ -176,7 +224,16 @@ export function SettingsPage() {
     .sort((a, b) => b.items[0]!.match.priority - a.items[0]!.match.priority);
 
   return (
-    <div className="settings-page">
+    <div className="settings-page" onClickCapture={event => {
+      if (entry !== "locked") return;
+      const about = event.target instanceof Element &&
+        event.target.closest('#about-heading button, button:has([data-workspace-path="/settings/about"])');
+      aboutClicks.current = about ? aboutClicks.current + 1 : 0;
+      if (aboutClicks.current === 5) {
+        aboutClicks.current = 0;
+        setEntry("prompt");
+      }
+    }}>
       <section className="settings-layout" aria-label="系统自定义设置">
         <aside className="settings-navigation">
           <header className="settings-navigation__header">
@@ -247,7 +304,10 @@ export function SettingsPage() {
                         }
                         key={item.path}
                         type="text"
-                        onClick={() => openSetting(item.match)}
+                        onClick={() => {
+                          if (isActive && item.path === "/settings/about" && !item.match.target) return;
+                          openSetting(item.match);
+                        }}
                       >
                         <item.icon size={16} aria-hidden="true" />
                         <span data-workspace-path={item.path} aria-current={isActive ? "page" : undefined}>
@@ -279,6 +339,11 @@ export function SettingsPage() {
           <div className="settings-footer" ref={setFooter} />
         </div>
       </section>
+      {(entry === "prompt" || entry === "verifying") && (
+        <TextEntryDialog open password title="显示开发者模式入口" label="密码"
+          pending={entry === "verifying"} onOpenChange={open => { if (!open) setEntry("locked"); }}
+          onConfirm={unlockDeveloperEntry} />
+      )}
     </div>
   );
 }

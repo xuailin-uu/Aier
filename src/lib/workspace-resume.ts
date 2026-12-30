@@ -6,6 +6,7 @@ import {
   workspaceEmptyPath, workspaceNavigationItem, workspaceTabPath,
 } from "./workspace-navigation";
 
+import { readDeveloperEntry } from "./developer-entry";
 import { objectWithOnly, settingsPositionRules, workspaceUuid } from "./workspace-settings-position";
 
 const key = "toolbox:workspace-resume-v2";
@@ -147,6 +148,10 @@ export function createResumeTransaction(
       }
       if (snapshot.generation !== (generation ?? null)) return defaultHomePath;
       if (snapshot.handoff && (!generation || !loaded?.(generation, snapshot.handoff))) return defaultHomePath;
+      if (snapshot.path === "/settings/developer" && readDeveloperEntry() === "locked") {
+        snapshot.path = "/settings/about";
+        delete snapshot.position;
+      }
       const { path, lastWorkPath, tabPaths, split, systemPath, focusedPane } = snapshot;
       restoring = { key: name, raw, snapshot };
       if (snapshot.updateDocument) {
