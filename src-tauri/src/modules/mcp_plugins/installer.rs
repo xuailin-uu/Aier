@@ -1573,11 +1573,10 @@ async fn run_lifecycle_command(
     error_code: &'static str,
     error_message: &'static str,
 ) -> AppResult<Vec<u8>> {
-    let mut process = tokio::process::Command::new(command);
+    let mut process = super::background_command(command);
     process
         .args(args)
         .env_clear()
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1697,10 +1696,9 @@ async fn locate_docker(cancellation: &CancellationToken) -> AppResult<PathBuf> {
     let where_exe = PathBuf::from(system_root)
         .join("System32")
         .join("where.exe");
-    let mut command = tokio::process::Command::new(&where_exe);
+    let mut command = super::background_command(&where_exe);
     command
         .arg("docker.exe")
-        .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let output = tokio::select! {
@@ -1791,6 +1789,30 @@ fn installer_error(suffix: &'static str, message: &'static str) -> AppErrorDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn lifecycle_helper_has_no_console_window_and_keeps_stdout() {
+        let probe = r#"Add-Type -Name ConsoleProbe -Namespace Mcp -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();'
+[Mcp.ConsoleProbe]::GetConsoleWindow().ToInt64()"#;
+        let output = run_lifecycle_command(
+            Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            &[
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                probe.into(),
+            ],
+            None,
+            &CancellationToken::new(),
+            Duration::from_secs(10),
+            "probe_failed",
+            "MCP 子进程窗口探测失败",
+        )
+        .await
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output).trim(), "0");
+    }
 
     fn mcpb_field(
         id: &str,

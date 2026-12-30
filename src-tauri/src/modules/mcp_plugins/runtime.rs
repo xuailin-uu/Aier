@@ -264,11 +264,10 @@ async fn run_stdio(
     if cancellation.is_cancelled() {
         return Err(runtime_error("cancelled", "MCP 连接测试已取消"));
     }
-    let mut command_builder = tokio::process::Command::new(command);
+    let mut command_builder = super::background_command(command);
     command_builder
         .args(args)
         .env_clear()
-        .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -491,11 +490,10 @@ struct DockerCliOutput {
 }
 
 async fn run_docker_cli(command: &str, args: &[&str]) -> AppResult<DockerCliOutput> {
-    let mut process = tokio::process::Command::new(command);
+    let mut process = super::background_command(command);
     process
         .args(args)
         .env_clear()
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

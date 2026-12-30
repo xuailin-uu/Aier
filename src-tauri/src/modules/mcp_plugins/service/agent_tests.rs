@@ -834,6 +834,49 @@ async fn mcp_agent_management_plan_handoff_is_scoped_and_manual_list_is_shared()
 
 #[cfg(windows)]
 #[tokio::test]
+async fn chat_page_skips_disabled_and_broken_stdio_without_losing_healthy_tools() {
+    let fixture = InstalledFixture::new().await;
+    let service = &fixture.service;
+    let sync = |ids, revision| {
+        service.set_chat_page_plugins(ids, revision, fixture.blocking_slots.clone())
+    };
+    sync(fixture.ids.clone(), 1).await.unwrap();
+    assert!(service.0.plugin_operations.lock().is_empty());
+
+    fixture.enable_all().await;
+    sync(fixture.ids[..1].to_vec(), 2).await.unwrap();
+    // The first server is running. Only subsequent launches fail the handshake.
+    std::fs::write(
+        fixture.directory.path().join("verification.cjs"),
+        "process.exit(1)",
+    )
+    .unwrap();
+    sync(fixture.ids.clone(), 3).await.unwrap();
+    let mut skipped = Vec::new();
+    let turn = service
+        .collect_page_tools(
+            &fixture.ids,
+            &CancellationToken::new(),
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            Some(&mut skipped),
+        )
+        .await
+        .unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].0, fixture.ids[1]);
+    assert_eq!(turn.tools().len(), 1);
+    let reply = turn
+        .call(&turn.tools()[0].name, json!({"value": 2}))
+        .await
+        .unwrap();
+    assert_eq!(reply_value(&reply.output)["marker"], fixture.markers[0]);
+    drop(turn);
+    sync(Vec::new(), 4).await.unwrap();
+    fixture.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
 async fn failed_selection_keeps_healthy_tools_available_to_the_turn() {
     let fixture = InstalledFixture::with_count(1).await;
     let mut manager = fixture

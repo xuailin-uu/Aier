@@ -454,10 +454,14 @@ async fn registry_and_manual_install_matrix() {
                     let (result, ()) = tokio::join!(test, open);
                     assert_eq!(result.unwrap().status, McpPluginTestStatus::Healthy);
                     let unavailable = "removed-plugin".to_owned();
-                    let error = service.set_chat_page_plugins(vec![id.clone(), unavailable.clone()], 2, Arc::new(Semaphore::new(4))).await.unwrap_err();
-                    assert_eq!(error.code, "mcp_plugin.not_found");
-                    assert!(error.message.contains(&unavailable));
-                    assert!(error.message.contains("插件不存在"));
+                    let selection = vec![id.clone(), unavailable.clone()];
+                    service.set_chat_page_plugins(selection.clone(), 2, Arc::new(Semaphore::new(4))).await.unwrap();
+                    let mut skipped = Vec::new();
+                    let partial = service.collect_page_tools(&selection, &cancel, tokio::time::Instant::now() + Duration::from_secs(5), Some(&mut skipped)).await.unwrap();
+                    assert_eq!(skipped, vec![(unavailable, "mcp_plugin.not_found".to_owned())]);
+                    assert_eq!(partial.tools().len(), 1);
+                    assert_eq!(partial.tools()[0].name, alias.as_str().unwrap());
+                    drop(partial);
                     let selected = service.page_agent_tools(std::slice::from_ref(&id), &cancel, tokio::time::Instant::now() + Duration::from_secs(5)).await.unwrap();
                     assert_eq!(selected.tools()[0].name, alias.as_str().unwrap());
                     let unselected = service.page_agent_tools(&[], &cancel, tokio::time::Instant::now() + Duration::from_secs(5)).await.unwrap();

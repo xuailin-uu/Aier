@@ -18,6 +18,15 @@ pub(crate) use super::super::runtime::agent::{AgentMcpTool, McpToolReply};
 const SESSION_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const TOOL_CALL_CHANNEL_CAPACITY: usize = 16;
 
+fn is_cleanup_error(error: &AppErrorDto) -> bool {
+    matches!(
+        error.code.as_str(),
+        "mcp_plugin.cleanup_timeout"
+            | "mcp_plugin.cleanup_failed"
+            | "mcp_plugin.process_cleanup_failed"
+    )
+}
+
 pub(crate) fn validate_agent_plugin_ids(ids: &[String]) -> AppResult<()> {
     if ids.len() > MAX_INSTALLED_PLUGINS {
         return Err(invalid_request("所选 MCP 服务超过已安装服务容量"));
@@ -485,7 +494,7 @@ impl McpPluginService {
                 && let Some(mut session) = owner.take()
                 && let Err(error) = session.close().await
             {
-                failures.push((id, "release", error));
+                failures.push((id, error));
             }
         }
 
@@ -496,7 +505,13 @@ impl McpPluginService {
         let mut outcomes = futures::stream::iter(selected).map(|(id, slot)| async move {
             let started = std::time::Instant::now();
             let result = async {
-                let startup = self.0.repository.get(&id).await?.install_spec.agent_timeouts.startup();
+                // The saved page selection can outlive a disable or uninstall in Settings.
+                let startup = match self.0.repository.get(&id).await {
+                    Ok(record) if record.enabled => record.install_spec.agent_timeouts.startup(),
+                    Ok(_) => return Ok(0),
+                    Err(error) if error.code == "mcp_plugin.not_found" => return Ok(0),
+                    Err(error) => return Err(error),
+                };
                 let deadline = tokio::time::Instant::now() + SESSION_STARTUP_TIMEOUT.max(startup);
                 let mut owner = tokio::select! {
                     biased;
@@ -520,6 +535,7 @@ impl McpPluginService {
                 duration_ms = started.elapsed().as_millis() as u64,
                 tool_count = result.as_ref().ok().copied(),
                 error_code = result.as_ref().err().map(|error| error.code.as_str()),
+                request_id = result.as_ref().err().map(|error| error.request_id.as_str()),
                 "Chat page MCP connection completed"
             );
             (id, slot, result)
@@ -528,22 +544,24 @@ impl McpPluginService {
             if self.0.chat_page.lock().revision != revision {
                 return Ok(());
             }
-            match result {
-                Ok(_) => (),
-                Err(error) if !slot.lifetime.is_cancelled() => failures.push((id, "connect", error)),
-                Err(_) => {}
+            // Warm-up is optional. A failed service has no live tools and can be
+            // retried on use. Keep resource cleanup failures visible to the caller.
+            if let Err(error) = result
+                && !slot.lifetime.is_cancelled()
+                && is_cleanup_error(&error)
+            {
+                failures.push((id, error));
             }
         }
         let mut response = None::<AppErrorDto>;
-        for (id, phase, mut error) in failures {
+        for (id, mut error) in failures {
             let name = self.0.repository.display_name(&id).await.ok().flatten().unwrap_or_else(|| id.clone());
-            let action = if phase == "release" { "释放" } else { "连接" };
             tracing::warn!(
-                target: "ai_agent::diagnostics", stage = "mcp_page_error", phase, plugin_id = %id,
+                target: "ai_agent::diagnostics", stage = "mcp_page_error", phase = "release", plugin_id = %id,
                 error_code = %error.code, request_id = %error.request_id,
                 "Chat page MCP operation failed"
             );
-            error.message = format!("{name}（{action}）{} [{}]", error.message, error.code);
+            error.message = format!("{name}（释放）{} [{}]", error.message, error.code);
             if let Some(previous) = &mut response {
                 previous.message.push_str("；");
                 previous.message.push_str(&error.message);
@@ -712,7 +730,7 @@ impl McpPluginService {
             if error.code == "mcp_plugin.connection_failed" {
                 cleanup?;
             } else if let Err(cleanup_error) = cleanup
-                && matches!(cleanup_error.code.as_str(), "mcp_plugin.cleanup_timeout" | "mcp_plugin.cleanup_failed" | "mcp_plugin.process_cleanup_failed")
+                && is_cleanup_error(&cleanup_error)
             {
                 return Err(AppErrorDto {
                     message: format!("{}；清理连接时：{}", error.message, cleanup_error.message),
